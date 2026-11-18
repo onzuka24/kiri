@@ -83,7 +83,8 @@ fn setup(a: &Args, ed: &mut Editor) {
     if !a.clean && !a.headless && !a.embed {
         load_config(ed);
     }
-    for f in a.files.iter().rev() {
+    // In order, so buffer i is file i (the first one reuses the empty buffer).
+    for f in &a.files {
         if let Err(e) = ed.open(f) {
             ed.error(e);
         }
