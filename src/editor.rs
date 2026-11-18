@@ -532,9 +532,16 @@ impl Editor {
             Act::VisualLine => self.enter_visual(Mode::VisualLine),
             Act::Reselect => {
                 if let Some((m, a, c)) = self.last_visual {
+                    // Lines may have gone since: keep both ends in the buffer.
+                    let b = self.bufm();
+                    let fit = |p: Pos| {
+                        let l = p.line.min(b.last_line());
+                        Pos::new(l, p.col.min(b.line_len(l)))
+                    };
+                    let (a, c) = (fit(a), fit(c));
+                    b.cursor = c;
                     self.mode = m;
                     self.vanchor = a;
-                    self.bufm().cursor = c;
                 }
             }
             Act::CmdLine => self.enter_cmdline(CmdKind::Ex, String::new()),
@@ -817,8 +824,10 @@ impl Editor {
         let sol = |l: usize| if self.set.startofline { fnb(l) } else { Pos::new(l, b.col_for_display(l, want, ts)) };
         let res = match m {
             Motion::Left => {
+                // Vim: after an operator, `h` / `l` on an empty line are not
+                // an error but an empty range (`cl` there starts inserting).
                 if cur.col == 0 {
-                    return None;
+                    return (for_op && b.line_len(cur.line) == 0).then_some((cur, Exclusive));
                 }
                 (Pos::new(cur.line, cur.col.saturating_sub(n)), Exclusive)
             }
@@ -827,7 +836,7 @@ impl Editor {
                 let visual = matches!(self.mode, Mode::Visual | Mode::VisualLine);
                 let max = if for_op || visual { len } else { len.saturating_sub(1) };
                 if cur.col >= max {
-                    return None;
+                    return (for_op && len == 0).then_some((cur, Exclusive));
                 }
                 (Pos::new(cur.line, (cur.col + n).min(max)), Exclusive)
             }
@@ -962,21 +971,41 @@ impl Editor {
                 let (p, kind) = self.eval_motion(m, count, true)?;
                 let b = self.buf();
                 let (s, mut e) = if p < cur { (p, cur) } else { (cur, p) };
-                Some(match kind {
+                let r = match kind {
                     MKind::Linewise => Range::Lines(s.line, e.line),
                     MKind::Inclusive => {
                         let ei = b.pos_to_idx(e) + usize::from(e.col < b.line_len(e.line));
                         Range::Chars(b.pos_to_idx(s), ei)
                     }
                     MKind::Exclusive => {
-                        if matches!(m, Motion::WordFwd(_)) && e.line > s.line {
-                            // `dw` on the last word of a line stops at the line end.
+                        // `dw` on the last word of a line stops at the line end,
+                        // unless no word was moved over (from an empty line).
+                        if matches!(m, Motion::WordFwd(_)) && e.line > s.line && b.line_len(e.line - 1) > 0 {
                             e = Pos::new(e.line - 1, b.line_len(e.line - 1));
                         }
                         self.exclusive_range(s, e)
                     }
-                })
+                };
+                Some(if op == Op::Delete { self.delete_linewise(r) } else { r })
             }
+        }
+    }
+
+    /// Vim's `op_delete`: a characterwise delete over several lines that
+    /// starts in the indent and leaves only blanks at the end of its last
+    /// line deletes whole lines (`d}` on a paragraph, `de` from an empty line).
+    fn delete_linewise(&self, r: Range) -> Range {
+        let Range::Chars(si, ei) = r else { return r };
+        let b = self.buf();
+        let (s, e) = (b.idx_to_pos(si), b.idx_to_pos(ei));
+        if e.line <= s.line || s.col > b.first_non_blank(s.line) {
+            return r;
+        }
+        let rest = b.text.slice(ei..b.line_end(e.line));
+        if rest.chars().all(|c| c == ' ' || c == '\t') {
+            Range::Lines(s.line, e.line)
+        } else {
+            r
         }
     }
 
@@ -1083,8 +1112,9 @@ impl Editor {
                     Range::Chars(s, _) => b.cursor = b.idx_to_pos(s),
                 }
             }
-            // Vim: in an empty buffer there is nothing to delete or yank.
-            Op::Delete if self.buf().empty => {}
+            // Vim: in an empty buffer, or over an empty range (`dl` on an
+            // empty line), there is nothing to delete or yank.
+            Op::Delete if self.buf().empty || matches!(r, Range::Chars(s, e) if s == e) => {}
             Op::Delete => {
                 let rg = self.range_reg(r);
                 self.regs.delete(reg, rg);
@@ -1103,7 +1133,7 @@ impl Editor {
                 }
             }
             Op::Change => {
-                if !self.buf().empty {
+                if !self.buf().empty && !matches!(r, Range::Chars(s, e) if s == e) {
                     let rg = self.range_reg(r);
                     self.regs.delete(reg, rg);
                 }
@@ -1306,7 +1336,9 @@ impl Editor {
 
     fn repeat(&mut self, count: Option<usize>) {
         let mut keys = self.dot.clone();
-        if keys.is_empty() {
+        // `.` inside what `.` replays (e.g. typed text that a failed command
+        // left to Normal mode) would replay itself for ever.
+        if keys.is_empty() || self.replaying {
             return;
         }
         if let Some(c) = count {
@@ -1752,11 +1784,16 @@ impl Editor {
     }
 
     pub fn visual_bounds(&self) -> (Pos, Pos) {
-        let c = self.buf().cursor;
-        if self.vanchor <= c {
-            (self.vanchor, c)
+        let b = self.buf();
+        let c = b.cursor;
+        // Lines may have gone while in Visual mode (a failed `.`, an RPC
+        // edit): keep the anchor in the buffer.
+        let l = self.vanchor.line.min(b.last_line());
+        let a = Pos::new(l, self.vanchor.col.min(b.line_len(l)));
+        if a <= c {
+            (a, c)
         } else {
-            (c, self.vanchor)
+            (c, a)
         }
     }
 
@@ -1797,14 +1834,23 @@ impl Editor {
                 self.pending.clear();
                 return;
             }
-            Parsed::Done(c) => {
-                self.pending.clear();
-                c
-            }
+            Parsed::Done(c) => c,
         };
+        let keys = std::mem::take(&mut self.pending);
         let n = cmd.count.unwrap_or(1).max(1);
         let snap = self.buf().snapshot();
         let bid = self.buf().id;
+        // Changes are repeated by `.` on as much text as now (`:h visual-repeat`).
+        let repeatable = match cmd.act {
+            VAct::Op(op, _) => op != Op::Yank,
+            VAct::ReplaceChar(_) | VAct::Join(_) => true,
+            _ => false,
+        };
+        if repeatable && !self.replaying {
+            let mut rec = self.visual_dot_keys();
+            rec.extend(keys);
+            self.dot_rec = Some(rec);
+        }
         match cmd.act {
             VAct::Move(m) => self.do_move(m, cmd.count),
             VAct::Object(o, around) => {
@@ -1915,7 +1961,28 @@ impl Editor {
             self.undo_snap = Some((bid, snap));
         } else {
             self.commit_undo(bid, snap);
+            if repeatable {
+                if let Some(rec) = self.dot_rec.take() {
+                    self.dot = rec;
+                }
+            }
         }
+    }
+
+    /// Keys that select, from the cursor, as much text as the current Visual
+    /// area: the same number of lines; within one line the same number of
+    /// characters; over several lines the same column in the last line.
+    fn visual_dot_keys(&self) -> Vec<Key> {
+        let (s, e) = self.visual_bounds();
+        let n = |k: usize, key: char| -> String { if k == 0 { String::new() } else { format!("{k}{key}") } };
+        let keys = if self.mode == Mode::VisualLine {
+            format!("V{}", n(e.line - s.line, 'j'))
+        } else if s.line == e.line {
+            format!("v{}", n(e.col - s.col, 'l'))
+        } else {
+            format!("v{}0{}", n(e.line - s.line, 'j'), n(e.col, 'l'))
+        };
+        Key::parse_seq(&keys)
     }
 
     // ---- command line -----------------------------------------------------

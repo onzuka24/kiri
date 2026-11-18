@@ -1,0 +1,314 @@
+//! Random input: random text and random commands, checking after every
+//! command that nothing panics and the invariants in CLAUDE.md hold.
+//!
+//! CI runs seeds 1-50 (about 1 s in a debug build). For a longer run:
+//!
+//!     KIRI_FUZZ_CASES=20000 cargo test --release --test fuzz -- --nocapture
+//!     KIRI_FUZZ_SEED=1234 cargo test --test fuzz   # one case, e.g. to reproduce
+//!     KIRI_FUZZ_VERBOSE=1 ...                       # print each command as it runs
+//!
+//! Keys are put together from whole commands (`dw`, `ciwfoo<Esc>`, `:g/a/d<CR>`)
+//! with a few lone keys in between. Nothing may write files or run a shell,
+//! so lone keys never include `:`, `Z` or `!`. Macros need care: a register
+//! that runs itself twice (`@a@a` recorded into `a`) never ends, in Vim too.
+//! So `q` and `@` appear only in the macro command, which leaves any half
+//! typed command or mode with `<Esc><Esc>` before it starts recording and
+//! before the `q` that stops it, and only then runs `@a`. `@:` also starts
+//! with `<Esc><Esc>`. The test runs in an empty temporary directory and fails
+//! a case that writes a file there.
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+use kiri::buffer::Buffer;
+use kiri::editor::{Editor, Mode};
+use kiri::render;
+
+/// xorshift64*: enough randomness, no dependency.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Rng {
+        Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    fn chance(&mut self, percent: usize) -> bool {
+        self.below(100) < percent
+    }
+
+    fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+        items[self.below(items.len())]
+    }
+}
+
+const CHARS: &[&str] = &["a", "b", "x", "y", " ", " ", "\t", "(", ")", "{", "}", "\"", "'", ".", ",", "-", "_", "0", "7", "あ", "い"];
+
+fn text(r: &mut Rng) -> String {
+    let lines = r.below(12);
+    let mut s = String::new();
+    for i in 0..lines {
+        if i > 0 {
+            s.push('\n');
+        }
+        for _ in 0..r.below(14) {
+            s.push_str(r.pick(CHARS));
+        }
+    }
+    if r.chance(50) {
+        s.push('\n');
+    }
+    s
+}
+
+/// Text to type in Insert mode (keys in Vim notation, `<` written `<lt>`).
+fn typed(r: &mut Rng) -> String {
+    let mut s = String::new();
+    for _ in 0..r.below(6) {
+        s.push_str(match r.below(10) {
+            0 => "<CR>",
+            1 => "<BS>",
+            2 => r.pick(&["<C-w>", "<C-u>", "<C-t>", "<C-d>", "<Tab>", "<C-r>a", "<C-r>\""]),
+            _ => r.pick(CHARS),
+        });
+    }
+    s
+}
+
+const MOTIONS: &[&str] = &[
+    "h", "j", "k", "l", "w", "b", "e", "W", "B", "E", "ge", "0", "^", "$", "gg", "G", "fa", "tx", "Fa", "T(", ";", ",", "%",
+    "{", "}", "H", "M", "L", "n", "N", "*", "#", "'a", "`a", "+", "-", "_", "<C-d>", "<C-u>", "<C-f>", "<C-b>", "<C-e>",
+    "<C-y>", "zz", "zt", "zb",
+];
+const OBJECTS: &[&str] = &["iw", "aw", "iW", "aW", "i\"", "a\"", "i'", "a'", "i(", "a(", "i{", "a{", "i[", "i<lt>", "ip", "ap"];
+const OPS: &[&str] = &["d", "c", "y", ">", "<lt>", "gu", "gU", "g~"];
+
+fn count(r: &mut Rng) -> String {
+    if r.chance(25) {
+        (r.below(4) + 1).to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn reg(r: &mut Rng) -> &'static str {
+    if r.chance(15) {
+        r.pick(&["\"a", "\"b", "\"A", "\"_", "\"0", "\"1", "\"-"])
+    } else {
+        ""
+    }
+}
+
+/// One whole command, never containing `q` or `@` (see the module doc).
+fn command(r: &mut Rng) -> String {
+    let c = count(r);
+    match r.below(16) {
+        0..=2 => format!("{c}{}", r.pick(MOTIONS)),
+        3..=5 => {
+            let op = r.pick(OPS);
+            let target = match r.below(3) {
+                0 => r.pick(MOTIONS).to_string(),
+                1 => r.pick(OBJECTS).to_string(),
+                _ => op.chars().last().unwrap().to_string().replace('<', "<lt>"),
+            };
+            let tail = if op == "c" { format!("{}<Esc>", typed(r)) } else { String::new() };
+            format!("{}{c}{op}{target}{tail}", reg(r))
+        }
+        6 | 7 => format!("{c}{}{}<Esc>", r.pick(&["i", "a", "I", "A", "o", "O", "s", "S", "C", "R", "gI"]), typed(r)),
+        8 => format!(
+            "{}{c}{}",
+            reg(r),
+            r.pick(&["x", "X", "D", "Y", "p", "P", "J", "gJ", "rx", "r<CR>", "~", "u", "<C-r>", ".", "<C-a>", "<C-x>", "ma", "gv<Esc>"])
+        ),
+        9 | 10 => {
+            let mode = r.pick(&["v", "V"]);
+            let mut s = format!("{mode}{}", r.pick(MOTIONS));
+            if r.chance(40) {
+                s.push_str(r.pick(OBJECTS));
+            }
+            let act = r.pick(&["d", "y", "c<Esc>", ">", "<lt>", "~", "u", "U", "rz", "J", "p", "P", "o<Esc>", "<Esc>", ":s/a/b/<CR>"]);
+            format!("{s}{act}")
+        }
+        11 => format!("{}{}<CR>", r.pick(&["/", "?"]), r.pick(&["a", "x", "\\<a", "a\\|b", "[0-9]", "^", "$", "zz", ""])),
+        12 => format!(
+            ":{}<CR>",
+            r.pick(&[
+                "s/a/b/g", "%s/x/yy/", "s/\\(a\\)/\\1\\1/", "&", "g/a/d", "v/b/d", "g/x/s/x/z/", "2,3m0", "t.", "sort", "sort!",
+                "3", "$", ".,+1d", "%j", "j!", ">", "<lt>", "normal Ax", "%normal x", "undo", "redo", "y a", "d b", "noh",
+                "set sol", "set nosol", "set rnu", "set nonu", "2;+1d", "/a/", "?b?", "registers",
+            ])
+        ),
+        13 => r
+            .pick(&[
+                "<C-w>s", "<C-w>v", "<C-w>w", "<C-w>W", "<C-w>h", "<C-w>j", "<C-w>k", "<C-w>l", "<C-w>p", "<C-w>c", "<C-w>o",
+                "<C-w>+", "<C-w>-", "<C-w><lt>", "<C-w>>", "<C-w>=", "<C-w>_", "<C-w>|", ":sp<CR>", ":vs<CR>", ":new<CR>",
+                ":close<CR>", ":only<CR>", ":bn<CR>", ":enew<CR>", ":bd!<CR>", ":resize 3<CR>", ":q<CR>",
+            ])
+            .to_string(),
+        14 => {
+            // See the module doc: the body has no `q` or `@`.
+            let body: String = (0..r.below(3) + 1).map(|_| command_no_macro(r)).collect();
+            format!("<Esc><Esc>qa{body}<Esc><Esc>q{}@a", count(r))
+        }
+        // `<Esc><Esc>` first: a half typed `z` or `"` would turn `@` into an
+        // invalid key and leave `:` to open a command line for what follows.
+        _ if r.chance(50) => format!("<Esc><Esc>{c}@:"),
+        _ => format!("{c}."),
+    }
+}
+
+fn command_no_macro(r: &mut Rng) -> String {
+    loop {
+        let c = command(r);
+        if !c.contains('q') && !c.contains('@') {
+            return c;
+        }
+    }
+}
+
+/// A lone key, possibly leaving a command half typed.
+fn noise(r: &mut Rng) -> String {
+    r.pick(&["d", "c", "y", "g", "z", "f", "r", "m", "\"", "i", "v", "V", "2", "0", "<Esc>", "<CR>", "<BS>", "x", "<C-w>", "/", "a"])
+        .to_string()
+}
+
+fn check(e: &Editor, step: &str) {
+    assert!(e.cur < e.bufs.len(), "{step}: current buffer out of range");
+    for (i, b) in e.bufs.iter().enumerate() {
+        assert!(!b.empty || b.text.len_chars() == 0, "{step}: buffer {i} is flagged empty but has text");
+        assert!(!b.text.chars().any(|c| c == '\r'), "{step}: a \\r in buffer {i}");
+        // The rope keeps no final line break: the file round-trips.
+        let back = Buffer::from_text(&b.contents());
+        assert_eq!((back.text.to_string(), back.empty), (b.text.to_string(), b.empty), "{step}: buffer {i} does not round-trip");
+    }
+    let b = e.buf();
+    let c = b.cursor;
+    assert!(c.line <= b.last_line(), "{step}: cursor line {} past {}", c.line, b.last_line());
+    let len = b.line_len(c.line);
+    let max = match e.mode {
+        Mode::Insert | Mode::Replace | Mode::Visual | Mode::VisualLine => len,
+        _ => len.saturating_sub(1),
+    };
+    if e.mode != Mode::Command {
+        assert!(c.col <= max, "{step}: cursor {c:?} past column {max} in {:?}", e.mode);
+        assert!(b.top <= c.line && c.line < b.top + e.text_height, "{step}: cursor line {} not in view from {}", c.line, b.top);
+    }
+    // Windows: the layout and the window list agree, every view fits.
+    let mut ids = e.layout.ids();
+    ids.sort_unstable();
+    let mut wins: Vec<usize> = e.wins.iter().map(|w| w.id).collect();
+    wins.sort_unstable();
+    assert_eq!(ids, wins, "{step}: layout and windows differ");
+    assert!(wins.contains(&e.win), "{step}: active window missing");
+    for w in e.wins.iter().filter(|w| w.id != e.win) {
+        assert!(w.buf < e.bufs.len(), "{step}: window {} shows a deleted buffer", w.id);
+        let wb = &e.bufs[w.buf];
+        assert!(w.view.cursor.line <= wb.last_line(), "{step}: window {} cursor past the end", w.id);
+    }
+    for (w, h) in [(40, 12), (7, 4)] {
+        let f = render::build(e, w, h);
+        assert!(f.cursor.0 < w && f.cursor.1 < h, "{step}: screen cursor {:?} outside {w}x{h}", f.cursor);
+    }
+}
+
+fn run_case(seed: u64) -> Result<(), String> {
+    let mut r = Rng::new(seed);
+    let start = text(&mut r);
+    let mut steps: Vec<String> = Vec::new();
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let mut e = Editor::new();
+        e.regs.no_clipboard = true;
+        e.bufs[0] = Buffer::from_text(&start);
+        e.resize(40, 12);
+        if std::env::var_os("KIRI_FUZZ_VERBOSE").is_some() {
+            eprintln!("text: {start:?}");
+        }
+        for _ in 0..r.below(40) + 10 {
+            let keys = if r.chance(10) { noise(&mut r) } else { command(&mut r) };
+            steps.push(keys.clone());
+            if std::env::var_os("KIRI_FUZZ_VERBOSE").is_some() {
+                eprintln!("{keys:?}");
+            }
+            e.feed_str(&keys);
+            if e.quit {
+                return;
+            }
+            check(&e, &keys);
+        }
+        e.feed_str("<Esc><Esc>");
+        check(&e, "<Esc><Esc>");
+        // Undo everything, then redo everything: back to the same text.
+        let text = e.buf().text.to_string();
+        let n = e.buf().undo.len();
+        e.feed_str(&"u".repeat(n));
+        e.feed_str(&"<C-r>".repeat(n));
+        assert_eq!(e.buf().text.to_string(), text, "undo/redo round trip");
+        check(&e, "u…<C-r>…");
+    }));
+    // Nothing may touch the file system (the test runs in an empty directory).
+    let written: Vec<String> = std::fs::read_dir(".").unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
+    for f in &written {
+        let _ = std::fs::remove_file(f);
+    }
+    let result = result.and_then(|()| if written.is_empty() { Ok(()) } else { Err(Box::new(format!("wrote files {written:?}"))) });
+    result.map_err(|p| {
+        let msg = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+        format!("seed {seed}: {msg}\n  text: {start:?}\n  keys: {:?}", steps.concat())
+    })
+}
+
+#[test]
+fn random_commands() {
+    let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<u64>().ok());
+    let seeds: Vec<u64> = match (env("KIRI_FUZZ_SEED"), env("KIRI_FUZZ_CASES")) {
+        (Some(s), _) => vec![s],
+        (None, Some(n)) => (1..=n).collect(),
+        (None, None) => (1..=50).collect(),
+    };
+    // Run in an empty directory: a case that writes a file fails (see
+    // `run_case`), and nothing lands in the repository.
+    let dir = std::env::temp_dir().join(format!("kiri-fuzz-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::env::set_current_dir(&dir).unwrap();
+    // Panics are caught and reported per case; keep the default hook quiet.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    // Cases run on a worker thread so that one that hangs is reported (by
+    // seed) instead of stalling the test run.
+    let (tx, rx) = std::sync::mpsc::channel::<(u64, Option<String>)>();
+    let list = seeds.clone();
+    std::thread::spawn(move || {
+        for s in list {
+            if std::env::var_os("KIRI_FUZZ_VERBOSE").is_some() {
+                eprintln!("seed {s}");
+            }
+            let _ = tx.send((s, None));
+            let _ = tx.send((s, run_case(s).err()));
+        }
+    });
+    let mut failures = Vec::new();
+    let mut current = None;
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok((s, None)) => current = Some(s),
+            Ok((_, Some(f))) => failures.push(f),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                failures.push(format!("seed {}: still running after 10 s (hangs?)", current.unwrap_or(0)));
+                break;
+            }
+        }
+    }
+    std::panic::set_hook(hook);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(failures.is_empty(), "{} of {} cases failed:\n{}", failures.len(), seeds.len(), failures.iter().take(5).cloned().collect::<Vec<_>>().join("\n"));
+}
