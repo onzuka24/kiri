@@ -35,6 +35,43 @@ impl Pos {
     }
 }
 
+/// One edit in line/column terms: the text in `[start, end)` was replaced by
+/// text that ends at `new_end`. Used to keep other windows' views on the
+/// same text (like Vim's `mark_adjust`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub start: Pos,
+    pub end: Pos,
+    pub new_end: Pos,
+    /// Old lines `[gone, gone + ngone)` were removed entirely.
+    pub gone: usize,
+    pub ngone: usize,
+}
+
+impl Change {
+    /// Where position `p` (taken before the change) is after it, following
+    /// Vim's `mark_adjust`: only changes that add or remove lines move
+    /// positions (an edit inside one line leaves them alone), and a position
+    /// on a removed line goes to the start of the line before the removed
+    /// ones. Other positions inside deleted text go to its start.
+    pub fn shift(&self, p: Pos) -> Pos {
+        let in_line = self.start.line == self.end.line && self.end.line == self.new_end.line;
+        if in_line || p < self.start {
+            p
+        } else if p < self.end {
+            if p.line >= self.gone && p.line < self.gone + self.ngone {
+                Pos::new(self.gone.saturating_sub(1), 0)
+            } else {
+                self.start
+            }
+        } else if p.line == self.end.line {
+            Pos::new(self.new_end.line, self.new_end.col + p.col - self.end.col)
+        } else {
+            Pos::new(p.line - self.end.line + self.new_end.line, p.col)
+        }
+    }
+}
+
 /// A point-in-time copy of the buffer. Cloning a rope is O(1) (shared nodes),
 /// so snapshot-based undo costs memory only for the parts that changed.
 #[derive(Clone)]
@@ -67,6 +104,10 @@ pub struct Buffer {
     pub redo: Vec<Snapshot>,
     pub marks: HashMap<char, Pos>,
     pub lang: Option<&'static Lang>,
+    /// Edits since the editor last looked, recorded only while another
+    /// window shows this buffer. `None` entries mean the whole text was
+    /// replaced (undo, `:s`, ...), which cannot be mapped.
+    pub changes: Option<Vec<Option<Change>>>,
 }
 
 /// Display width of `c` when it starts at display column `dcol`.
@@ -125,6 +166,7 @@ impl Buffer {
             redo: Vec::new(),
             marks: HashMap::new(),
             lang: None,
+            changes: None,
         }
     }
 
@@ -363,10 +405,41 @@ impl Buffer {
         self.version = next_version();
     }
 
+    /// Record replacing chars `r` with `s` (call before changing the text).
+    fn log_change(&mut self, r: &Range<usize>, s: &str) {
+        if self.changes.is_none() {
+            return;
+        }
+        let start = self.idx_to_pos(r.start);
+        let end = if r.end == r.start { start } else { self.idx_to_pos(r.end) };
+        let new_end = match s.rfind('\n') {
+            None => Pos::new(start.line, start.col + s.chars().count()),
+            Some(i) => Pos::new(start.line + s.bytes().filter(|&c| c == b'\n').count(), s[i + 1..].chars().count()),
+        };
+        // Lines `start.line..=end.line` merge into one. The first survives if
+        // it keeps text before the deletion, or if the deletion runs to the
+        // end of a non-empty last line (`dd` on the last line). Otherwise
+        // whole lines went (`dd` elsewhere: `(k, 0)..(k + 1, 0)`), and the
+        // last one survives.
+        let ngone = end.line - start.line;
+        let first_survives = start.col > 0 || (end.col > 0 && end.col == self.line_len(end.line));
+        let gone = if first_survives { start.line + 1 } else { start.line };
+        if let Some(log) = &mut self.changes {
+            log.push(Some(Change { start, end, new_end, gone, ngone }));
+        }
+    }
+
+    fn log_reset(&mut self) {
+        if let Some(log) = &mut self.changes {
+            log.push(None);
+        }
+    }
+
     pub fn insert(&mut self, idx: usize, s: &str) {
         if s.is_empty() {
             return;
         }
+        self.log_change(&(idx..idx), s);
         self.text.insert(idx, s);
         self.empty = false;
         self.bump();
@@ -376,11 +449,13 @@ impl Buffer {
         if r.start >= r.end {
             return;
         }
+        self.log_change(&r, "");
         self.text.remove(r);
         self.bump();
     }
 
     pub fn replace(&mut self, r: Range<usize>, s: &str) {
+        self.log_change(&r, s);
         let start = r.start;
         if r.start < r.end {
             self.text.remove(r);
@@ -398,11 +473,13 @@ impl Buffer {
         let s = s.strip_suffix('\n').unwrap_or(&s);
         self.empty = s.is_empty();
         self.text = Rope::from_str(s);
+        self.log_reset();
         self.bump();
     }
 
     pub fn set_rope(&mut self, r: Rope) {
         self.text = r;
+        self.log_reset();
         self.bump();
     }
 
@@ -450,6 +527,7 @@ impl Buffer {
     }
 
     fn restore(&mut self, s: Snapshot) {
+        self.log_reset();
         self.text = s.text;
         self.version = s.version;
         self.cursor = s.cursor;
@@ -584,6 +662,38 @@ mod tests {
         assert_eq!(b.display_col(0, 3, 8), 12);
         assert_eq!(b.col_for_display(0, 9, 8), 1);
         assert_eq!(b.col_for_display(0, 10, 8), 2);
+    }
+
+    #[test]
+    fn change_shifts_positions() {
+        let mut b = Buffer::from_text("aaa\nbbb\nccc\nddd");
+        b.changes = Some(Vec::new());
+        b.remove(b.line_start(1)..b.line_start(2)); // dd on "bbb"
+        b.insert(b.line_start(0), "new\n"); // O above "aaa"
+        b.insert(1, "xy"); // typing inside a line
+        b.replace(b.line_end(2) - 1..b.line_start(3) + 1, "C\nD"); // "cc[c\nd]dd"
+        let log: Vec<Change> = b.changes.take().unwrap().into_iter().map(Option::unwrap).collect();
+        let shift = |p: Pos| log.iter().fold(p, |p, c| c.shift(p));
+        assert_eq!(shift(Pos::new(0, 1)), Pos::new(1, 1)); // "aaa" moved down
+        assert_eq!(shift(Pos::new(1, 2)), Pos::new(1, 0)); // deleted line: line before it
+        assert_eq!(shift(Pos::new(2, 1)), Pos::new(2, 1)); // "ccc"
+        assert_eq!(shift(Pos::new(3, 2)), Pos::new(3, 2)); // "ddd" -> "Ddd"
+        assert_eq!(b.contents(), "nxyew\naaa\nccC\nDdd\n");
+        // Deleting the last line: positions on it go to the start of the
+        // line before (Vim), not to where the deletion starts.
+        let mut b = Buffer::from_text("aaa\nbbb");
+        b.changes = Some(Vec::new());
+        b.remove(b.line_end(0)..b.line_end(1));
+        let c = b.changes.take().unwrap()[0].unwrap();
+        assert_eq!(c.shift(Pos::new(1, 2)), Pos::new(0, 0));
+        assert_eq!(c.shift(Pos::new(0, 2)), Pos::new(0, 2));
+        // `dd` on a line followed by an empty one removes that line.
+        let mut b = Buffer::from_text("aaa\nbbb\n\nccc");
+        b.changes = Some(Vec::new());
+        b.remove(b.line_start(1)..b.line_start(2));
+        let c = b.changes.take().unwrap()[0].unwrap();
+        assert_eq!(c.shift(Pos::new(1, 1)), Pos::new(0, 0));
+        assert_eq!(c.shift(Pos::new(2, 0)), Pos::new(1, 0));
     }
 
     #[test]

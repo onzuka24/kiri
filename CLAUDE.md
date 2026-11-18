@@ -5,6 +5,13 @@ Vim / Neovim を置き換える Rust 製エディタ。2026-11-18 に初版を�
 ## 方針（ユーザーと決めたこと）
 
 - 最初の動機は「開発言語の置き換えによる効果」。途中でユーザーから「複数の AI の協働を考えると Elixir がよいのでは」と聞かれ、**二層構成**に決めた。エディタ本体は Rust（起動の速さ、端末の扱い、テキスト処理）、協働の層（セッション管理、配信、監視）は将来 Elixir / Phoenix で作る。ユーザーからは「Elixir の実装までは進まない可能性が高い」と言われているので、**RPC はそれ単体で役に立つ形**にしてある（`--embed` と `--listen`）。
+- **プラグインは本体に組み込む**（#10）。Lua / Vim script は実行せず、Neovim のプラグインとの互換はねらわない。そのかわり、使わない機能は切れることと、軽さを保つことを条件にした。機能は次の 3 種類に分け、種類ごとにオンオフの仕方を変える。
+  1. コマンドやキーで呼んだときだけ動く機能（`gc`、ファイル一覧、`:Git`）: 実行時のスイッチは置かない
+  2. 自動で動く機能（ファイルタイプの判定、保存時の lint、全角空白の強調）: `:set` の真偽値のオプションで切る。既定でオンにするのは軽いものだけ
+  3. 外部プロセスやソケットを持つ機能、または crate を足す必要がある機能（Claude Code 連携、LSP / Copilot、端末）: Cargo の feature にする。**既定のビルドには何も入れない**。入れてビルドした場合も既定はオフで、コマンドを打ったときに初めて起動する。Claude Code 連携の WebSocket は自前で書き、crate を増やさない
+  - 起動時に機能の初期化をしない。スレッド・子プロセス・ソケットは、その機能を最初に使ったときに作る。1 つの機能は `src/builtin/` の 1 モジュールにまとめ、`editor.rs` からは少数のフックで呼ぶ
+  - 既定のビルドの依存は crossterm, ropey, regex, unicode-width, serde_json の 5 つから増やさない
+  - kiri にしかないオプションは、kirirc に `silent! set …` と書く決まりにする。Neovim は `silent!` があるとエラーを出さないので、同じ kirirc を Neovim でも読め、差分テストに使える（kiri 側に `silent!` の実装が要る）
 - Vim との互換性は**実物との差分テスト**で担保する。挙動に迷ったら Vim 9.1 / Neovim 0.12 の実際の動きに合わせる。Vim と Neovim で挙動が違う所は Neovim に合わせる（例: `nojoinspaces`）。
 
 ## 構成
@@ -17,7 +24,8 @@ Vim / Neovim を置き換える Rust 製エディタ。2026-11-18 に初版を�
 | `motion.rs` | 単語の移動・括弧の対応・テキストオブジェクト（Rope の上の純粋な関数） |
 | `ex.rs` | 範囲指定と Ex コマンド（`impl Editor` を分けて書いている） |
 | `search.rs` | Vim の magic 構文から Rust の regex への変換、ブロック単位の検索、置換 |
-| `render.rs` | セルの格子を作り、前のフレームと違う行だけを出力する |
+| `window.rs` | ウィンドウとレイアウトの木（Vim の frame にあたる）、分割・閉じる・大きさの調整、`Ctrl-W` |
+| `render.rs` | セルの格子をウィンドウごとに作り、前のフレームと違う行だけを出力する |
 | `rpc.rs` | JSON-lines の RPC。`main.rs` が標準入出力 / Unix ソケットとつなぐ |
 
 ## 守っている不変条件（崩すとバグになる）
@@ -27,23 +35,26 @@ Vim / Neovim を置き換える Rust 製エディタ。2026-11-18 に初版を�
 - **Undo**: Rope の複製は O(1) なので、キー操作 1 つの前に `snapshot()` を取り、`version` が変わっていたら積む。挿入モードに入る操作と、オペレータに続く `/` の入力待ちのあいだは `undo_snap` に預けておき、`Esc` や検索の確定で積む。`undo_suspend > 0`（`:normal`、`:g` の本体）の間は積まず、外側の `run_ex` が 1 つにまとめて積む。`u` / `Ctrl-R` / `.` / `:undo` は自分で Undo を扱うので、外側で積まないようにしている（`manages_undo`、`undo_managed`）。
 - **`.`**: 変更のコマンドのキーを `dot_rec` に記録する。挿入モードや検索の入力が続く間は記録を伸ばし、終わったところで `dot` に確定する。再生中（`replaying`）は記録しない。
 - **縦移動で戻る列**（`want_col`）: 一括実行中は `want_dirty` を立てるだけにし、縦移動の**前**に `materialize_want` で確定させる。確定させずに縦移動すると、移動後の位置から列を計算してしまう（`3ljj` のテストで見つけた）。
+- **今のウィンドウの表示状態はバッファが持つ**。カーソル、`want_col`、`top`、`left` は、今のウィンドウの分だけ `Buffer` のフィールドにあり、ほかのウィンドウの分は `Window::view` にある。ウィンドウを切り替えるときに `save_view` / `load_view` で入れ替える。こうしたのは、編集のコードが `self.buf().cursor` を 200 か所近く使っていて、それを変えずに済ませるため。今のウィンドウの `Window::buf` と `Window::view` は `save_view` するまで古いままで、正しいのは `Editor::cur` とバッファの方。描画などで読むときは `win_state` を通す。
+- **ほかのウィンドウの位置の補正**: ほかのウィンドウが表示しているバッファだけ、`Buffer::changes` に変更（`Change`: どの範囲がどこまでの文字列に置き換わったか、どの行が丸ごと消えたか）を記録する。`sync_other_views` がそれをほかのウィンドウのカーソルと `top` に当てはめる（Vim の `mark_adjust` と同じ規則）。呼ぶのはキー処理の終わり、`save_view` の最初（一括実行の途中で窓を移る場合のため）、`external_edit` の後、`sync_layout`。テキスト全体の置き換え（Undo、`:s`、`:g` の高速経路、`:e!`）は対応づけられないので、範囲に丸めるだけにしている。マークはまだ補正していない。
 - **検索の折り返しは警告**（`info`）であり、エラーではない。エラーにすると、マクロがそこで止まってしまう。
 - RPC は範囲外の位置を**黙って丸めない**（400 を返す）。古い情報で動いているエージェントに気づかせるため。
 
 ## 検証の手順（変更したら必ず回す）
 
-1. `cargo test`（42 件）と `cargo clippy --all-targets`（警告 0 を保っている）
-2. `cargo build --release && python3 tools/vim_compat.py target/release/kiri` → 236/239 が基準。残りの 3 件は `:normal` による比較の差で、PTY を使って対話モードの Vim と一致することを確かめてある（Vim の `-es` ではカーソルが**最終行**から始まるので、スクリプトは先に `-c 1` を入れている）。ケースを足すときは `CASES` に `(テキスト, キー)` を加える。
+1. `cargo test`（59 件）と `cargo clippy --all-targets`（警告 0 を保っている）
+2. `cargo build --release && python3 tools/vim_compat.py target/release/kiri` → 256/259 が基準。残りの 3 件は `:normal` による比較の差で、PTY を使って対話モードの Vim と一致することを確かめてある（Vim の `-es` ではカーソルが**最終行**から始まるので、スクリプトは先に `-c 1` を入れている）。ケースを足すときは `CASES` に `(テキスト, キー)` を加える。Vim 側は最後に `-c wq -c qa!` を実行する（ウィンドウが複数あると `wq` は窓を閉じるだけで、Neovim の `--headless` が終わらないため）。カーソルの列が絡むケースでは、Vim（`startofline`）と Neovim（`nostartofline`）で `G` などの移動先の列が違うことに注意する（kiri は今は Vim と同じ）。
 3. 画面: pyte を入れた仮想環境で、PTY 上の画面を再現して確かめた（tmux は入っていない）。`pip install pyte` を作業用ディレクトリの venv に入れ、`pty.fork` で起動して `pyte.ByteStream` に流す。
 4. 性能: `python3 tools/bench.py target/release/kiri <作業ディレクトリ>`。TUI の起動時間は、Vim / Neovim が端末への問い合わせの応答を待つ時間を含むので、比較には使わない。
+   - 軽さの基準（#10）: 既定のビルドの release バイナリは 3MB まで（2026-11-18 の時点で 2.2MB）。`kiri --clean` の起動時間と最大 RSS は、README の表の値（起動して終了で 15ms / 2MB）から 10% まで。超えたら理由を書く
 5. RPC: `python3 tools/agents_demo.py target/release/kiri <短いパス>`
 
 プロファイルは macOS の `sample` で取った。`CARGO_PROFILE_RELEASE_DEBUG=true CARGO_PROFILE_RELEASE_STRIP=false cargo build --release --target-dir <作業用>` でシンボル付きのバイナリを作り、`--headless` で重い処理を走らせて `sample <pid> 2` する。`:%norm` が遅かった原因は、`line_len` が毎回 `RopeSlice` を作っていたことと、キーごとに `want_col` を計算するために行全体を走査していたことだった。
 
 ## 次にやるなら（優先順）
 
-- 画面の分割（`Editor` が 1 つのバッファの表示位置を `Buffer` に持っているので、ウィンドウ構造体に分ける必要がある）
-- 長い行の折り返し表示
+- 長い行の折り返し表示（表示の計算は `Rect` の幅に合わせる）
+- マークの補正（`Buffer::changes` の仕組みをマークにも使える）、`startofline` を Neovim に合わせるか
 - 矩形選択（`Ctrl-V`）、`gq`
 - Undo ツリーと永続化（スナップショットの列をそのまま書き出せる）
 - Elixir の協働ハブ: `--listen` のソケットにつなぐ GenServer を 1 つのセッションとし、Phoenix Channels で配信する。競合は今の `if_version` による拒否から始め、必要になったら OT / CRDT に進める

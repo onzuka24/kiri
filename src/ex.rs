@@ -16,6 +16,7 @@ pub const HELP: &str = "kiri — a Vim-compatible editor in Rust
   Other: x X s S D C Y p P J gJ r ~ u ^R . ^A ^X m{a-z} q{r} @{r} @@ zz zt zb ^D ^U ^F ^B ^E ^Y
   Ex: :w :q :wq :x :e :bn :bp :ls :b N :bd :s :g :v :d :y :j :> :< :t :m :sort :norm
       :r :! :{range}!filter :set :noh :reg :cd :pwd   (regex = Vim magic; \\v = Rust syntax)
+  Windows: :sp :vs :new :vnew :close :only :res N :vert {cmd}  ^W s v n c q o w W p t b h j k l = + - < > _ |
 Press ENTER to continue";
 
 pub fn expand_tilde(s: &str) -> String {
@@ -229,12 +230,12 @@ impl Editor {
             self.write_all()?;
         } else if is("wq", 2) {
             self.write(None, &arg, bang)?;
-            self.check_quit(bang)?;
+            self.quit_window(bang)?;
         } else if is("xit", 1) || is("exit", 3) {
             if self.buf().modified() || !arg.is_empty() {
                 self.write(None, &arg, bang)?;
             }
-            self.check_quit(bang)?;
+            self.quit_window(bang)?;
         } else if is("update", 2) {
             if self.buf().modified() {
                 self.write(None, &arg, bang)?;
@@ -264,8 +265,51 @@ impl Editor {
                 }
             }
             self.quit = true;
-        } else if is("quit", 1) || is("close", 3) {
-            self.check_quit(bang)?;
+        } else if is("quit", 1) {
+            self.quit_window(bang)?;
+        } else if is("close", 3) {
+            self.close_window(self.win)?;
+        } else if is("only", 2) {
+            self.only_window();
+        } else if is("split", 2) || is("vsplit", 2) {
+            self.split_window(self.ex_vertical || name.starts_with('v'), None, None)?;
+            if !arg.is_empty() {
+                self.open(&expand_path(&arg))?;
+            }
+        } else if is("new", 3) || is("vnew", 3) {
+            self.bufs.push(Buffer::empty());
+            let i = self.bufs.len() - 1;
+            if let Err(e) = self.split_window(self.ex_vertical || name.starts_with('v'), Some(i), None) {
+                self.bufs.pop();
+                return Err(e);
+            }
+            if !arg.is_empty() {
+                self.open(&expand_path(&arg))?;
+            }
+        } else if is("resize", 3) {
+            let vertical = self.ex_vertical;
+            let r = self.win_rect(self.win);
+            let cur = if vertical { r.text_w() } else { r.text_h() };
+            let n = |s: &str| s.parse::<usize>().map_err(|_| format!("E475: Invalid argument: {arg}"));
+            let size = match arg.as_bytes().first() {
+                None => usize::MAX,
+                Some(b'+') => cur + n(&arg[1..])?,
+                Some(b'-') => cur.saturating_sub(n(&arg[1..])?),
+                _ => n(&arg)?,
+            };
+            self.resize_window(vertical, size);
+        } else if is("vertical", 4) {
+            self.ex_vertical = true;
+            let r = self.exec_ex(&arg);
+            self.ex_vertical = false;
+            r?;
+        } else if is("wincmd", 4) {
+            let mut it = arg.chars();
+            let c = it.next().ok_or("E471: Argument required")?;
+            if it.next().is_some() {
+                return Err("E474: Invalid argument".into());
+            }
+            self.wincmd(c, None)?;
         } else if is("enew", 3) {
             self.bufs.push(Buffer::empty());
             self.switch_buffer(self.bufs.len() - 1);
@@ -281,11 +325,7 @@ impl Editor {
             if self.buf().modified() && !bang {
                 return Err(format!("E89: No write since last change for buffer \"{}\" (add ! to override)", self.buf().display_name()));
             }
-            self.bufs.remove(self.cur);
-            if self.bufs.is_empty() {
-                self.bufs.push(Buffer::empty());
-            }
-            self.cur = self.cur.min(self.bufs.len() - 1);
+            self.delete_buffer(self.cur);
         } else if is("buffers", 7) || is("ls", 2) || is("files", 5) {
             let list: Vec<String> = self
                 .bufs
@@ -392,7 +432,7 @@ impl Editor {
         Ok(())
     }
 
-    fn check_quit(&mut self, bang: bool) -> Result<(), String> {
+    pub(crate) fn check_quit(&mut self, bang: bool) -> Result<(), String> {
         if !bang {
             if self.buf().modified() {
                 return Err("E37: No write since last change (add ! to override)".into());

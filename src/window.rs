@@ -1,0 +1,1043 @@
+//! Windows: several views onto buffers, arranged by a layout tree.
+//!
+//! The *active* window's view state (cursor, desired column, scroll offsets)
+//! lives in its `Buffer` (`cursor`, `want_col`, `want_dirty`, `top`, `left`),
+//! so the editing code keeps working on `self.buf()` unchanged. Every other
+//! window keeps its own copy in `Window::view`; switching windows swaps them
+//! (`save_view` / `load_view`). A side effect matches Vim: a buffer that is
+//! left with `:bnext` remembers where its cursor was.
+//!
+//! The layout is a tree like Vim's frames. A `vertical` split places its
+//! children side by side (`:vsplit`); otherwise they are stacked (`:split`).
+//! Each leaf's rectangle includes its status line (bottom row) and, unless it
+//! touches the right edge of the screen, a separator column on its right.
+
+use crate::buffer::{char_width, Buffer, Pos};
+use crate::editor::Editor;
+use crate::settings::Settings;
+
+/// Per-window view of a buffer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct View {
+    pub cursor: Pos,
+    pub want_col: usize,
+    pub want_dirty: bool,
+    pub top: usize,
+    pub left: usize,
+}
+
+impl View {
+    pub fn of(b: &Buffer) -> View {
+        View { cursor: b.cursor, want_col: b.want_col, want_dirty: b.want_dirty, top: b.top, left: b.left }
+    }
+
+    pub fn apply(self, b: &mut Buffer) {
+        b.cursor = self.cursor;
+        b.want_col = self.want_col;
+        b.want_dirty = self.want_dirty;
+        b.top = self.top;
+        b.left = self.left;
+    }
+
+    /// Keep the cursor inside the buffer (Normal-mode rules). Needed for
+    /// windows whose buffer was changed from another window.
+    pub fn clamp(&mut self, b: &Buffer) {
+        let last = b.last_line();
+        self.cursor.line = self.cursor.line.min(last);
+        self.cursor.col = self.cursor.col.min(b.line_len(self.cursor.line).saturating_sub(1));
+        self.top = self.top.min(last);
+    }
+
+    /// Scroll so the cursor is visible in a text area of `h` rows and `tw`
+    /// columns (gutter excluded), keeping `scrolloff` lines of context.
+    pub fn scroll_into_view(&mut self, b: &Buffer, h: usize, tw: usize, scrolloff: usize, ts: usize) {
+        let h = h.max(1);
+        let tw = tw.max(1);
+        let so = scrolloff.min((h - 1) / 2);
+        let line = self.cursor.line;
+        let last = b.last_line();
+        if line < self.top + so {
+            self.top = line.saturating_sub(so);
+        }
+        let want_bottom = (line + so).min(last);
+        if want_bottom >= self.top + h {
+            self.top = want_bottom + 1 - h;
+        }
+        self.top = self.top.min(last);
+        let d = b.display_col(line, self.cursor.col, ts);
+        let cw = b.char_at(self.cursor).map_or(1, |c| char_width(c, d, ts).max(1));
+        if d < self.left {
+            self.left = d;
+        } else if d + cw > self.left + tw {
+            self.left = d + cw - tw;
+        }
+    }
+}
+
+pub struct Window {
+    pub id: usize,
+    /// Index into `Editor::bufs`. Stale for the active window (`Editor::cur`
+    /// is authoritative) until `save_view`.
+    pub buf: usize,
+    /// Stale for the active window (the buffer holds it) until `save_view`.
+    pub view: View,
+}
+
+/// Screen rectangle of a window, including its status line and separator.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rect {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+    /// Has a separator column on its right (not at the screen's right edge).
+    pub sep: bool,
+}
+
+impl Rect {
+    pub fn text_h(&self) -> usize {
+        self.h.saturating_sub(1)
+    }
+
+    pub fn text_w(&self) -> usize {
+        self.w.saturating_sub(usize::from(self.sep))
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Node {
+    Leaf(usize),
+    Split { vertical: bool, kids: Vec<Layout> },
+}
+
+/// A frame of the layout tree with its size in cells.
+#[derive(Clone, Debug)]
+pub struct Layout {
+    node: Node,
+    w: usize,
+    h: usize,
+}
+
+/// Smallest leaf: one text cell plus a status line / separator.
+const MIN_LEAF: (usize, usize) = (2, 2);
+
+impl Layout {
+    pub fn new(id: usize, w: usize, h: usize) -> Layout {
+        Layout { node: Node::Leaf(id), w, h }
+    }
+
+    pub fn size(&self) -> (usize, usize) {
+        (self.w, self.h)
+    }
+
+    fn along(&self, vertical: bool) -> usize {
+        if vertical {
+            self.w
+        } else {
+            self.h
+        }
+    }
+
+    fn min_along(&self, vertical: bool) -> usize {
+        let (w, h) = self.min_size();
+        if vertical {
+            w
+        } else {
+            h
+        }
+    }
+
+    fn min_size(&self) -> (usize, usize) {
+        match &self.node {
+            Node::Leaf(_) => MIN_LEAF,
+            Node::Split { vertical, kids } => {
+                let ms: Vec<(usize, usize)> = kids.iter().map(|k| k.min_size()).collect();
+                let sum_w = ms.iter().map(|m| m.0).sum();
+                let sum_h = ms.iter().map(|m| m.1).sum();
+                let max_w = ms.iter().map(|m| m.0).max().unwrap_or(0);
+                let max_h = ms.iter().map(|m| m.1).max().unwrap_or(0);
+                if *vertical {
+                    (sum_w, max_h)
+                } else {
+                    (max_w, sum_h)
+                }
+            }
+        }
+    }
+
+    /// Number of windows lined up in the given direction.
+    fn count(&self, vertical: bool) -> usize {
+        match &self.node {
+            Node::Leaf(_) => 1,
+            Node::Split { vertical: v, kids } => {
+                let it = kids.iter().map(|k| k.count(vertical));
+                if *v == vertical {
+                    it.sum()
+                } else {
+                    it.max().unwrap_or(1)
+                }
+            }
+        }
+    }
+
+    /// Window ids with their rectangles, in Vim's window order (top-left first).
+    pub fn rects(&self) -> Vec<(usize, Rect)> {
+        let mut out = Vec::new();
+        self.collect(0, 0, self.w, &mut out);
+        out
+    }
+
+    fn collect(&self, x: usize, y: usize, screen_w: usize, out: &mut Vec<(usize, Rect)>) {
+        match &self.node {
+            Node::Leaf(id) => out.push((*id, Rect { x, y, w: self.w, h: self.h, sep: x + self.w < screen_w })),
+            Node::Split { vertical, kids } => {
+                let (mut x, mut y) = (x, y);
+                for k in kids {
+                    k.collect(x, y, screen_w, out);
+                    if *vertical {
+                        x += k.w;
+                    } else {
+                        y += k.h;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn ids(&self) -> Vec<usize> {
+        self.rects().into_iter().map(|(id, _)| id).collect()
+    }
+
+    fn path(&self, id: usize) -> Option<Vec<usize>> {
+        match &self.node {
+            Node::Leaf(i) => (*i == id).then(Vec::new),
+            Node::Split { kids, .. } => kids.iter().enumerate().find_map(|(i, k)| {
+                let mut p = k.path(id)?;
+                p.insert(0, i);
+                Some(p)
+            }),
+        }
+    }
+
+    fn at(&self, path: &[usize]) -> &Layout {
+        match (path.split_first(), &self.node) {
+            (Some((&i, rest)), Node::Split { kids, .. }) => kids[i].at(rest),
+            _ => self,
+        }
+    }
+
+    fn at_mut(&mut self, path: &[usize]) -> &mut Layout {
+        let Some((&i, rest)) = path.split_first() else { return self };
+        // Checked first: returning `self` after a conditional mutable borrow
+        // of `self.node` is rejected by the borrow checker.
+        if !matches!(self.node, Node::Split { .. }) {
+            return self;
+        }
+        match &mut self.node {
+            Node::Split { kids, .. } => kids[i].at_mut(rest),
+            Node::Leaf(_) => unreachable!(),
+        }
+    }
+
+    /// Change the size, giving or taking the difference at the last children
+    /// (like Vim when the terminal is resized).
+    pub fn resize(&mut self, w: usize, h: usize) {
+        self.w = w;
+        self.h = h;
+        let Node::Split { vertical, kids } = &mut self.node else { return };
+        let v = *vertical;
+        let total = if v { w } else { h };
+        let mut sizes: Vec<usize> = kids.iter().map(|k| k.along(v)).collect();
+        let sum: usize = sizes.iter().sum();
+        if total >= sum {
+            if let Some(s) = sizes.last_mut() {
+                *s += total - sum;
+            }
+        } else {
+            let mut excess = sum - total;
+            for (k, s) in kids.iter().zip(sizes.iter_mut()).rev() {
+                let take = excess.min(s.saturating_sub(k.min_along(v)));
+                *s -= take;
+                excess -= take;
+            }
+            // The screen is smaller than the minimum: squeeze the last ones.
+            for s in sizes.iter_mut().rev() {
+                let take = excess.min(*s);
+                *s -= take;
+                excess -= take;
+            }
+        }
+        for (k, s) in kids.iter_mut().zip(sizes) {
+            if v {
+                k.resize(s, h);
+            } else {
+                k.resize(w, s);
+            }
+        }
+    }
+
+    /// Make all windows (about) the same size, like `CTRL-W =`.
+    pub fn equalize(&mut self) {
+        let (w, h) = (self.w, self.h);
+        self.equalize_to(w, h, true);
+    }
+
+    fn equalize_to(&mut self, w: usize, h: usize, right_edge: bool) {
+        self.w = w;
+        self.h = h;
+        let Node::Split { vertical, kids } = &mut self.node else { return };
+        let v = *vertical;
+        let n = kids.len();
+        // Every window lined up in this direction costs one status line
+        // (stacked) or separator column (side by side), except that a window
+        // at the screen's right edge has no separator. The rest is shared out
+        // evenly per window, the first ones getting the remainder (Vim gives
+        // `:vsplit` of 80 columns 40 + separator + 39).
+        let weights: Vec<usize> = kids.iter().map(|k| k.count(v)).collect();
+        let overhead: Vec<usize> = weights
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| if v && right_edge && i == n - 1 { c - 1 } else { c })
+            .collect();
+        let total = if v { w } else { h };
+        let content = total.saturating_sub(overhead.iter().sum());
+        let wsum: usize = weights.iter().sum();
+        let mut sizes: Vec<usize> = weights.iter().map(|&c| content * c / wsum).collect();
+        let mut rest = content - sizes.iter().sum::<usize>();
+        for s in sizes.iter_mut() {
+            if rest == 0 {
+                break;
+            }
+            *s += 1;
+            rest -= 1;
+        }
+        for (i, k) in kids.iter_mut().enumerate() {
+            let s = sizes[i] + overhead[i];
+            let edge = right_edge && (!v || i == n - 1);
+            if v {
+                k.equalize_to(s, h, edge);
+            } else {
+                k.equalize_to(w, s, edge);
+            }
+        }
+    }
+
+    /// Split window `target`, adding window `new` after (below / right of) it
+    /// or before it. All windows are then made equal (Vim's 'equalalways').
+    pub fn split(&mut self, target: usize, new: usize, vertical: bool, after: bool) -> Result<(), String> {
+        let path = self.path(target).ok_or("E957: Invalid window number")?;
+        let mut next = self.clone();
+        let leaf = Layout::new(new, 0, 0);
+        let pair = |old: Layout, leaf: Layout| {
+            let (w, h) = (old.w, old.h);
+            let kids = if after { vec![old, leaf] } else { vec![leaf, old] };
+            Layout { node: Node::Split { vertical, kids }, w, h }
+        };
+        match path.split_last() {
+            None => next = pair(next, leaf),
+            Some((&last, parent)) => {
+                let p = next.at_mut(parent);
+                if let Node::Split { vertical: pv, kids } = &mut p.node {
+                    if *pv == vertical {
+                        kids.insert(last + usize::from(after), leaf);
+                    } else {
+                        let old = kids[last].clone();
+                        kids[last] = pair(old, leaf);
+                    }
+                }
+            }
+        }
+        let (mw, mh) = next.min_size();
+        if mw > self.w || mh > self.h {
+            return Err("E36: Not enough room".into());
+        }
+        next.equalize();
+        *self = next;
+        Ok(())
+    }
+
+    /// Remove window `id` (never the last one) and equalize.
+    pub fn remove(&mut self, id: usize) {
+        let Some(path) = self.path(id) else { return };
+        let Some((&last, parent)) = path.split_last() else { return };
+        let p = self.at_mut(parent);
+        let only = match &mut p.node {
+            Node::Split { kids, .. } => {
+                kids.remove(last);
+                if kids.len() == 1 {
+                    kids.pop()
+                } else {
+                    None
+                }
+            }
+            Node::Leaf(_) => None,
+        };
+        if let Some(only) = only {
+            p.node = only.node;
+        }
+        self.normalize();
+        self.equalize();
+    }
+
+    /// Merge a split into its parent when both go the same direction.
+    fn normalize(&mut self) {
+        let Node::Split { vertical, kids } = &mut self.node else { return };
+        let v = *vertical;
+        let mut out = Vec::with_capacity(kids.len());
+        for mut k in kids.drain(..) {
+            k.normalize();
+            match k.node {
+                Node::Split { vertical: kv, kids: kk } if kv == v => out.extend(kk),
+                node => out.push(Layout { node, w: k.w, h: k.h }),
+            }
+        }
+        *kids = out;
+    }
+
+    /// Set the size of window `id` along one direction (its frame size, i.e.
+    /// including the status line or separator), taking the room from the
+    /// windows after it first, then from those before it (like Vim).
+    pub fn set_win_size(&mut self, id: usize, vertical: bool, want: usize) {
+        let Some(path) = self.path(id) else { return };
+        // The nearest split in this direction; between it and the window
+        // there are only perpendicular splits, which share the same size.
+        let Some(d) = (0..path.len())
+            .rev()
+            .find(|&d| matches!(&self.at(&path[..d]).node, Node::Split { vertical: v, .. } if *v == vertical))
+        else {
+            return;
+        };
+        let p = self.at_mut(&path[..d]);
+        let (pw, ph) = (p.w, p.h);
+        let Node::Split { kids, .. } = &mut p.node else { return };
+        let i = path[d];
+        let n = kids.len();
+        let mut sizes: Vec<usize> = kids.iter().map(|k| k.along(vertical)).collect();
+        let mins: Vec<usize> = kids.iter().map(|k| k.min_along(vertical)).collect();
+        let total: usize = sizes.iter().sum();
+        let others_min: usize = mins.iter().enumerate().filter(|&(j, _)| j != i).map(|(_, m)| m).sum();
+        if total < others_min + mins[i] {
+            return;
+        }
+        let want = want.clamp(mins[i], total - others_min);
+        let cur = sizes[i];
+        sizes[i] = want;
+        if want > cur {
+            let mut need = want - cur;
+            for j in (i + 1..n).chain((0..i).rev()) {
+                let take = need.min(sizes[j] - mins[j]);
+                sizes[j] -= take;
+                need -= take;
+            }
+        } else if want < cur {
+            let j = if i + 1 < n { i + 1 } else { i - 1 };
+            sizes[j] += cur - want;
+        }
+        for (k, s) in kids.iter_mut().zip(sizes) {
+            if vertical {
+                k.resize(s, ph);
+            } else {
+                k.resize(pw, s);
+            }
+        }
+    }
+}
+
+/// Width of the line-number gutter for buffer `b`.
+pub fn gutter_width(b: &Buffer, set: &Settings) -> usize {
+    if set.number || set.relativenumber {
+        let mut n = b.line_count();
+        let mut digits = 1;
+        while n >= 10 {
+            n /= 10;
+            digits += 1;
+        }
+        digits.max(3) + 1
+    } else {
+        0
+    }
+}
+
+impl Editor {
+    fn win_idx(&self, id: usize) -> usize {
+        self.wins.iter().position(|w| w.id == id).expect("window id is valid")
+    }
+
+    pub fn win_rect(&self, id: usize) -> Rect {
+        self.layout.rects().into_iter().find(|&(i, _)| i == id).map(|(_, r)| r).unwrap_or_default()
+    }
+
+    /// Buffer index and view of window `id`.
+    pub fn win_state(&self, id: usize) -> (usize, View) {
+        if id == self.win {
+            (self.cur, View::of(self.buf()))
+        } else {
+            let w = &self.wins[self.win_idx(id)];
+            (w.buf, w.view)
+        }
+    }
+
+    /// Move inactive windows' views along with the edits recorded in their
+    /// buffers, and start recording for every buffer such a window shows.
+    pub(crate) fn sync_other_views(&mut self) {
+        let active = self.win;
+        for bi in 0..self.bufs.len() {
+            let Some(log) = self.bufs[bi].changes.take() else { continue };
+            if log.is_empty() {
+                continue;
+            }
+            let b = &self.bufs[bi];
+            for w in self.wins.iter_mut().filter(|w| w.id != active && w.buf == bi) {
+                // `None` (whole text replaced) cannot be mapped: just clamp.
+                for c in log.iter().flatten() {
+                    w.view.cursor = c.shift(w.view.cursor);
+                    w.view.top = c.shift(Pos::new(w.view.top, 0)).line;
+                }
+                w.view.clamp(b);
+            }
+        }
+        for w in self.wins.iter().filter(|w| w.id != active) {
+            self.bufs[w.buf].changes.get_or_insert_with(Vec::new);
+        }
+    }
+
+    /// Copy the active window's buffer and view (held by the buffer) into it.
+    pub(crate) fn save_view(&mut self) {
+        // Edits so far were made from this window: apply them to the others
+        // before it becomes one of them.
+        self.sync_other_views();
+        let v = View::of(self.buf());
+        let (cur, i) = (self.cur, self.win_idx(self.win));
+        self.wins[i].buf = cur;
+        self.wins[i].view = v;
+    }
+
+    /// Make `self.win`'s buffer current and move its view into the buffer.
+    fn load_view(&mut self) {
+        let w = &self.wins[self.win_idx(self.win)];
+        let (bi, mut v) = (w.buf, w.view);
+        v.clamp(&self.bufs[bi]);
+        self.cur = bi;
+        v.apply(&mut self.bufs[bi]);
+    }
+
+    /// After the layout or the active window changed: take the active
+    /// window's text size and keep every window's cursor in view.
+    pub(crate) fn sync_layout(&mut self) {
+        self.sync_other_views();
+        let (so, ts) = (self.set.scrolloff, self.set.tabstop);
+        for (id, r) in self.layout.rects() {
+            if id == self.win {
+                self.text_height = r.text_h().max(1);
+                self.width = r.text_w().max(1);
+                continue;
+            }
+            let i = self.win_idx(id);
+            let b = &self.bufs[self.wins[i].buf];
+            let mut v = self.wins[i].view;
+            v.clamp(b);
+            v.scroll_into_view(b, r.text_h(), r.text_w().saturating_sub(gutter_width(b, &self.set)), so, ts);
+            self.wins[i].view = v;
+        }
+        self.scroll_to_cursor();
+    }
+
+    /// The terminal size changed (or was first known).
+    pub fn resize(&mut self, width: usize, height: usize) {
+        self.screen = (width.max(1), height.max(2));
+        self.layout.resize(self.screen.0, self.screen.1 - 1);
+        self.sync_layout();
+    }
+
+    pub fn goto_win(&mut self, id: usize) {
+        if id == self.win || !self.wins.iter().any(|w| w.id == id) {
+            return;
+        }
+        self.save_view();
+        self.prev_win = Some(self.win);
+        self.win = id;
+        self.load_view();
+        self.sync_layout();
+    }
+
+    /// Split the active window. The new window shows `buf` (default: the same
+    /// buffer, with the same view) and becomes active. `size` is its height
+    /// (or width) in text cells.
+    pub fn split_window(&mut self, vertical: bool, buf: Option<usize>, size: Option<usize>) -> Result<(), String> {
+        let after = if vertical { self.set.splitright } else { self.set.splitbelow };
+        let id = self.next_win;
+        self.layout.split(self.win, id, vertical, after)?;
+        self.next_win += 1;
+        self.save_view();
+        let cur = &self.wins[self.win_idx(self.win)];
+        let (bi, view) = match buf {
+            Some(i) if i != cur.buf => (i, View::of(&self.bufs[i])),
+            _ => (cur.buf, cur.view),
+        };
+        self.wins.push(Window { id, buf: bi, view });
+        self.prev_win = Some(self.win);
+        self.win = id;
+        self.load_view();
+        if let Some(n) = size {
+            self.resize_window(vertical, n);
+        }
+        self.sync_layout();
+        Ok(())
+    }
+
+    /// Close window `id`. Focus goes to the previous window if it still
+    /// exists, otherwise to the window that was before it in order.
+    pub fn close_window(&mut self, id: usize) -> Result<(), String> {
+        if self.wins.len() == 1 {
+            return Err("E444: Cannot close last window".into());
+        }
+        self.save_view();
+        let order = self.layout.ids();
+        let pos = order.iter().position(|&i| i == id).unwrap_or(0);
+        self.layout.remove(id);
+        let i = self.win_idx(id);
+        self.wins.remove(i);
+        if self.prev_win == Some(id) {
+            self.prev_win = None;
+        }
+        if id == self.win {
+            let fallback = if pos > 0 { order[pos - 1] } else { order[1] };
+            self.win = self.prev_win.take().unwrap_or(fallback);
+            self.load_view();
+        }
+        self.sync_layout();
+        Ok(())
+    }
+
+    /// `:only`: close every other window.
+    pub fn only_window(&mut self) {
+        self.save_view();
+        let id = self.win;
+        self.wins.retain(|w| w.id == id);
+        self.prev_win = None;
+        self.layout = Layout::new(id, self.screen.0, self.screen.1 - 1);
+        self.sync_layout();
+    }
+
+    /// `:quit` for the active window: close it, or quit when it is the last.
+    pub(crate) fn quit_window(&mut self, bang: bool) -> Result<(), String> {
+        if self.wins.len() > 1 {
+            self.close_window(self.win)
+        } else {
+            self.check_quit(bang)
+        }
+    }
+
+    /// Delete buffer `i`: windows showing it are closed; if that would close
+    /// them all, the remaining one switches to a neighbouring buffer.
+    pub(crate) fn delete_buffer(&mut self, i: usize) {
+        self.save_view();
+        let showing: Vec<usize> = self.wins.iter().filter(|w| w.buf == i).map(|w| w.id).collect();
+        for id in showing {
+            if self.wins.len() > 1 {
+                let _ = self.close_window(id);
+            }
+        }
+        self.save_view();
+        self.bufs.remove(i);
+        if self.bufs.is_empty() {
+            self.bufs.push(Buffer::empty());
+        }
+        let n = self.bufs.len();
+        for w in &mut self.wins {
+            if w.buf == i {
+                w.buf = i.min(n - 1);
+                w.view = View::of(&self.bufs[w.buf]);
+            } else if w.buf > i {
+                w.buf -= 1;
+            }
+        }
+        self.load_view();
+        self.sync_layout();
+    }
+
+    /// Whether buffer `i` is shown in a window other than the active one.
+    pub(crate) fn shown_elsewhere(&self, i: usize) -> bool {
+        self.wins.iter().any(|w| w.id != self.win && w.buf == i)
+    }
+
+    /// Set the active window's height (or width) in text cells.
+    pub fn resize_window(&mut self, vertical: bool, cells: usize) {
+        let r = self.win_rect(self.win);
+        let extra = if vertical { usize::from(r.sep) } else { 1 };
+        self.layout.set_win_size(self.win, vertical, cells.min(100_000) + extra);
+        self.sync_layout();
+    }
+
+    /// Screen cell of the active window's cursor.
+    fn cursor_screen(&self) -> (usize, usize) {
+        let r = self.win_rect(self.win);
+        let b = self.buf();
+        let gw = gutter_width(b, &self.set);
+        let row = b.cursor.line.saturating_sub(b.top).min(r.text_h().saturating_sub(1));
+        let col = (gw + b.display_col(b.cursor.line, b.cursor.col, self.set.tabstop)).saturating_sub(b.left);
+        (r.x + col.min(r.text_w().saturating_sub(1)), r.y + row)
+    }
+
+    /// The window next to the active one in direction `h`, `j`, `k` or `l`.
+    /// Among several, the one beside the cursor wins (like Vim).
+    fn neighbor(&self, dir: char) -> Option<usize> {
+        let rects = self.layout.rects();
+        let cur = self.win_rect(self.win);
+        let (cx, cy) = self.cursor_screen();
+        let horizontal = matches!(dir, 'h' | 'l');
+        rects
+            .iter()
+            .filter(|(id, r)| {
+                *id != self.win
+                    && match dir {
+                        'j' => r.y == cur.y + cur.h,
+                        'k' => r.y + r.h == cur.y,
+                        'l' => r.x == cur.x + cur.w,
+                        _ => r.x + r.w == cur.x,
+                    }
+                    && if horizontal { r.y < cur.y + cur.h && cur.y < r.y + r.h } else { r.x < cur.x + cur.w && cur.x < r.x + r.w }
+            })
+            .min_by_key(|(_, r)| {
+                let (lo, hi, p) = if horizontal { (r.y, r.y + r.h, cy) } else { (r.x, r.x + r.w, cx) };
+                if p < lo {
+                    lo - p
+                } else if p >= hi {
+                    p + 1 - hi
+                } else {
+                    0
+                }
+            })
+            .map(|(id, _)| *id)
+    }
+
+    /// A `CTRL-W` command (also `:wincmd`).
+    pub fn wincmd(&mut self, c: char, count: Option<usize>) -> Result<(), String> {
+        let n = count.unwrap_or(1).max(1);
+        let order = self.layout.ids();
+        let pos = order.iter().position(|&i| i == self.win).unwrap_or(0);
+        match c {
+            's' | 'S' => self.split_window(false, None, count)?,
+            'v' => self.split_window(true, None, count)?,
+            'n' => {
+                self.bufs.push(Buffer::empty());
+                let i = self.bufs.len() - 1;
+                if let Err(e) = self.split_window(false, Some(i), count) {
+                    self.bufs.pop();
+                    return Err(e);
+                }
+            }
+            'c' => self.close_window(self.win)?,
+            'q' => self.quit_window(false)?,
+            'o' => self.only_window(),
+            'w' | 'W' => {
+                let target = match count {
+                    Some(k) => order[(k - 1).min(order.len() - 1)],
+                    None if c == 'w' => order[(pos + 1) % order.len()],
+                    None => order[(pos + order.len() - 1) % order.len()],
+                };
+                self.goto_win(target);
+            }
+            't' => self.goto_win(order[0]),
+            'b' => self.goto_win(order[order.len() - 1]),
+            'p' => {
+                // Without a previous window Vim just beeps.
+                if let Some(p) = self.prev_win {
+                    self.goto_win(p);
+                }
+            }
+            'h' | 'j' | 'k' | 'l' => {
+                for _ in 0..n {
+                    match self.neighbor(c) {
+                        Some(id) => self.goto_win(id),
+                        None => break,
+                    }
+                }
+            }
+            '=' => {
+                self.layout.equalize();
+                self.sync_layout();
+            }
+            '+' | '-' => {
+                let h = self.win_rect(self.win).text_h();
+                let target = if c == '+' { h + n } else { h.saturating_sub(n) };
+                self.resize_window(false, target);
+            }
+            '>' | '<' => {
+                let w = self.win_rect(self.win).text_w();
+                let target = if c == '>' { w + n } else { w.saturating_sub(n) };
+                self.resize_window(true, target);
+            }
+            '_' => self.resize_window(false, count.unwrap_or(usize::MAX)),
+            '|' => self.resize_window(true, count.unwrap_or(usize::MAX)),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sizes(l: &Layout) -> Vec<(usize, usize, usize, usize, usize)> {
+        l.rects().into_iter().map(|(id, r)| (id, r.x, r.y, r.text_w(), r.text_h())).collect()
+    }
+
+    #[test]
+    fn split_sizes_match_vim() {
+        // 80x24 terminal: 23 rows above the command line.
+        let mut l = Layout::new(1, 80, 23);
+        l.split(1, 2, true, false).unwrap();
+        // `:vsplit`: 40 columns + separator on the left, 39 on the right.
+        assert_eq!(sizes(&l), vec![(2, 0, 0, 40, 22), (1, 41, 0, 39, 22)]);
+        let mut l = Layout::new(1, 80, 23);
+        l.split(1, 2, false, false).unwrap();
+        // `:split`: 11 + status, 10 + status.
+        assert_eq!(sizes(&l), vec![(2, 0, 0, 80, 11), (1, 0, 12, 80, 10)]);
+    }
+
+    #[test]
+    fn nested_split_and_remove() {
+        let mut l = Layout::new(1, 80, 23);
+        l.split(1, 2, true, true).unwrap(); // 1 | 2
+        l.split(2, 3, false, true).unwrap(); // 1 | (2 / 3)
+        assert_eq!(l.ids(), vec![1, 2, 3]);
+        let r = l.rects();
+        assert_eq!((r[1].1.x, r[1].1.y), (41, 0));
+        assert_eq!((r[2].1.x, r[2].1.y), (41, 12));
+        l.remove(2); // back to 1 | 3, flattened
+        assert_eq!(sizes(&l), vec![(1, 0, 0, 40, 22), (3, 41, 0, 39, 22)]);
+        l.remove(3);
+        assert_eq!(sizes(&l), vec![(1, 0, 0, 80, 22)]);
+    }
+
+    #[test]
+    fn same_direction_splits_are_flat() {
+        let mut l = Layout::new(1, 80, 23);
+        l.split(1, 2, false, true).unwrap();
+        l.split(2, 3, false, true).unwrap();
+        // Three stacked windows: 20 text rows shared 7/7/6.
+        assert_eq!(sizes(&l).iter().map(|s| s.4).collect::<Vec<_>>(), vec![7, 7, 6]);
+    }
+
+    #[test]
+    fn not_enough_room() {
+        let mut l = Layout::new(1, 80, 5);
+        l.split(1, 2, false, true).unwrap();
+        assert!(l.split(2, 3, false, true).is_err());
+        assert_eq!(l.ids(), vec![1, 2]);
+    }
+
+    #[test]
+    fn set_win_size_takes_from_next_then_previous() {
+        let mut l = Layout::new(1, 80, 23);
+        l.split(1, 2, false, true).unwrap();
+        l.split(2, 3, false, true).unwrap(); // frames 8, 8, 7
+        l.set_win_size(2, false, 12);
+        assert_eq!(sizes(&l).iter().map(|s| s.4).collect::<Vec<_>>(), vec![7, 11, 2]);
+        l.set_win_size(3, false, 100); // as much as the others allow
+        assert_eq!(sizes(&l).iter().map(|s| s.4).collect::<Vec<_>>(), vec![1, 1, 18]);
+    }
+
+    fn ed(text: &str) -> Editor {
+        let mut e = Editor::new();
+        e.regs.no_clipboard = true;
+        e.bufs[0] = Buffer::from_text(text);
+        e
+    }
+
+    fn err(e: &Editor) -> Option<&str> {
+        e.msg.as_ref().filter(|m| m.1).map(|m| m.0.as_str())
+    }
+
+    #[test]
+    fn windows_share_a_buffer_with_own_cursors() {
+        let mut e = ed("a\nb\nc\nd");
+        e.feed_str("<C-w>s");
+        assert_eq!(e.wins.len(), 2);
+        e.feed_str("G");
+        e.feed_str("<C-w>j");
+        assert_eq!(e.buf().cursor, Pos::new(0, 0));
+        e.feed_str("dd");
+        e.feed_str("<C-w>k");
+        // Same text in both windows; the old cursor line is gone, so clamp.
+        assert_eq!(e.buf().contents(), "b\nc\nd\n");
+        assert_eq!(e.buf().cursor, Pos::new(2, 0));
+        // Undo and `.` work on the shared buffer from either window.
+        e.feed_str("u");
+        assert_eq!(e.buf().contents(), "a\nb\nc\nd\n");
+        e.feed_str("<C-w>j.");
+        assert_eq!(e.buf().contents(), "b\nc\nd\n");
+    }
+
+    #[test]
+    fn other_window_stays_on_its_text() {
+        let mut e = ed("a\nb\nc\nd\ne");
+        e.feed_str("<C-w>sGk"); // top window on "d"
+        e.feed_str("<C-w>jggddOnew<Esc>jjx"); // bottom: delete "a", add a line, edit "c"
+        e.feed_str("<C-w>k");
+        assert_eq!(e.buf().line_string(e.buf().cursor.line), "d");
+        // In batch execution too: `:normal` edits in the bottom window and
+        // comes back, with no key boundary in between.
+        e.run_ex("normal <C-w>jggddx<C-w>k");
+        assert_eq!(e.buf().contents(), "\n\nd\ne\n");
+        assert_eq!(e.buf().line_string(e.buf().cursor.line), "d");
+    }
+
+    #[test]
+    fn quit_close_only() {
+        let mut e = ed("x");
+        e.feed_str("<C-w>v<C-w>s");
+        assert_eq!(e.wins.len(), 3);
+        e.feed_str(":q<CR>");
+        assert_eq!((e.wins.len(), e.quit), (2, false));
+        e.feed_str("<C-w>o");
+        assert_eq!(e.wins.len(), 1);
+        e.feed_str(":close<CR>");
+        assert_eq!(err(&e), Some("E444: Cannot close last window"));
+        // ZQ closes a window when there are several, quits on the last.
+        e.feed_str("<C-w>sZQ");
+        assert_eq!((e.wins.len(), e.quit), (1, false));
+        e.feed_str("ZQ");
+        assert!(e.quit);
+    }
+
+    #[test]
+    fn quit_keeps_modified_buffer_in_other_window() {
+        let mut e = ed("x");
+        e.feed_str("<C-w>sdd:q<CR>");
+        // Like Neovim ('hidden'): the window closes, the change is kept.
+        assert_eq!((e.wins.len(), e.quit), (1, false));
+        assert!(e.buf().modified());
+        e.feed_str(":q<CR>");
+        assert!(!e.quit);
+        assert!(err(&e).unwrap().starts_with("E37"));
+    }
+
+    #[test]
+    fn navigate_by_direction_and_order() {
+        let mut e = ed("x");
+        e.resize(80, 24);
+        let first = e.win;
+        e.feed_str("<C-w>v"); // new window on the left
+        let left = e.win;
+        e.feed_str("<C-w>l");
+        assert_eq!(e.win, first);
+        e.feed_str("<C-w>s"); // right column: new above `first`
+        let top_right = e.win;
+        e.feed_str("<C-w>h");
+        assert_eq!(e.win, left);
+        e.feed_str("<C-w>l");
+        // From the left window the cursor is on row 0: the top-right one.
+        assert_eq!(e.win, top_right);
+        e.feed_str("<C-w>j");
+        assert_eq!(e.win, first);
+        e.feed_str("<C-w>p");
+        assert_eq!(e.win, top_right);
+        e.feed_str("<C-w>t");
+        assert_eq!(e.win, left);
+        e.feed_str("<C-w>b");
+        assert_eq!(e.win, first);
+        e.feed_str("2<C-w>w");
+        assert_eq!(e.win, top_right);
+        e.feed_str("<C-w>w<C-w>w");
+        assert_eq!(e.win, left);
+        e.feed_str("<C-w>W");
+        assert_eq!(e.win, first);
+    }
+
+    #[test]
+    fn resize_commands() {
+        let mut e = ed("x");
+        e.resize(80, 24);
+        e.feed_str("<C-w>s");
+        assert_eq!(e.text_height, 11);
+        e.feed_str(":resize 5<CR>");
+        assert_eq!(e.text_height, 5);
+        e.feed_str("<C-w>3+");
+        assert_eq!(e.text_height, 8);
+        e.feed_str("2<C-w>-");
+        assert_eq!(e.text_height, 6);
+        e.feed_str("<C-w>_");
+        assert_eq!(e.text_height, 20);
+        e.feed_str("<C-w>=");
+        assert_eq!(e.text_height, 11);
+        e.feed_str(":vert new<CR>");
+        assert_eq!(e.width, 40);
+        e.feed_str(":vertical resize 20<CR>");
+        assert_eq!(e.width, 20);
+        e.feed_str("<C-w>5>");
+        assert_eq!(e.width, 25);
+        e.feed_str(":res +2<CR>");
+        assert_eq!(e.text_height, 13);
+    }
+
+    #[test]
+    fn new_window_and_bdelete() {
+        let mut e = ed("x");
+        e.feed_str(":new<CR>ihello<Esc>");
+        assert_eq!((e.wins.len(), e.bufs.len()), (2, 2));
+        assert_eq!(e.buf().contents(), "hello\n");
+        // `:bd!` closes the windows showing the buffer.
+        e.feed_str(":bd!<CR>");
+        assert_eq!((e.wins.len(), e.bufs.len()), (1, 1));
+        assert_eq!(e.buf().contents(), "x\n");
+        // When every window shows it, the last one switches buffer instead.
+        e.bufs.push(Buffer::from_text("y"));
+        e.feed_str(":sp<CR>:bd<CR>");
+        assert_eq!((e.wins.len(), e.bufs.len()), (1, 1));
+        assert_eq!(e.buf().contents(), "y\n");
+        assert!(e.wins.iter().all(|w| w.id == e.win || w.buf == 0));
+    }
+
+    #[test]
+    fn split_opens_file() {
+        let dir = std::env::temp_dir().join(format!("kiri-win-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("f.txt");
+        std::fs::write(&p, "from file\n").unwrap();
+        let mut e = Editor::new();
+        e.run_ex(&format!("sp {}", p.display()));
+        assert_eq!(e.wins.len(), 2);
+        assert_eq!(e.bufs.len(), 2, "the empty buffer stays in the other window");
+        assert_eq!(e.buf().line_string(0), "from file");
+        e.feed_str("<C-w>j");
+        assert_eq!(e.buf().contents(), "");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn renders_split_screen() {
+        let mut e = ed("one\ntwo");
+        e.set.number = false;
+        e.resize(20, 8);
+        e.feed_str("<C-w>vj");
+        let f = crate::render::build(&e, 20, 8);
+        // 20 columns: 10 + separator + 9, as in Vim.
+        assert_eq!(f.row_text(0), "one       │one      ");
+        assert_eq!(f.row_text(1), "two       │two      ");
+        assert!(f.row_text(6).contains("NORMAL"));
+        let right_status: String = f.row_text(6).chars().skip(11).collect();
+        assert!(!right_status.contains("NORMAL"), "{right_status:?}");
+        assert_eq!(f.cursor, (0, 1));
+        e.feed_str("<C-w>l");
+        let f = crate::render::build(&e, 20, 8);
+        assert_eq!(f.cursor, (11, 0));
+        e.feed_str("<C-w>s");
+        let f = crate::render::build(&e, 20, 8);
+        // Right column split in two (3 + status, 2 + status); the narrow
+        // status lines drop the position part to keep the name.
+        assert_eq!(f.row_text(3), "~         │ NORMAL  ");
+        assert_eq!(f.row_text(5), "~         │two      ");
+        assert_eq!(f.row_text(6), " [No Name]│ <o Name]");
+    }
+
+    #[test]
+    fn terminal_resize_adjusts_last() {
+        let mut l = Layout::new(1, 80, 23);
+        l.split(1, 2, true, true).unwrap();
+        l.resize(100, 23);
+        assert_eq!(sizes(&l), vec![(1, 0, 0, 40, 22), (2, 41, 0, 59, 22)]);
+    }
+}

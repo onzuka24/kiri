@@ -53,6 +53,15 @@ CASES = [
   (PROSE, "/fox<CR>cwcat<Esc>"), (PROSE, "/o<CR>3nx"), (PROSE, "G?o<CR>x"), (PROSE, "wd*"), (PROSE, "vjjdu"), (PROSE, "jjjVkd"),
   (PROSE, "Vjyjjp"), (PROSE, "jvj~"), (PROSE, "yyVp"), (PROSE, "ywwvep"), (PROSE, "jjjjgUU"), (PROSE, "3gUU"), (PROSE, "dd..u"),
   (PROSE, "wcw<C-r>-<Esc>"), (PROSE, "A!<Esc>j0."), (PROSE, "ylvp"), (PROSE, "xu.u"), (PROSE, "jjjjjjdd"), (PROSE, "99j"),
+  # Windows: the text is shared, cursors are per window, and a window keeps
+  # its place when lines change elsewhere (`wq` closes one window, then `qa!`).
+  (PROSE, "<C-w>sdd<C-w>jp"), (PROSE, "<C-w>vGdd<C-w>lp"), (PROSE, "j<C-w>s<C-w>jx<C-w>kx"),
+  (CODE, "<C-w>n<C-w>jdd"), (PROSE, ":sp<CR>:q<CR>dd"), (PROSE, "<C-w>sGk<C-w>jggdd<C-w>kx"),
+  (PROSE, "<C-w>sGkyy<C-w>jggP<C-w>kx"), (PROSE, "Gdd<C-w>s<C-w>ju"), (PROSE, "<C-w>s<C-w>oGdd"),
+  (CODE, "<C-w>vjjdd<C-w>pp"), (PROSE, ":vs<CR>G<C-w>lGdd<C-w>hx"), (CODE, "jj<C-w>sGdk<C-w>jx"),
+  (PROSE, "<C-w>sjjJ<C-w>jjjjx"), (CODE, "<C-w>s:new<CR>:q<CR><C-w>jGdd"),
+  (PROSE, "jj<C-w>s<C-w>jdd<C-w>kx"), (CODE, "jjj<C-w>s<C-w>jk3dd<C-w>kx"), (PROSE, "j$<C-w>s<C-w>jkJ<C-w>kx"),
+  (CODE, "jjw<C-w>s<C-w>jkwd}<C-w>kx"), (CODE, "jjj<C-w>sgg<C-w>jdG<C-w>kx"), (PROSE, "G<C-w>s<C-w>jggyGP<C-w>kx"),
 ]
 def vim_keys(k):
     s = k.replace("\\", "\\\\").replace('"', '\\"')
@@ -60,8 +69,8 @@ def vim_keys(k):
 def run_vim(text, keys, exe):
     p = os.path.join(W, "v.txt"); open(p, "w", newline="").write(text)
     args = [exe, "-u", "NONE", "-i", "NONE", "-N", "-n", "-es", "-c", "set ai et sw=4 sts=4 ts=8 ic scs nosi ws nojs bs=indent,eol,start", "-c", "1",
-            "-c", 'exe "norm ' + vim_keys(keys) + '"', "-c", "wq", p]
-    if exe == "nvim": args = ["nvim", "--clean", "--headless", "-n", "-c", "set ai et sw=4 sts=4 ts=8 ic scs nosi ws nojs bs=indent,eol,start", "-c", "1", "-c", 'exe "norm ' + vim_keys(keys) + '"', "-c", "wq", p]
+            "-c", 'exe "norm ' + vim_keys(keys) + '"', "-c", "wq", "-c", "qa!", p]
+    if exe == "nvim": args = ["nvim", "--clean", "--headless", "-n", "-c", "set ai et sw=4 sts=4 ts=8 ic scs nosi ws nojs bs=indent,eol,start", "-c", "1", "-c", 'exe "norm ' + vim_keys(keys) + '"', "-c", "wq", "-c", "qa!", p]
     subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
     return open(p, newline="").read()
 def run_kiri(text, keys):
