@@ -506,6 +506,21 @@ mod tests {
     }
 
     #[test]
+    fn visual_cursor_on_line_break() {
+        let mut ed = Editor::new();
+        ed.bufs[0] = Buffer::from_text("abc\nde");
+        ed.set.number = false;
+        ed.resize(10, 5);
+        ed.feed_str("v$");
+        let f = build(&ed, 10, 5);
+        // The line break is selected and the cursor sits on it.
+        assert_eq!(f.cursor, (3, 0));
+        assert!(f.cells[3].style.reverse);
+        ed.feed_str("<Esc>");
+        assert_eq!(build(&ed, 10, 5).cursor, (2, 0));
+    }
+
+    #[test]
     fn horizontal_scroll() {
         let mut ed = Editor::new();
         ed.bufs[0] = Buffer::from_text(&"0123456789".repeat(5));

@@ -22,6 +22,7 @@ from nvim_rpc import Nvim
 
 CODE = "fn main() {\n    let x = foo(a, b);\n    if x > 1 {\n        bar(\"hi there\", 'c');\n    }\n}\n"
 INDENTED = "aaaa bbbb cccc\n      dddd eeee\n  ffff gggg hhhh\n        iiii\njjjj kkkk\n"
+NUMBERED = "".join(f"line {i}\n" for i in range(1, 16))
 PROSE = "The quick brown fox jumps over the lazy dog.\nfoo.bar(baz) + qux\n\n  indented line here\nlast line\n"
 CASES = [
   (PROSE, "dw"), (PROSE, "3dw"), (PROSE, "d2w"), (PROSE, "wwdw"), (PROSE, "$dw"), (PROSE, "dW"), (PROSE, "jdW"),
@@ -78,20 +79,18 @@ CASES = [
   *[(INDENTED, k) for k in ["wwjdd", "ww3dd", "wwdj", "$jdd", "wwjddj", "ww>>", "wwj>j", "wwG", "wwGk", "wwgg",
                             "wwH", "wwM", "wwL", "ww:3<CR>", "ww:4<CR>j", "ww:2,3m0<CR>", "ww:3t0<CR>", "ww:3d<CR>",
                             "wwjj:d<CR>", "jjjwwd{", "wwVjd", "ww:3,4>><CR>", "$2jx"]],
+  # Cursor after put / undo / join / sort, and registers (#21).
+  *[(INDENTED, k) for k in ["yiwwviwp", "yywviwp", "yiwjVp", "ywwvjp", "wwyiwjjviwP", "wwjddu", "wwjddjju", "wwjxu",
+                            "jjwwvjjdu", "wwdd<C-r>", "wwjddu<C-r>", "Gwwkkddggu", "ww3ddu", "ww:2,3j<CR>", "ww:2,4j!<CR>",
+                            "wwjJ", "ww3J", "ww:2,4sort<CR>", "ww:2,4sort!<CR>", "v$d", "wvj$d", "wv$y", "jv$hd",
+                            "vllllllllllllllllld", "v$jd", "v$<Esc>x", "jv$y", "Vll$d", "wwviwPu", "jjvipd"]],
+  *[(CODE, k) for k in ["jjvi{y", "jjdi{", "jjjvi{d", "jjva{d", "jjvi{>", "jjvi{<Esc>x"]],
+  *[(NUMBERED, k) for k in [":g/[13579]$/d<CR>", ":g/1/d<CR>", "dd:g/0$/d<CR>", "yy:g/line/d<CR>"]],
+  ("", "x"), ("", "cwab<Esc>"), ("", "dw"),
 ]
-# Differences from Neovim that are accepted for now, with the reason (to be
-# fixed in #21).
-KNOWN = {
-  (CODE, ":%j<CR>"): "`:join` leaves the cursor at the last join; Neovim: first non-blank",
-  (CODE, ":2,3j!<CR>"): "`:join` leaves the cursor at the last join; Neovim: first non-blank",
-  (CODE, ":sort<CR>"): "`:sort` leaves the cursor at column 0; Neovim: first non-blank",
-  (PROSE, "vjjdu"): "undo puts the cursor elsewhere; Neovim: start of the changed text",
-  (PROSE, "yiwwviwp"): "Visual `p` leaves the cursor at the start of the put text; Neovim: its end",
-  (PROSE, "ywwvep"): "Visual `p` leaves the cursor at the start of the put text; Neovim: its end",
-  ("", "dd"): "`dd` in an empty buffer yanks a line; Neovim fails and keeps the registers",
-  (CODE, ":g/x/d<CR>"): "`:g/../d` does not shift the numbered registers for each line",
-  (CODE, "jjvi{d"): "`vi{` over whole lines yanks linewise; Neovim: characterwise",
-}
+# Differences from Neovim that are accepted, with the reason (none at the
+# moment; #21 fixed the last ones).
+KNOWN = {}
 assert set(KNOWN) <= set(CASES), "KNOWN lists a case that is not in CASES"
 SETTINGS = "set ai et sw=4 sts=4 ts=8 ic scs nosi ws nojs bs=indent,eol,start"
 REGS = '"0123456789-abcdefghijklmnopqrstuvwxyz'

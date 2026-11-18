@@ -171,7 +171,8 @@ pub enum VAct {
     Exit,
     ReplaceChar(char),
     Join(bool),
-    Put,
+    /// `p` (`false`) or `P` (`true`, keeps the registers as they are).
+    Put(bool),
     CmdLine,
     Scroll(Scroll),
 }
@@ -524,7 +525,8 @@ pub fn parse_visual(keys: &[Key]) -> Parsed<VCmd> {
         Char('o' | 'O') => VAct::Swap,
         Char('v') => VAct::Mode(false),
         Char('V') => VAct::Mode(true),
-        Char('p' | 'P') => VAct::Put,
+        Char('p') => VAct::Put(false),
+        Char('P') => VAct::Put(true),
         Char(':') => VAct::CmdLine,
         Char('r') => match char_arg(next) {
             P::Inc => return Parsed::Incomplete,

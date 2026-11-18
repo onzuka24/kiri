@@ -110,6 +110,48 @@ pub struct Buffer {
     pub changes: Option<Vec<Option<Change>>>,
 }
 
+/// Line of the first difference between `a` and `b` (`None` if equal).
+/// Compares chunk by chunk, so the shared parts of an undo snapshot are
+/// passed over quickly.
+pub fn first_diff_line(a: &Rope, b: &Rope) -> Option<usize> {
+    let (mut ca, mut cb) = (a.chunks(), b.chunks());
+    let (mut sa, mut sb): (&[u8], &[u8]) = (&[], &[]);
+    let mut off = 0;
+    loop {
+        if sa.is_empty() {
+            sa = ca.next().map_or(&[][..], str::as_bytes);
+        }
+        if sb.is_empty() {
+            sb = cb.next().map_or(&[][..], str::as_bytes);
+        }
+        if sa.is_empty() || sb.is_empty() {
+            if sa.is_empty() && sb.is_empty() {
+                return None;
+            }
+            break;
+        }
+        let n = sa.len().min(sb.len());
+        match sa[..n].iter().zip(&sb[..n]).position(|(x, y)| x != y) {
+            Some(i) => {
+                off += i;
+                break;
+            }
+            None => {
+                off += n;
+                sa = &sa[n..];
+                sb = &sb[n..];
+            }
+        }
+    }
+    // Where the texts part, a line break or the end on both sides means the
+    // line itself is equal ("ab" vs "ab\ncd"); the next line is the first
+    // that differs.
+    let at = |r: &Rope| (off < r.len_bytes()).then(|| r.byte(off));
+    let line = b.byte_to_line(off.min(b.len_bytes()));
+    let boundary = |c: Option<u8>| c.is_none_or(|c| c == b'\n');
+    Some(if boundary(at(a)) && boundary(at(b)) { line + 1 } else { line })
+}
+
 /// Display width of `c` when it starts at display column `dcol`.
 pub fn char_width(c: char, dcol: usize, tabstop: usize) -> usize {
     if c == '\t' {
@@ -694,6 +736,21 @@ mod tests {
         let c = b.changes.take().unwrap()[0].unwrap();
         assert_eq!(c.shift(Pos::new(1, 1)), Pos::new(0, 0));
         assert_eq!(c.shift(Pos::new(2, 0)), Pos::new(1, 0));
+    }
+
+    #[test]
+    fn diff_line() {
+        let a = Rope::from_str(&"line\n".repeat(5000));
+        let mut b = a.clone();
+        assert_eq!(first_diff_line(&a, &b), None);
+        b.insert(b.line_to_char(4321) + 2, "x");
+        assert_eq!(first_diff_line(&a, &b), Some(4321));
+        b.remove(b.len_chars() - 1..b.len_chars());
+        assert_eq!(first_diff_line(&a, &b.slice(..b.line_to_char(4000)).into()), Some(4000));
+        // "ab" vs "ab\ncd": line 0 is the same in both.
+        assert_eq!(first_diff_line(&Rope::from_str("ab"), &Rope::from_str("ab\ncd")), Some(1));
+        assert_eq!(first_diff_line(&Rope::from_str("ab\ncd"), &Rope::from_str("ab")), Some(1));
+        assert_eq!(first_diff_line(&Rope::from_str("ab\ncd"), &Rope::from_str("abx\ncd")), Some(0));
     }
 
     #[test]

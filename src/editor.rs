@@ -7,7 +7,7 @@ use std::path::Path;
 
 use regex::Regex;
 
-use crate::buffer::{Buffer, Pos, Snapshot};
+use crate::buffer::{first_diff_line, Buffer, Pos, Snapshot};
 use crate::key::Key;
 use crate::motion::{self, class, is_keyword_char, Class};
 use crate::parser::{parse_normal, parse_visual, Act, Cmd, InsertAt, Motion, Op, Parsed, Scroll, Target, TextObj, VAct};
@@ -380,7 +380,8 @@ impl Editor {
     }
 
     pub fn clamp_cursor(&mut self) {
-        let insertish = matches!(self.mode, Mode::Insert | Mode::Replace);
+        // Like Vim, Visual mode may put the cursor on the line break (`v$`).
+        let insertish = matches!(self.mode, Mode::Insert | Mode::Replace | Mode::Visual | Mode::VisualLine);
         let b = self.bufm();
         let last = b.last_line();
         if b.cursor.line > last {
@@ -512,7 +513,7 @@ impl Editor {
             }
             Act::Undo => {
                 for _ in 0..n {
-                    if !self.bufm().undo() {
+                    if !self.undo_step(false) {
                         self.info("Already at oldest change");
                         break;
                     }
@@ -520,7 +521,7 @@ impl Editor {
             }
             Act::Redo => {
                 for _ in 0..n {
-                    if !self.bufm().redo() {
+                    if !self.undo_step(true) {
                         self.info("Already at newest change");
                         break;
                     }
@@ -562,6 +563,26 @@ impl Editor {
                 }
             }
         }
+    }
+
+    /// Undo (or redo) one step. Like Vim, the cursor goes to the first line
+    /// that changed: to where it was before the change if that was on this
+    /// line, otherwise as `begin_line_sol` puts it.
+    pub(crate) fn undo_step(&mut self, redo: bool) -> bool {
+        let want = self.buf().want(self.set.tabstop);
+        let before = self.buf().text.clone();
+        let b = self.bufm();
+        if !(if redo { b.redo() } else { b.undo() }) {
+            return false;
+        }
+        // `Buffer::undo` / `redo` restored the cursor saved with the step.
+        let saved = b.cursor;
+        if let Some(l) = first_diff_line(&before, &b.text) {
+            if l != saved.line {
+                self.begin_line_sol(l, want);
+            }
+        }
+        true
     }
 
     fn stop_recording(&mut self) {
@@ -803,7 +824,8 @@ impl Editor {
             }
             Motion::Right => {
                 let len = b.line_len(cur.line);
-                let max = if for_op { len } else { len.saturating_sub(1) };
+                let visual = matches!(self.mode, Mode::Visual | Mode::VisualLine);
+                let max = if for_op || visual { len } else { len.saturating_sub(1) };
                 if cur.col >= max {
                     return None;
                 }
@@ -827,7 +849,8 @@ impl Editor {
             Motion::FirstNonBlank => (fnb(cur.line), Exclusive),
             Motion::LineEnd => {
                 let l = (cur.line + n - 1).min(last);
-                (Pos::new(l, b.line_len(l).saturating_sub(1)), Inclusive)
+                let end = if matches!(self.mode, Mode::Visual | Mode::VisualLine) { b.line_len(l) } else { b.line_len(l).saturating_sub(1) };
+                (Pos::new(l, end), Inclusive)
             }
             Motion::WordFwd(big) => {
                 let mut i = idx;
@@ -1060,6 +1083,8 @@ impl Editor {
                     Range::Chars(s, _) => b.cursor = b.idx_to_pos(s),
                 }
             }
+            // Vim: in an empty buffer there is nothing to delete or yank.
+            Op::Delete if self.buf().empty => {}
             Op::Delete => {
                 let rg = self.range_reg(r);
                 self.regs.delete(reg, rg);
@@ -1078,8 +1103,10 @@ impl Editor {
                 }
             }
             Op::Change => {
-                let rg = self.range_reg(r);
-                self.regs.delete(reg, rg);
+                if !self.buf().empty {
+                    let rg = self.range_reg(r);
+                    self.regs.delete(reg, rg);
+                }
                 match r {
                     Range::Lines(a, z) => {
                         let indent = if self.set.autoindent { self.buf().leading_ws(a) } else { String::new() };
@@ -1751,6 +1778,7 @@ impl Editor {
             return Range::Lines(s.line, e.line);
         }
         let si = b.pos_to_idx(s);
+        // An end on the line break (`v$`) includes it.
         let ei = b.pos_to_idx(e);
         let ei = if e.col < b.line_len(e.line) || e.line < b.last_line() { ei + 1 } else { ei };
         Range::Chars(si, ei.min(b.text.len_chars()))
@@ -1787,6 +1815,14 @@ impl Editor {
                             let (a, c) = (b.idx_to_pos(s), b.idx_to_pos(e.saturating_sub(1).max(s)));
                             self.vanchor = a;
                             self.bufm().cursor = c;
+                        }
+                        // `i{` over whole lines stays characterwise (Neovim),
+                        // from the start of line `a` to the line break of `z`.
+                        Range::Lines(a, z) if matches!(o, TextObj::Bracket(..)) => {
+                            self.mode = Mode::Visual;
+                            self.vanchor = Pos::new(a, 0);
+                            let b = self.bufm();
+                            b.cursor = Pos::new(z, b.line_len(z));
                         }
                         Range::Lines(a, z) => {
                             self.mode = Mode::VisualLine;
@@ -1834,7 +1870,7 @@ impl Editor {
                 self.exit_visual();
                 self.join_lines(s.line, (e.line - s.line + 1).max(2), sp);
             }
-            VAct::Put => {
+            VAct::Put(keep_regs) => {
                 let name = cmd.reg.unwrap_or('"');
                 let Some(rg) = self.regs.get(name) else {
                     self.error(format!("E353: Nothing in register {name}"));
@@ -1854,10 +1890,20 @@ impl Editor {
                     Range::Chars(s, e) => {
                         let text = if rg.linewise { format!("\n{}\n", rg.text.trim_end_matches('\n')) } else { rg.text.clone() };
                         b.replace(s..e, &text);
-                        b.cursor = b.idx_to_pos(s);
+                        // Like `p`: on the last char of the put text, or on
+                        // the first put line when it was linewise.
+                        b.cursor = if rg.linewise {
+                            let l = b.idx_to_pos(s).line + 1;
+                            Pos::new(l, b.first_non_blank(l))
+                        } else {
+                            b.idx_to_pos(s + text.chars().count().saturating_sub(1))
+                        };
                     }
                 }
-                self.regs.delete(None, old);
+                // Vim 9 / Neovim: `P` leaves the registers alone.
+                if !keep_regs {
+                    self.regs.delete(None, old);
+                }
             }
             VAct::CmdLine => {
                 self.exit_visual();
