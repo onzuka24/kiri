@@ -7,13 +7,14 @@ use std::path::Path;
 
 use regex::Regex;
 
-use crate::buffer::{char_width, Buffer, Pos, Snapshot};
+use crate::buffer::{Buffer, Pos, Snapshot};
 use crate::key::Key;
 use crate::motion::{self, class, is_keyword_char, Class};
 use crate::parser::{parse_normal, parse_visual, Act, Cmd, InsertAt, Motion, Op, Parsed, Scroll, Target, TextObj, VAct};
 use crate::register::{Reg, Registers};
 use crate::search;
 use crate::settings::Settings;
+use crate::window::{self, Layout, View, Window};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -110,8 +111,19 @@ pub struct Editor {
     search_pending: Option<SearchPending>,
     pub inc_match: Option<(Pos, Pos)>,
     pub quit: bool,
+    /// Text area of the active window (rows, and columns including the gutter).
     pub text_height: usize,
     pub width: usize,
+    /// Terminal size (columns, rows).
+    pub screen: (usize, usize),
+    pub wins: Vec<Window>,
+    /// Id of the active window. Its view lives in `bufs[cur]` (see `window`).
+    pub win: usize,
+    pub(crate) prev_win: Option<usize>,
+    pub layout: Layout,
+    pub(crate) next_win: usize,
+    /// `:vertical` modifier is in effect for the Ex command being run.
+    pub(crate) ex_vertical: bool,
     pub(crate) want: Want,
     /// Register being recorded into with `q`, and the keys so far.
     pub recording: Option<(char, Vec<Key>)>,
@@ -194,6 +206,13 @@ impl Editor {
             quit: false,
             text_height: 22,
             width: 80,
+            screen: (80, 24),
+            wins: vec![Window { id: 1, buf: 0, view: View::default() }],
+            win: 1,
+            prev_win: None,
+            layout: Layout::new(1, 80, 23),
+            next_win: 2,
+            ex_vertical: false,
             want: Want::Update,
             recording: None,
             last_macro: None,
@@ -219,24 +238,8 @@ impl Editor {
         self.msg = Some((s.into(), true));
     }
 
-    pub fn resize(&mut self, width: usize, height: usize) {
-        self.width = width.max(1);
-        self.text_height = height.saturating_sub(2).max(1);
-        self.scroll_to_cursor();
-    }
-
     pub fn gutter_width(&self) -> usize {
-        if self.set.number || self.set.relativenumber {
-            let mut n = self.buf().line_count();
-            let mut digits = 1;
-            while n >= 10 {
-                n /= 10;
-                digits += 1;
-            }
-            digits.max(3) + 1
-        } else {
-            0
-        }
+        window::gutter_width(self.buf(), &self.set)
     }
 
     pub fn pending_display(&self) -> String {
@@ -285,7 +288,7 @@ impl Editor {
         }
         let (b, msg) = Buffer::open(path).map_err(|e| format!("\"{}\": {e}", path.display()))?;
         let c = self.buf();
-        if c.path.is_none() && !c.modified() && c.text.len_chars() == 0 {
+        if c.path.is_none() && !c.modified() && c.text.len_chars() == 0 && !self.shown_elsewhere(self.cur) {
             self.bufs[self.cur] = b;
         } else {
             self.bufs.push(b);
@@ -368,6 +371,7 @@ impl Editor {
             }
             b.want_dirty = false;
         }
+        self.sync_other_views();
         self.scroll_to_cursor();
     }
 
@@ -386,28 +390,12 @@ impl Editor {
     }
 
     pub fn scroll_to_cursor(&mut self) {
-        let h = self.text_height.max(1);
-        let so = self.set.scrolloff.min((h - 1) / 2);
-        let tw = self.width.saturating_sub(self.gutter_width()).max(1);
-        let ts = self.set.tabstop;
+        let tw = self.width.saturating_sub(self.gutter_width());
+        let (h, so, ts) = (self.text_height, self.set.scrolloff, self.set.tabstop);
         let b = &mut self.bufs[self.cur];
-        let line = b.cursor.line;
-        let last = b.last_line();
-        if line < b.top + so {
-            b.top = line.saturating_sub(so);
-        }
-        let want_bottom = (line + so).min(last);
-        if want_bottom >= b.top + h {
-            b.top = want_bottom + 1 - h;
-        }
-        b.top = b.top.min(last);
-        let d = b.display_col(line, b.cursor.col, ts);
-        let cw = b.char_at(b.cursor).map_or(1, |c| char_width(c, d, ts).max(1));
-        if d < b.left {
-            b.left = d;
-        } else if d + cw > b.left + tw {
-            b.left = d + cw - tw;
-        }
+        let mut v = View::of(b);
+        v.scroll_into_view(b, h, tw, so, ts);
+        v.apply(b);
     }
 
     fn commit_undo(&mut self, bid: usize, snap: Snapshot) {
@@ -544,7 +532,11 @@ impl Editor {
             Act::Search { fwd } => self.enter_cmdline(CmdKind::Search(fwd), String::new()),
             Act::Scroll(s) => self.scroll(s, cmd.count),
             Act::WriteQuit => self.run_ex("x"),
-            Act::QuitForce => self.quit = true,
+            Act::QuitForce => {
+                if let Err(e) = self.quit_window(true) {
+                    self.error(e);
+                }
+            }
             Act::SetMark(c) => {
                 let c = if c == '`' { '\'' } else { c };
                 let b = self.bufm();
@@ -556,6 +548,11 @@ impl Editor {
             Act::Record(r) => self.recording = Some((r, Vec::new())),
             Act::StopRecord => self.stop_recording(),
             Act::PlayMacro(r) => self.play_macro(r, n),
+            Act::Window(c) => {
+                if let Err(e) = self.wincmd(c, cmd.count) {
+                    self.error(e);
+                }
+            }
         }
     }
 
@@ -1640,6 +1637,7 @@ impl Editor {
             self.commit_undo(bid, snap);
         }
         self.clamp_cursor();
+        self.sync_other_views();
         self.scroll_to_cursor();
     }
 

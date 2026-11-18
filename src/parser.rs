@@ -126,6 +126,8 @@ pub enum Act {
     Record(char),
     StopRecord,
     PlayMacro(char),
+    /// `CTRL-W {c}`: window command (`CTRL-W CTRL-x` and arrows normalised to `x`).
+    Window(char),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -383,6 +385,22 @@ pub fn parse_normal(keys: &[Key]) -> Parsed<Cmd> {
 
     if let Some(s) = scroll_key(k) {
         return done(Act::Scroll(s));
+    }
+    if k == Ctrl('w') {
+        // A count may also follow CTRL-W (`CTRL-W 5 +`), as in Vim.
+        let mut j = i + 1;
+        let count2 = count_at(keys, &mut j);
+        let c = match keys.get(j) {
+            None => return Parsed::Incomplete,
+            Some(Char(c)) => *c,
+            Some(Ctrl(c)) if *c != 'c' => *c,
+            Some(Up) => 'k',
+            Some(Down) => 'j',
+            Some(Left | Backspace) => 'h',
+            Some(Right) => 'l',
+            Some(_) => return Parsed::Invalid,
+        };
+        return Parsed::Done(Cmd { count: count2.or(count), reg, act: Act::Window(c) });
     }
     let next = keys.get(i + 1);
     let act = match k {

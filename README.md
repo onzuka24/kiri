@@ -13,12 +13,13 @@ Vim / Neovim を置き換えることを目標にした、Rust 製のモーダ�
 cd kiri
 cargo build --release          # target/release/kiri（約 2MB、依存は crossterm / ropey / regex / unicode-width / serde_json）
 ./target/release/kiri file.rs  # 通常の起動
-cargo test                     # 単体テスト 42 件
+cargo test                     # 単体テスト 59 件
 ```
 
 | オプション | 内容 |
 |---|---|
 | `+N` | N 行目から開く |
+| `-o` / `-O` | ファイルごとにウィンドウを開く（上下に並べる / 左右に並べる） |
 | `-c <cmd>` | ファイルを読み込んだ後に Ex コマンドを実行する（複数指定可） |
 | `--keys <keys>` | 読み込んだ後にキーを送る（Vim の表記。例: `'ggdG<Esc>'`） |
 | `--clean` | 設定ファイル `~/.config/kiri/kirirc` を読まない |
@@ -36,6 +37,7 @@ set ts=4 sw=2
 ## できること
 
 - **モード**: ノーマル、挿入、置換（`R`）、ビジュアル（`v` / `V`）、コマンドライン（`:` `/` `?`）
+- **ウィンドウ**: `:sp` `:vs` `:new` `:vnew` `:close` `:only` `:resize` `:vertical {cmd}` `:wincmd`、`Ctrl-W` の `s v n c q o w W p t b h j k l = + - < > _ |`（カウント付き）。同じバッファを複数のウィンドウで開くと、カーソルと表示位置はウィンドウごとに持ち、ほかのウィンドウで行を足したり消したりしても同じ文の上に留まる（Vim の `mark_adjust` と同じ規則）。分割したときと閉じたときは、全ウィンドウの大きさをそろえる（Vim の `equalalways`）
 - **モーション**: `h j k l w b e W B E ge 0 ^ $ gg G f t F T ; , % { } H M L n N * # 'x` `` `x `` `+ - _`、カウント付き
 - **オペレータ**: `d c y > < gu gU g~`。モーション、テキストオブジェクト（`iw aw iW aW i" a" i' a' i( a( i{ a{ i[ i< ip ap`）、検索（`d/foo<CR>`）を範囲にできる
 - **その他のコマンド**: `x X s S D C Y p P J gJ r ~ u Ctrl-R . Ctrl-A Ctrl-X m{a-z} q{r} @{r} @@ gv zz zt zb Ctrl-D Ctrl-U Ctrl-F Ctrl-B Ctrl-E Ctrl-Y ZZ ZQ`
@@ -47,16 +49,16 @@ set ts=4 sw=2
 - **ファイル**: 改行コード（LF / CRLF）を保持、末尾の改行の扱いは Vim と同じ（空のファイルと「空行 1 行」を区別する）、一時ファイルに書いてから rename する保存（シンボリックリンクの先と権限を保つ）、不正な UTF-8 は置換文字に変えて読み込む
 - **表示**: 行番号、相対行番号、シンタックスハイライト（Rust、C/C++、Go、JS/TS、Python、Elixir、sh、Lua、TOML、YAML、JSON、Markdown）、検索結果の強調、インクリメンタルサーチ、カーソル行の強調、前のフレームとの差分だけを描画（synchronized update でちらつかない）、モードごとのカーソル形状、ブラケットペースト
 
-`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline`。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる）。
+`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright`。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる）。
 
 ## Vim との互換性の検証
 
-[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Vim 9.1 / Neovim 0.12 / kiri が書き出すファイルを**バイト単位で**比べます。239 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・空のファイルなど）。
+[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Vim 9.1 / Neovim 0.12 / kiri が書き出すファイルを**バイト単位で**比べます。259 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・空のファイル・ウィンドウの分割など）。
 
 ```sh
 python3 tools/vim_compat.py target/release/kiri
-# kiri == Vim   : 236/239
-# kiri == Neovim: 236/239
+# kiri == Vim   : 256/259
+# kiri == Neovim: 256/259
 ```
 
 一致しない 3 件は、比較方法による差です。Vim 側はキーを `:normal` で流すので、`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されます。この 3 件は、疑似端末で**対話モードの Vim** にキーを打ち込んで、kiri と一致することを確かめました。
@@ -72,7 +74,7 @@ $ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | k
 
 | メソッド | 引数 | 内容 |
 |---|---|---|
-| `state` | | モード、ファイル、カーソル、`version`、変更の有無、行数、メッセージ、バッファの一覧 |
+| `state` | | モード、ファイル、カーソル、`version`、変更の有無、行数、メッセージ、バッファの一覧、ウィンドウの一覧（`window` は今のウィンドウの id、`windows` は各ウィンドウのバッファ・カーソル・表示位置・画面上の位置と大きさ） |
 | `get_lines` / `get_text` | `start`, `end` | 行の配列 / 全文（どちらも `version` 付き） |
 | `set_lines` | `start`, `end`, `lines`, `if_version`? | 行 `[start, end)` を置き換える（`start == end` で挿入、`lines: []` で削除、`start == line_count` で末尾に追加） |
 | `edit` / `insert` | `start`+`end` / `at`, `text`, `if_version`? | 文字の範囲を置き換える / 挿入する |
@@ -86,7 +88,7 @@ $ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | k
 
 - 書き込みのメソッドに `if_version` を付けると、その version から変わっていた場合はエラー 409 で拒否します（楽観的排他制御）。拒否されたら、読み直してからやり直します。
 - 範囲外の位置を指定するとエラー 400 になります。黙って丸めることはしません。
-- RPC による編集は、1 回の呼び出しで 1 つの Undo ステップになります。画面で編集している人のカーソル位置は、その編集に合わせてずらします。
+- RPC による編集は、1 回の呼び出しで 1 つの Undo ステップになります。画面で編集している人のカーソル位置は、その編集に合わせてずらします。同じバッファを表示しているほかのウィンドウも、同じ文の上に留まります。
 
 [tools/agents_demo.py](tools/agents_demo.py) では、画面で人が入力している同じバッファに 2 つのエージェントがソケットから書き込み、version の衝突・再試行・変更通知が起きる流れを再現しています。macOS では Unix ソケットのパスは 104 バイトまでなので、短いパスを指定してください。
 
@@ -121,7 +123,7 @@ Elixir（BEAM）で協働用のハブを作る場合は、このプロトコル�
 
 ## まだできないこと
 
-- 画面の分割・タブ、長い行の折り返し表示（今は横スクロール）、マウス
+- タブページ、長い行の折り返し表示（今は横スクロール）、マウス、ウィンドウの入れ替え（`Ctrl-W x` `r` `H` `J` `K` `L`）
 - プラグインと LSP、スワップファイル、Undo の永続化、Undo ツリー（Undo の履歴は一直線）
 - Vim の正規表現の後方参照（`\1` をパターンの中で使う）、`\zs` / `\ze`、複数行にまたがるパターン
 - `:normal` の中でのマクロの記録、`gq` などの整形、`Ctrl-V` の矩形選択、`:s` の確認フラグ `c`

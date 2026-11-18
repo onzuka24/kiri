@@ -15,3 +15,4 @@ pub mod rpc;
 pub mod search;
 pub mod settings;
 pub mod syntax;
+pub mod window;

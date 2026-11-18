@@ -54,6 +54,20 @@ pub fn state(ed: &Editor) -> Value {
             "modified": b.modified(),
             "version": b.version,
         })).collect::<Vec<_>>(),
+        "window": ed.win,
+        "windows": ed.layout.rects().into_iter().map(|(id, r)| {
+            let (bi, v) = ed.win_state(id);
+            json!({
+                "id": id,
+                "buffer": bi,
+                "cursor": {"line": v.cursor.line, "col": v.cursor.col},
+                "top": v.top,
+                "row": r.y,
+                "col": r.x,
+                "height": r.text_h(),
+                "width": r.text_w(),
+            })
+        }).collect::<Vec<_>>(),
     })
 }
 
@@ -79,7 +93,8 @@ fn check_version(ed: &Editor, params: &Value) -> Result<(), RpcError> {
 }
 
 /// Replace chars `[s, e)` as one undo step, shifting the local cursor so a
-/// human typing elsewhere is not disturbed.
+/// human typing elsewhere is not disturbed (other windows on the buffer
+/// follow through `Buffer::changes`).
 fn apply_edit(ed: &mut Editor, s: usize, e: usize, text: &str, all_lines_deleted: bool) {
     let text = text.replace("\r\n", "\n");
     ed.external_edit(|b| {
@@ -322,5 +337,20 @@ mod tests {
         ed.feed_str("jl");
         call(&mut ed, r#"{"id":1,"method":"insert","params":{"at":{"line":0,"col":0},"text":"x\n"}}"#);
         assert_eq!(ed.buf().cursor, Pos::new(2, 1));
+    }
+
+    #[test]
+    fn remote_edit_keeps_other_windows_in_place() {
+        let mut ed = Editor::new();
+        ed.bufs[0] = Buffer::from_text("abc\ndef\nghi");
+        ed.feed_str("jj<C-w>sgg");
+        call(&mut ed, r#"{"id":1,"method":"insert","params":{"at":{"line":0,"col":0},"text":"x\ny\n"}}"#);
+        // Active (top) window: its cursor stays on "abc", like before splitting.
+        assert_eq!(ed.buf().cursor, Pos::new(2, 0));
+        // The other window still sits on "ghi".
+        let st = call(&mut ed, r#"{"id":2,"method":"state"}"#)["result"].clone();
+        let other = st["windows"].as_array().unwrap().iter().find(|w| w["id"] != st["window"]).unwrap().clone();
+        assert_eq!(other["cursor"], json!({"line": 4, "col": 0}));
+        assert_eq!(st["windows"].as_array().unwrap().len(), 2);
     }
 }

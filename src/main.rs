@@ -12,6 +12,7 @@ use kiri::key::Key;
 use kiri::{render, rpc};
 
 const USAGE: &str = "usage: kiri [options] [+N] [file ...]
+  -o / -O           open one window per file, stacked / side by side
   -c <cmd>          run an Ex command after loading files (repeatable)
   --keys <keys>     feed keys in Vim notation after loading (e.g. 'ggdG<Esc>')
   --clean           do not load ~/.config/kiri/kirirc
@@ -30,10 +31,12 @@ struct Args {
     embed: bool,
     listen: Option<PathBuf>,
     line: Option<usize>,
+    /// `-o` / `-O`: one window per file, stacked (false) or side by side (true).
+    split: Option<bool>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut a = Args { files: vec![], cmds: vec![], keys: vec![], clean: false, headless: false, embed: false, listen: None, line: None };
+    let mut a = Args { files: vec![], cmds: vec![], keys: vec![], clean: false, headless: false, embed: false, listen: None, line: None, split: None };
     let mut it = std::env::args().skip(1);
     while let Some(s) = it.next() {
         match s.as_str() {
@@ -54,6 +57,8 @@ fn parse_args() -> Result<Args, String> {
                 a.clean = true;
             }
             "--headless" => a.headless = true,
+            "-o" => a.split = Some(false),
+            "-O" => a.split = Some(true),
             "--embed" => a.embed = true,
             "--listen" => a.listen = Some(it.next().ok_or("--listen needs a socket path")?.into()),
             "--" => a.files.extend(it.by_ref().map(PathBuf::from)),
@@ -83,12 +88,23 @@ fn setup(a: &Args, ed: &mut Editor) {
     if !a.clean && !a.headless && !a.embed {
         load_config(ed);
     }
-    for f in a.files.iter().rev() {
+    // In order, so buffer i is file i (the first one reuses the empty buffer).
+    for f in &a.files {
         if let Err(e) = ed.open(f) {
             ed.error(e);
         }
     }
-    if a.files.len() > 1 {
+    let n = a.files.len();
+    if let (Some(vertical), true) = (a.split, n > 1) {
+        // New windows go above / left: split for the last file first.
+        ed.switch_buffer(n - 1);
+        for i in (0..n - 1).rev() {
+            if let Err(e) = ed.split_window(vertical, Some(i), None) {
+                ed.error(e);
+                break;
+            }
+        }
+    } else if n > 1 {
         ed.switch_buffer(0);
     }
     if let Some(l) = a.line {
@@ -288,6 +304,9 @@ fn main() {
     let mut ed = Editor::new();
     if args.headless || args.embed {
         ed.regs.no_clipboard = true;
+    } else if let Ok((w, h)) = terminal::size() {
+        // Size the layout before `-o` / `-O` and `-c` split windows.
+        ed.resize(w as usize, h as usize);
     }
     setup(&args, &mut ed);
 

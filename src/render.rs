@@ -9,10 +9,11 @@ use crossterm::terminal::{BeginSynchronizedUpdate, Clear, ClearType, EndSynchron
 use crossterm::queue;
 use unicode_width::UnicodeWidthStr;
 
-use crate::buffer::{char_width, Pos};
+use crate::buffer::{char_width, Buffer, Pos};
 use crate::editor::{CmdKind, Editor, Mode};
 use crate::search;
 use crate::syntax::{self, Tok};
+use crate::window::{self, Rect, View};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Style {
@@ -69,10 +70,15 @@ impl Frame {
     }
 
     /// Write a string; returns the next x.
-    fn text(&mut self, mut x: usize, y: usize, s: &str, style: Style) -> usize {
+    fn text(&mut self, x: usize, y: usize, s: &str, style: Style) -> usize {
+        self.text_until(x, y, s, style, self.w)
+    }
+
+    /// Write a string, clipped before column `end`; returns the next x.
+    fn text_until(&mut self, mut x: usize, y: usize, s: &str, style: Style, end: usize) -> usize {
         for c in s.chars() {
             let w = char_width(c, 0, 1).max(1);
-            if x + w > self.w {
+            if x + w > end.min(self.w) {
                 break;
             }
             self.put(x, y, c.encode_utf8(&mut [0; 4]), style);
@@ -115,179 +121,12 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
     if w < 4 || h < 3 {
         return f;
     }
-    let b = ed.buf();
-    let ts = ed.set.tabstop;
-    let text_h = h - 2;
-    let gw = ed.gutter_width();
-    let tw = w.saturating_sub(gw);
-    let nlines = b.line_count();
-    let hl = ed.highlight_regex();
-    let lang = b.lang.filter(|_| ed.set.syntax);
-    let visual = matches!(ed.mode, Mode::Visual | Mode::VisualLine).then(|| ed.visual_bounds());
-
-    // Recover block-comment state from a bounded window above the viewport.
-    let mut in_block = false;
-    if let Some(lang) = lang.filter(|l| l.block_comment.is_some()) {
-        for l in b.top.saturating_sub(500)..b.top.min(nlines) {
-            if b.line_len(l) <= MAX_HL_LEN {
-                let chars: Vec<char> = b.line_slice(l).chars().collect();
-                syntax::advance_state(lang, &chars, &mut in_block);
-            }
-        }
-    }
-
-    for row in 0..text_h {
-        let l = b.top + row;
-        if l >= nlines {
-            f.put(0, row, "~", Style::fg(Color::Blue));
+    for (id, r) in ed.layout.rects() {
+        if r.text_w() == 0 || r.h == 0 {
             continue;
         }
-        let is_cur = l == b.cursor.line;
-        let line_bg = if ed.set.cursorline && is_cur { Some(Color::AnsiValue(236)) } else { None };
-        if gw > 0 {
-            let num = if ed.set.relativenumber && !is_cur { l.abs_diff(b.cursor.line) } else { l + 1 };
-            let s = format!("{:>width$} ", num, width = gw - 1);
-            let st = if is_cur { Style { fg: Some(Color::Yellow), bg: line_bg, ..Default::default() } } else { Style::fg(Color::DarkGrey) };
-            f.text(0, row, &s, st);
-        }
-        if let Some(bg) = line_bg {
-            for x in gw..w {
-                f.put(x, row, " ", Style { bg: Some(bg), ..Default::default() });
-            }
-        }
-        let len = b.line_len(l);
-        let chars: Vec<char> = b.line_slice(l).chars().collect();
-        let mut styles = vec![Style { bg: line_bg, ..Default::default() }; len + 1];
-        if let Some(lang) = lang {
-            if len <= MAX_HL_LEN {
-                for (i, t) in syntax::highlight(lang, &chars, &mut in_block).into_iter().enumerate() {
-                    styles[i] = Style { bg: line_bg, ..tok_style(t) };
-                }
-            }
-        }
-        let mut mark = |s: usize, e: usize, st: Style| {
-            for x in styles.iter_mut().take(e.min(len + 1)).skip(s) {
-                *x = st;
-            }
-        };
-        if let Some(re) = &hl {
-            if len <= MAX_HL_LEN {
-                let line = b.line_cow(l);
-                for (s, e) in search::line_matches(&line, re) {
-                    mark(s, e, Style { fg: Some(Color::Black), bg: Some(Color::Yellow), ..Default::default() });
-                }
-            }
-        }
-        if let Some((s, e)) = ed.inc_match {
-            if s.line == l {
-                let end = if e.line == l { e.col } else { len };
-                mark(s.col, end.max(s.col + 1), Style { fg: Some(Color::Black), bg: Some(Color::DarkYellow), ..Default::default() });
-            }
-        }
-        if let Some((vs, ve)) = visual {
-            if l >= vs.line && l <= ve.line {
-                let (s, e) = if ed.mode == Mode::VisualLine {
-                    (0, len + 1)
-                } else {
-                    let s = if l == vs.line { vs.col } else { 0 };
-                    let e = if l == ve.line { ve.col + 1 } else { len + 1 };
-                    (s, e)
-                };
-                for st in styles.iter_mut().take(e.min(len + 1)).skip(s) {
-                    st.reverse = true;
-                }
-            }
-        }
-
-        let mut d = 0usize;
-        let left = b.left;
-        let put_vis = |f: &mut Frame, from: usize, to: usize, sym: &str, st: Style| {
-            for k in from.max(left)..to.min(left + tw) {
-                f.put(gw + k - left, row, sym, st);
-            }
-        };
-        for (ci, &c) in chars.iter().enumerate() {
-            let cw = char_width(c, d, ts);
-            if d >= left + tw {
-                break;
-            }
-            let st = styles[ci];
-            if d + cw > left {
-                if c == '\t' {
-                    put_vis(&mut f, d, d + cw, " ", st);
-                } else if (c as u32) < 0x20 || c == '\u{7f}' {
-                    let ctl = if c == '\u{7f}' { '?' } else { char::from_u32(c as u32 + 0x40).unwrap_or('?') };
-                    let cs = Style { fg: Some(Color::Blue), ..st };
-                    put_vis(&mut f, d, d + 1, "^", cs);
-                    put_vis(&mut f, d + 1, d + 2, ctl.encode_utf8(&mut [0; 4]), cs);
-                } else if cw == 0 {
-                    if d > left && d - left <= tw {
-                        let x = gw + d - left - 1;
-                        let idx = row * f.w + x;
-                        f.cells[idx].sym.push(c);
-                    }
-                } else if cw == 2 && (d < left || d + 2 > left + tw) {
-                    put_vis(&mut f, d, d + 2, " ", st);
-                } else {
-                    let x = gw + d - left;
-                    f.put(x, row, c.encode_utf8(&mut [0; 4]), st);
-                    if cw == 2 {
-                        f.put(x + 1, row, "", st);
-                    }
-                }
-            }
-            d += cw;
-        }
-        // Show selected / highlighted line ends (e.g. empty lines in visual mode).
-        if styles[len].reverse && d >= left && d < left + tw {
-            f.put(gw + d - left, row, " ", styles[len]);
-        }
-    }
-
-    // Status line.
-    let sy = h - 2;
-    let bar = Style { reverse: true, ..Default::default() };
-    f.fill_row(sy, bar);
-    let mode_bg = match ed.mode {
-        Mode::Normal | Mode::Command => Color::Blue,
-        Mode::Insert => Color::Green,
-        Mode::Replace => Color::Red,
-        Mode::Visual | Mode::VisualLine => Color::Magenta,
-    };
-    let mut x = f.text(0, sy, &format!(" {} ", ed.mode.name()), Style { fg: Some(Color::Black), bg: Some(mode_bg), bold: true, reverse: false });
-    let pct = if nlines <= text_h {
-        "All".to_string()
-    } else if b.top == 0 {
-        "Top".to_string()
-    } else if b.top + text_h >= nlines {
-        "Bot".to_string()
-    } else {
-        format!("{}%", b.top * 100 / (nlines - text_h))
-    };
-    let right = format!(
-        "{}  {}  {}:{}  {} ",
-        b.lang.map_or("text", |l| l.name),
-        if b.crlf { "dos" } else { "unix" },
-        b.cursor.line + 1,
-        b.cursor.col + 1,
-        pct
-    );
-    let rw = right.width();
-    let flag = if b.modified() { " [+]" } else { "" };
-    let avail = w.saturating_sub(x + rw + flag.len() + 2);
-    let mut name = b.display_name();
-    if name.width() > avail {
-        // Keep the tail of long paths: "<…/dir/file.rs".
-        let mut acc = 0;
-        let tail: Vec<char> = name.chars().rev().take_while(|c| {
-            acc += char_width(*c, 0, 1);
-            acc < avail
-        }).collect();
-        name = std::iter::once('<').chain(tail.into_iter().rev()).collect();
-    }
-    x = f.text(x, sy, &format!(" {name}{flag}"), bar);
-    if x + rw < w {
-        f.text(w - rw, sy, &right, bar);
+        let (bi, view) = ed.win_state(id);
+        draw_window(&mut f, ed, &ed.bufs[bi], view, r, id == ed.win);
     }
 
     // Command / message line(s).
@@ -352,16 +191,8 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
         }
     }
 
-    // Cursor.
-    let cur = b.cursor;
-    let mut dcol = b.display_col(cur.line, cur.col, ts);
-    if !matches!(ed.mode, Mode::Insert | Mode::Replace) && b.char_at(cur) == Some('\t') {
-        // Like Vim, a Normal-mode cursor on a tab sits on its last cell.
-        dcol += char_width('\t', dcol, ts) - 1;
-    }
-    let cx = gw + dcol.saturating_sub(b.left);
-    let cy = cur.line.saturating_sub(b.top);
-    f.cursor = (cx.min(w - 1), cy.min(text_h - 1));
+    let c = cursor_cell(ed);
+    f.cursor = (c.col.min(w - 1), c.line.min(h - 1));
     f.shape = match ed.mode {
         Mode::Insert => Shape::Bar,
         Mode::Replace => Shape::Underline,
@@ -370,10 +201,226 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
     f
 }
 
-/// Cursor position helper for tests and RPC (screen coordinates).
+/// Draw one window (text, status line, separator) into its rectangle.
+fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, active: bool) {
+    let ts = ed.set.tabstop;
+    let (ox, oy) = (r.x, r.y);
+    let text_h = r.text_h();
+    let text_w = r.text_w();
+    let gw = window::gutter_width(b, &ed.set).min(text_w);
+    let tw = text_w - gw;
+    let nlines = b.line_count();
+    let hl = ed.highlight_regex();
+    let lang = b.lang.filter(|_| ed.set.syntax);
+    let visual = (active && matches!(ed.mode, Mode::Visual | Mode::VisualLine)).then(|| ed.visual_bounds());
+    let inc_match = if active { ed.inc_match } else { None };
+    // Another window may have shortened the buffer since this view was fixed.
+    let top = view.top.min(b.last_line());
+    let cursor = view.cursor;
+
+    // Recover block-comment state from a bounded window above the viewport.
+    let mut in_block = false;
+    if let Some(lang) = lang.filter(|l| l.block_comment.is_some()) {
+        for l in top.saturating_sub(500)..top.min(nlines) {
+            if b.line_len(l) <= MAX_HL_LEN {
+                let chars: Vec<char> = b.line_slice(l).chars().collect();
+                syntax::advance_state(lang, &chars, &mut in_block);
+            }
+        }
+    }
+
+    for row in 0..text_h {
+        let y = oy + row;
+        let l = top + row;
+        if l >= nlines {
+            f.put(ox, y, "~", Style::fg(Color::Blue));
+            continue;
+        }
+        let is_cur = l == cursor.line;
+        let line_bg = if ed.set.cursorline && is_cur { Some(Color::AnsiValue(236)) } else { None };
+        if gw > 0 {
+            let num = if ed.set.relativenumber && !is_cur { l.abs_diff(cursor.line) } else { l + 1 };
+            let s = format!("{:>width$} ", num, width = gw - 1);
+            let st = if is_cur { Style { fg: Some(Color::Yellow), bg: line_bg, ..Default::default() } } else { Style::fg(Color::DarkGrey) };
+            f.text_until(ox, y, &s, st, ox + gw);
+        }
+        if let Some(bg) = line_bg {
+            for x in gw..text_w {
+                f.put(ox + x, y, " ", Style { bg: Some(bg), ..Default::default() });
+            }
+        }
+        let len = b.line_len(l);
+        let chars: Vec<char> = b.line_slice(l).chars().collect();
+        let mut styles = vec![Style { bg: line_bg, ..Default::default() }; len + 1];
+        if let Some(lang) = lang {
+            if len <= MAX_HL_LEN {
+                for (i, t) in syntax::highlight(lang, &chars, &mut in_block).into_iter().enumerate() {
+                    styles[i] = Style { bg: line_bg, ..tok_style(t) };
+                }
+            }
+        }
+        let mut mark = |s: usize, e: usize, st: Style| {
+            for x in styles.iter_mut().take(e.min(len + 1)).skip(s) {
+                *x = st;
+            }
+        };
+        if let Some(re) = &hl {
+            if len <= MAX_HL_LEN {
+                let line = b.line_cow(l);
+                for (s, e) in search::line_matches(&line, re) {
+                    mark(s, e, Style { fg: Some(Color::Black), bg: Some(Color::Yellow), ..Default::default() });
+                }
+            }
+        }
+        if let Some((s, e)) = inc_match {
+            if s.line == l {
+                let end = if e.line == l { e.col } else { len };
+                mark(s.col, end.max(s.col + 1), Style { fg: Some(Color::Black), bg: Some(Color::DarkYellow), ..Default::default() });
+            }
+        }
+        if let Some((vs, ve)) = visual {
+            if l >= vs.line && l <= ve.line {
+                let (s, e) = if ed.mode == Mode::VisualLine {
+                    (0, len + 1)
+                } else {
+                    let s = if l == vs.line { vs.col } else { 0 };
+                    let e = if l == ve.line { ve.col + 1 } else { len + 1 };
+                    (s, e)
+                };
+                for st in styles.iter_mut().take(e.min(len + 1)).skip(s) {
+                    st.reverse = true;
+                }
+            }
+        }
+
+        let mut d = 0usize;
+        let left = view.left;
+        let x0 = ox + gw;
+        let put_vis = |f: &mut Frame, from: usize, to: usize, sym: &str, st: Style| {
+            for k in from.max(left)..to.min(left + tw) {
+                f.put(x0 + k - left, y, sym, st);
+            }
+        };
+        for (ci, &c) in chars.iter().enumerate() {
+            let cw = char_width(c, d, ts);
+            if d >= left + tw {
+                break;
+            }
+            let st = styles[ci];
+            if d + cw > left {
+                if c == '\t' {
+                    put_vis(f, d, d + cw, " ", st);
+                } else if (c as u32) < 0x20 || c == '\u{7f}' {
+                    let ctl = if c == '\u{7f}' { '?' } else { char::from_u32(c as u32 + 0x40).unwrap_or('?') };
+                    let cs = Style { fg: Some(Color::Blue), ..st };
+                    put_vis(f, d, d + 1, "^", cs);
+                    put_vis(f, d + 1, d + 2, ctl.encode_utf8(&mut [0; 4]), cs);
+                } else if cw == 0 {
+                    if d > left && d - left <= tw {
+                        let idx = y * f.w + x0 + d - left - 1;
+                        f.cells[idx].sym.push(c);
+                    }
+                } else if cw == 2 && (d < left || d + 2 > left + tw) {
+                    put_vis(f, d, d + 2, " ", st);
+                } else {
+                    let x = x0 + d - left;
+                    f.put(x, y, c.encode_utf8(&mut [0; 4]), st);
+                    if cw == 2 {
+                        f.put(x + 1, y, "", st);
+                    }
+                }
+            }
+            d += cw;
+        }
+        // Show selected / highlighted line ends (e.g. empty lines in visual mode).
+        if styles[len].reverse && d >= left && d < left + tw {
+            f.put(x0 + d - left, y, " ", styles[len]);
+        }
+    }
+
+    // Separator between side-by-side windows.
+    if r.sep {
+        for y in oy..oy + r.h {
+            f.put(ox + r.w - 1, y, "│", Style::fg(Color::DarkGrey));
+        }
+    }
+
+    // Status line.
+    let sy = oy + text_h;
+    let end = ox + text_w;
+    let bar = if active {
+        Style { reverse: true, ..Default::default() }
+    } else {
+        Style { fg: Some(Color::Grey), bg: Some(Color::AnsiValue(238)), ..Default::default() }
+    };
+    for x in ox..end {
+        f.put(x, sy, " ", bar);
+    }
+    let mut x = ox;
+    if active {
+        let mode_bg = match ed.mode {
+            Mode::Normal | Mode::Command => Color::Blue,
+            Mode::Insert => Color::Green,
+            Mode::Replace => Color::Red,
+            Mode::Visual | Mode::VisualLine => Color::Magenta,
+        };
+        x = f.text_until(x, sy, &format!(" {} ", ed.mode.name()), Style { fg: Some(Color::Black), bg: Some(mode_bg), bold: true, reverse: false }, end);
+    }
+    let pct = if nlines <= text_h {
+        "All".to_string()
+    } else if top == 0 {
+        "Top".to_string()
+    } else if top + text_h >= nlines {
+        "Bot".to_string()
+    } else {
+        format!("{}%", top * 100 / (nlines - text_h))
+    };
+    let right = format!(
+        "{}  {}  {}:{}  {} ",
+        b.lang.map_or("text", |l| l.name),
+        if b.crlf { "dos" } else { "unix" },
+        cursor.line + 1,
+        cursor.col + 1,
+        pct
+    );
+    let rw = right.width();
+    let flag = if b.modified() { " [+]" } else { "" };
+    let mut name = b.display_name();
+    // Room for " name[+]"; the right part is dropped when both do not fit
+    // (narrow windows), so the name gets that room instead.
+    let room = text_w.saturating_sub(x - ox + flag.len() + 1);
+    let show_right = name.width() + rw < room;
+    let avail = if show_right { room - rw } else { room };
+    if name.width() > avail {
+        // Keep the tail of long paths: "<…/dir/file.rs".
+        let mut acc = 0;
+        let tail: Vec<char> = name.chars().rev().take_while(|c| {
+            acc += char_width(*c, 0, 1);
+            acc < avail
+        }).collect();
+        name = std::iter::once('<').chain(tail.into_iter().rev()).collect();
+    }
+    x = f.text_until(x, sy, &format!(" {name}{flag}"), bar, end);
+    if show_right && x + rw < end {
+        f.text_until(end - rw, sy, &right, bar, end);
+    }
+}
+
+/// Screen cell of the active window's cursor (also for tests and RPC).
 pub fn cursor_cell(ed: &Editor) -> Pos {
+    let r = ed.win_rect(ed.win);
     let b = ed.buf();
-    Pos::new(b.cursor.line - b.top, ed.gutter_width() + b.display_col(b.cursor.line, b.cursor.col, ed.set.tabstop) - b.left)
+    let ts = ed.set.tabstop;
+    let gw = ed.gutter_width().min(r.text_w());
+    let cur = b.cursor;
+    let mut dcol = b.display_col(cur.line, cur.col, ts);
+    if !matches!(ed.mode, Mode::Insert | Mode::Replace) && b.char_at(cur) == Some('\t') {
+        // Like Vim, a Normal-mode cursor on a tab sits on its last cell.
+        dcol += char_width('\t', dcol, ts) - 1;
+    }
+    let x = (gw + dcol.saturating_sub(b.left)).min(r.text_w().saturating_sub(1));
+    let y = cur.line.saturating_sub(b.top).min(r.text_h().saturating_sub(1));
+    Pos::new(r.y + y, r.x + x)
 }
 
 #[derive(Default)]
