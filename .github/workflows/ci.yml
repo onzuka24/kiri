@@ -12,7 +12,8 @@ env:
   CARGO_TERM_COLOR: always
   # Same versions as the development machine (see CLAUDE.md). Vim and Neovim
   # behave differently between versions, so the differential test pins them.
-  RUST_VERSION: "1.99.1"
+  # The Rust version is not written here: it is read from mise.toml, so the
+  # development machine and CI cannot drift apart.
   VIM_VERSION: "9.1.1752"
   NVIM_VERSION: "0.12.6"
 
@@ -21,10 +22,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install Rust
+      - name: Install Rust (version from mise.toml)
         run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
-          rustup default "$RUST_VERSION"
+          v=$(sed -n 's/^rust *= *"\([^"]*\)".*/\1/p' mise.toml)
+          test -n "$v" || { echo "rust version not found in mise.toml" >&2; exit 1; }
+          rustup toolchain install "$v" --profile minimal --component clippy
+          rustup default "$v"
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
       - run: cargo clippy --all-targets -- -D warnings
@@ -33,10 +36,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install Rust
+      - name: Install Rust (version from mise.toml)
         run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal
-          rustup default "$RUST_VERSION"
+          v=$(sed -n 's/^rust *= *"\([^"]*\)".*/\1/p' mise.toml)
+          test -n "$v" || { echo "rust version not found in mise.toml" >&2; exit 1; }
+          rustup toolchain install "$v" --profile minimal
+          rustup default "$v"
       - uses: Swatinem/rust-cache@v2
       - name: Cache Vim
         id: vim-cache

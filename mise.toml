@@ -1,0 +1,14 @@
+# 開発と CI で同じ Rust を使うための固定。
+#
+# ここに書く版は「実際に検証している版」で、動く下限（MSRV）ではない。
+#
+# rust-toolchain.toml ではなく mise.toml にしているのには理由がある。mise は
+# RUSTUP_TOOLCHAIN という環境変数で版を指定し、この環境変数は rust-toolchain.toml
+# より優先される。そのため、ホームの mise 設定で Rust を入れていると、
+# rust-toolchain.toml は無視される。
+#
+# CI（.github/workflows/ci.yml）も、この行から版を読む。
+# 版を上げるときは、ここだけを書き換え、CLAUDE.md の「検証の手順」を通す。
+
+[tools]
+rust = "1.99.1"
