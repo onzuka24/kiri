@@ -35,6 +35,12 @@ pub enum Motion {
     Mark(char, bool),
     /// `/` or `?` after an operator (or in Visual mode): prompts for a pattern.
     SearchPrompt(bool),
+    /// `gj` / `gk`: down / up a screen row ('wrap').
+    ScreenDown,
+    ScreenUp,
+    /// `g0` / `g$`: start / end of the screen row.
+    ScreenLineStart,
+    ScreenLineEnd,
 }
 
 impl Motion {
@@ -294,6 +300,10 @@ fn parse_motion(keys: &[Key], i: usize) -> P<Motion> {
         Char('g') => match keys.get(i + 1) {
             None => return P::Inc,
             Some(Char('g')) => M::GotoFirst,
+            Some(Char('j') | Down) => M::ScreenDown,
+            Some(Char('k') | Up) => M::ScreenUp,
+            Some(Char('0') | Home) => M::ScreenLineStart,
+            Some(Char('$') | End) => M::ScreenLineEnd,
             Some(Char('e')) => M::WordEndBack(false),
             Some(Char('E')) => M::WordEndBack(true),
             _ => return P::Bad,

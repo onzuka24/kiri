@@ -23,6 +23,8 @@ from nvim_rpc import Nvim
 CODE = "fn main() {\n    let x = foo(a, b);\n    if x > 1 {\n        bar(\"hi there\", 'c');\n    }\n}\n"
 INDENTED = "aaaa bbbb cccc\n      dddd eeee\n  ffff gggg hhhh\n        iiii\njjjj kkkk\n"
 NUMBERED = "".join(f"line {i}\n" for i in range(1, 16))
+LONG = ("alpha beta gamma delta " * 8).strip() + "\nshort\n" + "a" + "あいうえお" * 20 + "\nend\n"
+TALL = "".join(f"{i} " + ("word " * (8 + 30 * (i % 3 == 0))).strip() + "\n" for i in range(40))
 PROSE = "The quick brown fox jumps over the lazy dog.\nfoo.bar(baz) + qux\n\n  indented line here\nlast line\n"
 CASES = [
   (PROSE, "dw"), (PROSE, "3dw"), (PROSE, "d2w"), (PROSE, "wwdw"), (PROSE, "$dw"), (PROSE, "dW"), (PROSE, "jdW"),
@@ -94,6 +96,13 @@ CASES = [
   *[("ab\n\ncd\n", k) for k in ["jsX<Esc>", "jclX<Esc>", "jchX<Esc>", "jcwX<Esc>", "jdlX", "jdlp", "j2sX<Esc>", "jVkc<Esc>j.", "sX<Esc>jVc<Esc>j."]],
   # `.` after a Visual change: the same amount of text from the cursor (`:h visual-repeat`).
   *[(INDENTED, k) for k in ["vlld.", "wvjd.", "Vj>j.", "wvllcAB<Esc>w.", "vlr*w.", "VjJj.", "wv~w.", "wvjlU.", "ww<C-v><Esc>vjlx."]],
+  # 'wrap' (80 columns, no numbers): screen-row motions (#3).
+  *[(LONG, ":set nonu<CR>" + k) for k in ["gjx", "wgjx", "2gjx", "gjgkx", "jgkx", "g$x", "gjg0x", "gjg$x", "$gkx", "$gjx",
+                                          "dgj", "gjdg0", "gjdg$", "4gjx", "jjgjx", "jjgjgjx", "jj$gkx", "Ggkx", "jj3gkx"]],
+  *[(LONG, ":set nonu nowrap<CR>" + k) for k in ["g$x", "gjx", "jjgkx"]],
+  # H, M, L and zz / zt / zb count screen rows with 'wrap'.
+  *[(TALL, ":set nonu so=0<CR>" + k) for k in ["Lx", "Mx", "Hx", "GHx", "GMx", "20jztHx", "20jzbLx", "20jzzHx", "20jzzLx",
+                                                "20jzzMx", "<C-e>Hx", "3<C-e>Lx", "G<C-y>Lx", "20Gzt<C-y>Hx"]],
 ]
 # Differences from Neovim that are accepted, with the reason (none at the
 # moment; #21 fixed the last ones).

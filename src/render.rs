@@ -14,6 +14,7 @@ use crate::editor::{CmdKind, Editor, Mode};
 use crate::search;
 use crate::syntax::{self, Tok};
 use crate::window::{self, Rect, View};
+use crate::wrap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Style {
@@ -233,25 +234,36 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
         }
     }
 
-    for row in 0..text_h {
+    let wrap = ed.set.wrap;
+    let x0 = ox + gw;
+    let nontext = Style::fg(Color::Blue);
+    let (mut row, mut l) = (0, top);
+    while row < text_h {
         let y = oy + row;
-        let l = top + row;
         if l >= nlines {
-            f.put(ox, y, "~", Style::fg(Color::Blue));
+            f.put(ox, y, "~", nontext);
+            row += 1;
             continue;
         }
         let is_cur = l == cursor.line;
         let line_bg = if ed.set.cursorline && is_cur { Some(Color::AnsiValue(236)) } else { None };
-        if gw > 0 {
+        // Screen rows of this line in the window: all of it, less the rows
+        // scrolled off the top line, cut at the bottom.
+        let skip = if wrap && l == top { view.skip } else { 0 };
+        let line_rows = if wrap { wrap::rows(b, l, tw, ts) } else { 1 };
+        let shown = (line_rows - skip.min(line_rows - 1)).min(text_h - row);
+        for k in 0..shown {
+            if let Some(bg) = line_bg {
+                for x in 0..text_w {
+                    f.put(ox + x, y + k, " ", Style { bg: Some(bg), ..Default::default() });
+                }
+            }
+        }
+        if gw > 0 && skip == 0 {
             let num = if ed.set.relativenumber && !is_cur { l.abs_diff(cursor.line) } else { l + 1 };
             let s = format!("{:>width$} ", num, width = gw - 1);
             let st = if is_cur { Style { fg: Some(Color::Yellow), bg: line_bg, ..Default::default() } } else { Style::fg(Color::DarkGrey) };
             f.text_until(ox, y, &s, st, ox + gw);
-        }
-        if let Some(bg) = line_bg {
-            for x in gw..text_w {
-                f.put(ox + x, y, " ", Style { bg: Some(bg), ..Default::default() });
-            }
         }
         let len = b.line_len(l);
         let chars: Vec<char> = b.line_slice(l).chars().collect();
@@ -297,9 +309,25 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
             }
         }
 
+        if wrap {
+            draw_wrapped(f, b, l, &styles, WrapArea { x0, y0: y as isize - skip as isize, top: y, bottom: y + shown, width: tw, ts });
+            if skip > 0 {
+                // Like Neovim: the line is shown from its middle.
+                f.text_until(ox, y, "<<<", nontext, ox + text_w);
+            }
+            if l != top && skip.min(line_rows - 1) + shown < line_rows {
+                // Neovim's 'display' "lastline": the rest does not fit (not
+                // for the first line, which then fills the window).
+                let at = (ox + text_w).saturating_sub(3).max(ox);
+                f.text_until(at, y + shown - 1, "@@@", nontext, ox + text_w);
+            }
+            row += shown;
+            l += 1;
+            continue;
+        }
+
         let mut d = 0usize;
         let left = view.left;
-        let x0 = ox + gw;
         let put_vis = |f: &mut Frame, from: usize, to: usize, sym: &str, st: Style| {
             for k in from.max(left)..to.min(left + tw) {
                 f.put(x0 + k - left, y, sym, st);
@@ -320,9 +348,11 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
                     put_vis(f, d, d + 1, "^", cs);
                     put_vis(f, d + 1, d + 2, ctl.encode_utf8(&mut [0; 4]), cs);
                 } else if cw == 0 {
-                    if d > left && d - left <= tw {
+                    if d > left && d - left <= tw && y < f.h {
                         let idx = y * f.w + x0 + d - left - 1;
-                        f.cells[idx].sym.push(c);
+                        if idx < f.cells.len() {
+                            f.cells[idx].sym.push(c);
+                        }
                     }
                 } else if cw == 2 && (d < left || d + 2 > left + tw) {
                     put_vis(f, d, d + 2, " ", st);
@@ -340,6 +370,8 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
         if styles[len].reverse && d >= left && d < left + tw {
             f.put(x0 + d - left, y, " ", styles[len]);
         }
+        row += 1;
+        l += 1;
     }
 
     // Separator between side-by-side windows.
@@ -411,6 +443,83 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
     }
 }
 
+/// Where a wrapped line goes: screen rows `top..bottom` are the window's,
+/// `y0` is the screen row of the line's first row (negative when scrolled
+/// off), `x0` the first text column.
+struct WrapArea {
+    x0: usize,
+    y0: isize,
+    top: usize,
+    bottom: usize,
+    width: usize,
+    ts: usize,
+}
+
+/// Draw line `l` wrapped at `a.width` cells (see `wrap::walk`).
+fn draw_wrapped(f: &mut Frame, b: &Buffer, l: usize, styles: &[Style], a: WrapArea) {
+    let w = a.width.max(2);
+    // Put `sym` at cell `cell` of the line (counted from its start), if the
+    // row is in the window.
+    let put = |f: &mut Frame, cell: usize, sym: &str, st: Style| -> Option<usize> {
+        let y = a.y0 + (cell / w) as isize;
+        if y < a.top as isize || y >= a.bottom as isize {
+            return None;
+        }
+        let (x, y) = (a.x0 + cell % w, y as usize);
+        f.put(x, y, sym, st);
+        Some(y * f.w + x)
+    };
+    let mut prev: Option<usize> = None;
+    let mut fillers = Vec::new();
+    let end = wrap::walk(
+        b,
+        l,
+        w,
+        a.ts,
+        |r, c| fillers.push(r * w + c),
+        |ci, c, cell| {
+            if a.y0 + cell.row as isize >= a.bottom as isize {
+                return false;
+            }
+            let at = cell.row * w + cell.col;
+            let st = styles[ci];
+            if c == '\t' {
+                for k in 0..cell.width {
+                    put(f, at + k, " ", st);
+                }
+            } else if (c as u32) < 0x20 || c == '\u{7f}' {
+                let ctl = if c == '\u{7f}' { '?' } else { char::from_u32(c as u32 + 0x40).unwrap_or('?') };
+                let cs = Style { fg: Some(Color::Blue), ..st };
+                put(f, at, "^", cs);
+                put(f, at + 1, ctl.encode_utf8(&mut [0; 4]), cs);
+            } else if cell.width == 0 {
+                // A combining char joins the cell before it.
+                if let Some(i) = prev {
+                    f.cells[i].sym.push(c);
+                }
+                return true;
+            } else {
+                prev = put(f, at, c.encode_utf8(&mut [0; 4]), st);
+                if cell.width == 2 {
+                    put(f, at + 1, "", st);
+                }
+                return true;
+            }
+            prev = None;
+            true
+        },
+    );
+    // A double-width char moved to the next row leaves this in its place.
+    for cell in fillers {
+        put(f, cell, ">", Style::fg(Color::Blue));
+    }
+    // Show selected / highlighted line ends (e.g. empty lines in visual mode).
+    let len = styles.len() - 1;
+    if styles[len].reverse {
+        put(f, end.0 * w + end.1, " ", styles[len]);
+    }
+}
+
 /// Screen cell of the active window's cursor (also for tests and RPC).
 pub fn cursor_cell(ed: &Editor) -> Pos {
     let r = ed.win_rect(ed.win);
@@ -422,6 +531,18 @@ pub fn cursor_cell(ed: &Editor) -> Pos {
     if !matches!(ed.mode, Mode::Insert | Mode::Replace) && b.char_at(cur) == Some('\t') {
         // Like Vim, a Normal-mode cursor on a tab sits on its last cell.
         dcol += char_width('\t', dcol, ts) - 1;
+    }
+    if ed.set.wrap {
+        let tw = r.text_w().saturating_sub(gw).max(2);
+        let (crow, ccol) = wrap::place(b, cur.line, cur.col, tw, ts);
+        let mut at = crow * tw + ccol;
+        if !matches!(ed.mode, Mode::Insert | Mode::Replace) && b.char_at(cur) == Some('\t') {
+            let d = b.display_col(cur.line, cur.col, ts);
+            at += char_width('\t', d, ts) - 1;
+        }
+        let above: usize = (b.top..cur.line).map(|l| wrap::rows(b, l, tw, ts)).sum();
+        let y = (above + at / tw).saturating_sub(b.skip).min(r.text_h().saturating_sub(1));
+        return Pos::new(r.y + y, r.x + gw + at % tw);
     }
     let x = (gw + dcol.saturating_sub(b.left)).min(r.text_w().saturating_sub(1));
     let y = cur.line.saturating_sub(b.top).min(r.text_h().saturating_sub(1));
@@ -530,6 +651,7 @@ mod tests {
         let mut ed = Editor::new();
         ed.bufs[0] = Buffer::from_text(&"0123456789".repeat(5));
         ed.set.number = false;
+        ed.set.wrap = false;
         ed.resize(10, 4);
         ed.feed_str("$");
         let f = build(&ed, 10, 4);

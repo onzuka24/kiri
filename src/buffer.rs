@@ -100,6 +100,9 @@ pub struct Buffer {
     pub want_dirty: bool,
     pub top: usize,
     pub left: usize,
+    /// With 'wrap', screen rows of line `top` scrolled off (only when that
+    /// line is taller than the window, as Vim's `w_skipcol`).
+    pub skip: usize,
     pub undo: Vec<Snapshot>,
     pub redo: Vec<Snapshot>,
     pub marks: HashMap<char, Pos>,
@@ -204,6 +207,7 @@ impl Buffer {
             want_dirty: false,
             top: 0,
             left: 0,
+            skip: 0,
             undo: Vec::new(),
             redo: Vec::new(),
             marks: HashMap::new(),

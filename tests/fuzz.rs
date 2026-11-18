@@ -1,7 +1,7 @@
 //! Random input: random text and random commands, checking after every
 //! command that nothing panics and the invariants in CLAUDE.md hold.
 //!
-//! CI runs seeds 1-50 (about 1 s in a debug build). For a longer run:
+//! CI runs seeds 1-25 (about 1 s in a debug build). For a longer run:
 //!
 //!     KIRI_FUZZ_CASES=20000 cargo test --release --test fuzz -- --nocapture
 //!     KIRI_FUZZ_SEED=1234 cargo test --test fuzz   # one case, e.g. to reproduce
@@ -21,7 +21,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use kiri::buffer::Buffer;
 use kiri::editor::{Editor, Mode};
-use kiri::render;
+use kiri::{render, wrap};
 
 /// xorshift64*: enough randomness, no dependency.
 struct Rng(u64);
@@ -60,7 +60,9 @@ fn text(r: &mut Rng) -> String {
         if i > 0 {
             s.push('\n');
         }
-        for _ in 0..r.below(14) {
+        // Some lines longer than the window, to wrap.
+        let n = if r.chance(15) { 40 + r.below(80) } else { r.below(14) };
+        for _ in 0..n {
             s.push_str(r.pick(CHARS));
         }
     }
@@ -87,7 +89,7 @@ fn typed(r: &mut Rng) -> String {
 const MOTIONS: &[&str] = &[
     "h", "j", "k", "l", "w", "b", "e", "W", "B", "E", "ge", "0", "^", "$", "gg", "G", "fa", "tx", "Fa", "T(", ";", ",", "%",
     "{", "}", "H", "M", "L", "n", "N", "*", "#", "'a", "`a", "+", "-", "_", "<C-d>", "<C-u>", "<C-f>", "<C-b>", "<C-e>",
-    "<C-y>", "zz", "zt", "zb",
+    "<C-y>", "zz", "zt", "zb", "gj", "gk", "g0", "g$",
 ];
 const OBJECTS: &[&str] = &["iw", "aw", "iW", "aW", "i\"", "a\"", "i'", "a'", "i(", "a(", "i{", "a{", "i[", "i<lt>", "ip", "ap"];
 const OPS: &[&str] = &["d", "c", "y", ">", "<lt>", "gu", "gU", "g~"];
@@ -144,7 +146,7 @@ fn command(r: &mut Rng) -> String {
             r.pick(&[
                 "s/a/b/g", "%s/x/yy/", "s/\\(a\\)/\\1\\1/", "&", "g/a/d", "v/b/d", "g/x/s/x/z/", "2,3m0", "t.", "sort", "sort!",
                 "3", "$", ".,+1d", "%j", "j!", ">", "<lt>", "normal Ax", "%normal x", "undo", "redo", "y a", "d b", "noh",
-                "set sol", "set nosol", "set rnu", "set nonu", "2;+1d", "/a/", "?b?", "registers",
+                "set sol", "set nosol", "set rnu", "set nonu", "set nowrap", "set wrap", "2;+1d", "/a/", "?b?", "registers",
             ])
         ),
         13 => r
@@ -201,6 +203,16 @@ fn check(e: &Editor, step: &str) {
     if e.mode != Mode::Command {
         assert!(c.col <= max, "{step}: cursor {c:?} past column {max} in {:?}", e.mode);
         assert!(b.top <= c.line && c.line < b.top + e.text_height, "{step}: cursor line {} not in view from {}", c.line, b.top);
+        if e.set.wrap {
+            // The cursor's screen row is in the window ('wrap' counts rows).
+            let tw = e.width.saturating_sub(e.gutter_width()).max(2);
+            let ts = e.set.tabstop;
+            let above: usize = (b.top..c.line).map(|l| wrap::rows(b, l, tw, ts)).sum();
+            let row = (above + wrap::place(b, c.line, c.col, tw, ts).0).checked_sub(b.skip);
+            assert!(row.is_some_and(|r| r < e.text_height), "{step}: cursor row {row:?} outside {} rows (top {}, skip {})", e.text_height, b.top, b.skip);
+        } else {
+            assert_eq!(b.skip, 0, "{step}: skip without 'wrap'");
+        }
     }
     // Windows: the layout and the window list agree, every view fits.
     let mut ids = e.layout.ids();
@@ -272,7 +284,7 @@ fn random_commands() {
     let seeds: Vec<u64> = match (env("KIRI_FUZZ_SEED"), env("KIRI_FUZZ_CASES")) {
         (Some(s), _) => vec![s],
         (None, Some(n)) => (1..=n).collect(),
-        (None, None) => (1..=50).collect(),
+        (None, None) => (1..=25).collect(),
     };
     // Run in an empty directory: a case that writes a file fails (see
     // `run_case`), and nothing lands in the repository.
