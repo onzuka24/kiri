@@ -1,0 +1,2323 @@
+//! The editor state machine: modes, operators, insert mode, visual mode,
+//! dot-repeat and undo grouping. Completely independent of the terminal, so it
+//! can be driven by tests, the headless runner or RPC clients.
+
+use std::cell::RefCell;
+use std::path::Path;
+
+use regex::Regex;
+
+use crate::buffer::{char_width, Buffer, Pos, Snapshot};
+use crate::key::Key;
+use crate::motion::{self, class, is_keyword_char, Class};
+use crate::parser::{parse_normal, parse_visual, Act, Cmd, InsertAt, Motion, Op, Parsed, Scroll, Target, TextObj, VAct};
+use crate::register::{Reg, Registers};
+use crate::search;
+use crate::settings::Settings;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Normal,
+    Insert,
+    Replace,
+    Visual,
+    VisualLine,
+    Command,
+}
+
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Normal => "NORMAL",
+            Mode::Insert => "INSERT",
+            Mode::Replace => "REPLACE",
+            Mode::Visual => "VISUAL",
+            Mode::VisualLine => "V-LINE",
+            Mode::Command => "COMMAND",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CmdKind {
+    Ex,
+    Search(bool),
+}
+
+/// An operator range: `[start, end)` char indices, or an inclusive line span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Range {
+    Chars(usize, usize),
+    Lines(usize, usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MKind {
+    Exclusive,
+    Inclusive,
+    Linewise,
+}
+
+/// What a `/` or `?` prompt was opened for, besides plain cursor movement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SearchPending {
+    Op { op: Op, reg: Option<char>, count: Option<usize> },
+    Visual(Mode),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Want {
+    Update,
+    Keep,
+    End,
+}
+
+pub struct Editor {
+    pub bufs: Vec<Buffer>,
+    pub cur: usize,
+    pub mode: Mode,
+    pub pending: Vec<Key>,
+    pub regs: Registers,
+    pub cmdline: String,
+    pub cmd_kind: CmdKind,
+    pub(crate) cmd_hist: Vec<String>,
+    pub(crate) search_hist: Vec<String>,
+    hist_pos: Option<usize>,
+    cmd_ctrl_r: bool,
+    /// (text, is_error). Multi-line messages wait for a key press.
+    pub msg: Option<(String, bool)>,
+    pub set: Settings,
+    pub last_search: Option<String>,
+    pub last_search_fwd: bool,
+    pub hl_off: bool,
+    re_cache: RefCell<Option<(String, Regex)>>,
+    last_find: Option<(char, bool, bool)>,
+    pub(crate) last_sub: Option<(String, String, String)>,
+    dot: Vec<Key>,
+    dot_rec: Option<Vec<Key>>,
+    replaying: bool,
+    insert_count: usize,
+    insert_keys: Vec<Key>,
+    insert_prefix: Option<Key>,
+    insert_ctrl_r: bool,
+    replace_backup: Vec<Option<char>>,
+    undo_snap: Option<(usize, Snapshot)>,
+    pub(crate) undo_suspend: usize,
+    pub(crate) undo_managed: bool,
+    pub vanchor: Pos,
+    last_visual: Option<(Mode, Pos, Pos)>,
+    search_origin: Option<(Pos, usize, usize)>,
+    search_pending: Option<SearchPending>,
+    pub inc_match: Option<(Pos, Pos)>,
+    pub quit: bool,
+    pub text_height: usize,
+    pub width: usize,
+    pub(crate) want: Want,
+    /// Register being recorded into with `q`, and the keys so far.
+    pub recording: Option<(char, Vec<Key>)>,
+    last_macro: Option<char>,
+    macro_depth: usize,
+}
+
+impl Default for Editor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn opens_block(s: &str, python: bool) -> bool {
+    let t = s.trim_end();
+    t.ends_with(['{', '[', '(']) || (python && t.ends_with(':'))
+}
+
+fn case_map(c: char, op: Op) -> String {
+    match op {
+        Op::Lower => c.to_lowercase().collect(),
+        Op::Upper => c.to_uppercase().collect(),
+        _ => {
+            if c.is_lowercase() {
+                c.to_uppercase().collect()
+            } else if c.is_uppercase() {
+                c.to_lowercase().collect()
+            } else {
+                c.to_string()
+            }
+        }
+    }
+}
+
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+impl Editor {
+    pub fn new() -> Editor {
+        Editor {
+            bufs: vec![Buffer::empty()],
+            cur: 0,
+            mode: Mode::Normal,
+            pending: Vec::new(),
+            regs: Registers::default(),
+            cmdline: String::new(),
+            cmd_kind: CmdKind::Ex,
+            cmd_hist: Vec::new(),
+            search_hist: Vec::new(),
+            hist_pos: None,
+            cmd_ctrl_r: false,
+            msg: None,
+            set: Settings::default(),
+            last_search: None,
+            last_search_fwd: true,
+            hl_off: false,
+            re_cache: RefCell::new(None),
+            last_find: None,
+            last_sub: None,
+            dot: Vec::new(),
+            dot_rec: None,
+            replaying: false,
+            insert_count: 1,
+            insert_keys: Vec::new(),
+            insert_prefix: None,
+            insert_ctrl_r: false,
+            replace_backup: Vec::new(),
+            undo_snap: None,
+            undo_suspend: 0,
+            undo_managed: false,
+            vanchor: Pos::default(),
+            last_visual: None,
+            search_origin: None,
+            search_pending: None,
+            inc_match: None,
+            quit: false,
+            text_height: 22,
+            width: 80,
+            want: Want::Update,
+            recording: None,
+            last_macro: None,
+            macro_depth: 0,
+        }
+    }
+
+    // ---- accessors ------------------------------------------------------
+
+    pub fn buf(&self) -> &Buffer {
+        &self.bufs[self.cur]
+    }
+
+    pub fn bufm(&mut self) -> &mut Buffer {
+        &mut self.bufs[self.cur]
+    }
+
+    pub fn info(&mut self, s: impl Into<String>) {
+        self.msg = Some((s.into(), false));
+    }
+
+    pub fn error(&mut self, s: impl Into<String>) {
+        self.msg = Some((s.into(), true));
+    }
+
+    pub fn resize(&mut self, width: usize, height: usize) {
+        self.width = width.max(1);
+        self.text_height = height.saturating_sub(2).max(1);
+        self.scroll_to_cursor();
+    }
+
+    pub fn gutter_width(&self) -> usize {
+        if self.set.number || self.set.relativenumber {
+            let mut n = self.buf().line_count();
+            let mut digits = 1;
+            while n >= 10 {
+                n /= 10;
+                digits += 1;
+            }
+            digits.max(3) + 1
+        } else {
+            0
+        }
+    }
+
+    pub fn pending_display(&self) -> String {
+        self.pending.iter().map(|k| k.to_string()).collect()
+    }
+
+    pub(crate) fn indent_unit(&self) -> String {
+        if self.set.expandtab {
+            " ".repeat(self.set.shiftwidth.max(1))
+        } else {
+            "\t".to_string()
+        }
+    }
+
+    /// Compiled regex for `pat` under the current case settings (cached).
+    pub fn regex_for(&self, pat: &str) -> Result<Regex, String> {
+        let key = format!("{}{}{}", u8::from(self.set.ignorecase), u8::from(self.set.smartcase), pat);
+        if let Some((k, re)) = &*self.re_cache.borrow() {
+            if *k == key {
+                return Ok(re.clone());
+            }
+        }
+        let re = search::build_regex(pat, self.set.ignorecase, self.set.smartcase)?;
+        *self.re_cache.borrow_mut() = Some((key, re.clone()));
+        Ok(re)
+    }
+
+    /// Regex to highlight (hlsearch), if any.
+    pub fn highlight_regex(&self) -> Option<Regex> {
+        if !self.set.hlsearch || self.hl_off {
+            return None;
+        }
+        self.regex_for(self.last_search.as_deref()?).ok()
+    }
+
+    // ---- files / buffers --------------------------------------------------
+
+    pub fn open(&mut self, path: &Path) -> Result<(), String> {
+        if let Some(i) = self
+            .bufs
+            .iter()
+            .position(|b| b.path.as_deref().is_some_and(|p| same_file(p, path)))
+        {
+            self.switch_buffer(i);
+            return Ok(());
+        }
+        let (b, msg) = Buffer::open(path).map_err(|e| format!("\"{}\": {e}", path.display()))?;
+        let c = self.buf();
+        if c.path.is_none() && !c.modified() && c.text.len_chars() == 0 {
+            self.bufs[self.cur] = b;
+        } else {
+            self.bufs.push(b);
+            self.cur = self.bufs.len() - 1;
+        }
+        self.info(msg);
+        Ok(())
+    }
+
+    pub fn switch_buffer(&mut self, i: usize) {
+        if i < self.bufs.len() {
+            self.cur = i;
+            self.mode = Mode::Normal;
+            self.pending.clear();
+        }
+    }
+
+    // ---- key dispatch -----------------------------------------------------
+
+    pub fn feed(&mut self, keys: &[Key]) {
+        for &k in keys {
+            self.handle_key(k);
+            if self.quit {
+                break;
+            }
+        }
+    }
+
+    pub fn feed_str(&mut self, notation: &str) {
+        self.feed(&Key::parse_seq(notation));
+    }
+
+    pub fn handle_key(&mut self, key: Key) {
+        if self.macro_depth == 0 && !self.replaying {
+            if let Some((_, keys)) = &mut self.recording {
+                keys.push(key);
+            }
+        }
+        if self.msg.as_ref().is_some_and(|(m, _)| m.contains('\n')) {
+            self.msg = None;
+            if matches!(key, Key::Enter | Key::Char(' ') | Key::Esc) {
+                return;
+            }
+        } else if self.pending.is_empty() && self.mode == Mode::Normal && !self.replaying {
+            self.msg = None;
+        }
+        self.want = Want::Update;
+        match self.mode {
+            Mode::Normal => self.normal_key(key),
+            Mode::Insert | Mode::Replace => self.insert_key(key),
+            Mode::Visual | Mode::VisualLine => self.visual_key(key),
+            Mode::Command => self.cmdline_key(key),
+        }
+        self.finish_key();
+    }
+
+    pub(crate) fn finish_key(&mut self) {
+        self.clamp_cursor();
+        if self.undo_suspend > 0 {
+            // Batch execution (`:normal`, `:g`): viewport is fixed up once at the end.
+            match self.want {
+                Want::Update if self.mode != Mode::Command => self.bufm().want_dirty = true,
+                Want::End => {
+                    let b = self.bufm();
+                    b.want_col = usize::MAX;
+                    b.want_dirty = false;
+                }
+                _ => {}
+            }
+            return;
+        }
+        if self.mode != Mode::Command {
+            let ts = self.set.tabstop;
+            let want = self.want;
+            let b = self.bufm();
+            match want {
+                Want::Update => b.want_col = b.display_col(b.cursor.line, b.cursor.col, ts),
+                Want::End => b.want_col = usize::MAX,
+                Want::Keep => {}
+            }
+            b.want_dirty = false;
+        }
+        self.scroll_to_cursor();
+    }
+
+    pub fn clamp_cursor(&mut self) {
+        let insertish = matches!(self.mode, Mode::Insert | Mode::Replace);
+        let b = self.bufm();
+        let last = b.last_line();
+        if b.cursor.line > last {
+            b.cursor.line = last;
+        }
+        let len = b.line_len(b.cursor.line);
+        let max = if insertish { len } else { len.saturating_sub(1) };
+        if b.cursor.col > max {
+            b.cursor.col = max;
+        }
+    }
+
+    pub fn scroll_to_cursor(&mut self) {
+        let h = self.text_height.max(1);
+        let so = self.set.scrolloff.min((h - 1) / 2);
+        let tw = self.width.saturating_sub(self.gutter_width()).max(1);
+        let ts = self.set.tabstop;
+        let b = &mut self.bufs[self.cur];
+        let line = b.cursor.line;
+        let last = b.last_line();
+        if line < b.top + so {
+            b.top = line.saturating_sub(so);
+        }
+        let want_bottom = (line + so).min(last);
+        if want_bottom >= b.top + h {
+            b.top = want_bottom + 1 - h;
+        }
+        b.top = b.top.min(last);
+        let d = b.display_col(line, b.cursor.col, ts);
+        let cw = b.char_at(b.cursor).map_or(1, |c| char_width(c, d, ts).max(1));
+        if d < b.left {
+            b.left = d;
+        } else if d + cw > b.left + tw {
+            b.left = d + cw - tw;
+        }
+    }
+
+    fn commit_undo(&mut self, bid: usize, snap: Snapshot) {
+        if self.undo_suspend > 0 {
+            return;
+        }
+        if let Some(b) = self.bufs.iter_mut().find(|b| b.id == bid) {
+            if b.version != snap.version {
+                b.push_undo(snap);
+            }
+        }
+    }
+
+    // ---- normal mode ------------------------------------------------------
+
+    fn normal_key(&mut self, key: Key) {
+        if key == Key::Esc {
+            self.pending.clear();
+            return;
+        }
+        if key == Key::Char('q') && self.pending.is_empty() && self.recording.is_some() {
+            self.stop_recording();
+            return;
+        }
+        self.pending.push(key);
+        let cmd = match parse_normal(&self.pending) {
+            Parsed::Incomplete => return,
+            Parsed::Invalid => {
+                self.pending.clear();
+                return;
+            }
+            Parsed::Done(c) => c,
+        };
+        let keys = std::mem::take(&mut self.pending);
+        self.run_normal(cmd, keys);
+    }
+
+    fn run_normal(&mut self, cmd: Cmd, keys: Vec<Key>) {
+        let manages_undo = matches!(cmd.act, Act::Undo | Act::Redo | Act::Repeat);
+        let snap = self.buf().snapshot();
+        let bid = self.buf().id;
+        if cmd.is_change() && !self.replaying {
+            self.dot_rec = Some(keys);
+        }
+        self.exec_normal(cmd);
+        if manages_undo {
+            return;
+        }
+        let awaiting_search = self.mode == Mode::Command && self.search_pending.is_some();
+        if matches!(self.mode, Mode::Insert | Mode::Replace) || awaiting_search {
+            if self.undo_snap.is_none() {
+                self.undo_snap = Some((bid, snap));
+            }
+        } else {
+            self.commit_undo(bid, snap);
+            if let Some(rec) = self.dot_rec.take() {
+                self.dot = rec;
+            }
+        }
+    }
+
+    /// Finish a change that spanned several key-handling steps (operator +
+    /// search prompt): commit its undo step and dot record unless it went on
+    /// into Insert mode.
+    fn finish_pending_change(&mut self) {
+        if matches!(self.mode, Mode::Insert | Mode::Replace) {
+            return;
+        }
+        if let Some((bid, snap)) = self.undo_snap.take() {
+            self.commit_undo(bid, snap);
+        }
+        if let Some(rec) = self.dot_rec.take() {
+            self.dot = rec;
+        }
+    }
+
+    fn exec_normal(&mut self, cmd: Cmd) {
+        let n = cmd.count.unwrap_or(1).max(1);
+        match cmd.act {
+            Act::Move(m) => self.do_move(m, cmd.count),
+            Act::Op { op, count2, target } => {
+                let count = match (cmd.count, count2) {
+                    (None, None) => None,
+                    (a, b) => Some(a.unwrap_or(1) * b.unwrap_or(1)),
+                };
+                if let Target::Motion(Motion::SearchPrompt(fwd)) = target {
+                    self.search_pending = Some(SearchPending::Op { op, reg: cmd.reg, count });
+                    self.enter_cmdline(CmdKind::Search(fwd), String::new());
+                    return;
+                }
+                if let Some(r) = self.op_range(op, target, count) {
+                    self.apply_op(op, r, cmd.reg, 1);
+                }
+            }
+            Act::Insert(at) => self.start_insert(at, n),
+            Act::ReplaceChar(c) => self.replace_char(c, n),
+            Act::ReplaceMode => {
+                self.start_insert(InsertAt::Before, n);
+                self.mode = Mode::Replace;
+            }
+            Act::ToggleCaseChar => self.toggle_case_char(n),
+            Act::Put { after } => self.put(cmd.reg, after, n),
+            Act::Join { spaces } => {
+                let l = self.buf().cursor.line;
+                self.join_lines(l, n.max(2), spaces);
+            }
+            Act::Undo => {
+                for _ in 0..n {
+                    if !self.bufm().undo() {
+                        self.info("Already at oldest change");
+                        break;
+                    }
+                }
+            }
+            Act::Redo => {
+                for _ in 0..n {
+                    if !self.bufm().redo() {
+                        self.info("Already at newest change");
+                        break;
+                    }
+                }
+            }
+            Act::Repeat => self.repeat(cmd.count),
+            Act::Visual => self.enter_visual(Mode::Visual),
+            Act::VisualLine => self.enter_visual(Mode::VisualLine),
+            Act::Reselect => {
+                if let Some((m, a, c)) = self.last_visual {
+                    self.mode = m;
+                    self.vanchor = a;
+                    self.bufm().cursor = c;
+                }
+            }
+            Act::CmdLine => self.enter_cmdline(CmdKind::Ex, String::new()),
+            Act::Search { fwd } => self.enter_cmdline(CmdKind::Search(fwd), String::new()),
+            Act::Scroll(s) => self.scroll(s, cmd.count),
+            Act::WriteQuit => self.run_ex("x"),
+            Act::QuitForce => self.quit = true,
+            Act::SetMark(c) => {
+                let c = if c == '`' { '\'' } else { c };
+                let b = self.bufm();
+                b.marks.insert(c, b.cursor);
+            }
+            Act::Increment(d) => self.increment(d * n as i64),
+            Act::FileInfo => self.file_info(),
+            Act::Interrupt => self.info("Type  :qa!  and press <Enter> to abandon all changes and exit"),
+            Act::Record(r) => self.recording = Some((r, Vec::new())),
+            Act::StopRecord => self.stop_recording(),
+            Act::PlayMacro(r) => self.play_macro(r, n),
+        }
+    }
+
+    fn stop_recording(&mut self) {
+        if let Some((r, mut keys)) = self.recording.take() {
+            keys.pop(); // the `q` that stopped recording
+            let text: String = keys.iter().map(|k| k.to_notation()).collect();
+            let reg = Reg { text, linewise: false };
+            if r.is_ascii_uppercase() {
+                self.regs.yank(Some(r), reg);
+            } else {
+                self.regs.yank(Some(r.to_ascii_lowercase()), reg);
+            }
+        }
+    }
+
+    fn play_macro(&mut self, r: char, n: usize) {
+        let r = if r == '@' {
+            match self.last_macro {
+                Some(r) => r,
+                None => {
+                    self.error("E748: No previously used register");
+                    return;
+                }
+            }
+        } else {
+            r
+        };
+        if r == ':' {
+            if let Some(c) = self.cmd_hist.last().cloned() {
+                for _ in 0..n {
+                    self.run_ex(&c);
+                }
+            }
+            self.last_macro = Some(r);
+            return;
+        }
+        let Some(reg) = self.regs.get(r) else { return };
+        if self.macro_depth > 100 {
+            self.error("E169: Command too recursive");
+            return;
+        }
+        self.last_macro = Some(r);
+        let keys = Key::parse_seq(&reg.text);
+        self.macro_depth += 1;
+        'outer: for _ in 0..n {
+            for &k in &keys {
+                self.handle_key(k);
+                if self.quit || self.msg.as_ref().is_some_and(|(_, err)| *err) {
+                    // Like Vim, an error aborts the rest of the macro.
+                    break 'outer;
+                }
+            }
+        }
+        self.macro_depth -= 1;
+    }
+
+    fn do_move(&mut self, m: Motion, count: Option<usize>) {
+        if let Motion::SearchPrompt(fwd) = m {
+            if matches!(self.mode, Mode::Visual | Mode::VisualLine) {
+                self.search_pending = Some(SearchPending::Visual(self.mode));
+            }
+            self.enter_cmdline(CmdKind::Search(fwd), String::new());
+            return;
+        }
+        let before = self.buf().cursor;
+        let Some((p, _)) = self.eval_motion(m, count, false) else { return };
+        let b = self.bufm();
+        if m.is_jump() {
+            b.marks.insert('\'', before);
+        }
+        b.cursor = p;
+        self.want = match m {
+            Motion::Up | Motion::Down => Want::Keep,
+            Motion::LineEnd => Want::End,
+            _ => Want::Update,
+        };
+    }
+
+    fn get_mark(&self, c: char) -> Option<Pos> {
+        let b = self.buf();
+        let c = if c == '`' { '\'' } else { c };
+        let p = match b.marks.get(&c) {
+            Some(p) => *p,
+            None if c == '\'' => Pos::default(),
+            None => return None,
+        };
+        let l = p.line.min(b.last_line());
+        Some(Pos::new(l, p.col.min(b.line_len(l))))
+    }
+
+    pub(crate) fn mark(&self, c: char) -> Option<Pos> {
+        self.get_mark(c)
+    }
+
+    fn search_step(&mut self, pat: &str, from: Pos, fwd: bool) -> Option<(Pos, Pos)> {
+        let re = match self.regex_for(pat) {
+            Ok(r) => r,
+            Err(e) => {
+                self.error(e);
+                return None;
+            }
+        };
+        match search::find(self.buf(), &re, from, fwd, self.set.wrapscan) {
+            Some((s, e, wrapped)) => {
+                if wrapped {
+                    // A warning, not an error: it must not abort macros.
+                    self.info(if fwd { "search hit BOTTOM, continuing at TOP" } else { "search hit TOP, continuing at BOTTOM" });
+                }
+                Some((s, e))
+            }
+            None => {
+                self.error(format!("E486: Pattern not found: {pat}"));
+                None
+            }
+        }
+    }
+
+    /// Fix the desired column from the cursor *before* a vertical move, so a
+    /// lazily-tracked column (batch mode) is not recomputed mid-sequence.
+    fn materialize_want(&mut self) {
+        let ts = self.set.tabstop;
+        let b = self.bufm();
+        if b.want_dirty {
+            b.want_col = b.want(ts);
+            b.want_dirty = false;
+        }
+    }
+
+    fn eval_motion(&mut self, m: Motion, count: Option<usize>, for_op: bool) -> Option<(Pos, MKind)> {
+        use MKind::*;
+        let n = count.unwrap_or(1).max(1);
+        if matches!(m, Motion::Up | Motion::Down) {
+            self.materialize_want();
+        }
+        match m {
+            Motion::Find { c, fwd, till } => {
+                self.last_find = Some((c, fwd, till));
+                let b = self.buf();
+                let col = motion::find_in_line(b, b.cursor, c, fwd, till, n, false)?;
+                return Some((Pos::new(b.cursor.line, col), if fwd { Inclusive } else { Exclusive }));
+            }
+            Motion::RepeatFind(rev) => {
+                let (c, fwd, till) = self.last_find?;
+                let fwd = fwd != rev;
+                let b = self.buf();
+                let col = motion::find_in_line(b, b.cursor, c, fwd, till, n, true)?;
+                return Some((Pos::new(b.cursor.line, col), if fwd { Inclusive } else { Exclusive }));
+            }
+            Motion::SearchNext(rev) => {
+                let Some(pat) = self.last_search.clone() else {
+                    self.error("E35: No previous regular expression");
+                    return None;
+                };
+                let fwd = self.last_search_fwd != rev;
+                self.hl_off = false;
+                let mut p = self.buf().cursor;
+                for _ in 0..n {
+                    p = self.search_step(&pat, p, fwd)?.0;
+                }
+                return Some((p, Exclusive));
+            }
+            Motion::SearchWord(fwd) => {
+                let b = self.buf();
+                let cur = b.cursor;
+                let chars: Vec<char> = b.line_slice(cur.line).chars().collect();
+                let mut s = cur.col;
+                while s < chars.len() && !is_keyword_char(chars[s]) {
+                    s += 1;
+                }
+                if s >= chars.len() {
+                    self.error("E348: No string under cursor");
+                    return None;
+                }
+                while s > 0 && is_keyword_char(chars[s - 1]) {
+                    s -= 1;
+                }
+                let mut e = s;
+                while e < chars.len() && is_keyword_char(chars[e]) {
+                    e += 1;
+                }
+                let word: String = chars[s..e].iter().collect();
+                let pat = format!("\\<{}\\>", regex::escape(&word));
+                self.last_search = Some(pat.clone());
+                self.last_search_fwd = fwd;
+                self.hl_off = false;
+                self.search_hist.retain(|h| *h != pat);
+                self.search_hist.push(pat.clone());
+                let mut p = Pos::new(cur.line, s);
+                for _ in 0..n {
+                    p = self.search_step(&pat, p, fwd)?.0;
+                }
+                return Some((p, Exclusive));
+            }
+            _ => {}
+        }
+        let h = self.text_height.max(1);
+        let so = self.set.scrolloff.min((h - 1) / 2);
+        let ts = self.set.tabstop;
+        let b = self.buf();
+        let r = &b.text;
+        let cur = b.cursor;
+        let last = b.last_line();
+        let idx = b.pos_to_idx(cur);
+        let fnb = |l: usize| Pos::new(l, b.first_non_blank(l));
+        let res = match m {
+            Motion::Left => {
+                if cur.col == 0 {
+                    return None;
+                }
+                (Pos::new(cur.line, cur.col.saturating_sub(n)), Exclusive)
+            }
+            Motion::Right => {
+                let len = b.line_len(cur.line);
+                let max = if for_op { len } else { len.saturating_sub(1) };
+                if cur.col >= max {
+                    return None;
+                }
+                (Pos::new(cur.line, (cur.col + n).min(max)), Exclusive)
+            }
+            Motion::Up => {
+                if cur.line == 0 {
+                    return None;
+                }
+                let l = cur.line.saturating_sub(n);
+                (Pos::new(l, b.col_for_display(l, b.want_col, ts)), Linewise)
+            }
+            Motion::Down => {
+                if cur.line >= last {
+                    return None;
+                }
+                let l = (cur.line + n).min(last);
+                (Pos::new(l, b.col_for_display(l, b.want_col, ts)), Linewise)
+            }
+            Motion::LineStart => (Pos::new(cur.line, 0), Exclusive),
+            Motion::FirstNonBlank => (fnb(cur.line), Exclusive),
+            Motion::LineEnd => {
+                let l = (cur.line + n - 1).min(last);
+                (Pos::new(l, b.line_len(l).saturating_sub(1)), Inclusive)
+            }
+            Motion::WordFwd(big) => {
+                let mut i = idx;
+                for _ in 0..n {
+                    let j = motion::next_word_start(r, i, big);
+                    if j == i {
+                        break;
+                    }
+                    i = j;
+                }
+                (b.idx_to_pos(i), Exclusive)
+            }
+            Motion::WordBack(big) => {
+                let mut i = idx;
+                for _ in 0..n {
+                    i = motion::prev_word_start(r, i, big);
+                }
+                (b.idx_to_pos(i), Exclusive)
+            }
+            Motion::WordEnd(big) => {
+                let mut i = idx;
+                for _ in 0..n {
+                    i = motion::word_end(r, i, big);
+                }
+                (b.idx_to_pos(i), Inclusive)
+            }
+            Motion::WordEndBack(big) => {
+                let mut i = idx;
+                for _ in 0..n {
+                    i = motion::prev_word_end(r, i, big);
+                }
+                (b.idx_to_pos(i), Inclusive)
+            }
+            Motion::GotoLine => (fnb(count.map_or(last, |c| c.saturating_sub(1).min(last))), Linewise),
+            Motion::GotoFirst => (fnb(count.map_or(0, |c| c.saturating_sub(1).min(last))), Linewise),
+            Motion::MatchPair => (motion::match_pair(b, cur)?, Inclusive),
+            Motion::ParaFwd => (motion::para_fwd(b, cur.line, n), Exclusive),
+            Motion::ParaBack => (motion::para_back(b, cur.line, n), Exclusive),
+            Motion::ScreenTop => {
+                let off = if b.top == 0 { 0 } else { so };
+                (fnb((b.top + (n - 1).max(off)).min(last)), Linewise)
+            }
+            Motion::ScreenMid => {
+                let bottom = (b.top + h - 1).min(last);
+                (fnb((b.top + bottom) / 2), Linewise)
+            }
+            Motion::ScreenBottom => {
+                let bottom = (b.top + h - 1).min(last);
+                let off = if bottom == last { 0 } else { so };
+                (fnb(bottom.saturating_sub((n - 1).max(off)).max(b.top)), Linewise)
+            }
+            Motion::NextLine => {
+                if cur.line >= last {
+                    return None;
+                }
+                (fnb((cur.line + n).min(last)), Linewise)
+            }
+            Motion::PrevLine => {
+                if cur.line == 0 {
+                    return None;
+                }
+                (fnb(cur.line.saturating_sub(n)), Linewise)
+            }
+            Motion::CurLine => (fnb((cur.line + n - 1).min(last)), Linewise),
+            Motion::Mark(c, lw) => {
+                let p = self.get_mark(c)?;
+                if lw {
+                    (fnb(p.line), Linewise)
+                } else {
+                    (p, Exclusive)
+                }
+            }
+            Motion::SearchPrompt(_) => return None,
+            Motion::Find { .. } | Motion::RepeatFind(_) | Motion::SearchNext(_) | Motion::SearchWord(_) => unreachable!(),
+        };
+        Some(res)
+    }
+
+    fn op_range(&mut self, op: Op, target: Target, count: Option<usize>) -> Option<Range> {
+        let n = count.unwrap_or(1).max(1);
+        match target {
+            Target::Line => {
+                let b = self.buf();
+                let l = b.cursor.line;
+                Some(Range::Lines(l, (l + n - 1).min(b.last_line())))
+            }
+            Target::Object(o, around) => self.textobj(o, around, n, op == Op::Change),
+            Target::Motion(m) => {
+                let b = self.buf();
+                let cur = b.cursor;
+                if op == Op::Change {
+                    if let Motion::WordFwd(big) = m {
+                        if b.char_at(cur).is_some_and(|c| !c.is_whitespace()) {
+                            // `cw` behaves like `ce`.
+                            let r = &b.text;
+                            let idx = b.pos_to_idx(cur);
+                            let mut i = idx;
+                            for k in 0..n {
+                                if k == 0 && motion::at_word_end(r, i, big) {
+                                    continue;
+                                }
+                                i = motion::word_end(r, i, big);
+                            }
+                            return Some(Range::Chars(idx, i + 1));
+                        }
+                    }
+                }
+                let (p, kind) = self.eval_motion(m, count, true)?;
+                let b = self.buf();
+                let (s, mut e) = if p < cur { (p, cur) } else { (cur, p) };
+                Some(match kind {
+                    MKind::Linewise => Range::Lines(s.line, e.line),
+                    MKind::Inclusive => {
+                        let ei = b.pos_to_idx(e) + usize::from(e.col < b.line_len(e.line));
+                        Range::Chars(b.pos_to_idx(s), ei)
+                    }
+                    MKind::Exclusive => {
+                        if matches!(m, Motion::WordFwd(_)) && e.line > s.line {
+                            // `dw` on the last word of a line stops at the line end.
+                            e = Pos::new(e.line - 1, b.line_len(e.line - 1));
+                        }
+                        self.exclusive_range(s, e)
+                    }
+                })
+            }
+        }
+    }
+
+    /// Range of an exclusive motion from `s` to `e` (s <= e), applying Vim's
+    /// rule that an exclusive motion ending in column 0 moves its end to the
+    /// previous line and may become linewise (`:h exclusive-linewise`).
+    fn exclusive_range(&self, s: Pos, mut e: Pos) -> Range {
+        let b = self.buf();
+        if e.col == 0 && e.line > s.line {
+            if s.col <= b.first_non_blank(s.line) {
+                return Range::Lines(s.line, e.line - 1);
+            }
+            e = Pos::new(e.line - 1, b.line_len(e.line - 1));
+        }
+        Range::Chars(b.pos_to_idx(s), b.pos_to_idx(e))
+    }
+
+    fn textobj(&self, o: TextObj, around: bool, n: usize, change: bool) -> Option<Range> {
+        let b = self.buf();
+        let cur = b.cursor;
+        let (s, mut e) = match o {
+            TextObj::Word(big) => motion::obj_word(b, cur, big, around)?,
+            TextObj::Quote(q) => motion::obj_quote(b, cur, q, around)?,
+            TextObj::Bracket(op, cl) => match motion::obj_bracket(b, cur, op, cl, around, n)? {
+                motion::ObjRange::Chars(s, e) => (s, e),
+                motion::ObjRange::Lines(a, z) => return Some(Range::Lines(a, z)),
+            },
+            TextObj::Para => {
+                let (a, z) = motion::obj_para(b, cur.line, around, n);
+                return Some(Range::Lines(a, z));
+            }
+        };
+        if change && !around && e > s && b.text.char(e - 1) == '\n' {
+            e -= 1;
+        }
+        Some(Range::Chars(s, e))
+    }
+
+    pub(crate) fn range_reg(&self, r: Range) -> Reg {
+        let b = self.buf();
+        match r {
+            Range::Lines(a, z) => {
+                let mut text = b.text.slice(b.line_start(a)..b.line_end(z)).to_string();
+                text.push('\n');
+                Reg { text, linewise: true }
+            }
+            Range::Chars(s, e) => Reg { text: b.text.slice(s..e).to_string(), linewise: false },
+        }
+    }
+
+    fn range_lines(&self, r: Range) -> (usize, usize) {
+        let b = self.buf();
+        match r {
+            Range::Lines(a, z) => (a, z),
+            Range::Chars(s, e) => (b.text.char_to_line(s), b.text.char_to_line(e.saturating_sub(1).max(s))),
+        }
+    }
+
+    pub(crate) fn delete_range(&mut self, r: Range) {
+        let b = self.bufm();
+        match r {
+            Range::Lines(a, z) => {
+                let n = b.line_count();
+                let (s, e) = if z + 1 < n {
+                    (b.line_start(a), b.line_start(z + 1))
+                } else if a > 0 {
+                    (b.line_start(a) - 1, b.text.len_chars())
+                } else {
+                    (0, b.text.len_chars())
+                };
+                b.remove(s..e);
+                if a == 0 && z + 1 >= n {
+                    b.empty = true;
+                }
+                let l = a.min(b.last_line());
+                b.cursor = Pos::new(l, b.first_non_blank(l));
+            }
+            Range::Chars(s, e) => {
+                b.remove(s..e);
+                b.cursor = b.idx_to_pos(s);
+            }
+        }
+    }
+
+    pub(crate) fn apply_op(&mut self, op: Op, r: Range, reg: Option<char>, times: usize) {
+        match op {
+            Op::Yank => {
+                let rg = self.range_reg(r);
+                self.regs.yank(reg, rg);
+                let b = self.bufm();
+                match r {
+                    Range::Lines(a, z) => {
+                        if b.cursor.line > a {
+                            b.cursor.line = a;
+                        }
+                        if z - a + 1 > 2 {
+                            self.info(format!("{} lines yanked", z - a + 1));
+                        }
+                    }
+                    Range::Chars(s, _) => b.cursor = b.idx_to_pos(s),
+                }
+            }
+            Op::Delete => {
+                let rg = self.range_reg(r);
+                self.regs.delete(reg, rg);
+                let before = self.buf().line_count();
+                self.delete_range(r);
+                let gone = before - self.buf().line_count();
+                if gone > 2 {
+                    self.info(format!("{gone} fewer lines"));
+                }
+            }
+            Op::Change => {
+                let rg = self.range_reg(r);
+                self.regs.delete(reg, rg);
+                match r {
+                    Range::Lines(a, z) => {
+                        let indent = if self.set.autoindent { self.buf().leading_ws(a) } else { String::new() };
+                        let b = self.bufm();
+                        let (s, e) = (b.line_start(a), b.line_end(z));
+                        b.replace(s..e, &indent);
+                        b.cursor = Pos::new(a, indent.chars().count());
+                    }
+                    Range::Chars(s, e) => {
+                        let b = self.bufm();
+                        b.remove(s..e);
+                        b.cursor = b.idx_to_pos(s);
+                    }
+                }
+                self.begin_insert_mode(1, None);
+            }
+            Op::Indent | Op::Dedent => {
+                let (a, z) = self.range_lines(r);
+                self.shift_lines(a, z, op == Op::Indent, times);
+            }
+            Op::Lower | Op::Upper | Op::Toggle => {
+                let b = self.bufm();
+                let (s, e) = match r {
+                    Range::Chars(s, e) => (s, e),
+                    Range::Lines(a, z) => (b.line_start(a), b.line_end(z)),
+                };
+                let text = b.text.slice(s..e).to_string();
+                let new: String = text.chars().map(|c| case_map(c, op)).collect();
+                if new != text {
+                    b.replace(s..e, &new);
+                }
+                match r {
+                    Range::Chars(..) => b.cursor = b.idx_to_pos(s),
+                    Range::Lines(a, _) => b.cursor.line = a,
+                }
+            }
+        }
+    }
+
+    pub(crate) fn shift_lines(&mut self, a: usize, z: usize, right: bool, times: usize) {
+        let sw = self.set.shiftwidth.max(1);
+        let ts = self.set.tabstop.max(1);
+        let et = self.set.expandtab;
+        let b = self.bufm();
+        for l in a..=z.min(b.last_line()) {
+            if b.line_len(l) == 0 {
+                continue;
+            }
+            let ws = b.leading_ws(l);
+            let width = b.display_col(l, ws.chars().count(), ts);
+            let new_w = if right { width + sw * times } else { width.saturating_sub(sw * times) };
+            let new_ws = if et { " ".repeat(new_w) } else { "\t".repeat(new_w / ts) + &" ".repeat(new_w % ts) };
+            if new_ws != ws {
+                let s = b.line_start(l);
+                b.replace(s..s + ws.chars().count(), &new_ws);
+            }
+        }
+        b.cursor = Pos::new(a, b.first_non_blank(a));
+    }
+
+    fn put(&mut self, reg: Option<char>, after: bool, n: usize) {
+        let name = reg.unwrap_or('"');
+        let Some(r) = self.regs.get(name) else {
+            self.error(format!("E353: Nothing in register {name}"));
+            return;
+        };
+        let b = self.bufm();
+        let cur = b.cursor;
+        if r.linewise {
+            let mut text = String::new();
+            for _ in 0..n {
+                text.push_str(&r.text);
+                if !r.text.ends_with('\n') {
+                    text.push('\n');
+                }
+            }
+            let line = if after { cur.line + 1 } else { cur.line };
+            if line < b.line_count() {
+                let i = b.line_start(line);
+                b.insert(i, &text);
+            } else {
+                let i = b.text.len_chars();
+                b.insert(i, &format!("\n{}", &text[..text.len() - 1]));
+            }
+            b.cursor = Pos::new(line, b.first_non_blank(line));
+        } else {
+            let text = r.text.repeat(n);
+            let len = b.line_len(cur.line);
+            let idx = b.pos_to_idx(cur) + usize::from(after && len > 0);
+            b.insert(idx, &text);
+            let nc = text.chars().count();
+            b.cursor = if text.contains('\n') { b.idx_to_pos(idx) } else { b.idx_to_pos(idx + nc.saturating_sub(1)) };
+        }
+    }
+
+    pub(crate) fn join_lines(&mut self, line: usize, count: usize, spaces: bool) {
+        let b = self.bufm();
+        let end = (line + count.max(2) - 1).min(b.last_line());
+        if end == line {
+            return;
+        }
+        for _ in line..end {
+            let len = b.line_len(line);
+            let nl = b.line_end(line);
+            let total = b.text.len_chars();
+            let mut k = nl + 1;
+            if spaces {
+                while k < total && matches!(b.text.char(k), ' ' | '\t') {
+                    k += 1;
+                }
+            }
+            let next_empty = k >= total || b.text.char(k) == '\n';
+            let ends_space = len > 0 && matches!(b.text.char(nl - 1), ' ' | '\t');
+            let sep = if !spaces || len == 0 || next_empty || ends_space || b.text.char(k) == ')' { "" } else { " " };
+            b.replace(nl..k, sep);
+            b.cursor = Pos::new(line, len);
+        }
+    }
+
+    fn replace_char(&mut self, c: char, n: usize) {
+        let b = self.bufm();
+        let cur = b.cursor;
+        if cur.col + n > b.line_len(cur.line) {
+            return;
+        }
+        let idx = b.pos_to_idx(cur);
+        if c == '\n' {
+            b.replace(idx..idx + n, "\n");
+            b.cursor = Pos::new(cur.line + 1, 0);
+        } else {
+            let s: String = std::iter::repeat_n(c, n).collect();
+            b.replace(idx..idx + n, &s);
+            b.cursor.col = cur.col + n - 1;
+        }
+    }
+
+    fn toggle_case_char(&mut self, n: usize) {
+        let b = self.bufm();
+        let cur = b.cursor;
+        let len = b.line_len(cur.line);
+        if len == 0 {
+            return;
+        }
+        let end = (cur.col + n).min(len);
+        let s = b.pos_to_idx(cur);
+        let e = s + (end - cur.col);
+        let text = b.text.slice(s..e).to_string();
+        let new: String = text.chars().map(|c| case_map(c, Op::Toggle)).collect();
+        if new != text {
+            b.replace(s..e, &new);
+        }
+        b.cursor.col = end;
+    }
+
+    fn increment(&mut self, delta: i64) {
+        let b = self.bufm();
+        let cur = b.cursor;
+        let chars: Vec<char> = b.line_slice(cur.line).chars().collect();
+        let len = chars.len();
+        let mut i = cur.col;
+        if i < len && chars[i].is_ascii_digit() {
+            while i > 0 && chars[i - 1].is_ascii_digit() {
+                i -= 1;
+            }
+        } else {
+            while i < len && !chars[i].is_ascii_digit() {
+                i += 1;
+            }
+        }
+        if i >= len {
+            return;
+        }
+        let mut s = i;
+        let mut e = i;
+        while e < len && chars[e].is_ascii_digit() {
+            e += 1;
+        }
+        if s > 0 && chars[s - 1] == '-' {
+            s -= 1;
+        }
+        let Ok(num) = chars[s..e].iter().collect::<String>().parse::<i64>() else { return };
+        let new = num.saturating_add(delta).to_string();
+        let ls = b.line_start(cur.line);
+        b.replace(ls + s..ls + e, &new);
+        b.cursor.col = s + new.chars().count() - 1;
+    }
+
+    pub(crate) fn file_info(&mut self) {
+        let b = self.buf();
+        let n = b.line_count();
+        let pct = (b.cursor.line + 1) * 100 / n;
+        let m = if b.modified() { " [Modified]" } else { "" };
+        let s = format!("\"{}\"{m} {n} line{} --{pct}%--", b.display_name(), if n == 1 { "" } else { "s" });
+        self.info(s);
+    }
+
+    fn repeat(&mut self, count: Option<usize>) {
+        let mut keys = self.dot.clone();
+        if keys.is_empty() {
+            return;
+        }
+        if let Some(c) = count {
+            let i = if keys.first() == Some(&Key::Char('"')) { 2 } else { 0 };
+            let mut j = i;
+            while matches!(keys.get(j), Some(Key::Char('0'..='9'))) {
+                j += 1;
+            }
+            keys.splice(i..j, c.to_string().chars().map(Key::Char));
+        }
+        self.replaying = true;
+        for k in keys {
+            self.handle_key(k);
+        }
+        if matches!(self.mode, Mode::Insert | Mode::Replace) {
+            self.handle_key(Key::Esc);
+        }
+        self.replaying = false;
+    }
+
+    // ---- scrolling --------------------------------------------------------
+
+    fn scroll(&mut self, s: Scroll, count: Option<usize>) {
+        self.materialize_want();
+        let h = self.text_height.max(1);
+        let so = self.set.scrolloff.min((h - 1) / 2);
+        let ts = self.set.tabstop;
+        self.want = Want::Keep;
+        let b = self.bufm();
+        let last = b.last_line();
+        let max_top = last.saturating_sub(h - 1);
+        match s {
+            Scroll::HalfDown => {
+                if b.cursor.line == last {
+                    return;
+                }
+                let d = count.unwrap_or(h / 2).max(1);
+                b.top = (b.top + d).min(max_top.max(b.top));
+                b.cursor.line = (b.cursor.line + d).min(last);
+            }
+            Scroll::HalfUp => {
+                if b.cursor.line == 0 {
+                    return;
+                }
+                let d = count.unwrap_or(h / 2).max(1);
+                b.top = b.top.saturating_sub(d);
+                b.cursor.line = b.cursor.line.saturating_sub(d);
+            }
+            Scroll::PageDown => {
+                let d = h.saturating_sub(2).max(1) * count.unwrap_or(1);
+                let old = b.top;
+                b.top = (b.top + d).min(max_top.max(b.top));
+                b.cursor.line = if b.top == old { last } else { b.cursor.line.max(b.top + so).min(last) };
+            }
+            Scroll::PageUp => {
+                let d = h.saturating_sub(2).max(1) * count.unwrap_or(1);
+                let old = b.top;
+                b.top = b.top.saturating_sub(d);
+                let bottom = b.top + h - 1;
+                b.cursor.line = if b.top == old { 0 } else { b.cursor.line.min(bottom.saturating_sub(so)) };
+            }
+            Scroll::LineDown => {
+                b.top = (b.top + count.unwrap_or(1)).min(last);
+                if b.cursor.line < b.top + so {
+                    b.cursor.line = (b.top + so).min(last);
+                }
+            }
+            Scroll::LineUp => {
+                b.top = b.top.saturating_sub(count.unwrap_or(1));
+                let bottom = b.top + h - 1;
+                if b.cursor.line + so > bottom {
+                    b.cursor.line = bottom.saturating_sub(so);
+                }
+            }
+            Scroll::Center => b.top = b.cursor.line.saturating_sub(h / 2),
+            Scroll::Top => b.top = b.cursor.line.saturating_sub(so),
+            Scroll::Bottom => b.top = (b.cursor.line + so + 1).saturating_sub(h),
+        }
+        let l = b.cursor.line;
+        b.cursor.col = b.col_for_display(l, b.want_col, ts);
+    }
+
+    // ---- insert mode ------------------------------------------------------
+
+    fn start_insert(&mut self, at: InsertAt, n: usize) {
+        let unit = self.indent_unit();
+        let smart = self.set.smartindent;
+        let ai = self.set.autoindent;
+        let b = self.bufm();
+        let py = b.lang.is_some_and(|l| l.name == "python");
+        let line = b.cursor.line;
+        let len = b.line_len(line);
+        let mut prefix = None;
+        match at {
+            InsertAt::Before => {}
+            InsertAt::After => {
+                if len > 0 {
+                    b.cursor.col = (b.cursor.col + 1).min(len);
+                }
+            }
+            InsertAt::LineStart => b.cursor.col = b.first_non_blank(line),
+            InsertAt::LineEnd => b.cursor.col = len,
+            InsertAt::Col0 => b.cursor.col = 0,
+            InsertAt::Below | InsertAt::Above => {
+                prefix = Some(Key::Enter);
+                let base = if ai { b.leading_ws(line) } else { String::new() };
+                if at == InsertAt::Below {
+                    let mut ind = base;
+                    if smart && opens_block(&b.line_string(line), py) {
+                        ind.push_str(&unit);
+                    }
+                    let i = b.line_end(line);
+                    b.insert(i, &format!("\n{ind}"));
+                    b.cursor = Pos::new(line + 1, ind.chars().count());
+                } else {
+                    let i = b.line_start(line);
+                    b.insert(i, &format!("{base}\n"));
+                    b.cursor = Pos::new(line, base.chars().count());
+                }
+            }
+        }
+        self.begin_insert_mode(n, prefix);
+    }
+
+    fn begin_insert_mode(&mut self, n: usize, prefix: Option<Key>) {
+        self.mode = Mode::Insert;
+        self.insert_count = n;
+        self.insert_keys.clear();
+        self.insert_prefix = prefix;
+        self.replace_backup.clear();
+    }
+
+    fn insert_key(&mut self, key: Key) {
+        if matches!(key, Key::Esc | Key::Ctrl('c')) {
+            if self.insert_ctrl_r {
+                self.insert_ctrl_r = false;
+                return;
+            }
+            self.finish_insert();
+            return;
+        }
+        self.record(key);
+        self.insert_key_raw(key);
+    }
+
+    fn record(&mut self, key: Key) {
+        if let Some(r) = &mut self.dot_rec {
+            r.push(key);
+        }
+        self.insert_keys.push(key);
+    }
+
+    fn insert_key_raw(&mut self, key: Key) {
+        if self.insert_ctrl_r {
+            self.insert_ctrl_r = false;
+            if let Key::Char(c) = key {
+                if let Some(r) = self.regs.get(c) {
+                    self.insert_text(&r.text);
+                }
+            }
+            return;
+        }
+        let ts = self.set.tabstop;
+        match key {
+            Key::Char(c) => self.type_char(c),
+            Key::Enter | Key::Ctrl('j') | Key::Ctrl('m') => self.insert_newline(),
+            Key::Tab | Key::Ctrl('i') => self.insert_tab(),
+            Key::Backspace | Key::Ctrl('h') => self.insert_backspace(),
+            Key::Delete => {
+                let b = self.bufm();
+                let idx = b.pos_to_idx(b.cursor);
+                if idx < b.text.len_chars() {
+                    b.remove(idx..idx + 1);
+                }
+            }
+            Key::Ctrl('w') => {
+                let b = self.bufm();
+                if b.cursor.col == 0 {
+                    self.insert_backspace();
+                    return;
+                }
+                let idx = b.pos_to_idx(b.cursor);
+                let ls = b.line_start(b.cursor.line);
+                let mut i = idx;
+                while i > ls && matches!(b.text.char(i - 1), ' ' | '\t') {
+                    i -= 1;
+                }
+                if i > ls {
+                    let cl = class(b.text.char(i - 1), false);
+                    while i > ls && class(b.text.char(i - 1), false) == cl && cl != Class::Space {
+                        i -= 1;
+                    }
+                }
+                b.remove(i..idx);
+                b.cursor = b.idx_to_pos(i);
+            }
+            Key::Ctrl('u') => {
+                let b = self.bufm();
+                let l = b.cursor.line;
+                let fnb = b.first_non_blank(l);
+                let to = if b.cursor.col > fnb { fnb } else { 0 };
+                let ls = b.line_start(l);
+                b.remove(ls + to..ls + b.cursor.col);
+                b.cursor.col = to;
+            }
+            Key::Ctrl('t') | Key::Ctrl('d') => {
+                let l = self.buf().cursor.line;
+                let before = self.buf().line_len(l);
+                let col = self.buf().cursor.col;
+                self.shift_lines(l, l, key == Key::Ctrl('t'), 1);
+                let b = self.bufm();
+                let after = b.line_len(l);
+                b.cursor.col = (col + after).saturating_sub(before);
+            }
+            Key::Ctrl('r') => self.insert_ctrl_r = true,
+            Key::Left => {
+                let b = self.bufm();
+                b.cursor.col = b.cursor.col.saturating_sub(1);
+            }
+            Key::Right => {
+                let b = self.bufm();
+                if b.cursor.col < b.line_len(b.cursor.line) {
+                    b.cursor.col += 1;
+                }
+            }
+            Key::Up | Key::Down => {
+                let b = self.bufm();
+                let l = b.cursor.line;
+                let nl = if key == Key::Up { l.saturating_sub(1) } else { (l + 1).min(b.last_line()) };
+                let d = b.display_col(l, b.cursor.col, ts);
+                b.cursor = Pos::new(nl, b.col_for_display(nl, d, ts));
+            }
+            Key::Home => self.bufm().cursor.col = 0,
+            Key::End => {
+                let b = self.bufm();
+                b.cursor.col = b.line_len(b.cursor.line);
+            }
+            _ => {}
+        }
+    }
+
+    fn insert_text(&mut self, s: &str) {
+        let b = self.bufm();
+        let idx = b.pos_to_idx(b.cursor);
+        b.insert(idx, s);
+        b.cursor = b.idx_to_pos(idx + s.chars().count());
+    }
+
+    fn type_char(&mut self, c: char) {
+        if c == '\n' {
+            self.insert_text("\n");
+            return;
+        }
+        if self.mode == Mode::Replace {
+            let b = self.bufm();
+            let idx = b.pos_to_idx(b.cursor);
+            if b.cursor.col < b.line_len(b.cursor.line) {
+                let old = b.text.char(idx);
+                b.replace(idx..idx + 1, c.encode_utf8(&mut [0; 4]));
+                self.replace_backup.push(Some(old));
+            } else {
+                b.insert(idx, c.encode_utf8(&mut [0; 4]));
+                self.replace_backup.push(None);
+            }
+            self.bufm().cursor.col += 1;
+            return;
+        }
+        if self.set.smartindent && matches!(c, '}' | ']' | ')') {
+            // Dedent a closing bracket typed on an indentation-only line.
+            let unit = self.indent_unit();
+            let b = self.bufm();
+            let l = b.cursor.line;
+            let before: String = b.line_slice(l).chars().take(b.cursor.col).collect();
+            if !before.is_empty() && before.chars().all(|x| x == ' ' || x == '\t') {
+                let cut = if before.ends_with(&unit) { unit.chars().count() } else { 1 };
+                let ls = b.line_start(l);
+                let col = b.cursor.col;
+                b.remove(ls + col - cut..ls + col);
+                b.cursor.col -= cut;
+            }
+        }
+        self.insert_text(c.encode_utf8(&mut [0; 4]));
+    }
+
+    fn insert_newline(&mut self) {
+        let unit = self.indent_unit();
+        let ai = self.set.autoindent;
+        let smart = self.set.smartindent;
+        let b = self.bufm();
+        let py = b.lang.is_some_and(|l| l.name == "python");
+        let cur = b.cursor;
+        let chars: Vec<char> = b.line_slice(cur.line).chars().collect();
+        let before: String = chars[..cur.col.min(chars.len())].iter().collect();
+        let mut indent: String = if ai { before.chars().take_while(|c| *c == ' ' || *c == '\t').collect() } else { String::new() };
+        if smart && opens_block(&before, py) {
+            indent.push_str(&unit);
+        }
+        let ls = b.line_start(cur.line);
+        let idx = if ai && !chars.is_empty() && chars.iter().all(|c| *c == ' ' || *c == '\t') {
+            b.remove(ls..ls + chars.len());
+            ls
+        } else {
+            b.pos_to_idx(cur)
+        };
+        b.insert(idx, &format!("\n{indent}"));
+        b.cursor = Pos::new(cur.line + 1, indent.chars().count());
+    }
+
+    fn insert_tab(&mut self) {
+        if !self.set.expandtab {
+            self.insert_text("\t");
+            return;
+        }
+        let sw = self.set.shiftwidth.max(1);
+        let b = self.buf();
+        let d = b.display_col(b.cursor.line, b.cursor.col, self.set.tabstop);
+        self.insert_text(&" ".repeat(sw - d % sw));
+    }
+
+    fn insert_backspace(&mut self) {
+        let sw = self.set.shiftwidth.max(1);
+        let et = self.set.expandtab;
+        let replace = self.mode == Mode::Replace;
+        let b = &mut self.bufs[self.cur];
+        let cur = b.cursor;
+        if replace {
+            if cur.col > 0 {
+                b.cursor.col -= 1;
+                let idx = b.pos_to_idx(b.cursor);
+                match self.replace_backup.pop() {
+                    Some(Some(c)) => b.replace(idx..idx + 1, c.encode_utf8(&mut [0; 4])),
+                    Some(None) => b.remove(idx..idx + 1),
+                    None => {}
+                }
+            }
+            return;
+        }
+        if cur.col > 0 {
+            let idx = b.pos_to_idx(cur);
+            let all_spaces = b.line_slice(cur.line).chars().take(cur.col).all(|c| c == ' ');
+            let n = if et && all_spaces {
+                let r = cur.col % sw;
+                if r == 0 {
+                    sw.min(cur.col)
+                } else {
+                    r
+                }
+            } else {
+                1
+            };
+            b.remove(idx - n..idx);
+            b.cursor.col -= n;
+        } else if cur.line > 0 {
+            let plen = b.line_len(cur.line - 1);
+            let idx = b.pos_to_idx(cur);
+            b.remove(idx - 1..idx);
+            b.cursor = Pos::new(cur.line - 1, plen);
+        }
+    }
+
+    fn finish_insert(&mut self) {
+        self.insert_ctrl_r = false;
+        if self.insert_count > 1 {
+            let keys = std::mem::take(&mut self.insert_keys);
+            for _ in 1..self.insert_count {
+                if let Some(p) = self.insert_prefix {
+                    self.insert_key_raw(p);
+                }
+                for &k in &keys {
+                    self.insert_key_raw(k);
+                }
+            }
+        }
+        self.insert_count = 1;
+        let ai = self.set.autoindent;
+        let b = self.bufm();
+        let l = b.cursor.line;
+        // Drop indentation left behind on a line where nothing was typed.
+        if ai && b.line_len(l) > 0 && b.line_slice(l).chars().all(|c| c == ' ' || c == '\t') && b.cursor.col == b.line_len(l) {
+            let (s, e) = (b.line_start(l), b.line_end(l));
+            b.remove(s..e);
+            b.cursor.col = 0;
+        }
+        if b.cursor.col > 0 {
+            b.cursor.col -= 1;
+        }
+        self.mode = Mode::Normal;
+        if let Some((bid, snap)) = self.undo_snap.take() {
+            self.commit_undo(bid, snap);
+        }
+        if let Some(mut rec) = self.dot_rec.take() {
+            rec.push(Key::Esc);
+            self.dot = rec;
+        }
+    }
+
+    /// Apply a change coming from outside the key pipeline (RPC) as one undo
+    /// step. While the user is mid-insert it joins their insert's undo group.
+    pub fn external_edit(&mut self, f: impl FnOnce(&mut Buffer)) {
+        let snap = self.buf().snapshot();
+        let bid = self.buf().id;
+        f(self.bufm());
+        if !matches!(self.mode, Mode::Insert | Mode::Replace) {
+            self.commit_undo(bid, snap);
+        }
+        self.clamp_cursor();
+        self.scroll_to_cursor();
+    }
+
+    /// Bracketed paste from the terminal (or RPC): inserted literally.
+    pub fn paste(&mut self, text: &str) {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        match self.mode {
+            Mode::Insert | Mode::Replace => {
+                for c in text.chars() {
+                    self.record(Key::Char(c));
+                }
+                self.insert_text(&text);
+            }
+            Mode::Command => {
+                self.cmdline.push_str(&text.replace('\n', " "));
+                self.update_incsearch();
+            }
+            _ => {
+                if matches!(self.mode, Mode::Visual | Mode::VisualLine) {
+                    self.exit_visual();
+                }
+                let snap = self.buf().snapshot();
+                let bid = self.buf().id;
+                self.insert_text(&text);
+                self.commit_undo(bid, snap);
+            }
+        }
+        self.finish_key();
+    }
+
+    // ---- visual mode ------------------------------------------------------
+
+    fn enter_visual(&mut self, m: Mode) {
+        self.mode = m;
+        self.vanchor = self.buf().cursor;
+    }
+
+    pub fn visual_bounds(&self) -> (Pos, Pos) {
+        let c = self.buf().cursor;
+        if self.vanchor <= c {
+            (self.vanchor, c)
+        } else {
+            (c, self.vanchor)
+        }
+    }
+
+    fn exit_visual(&mut self) {
+        let (s, e) = self.visual_bounds();
+        let mode = self.mode;
+        let cur = self.buf().cursor;
+        let b = self.bufm();
+        b.marks.insert('<', s);
+        b.marks.insert('>', e);
+        self.last_visual = Some((mode, self.vanchor, cur));
+        self.mode = Mode::Normal;
+    }
+
+    fn visual_range(&self, force_line: bool) -> Range {
+        let (s, e) = self.visual_bounds();
+        let b = self.buf();
+        if self.mode == Mode::VisualLine || force_line {
+            return Range::Lines(s.line, e.line);
+        }
+        let si = b.pos_to_idx(s);
+        let ei = b.pos_to_idx(e);
+        let ei = if e.col < b.line_len(e.line) || e.line < b.last_line() { ei + 1 } else { ei };
+        Range::Chars(si, ei.min(b.text.len_chars()))
+    }
+
+    fn visual_key(&mut self, key: Key) {
+        self.pending.push(key);
+        let cmd = match parse_visual(&self.pending) {
+            Parsed::Incomplete => return,
+            Parsed::Invalid => {
+                self.pending.clear();
+                return;
+            }
+            Parsed::Done(c) => {
+                self.pending.clear();
+                c
+            }
+        };
+        let n = cmd.count.unwrap_or(1).max(1);
+        let snap = self.buf().snapshot();
+        let bid = self.buf().id;
+        match cmd.act {
+            VAct::Move(m) => self.do_move(m, cmd.count),
+            VAct::Object(o, around) => {
+                if let Some(r) = self.textobj(o, around, n, false) {
+                    match r {
+                        Range::Chars(s, e) => {
+                            let b = self.buf();
+                            let (a, c) = (b.idx_to_pos(s), b.idx_to_pos(e.saturating_sub(1).max(s)));
+                            self.vanchor = a;
+                            self.bufm().cursor = c;
+                        }
+                        Range::Lines(a, z) => {
+                            self.mode = Mode::VisualLine;
+                            self.vanchor = Pos::new(a, 0);
+                            self.bufm().cursor = Pos::new(z, 0);
+                        }
+                    }
+                }
+            }
+            VAct::Swap => {
+                let c = self.buf().cursor;
+                self.bufm().cursor = self.vanchor;
+                self.vanchor = c;
+            }
+            VAct::Mode(line) => {
+                let target = if line { Mode::VisualLine } else { Mode::Visual };
+                if self.mode == target {
+                    self.exit_visual();
+                } else {
+                    self.mode = target;
+                }
+            }
+            VAct::Exit => self.exit_visual(),
+            VAct::Op(op, force) => {
+                let r = self.visual_range(force);
+                let (s, _) = self.visual_bounds();
+                self.exit_visual();
+                self.bufm().cursor = s;
+                self.apply_op(op, r, cmd.reg, n);
+            }
+            VAct::ReplaceChar(c) => {
+                let r = self.visual_range(false);
+                self.exit_visual();
+                let b = self.bufm();
+                let (s, e) = match r {
+                    Range::Chars(s, e) => (s, e),
+                    Range::Lines(a, z) => (b.line_start(a), b.line_end(z)),
+                };
+                let new: String = b.text.slice(s..e).chars().map(|x| if x == '\n' { x } else { c }).collect();
+                b.replace(s..e, &new);
+                b.cursor = b.idx_to_pos(s);
+            }
+            VAct::Join(sp) => {
+                let (s, e) = self.visual_bounds();
+                self.exit_visual();
+                self.join_lines(s.line, (e.line - s.line + 1).max(2), sp);
+            }
+            VAct::Put => {
+                let name = cmd.reg.unwrap_or('"');
+                let Some(rg) = self.regs.get(name) else {
+                    self.error(format!("E353: Nothing in register {name}"));
+                    return;
+                };
+                let r = self.visual_range(false);
+                let old = self.range_reg(r);
+                self.exit_visual();
+                let b = self.bufm();
+                match r {
+                    Range::Lines(a, z) => {
+                        let text = rg.text.strip_suffix('\n').unwrap_or(&rg.text);
+                        let (s, e) = (b.line_start(a), b.line_end(z));
+                        b.replace(s..e, text);
+                        b.cursor = Pos::new(a, b.first_non_blank(a));
+                    }
+                    Range::Chars(s, e) => {
+                        let text = if rg.linewise { format!("\n{}\n", rg.text.trim_end_matches('\n')) } else { rg.text.clone() };
+                        b.replace(s..e, &text);
+                        b.cursor = b.idx_to_pos(s);
+                    }
+                }
+                self.regs.delete(None, old);
+            }
+            VAct::CmdLine => {
+                self.exit_visual();
+                self.enter_cmdline(CmdKind::Ex, "'<,'>".to_string());
+            }
+            VAct::Scroll(s) => self.scroll(s, cmd.count),
+        }
+        if matches!(self.mode, Mode::Insert | Mode::Replace) {
+            self.undo_snap = Some((bid, snap));
+        } else {
+            self.commit_undo(bid, snap);
+        }
+    }
+
+    // ---- command line -----------------------------------------------------
+
+    pub fn enter_cmdline(&mut self, kind: CmdKind, init: String) {
+        self.mode = Mode::Command;
+        self.cmd_kind = kind;
+        self.cmdline = init;
+        self.hist_pos = None;
+        self.msg = None;
+        if let CmdKind::Search(_) = kind {
+            let b = self.buf();
+            self.search_origin = Some((b.cursor, b.top, b.left));
+        }
+    }
+
+    fn cmdline_key(&mut self, key: Key) {
+        self.want = Want::Keep;
+        if let Some(r) = &mut self.dot_rec {
+            r.push(key);
+        }
+        if self.cmd_ctrl_r {
+            self.cmd_ctrl_r = false;
+            if let Key::Char(c) = key {
+                if let Some(r) = self.regs.get(c) {
+                    self.cmdline.push_str(r.text.lines().next().unwrap_or(""));
+                }
+            }
+            self.update_incsearch();
+            return;
+        }
+        match key {
+            Key::Esc | Key::Ctrl('c') => {
+                self.cancel_cmdline();
+                return;
+            }
+            Key::Enter | Key::Ctrl('m') | Key::Ctrl('j') => {
+                self.want = Want::Update;
+                self.submit_cmdline();
+                return;
+            }
+            Key::Backspace | Key::Ctrl('h') => {
+                if self.cmdline.pop().is_none() {
+                    self.cancel_cmdline();
+                    return;
+                }
+            }
+            Key::Ctrl('u') => self.cmdline.clear(),
+            Key::Ctrl('w') => {
+                let t = self.cmdline.trim_end().to_string();
+                let keep = t.rfind(|c: char| !is_keyword_char(c)).map_or(0, |i| i + t[i..].chars().next().unwrap().len_utf8());
+                let keep = if keep == t.len() { t.len() - t.chars().last().map_or(0, |c| c.len_utf8()) } else { keep };
+                self.cmdline.truncate(keep);
+            }
+            Key::Up | Key::Down => self.history_nav(key == Key::Up),
+            Key::Tab => {
+                if self.cmd_kind == CmdKind::Ex {
+                    self.complete_cmdline();
+                }
+            }
+            Key::Ctrl('r') => self.cmd_ctrl_r = true,
+            Key::Char(c) => self.cmdline.push(c),
+            _ => {}
+        }
+        self.update_incsearch();
+    }
+
+    fn cancel_cmdline(&mut self) {
+        if let Some((p, top, left)) = self.search_origin.take() {
+            let b = self.bufm();
+            b.cursor = p;
+            b.top = top;
+            b.left = left;
+        }
+        self.inc_match = None;
+        self.cmdline.clear();
+        self.mode = Mode::Normal;
+        match self.search_pending.take() {
+            Some(SearchPending::Op { .. }) => {
+                self.dot_rec = None;
+                self.undo_snap = None;
+            }
+            Some(SearchPending::Visual(m)) => self.mode = m,
+            None => {}
+        }
+    }
+
+    fn submit_cmdline(&mut self) {
+        let text = std::mem::take(&mut self.cmdline);
+        self.mode = Mode::Normal;
+        self.inc_match = None;
+        let hist = match self.cmd_kind {
+            CmdKind::Ex => &mut self.cmd_hist,
+            CmdKind::Search(_) => &mut self.search_hist,
+        };
+        if !text.is_empty() {
+            hist.retain(|h| *h != text);
+            hist.push(text.clone());
+        }
+        match self.cmd_kind {
+            CmdKind::Ex => {
+                self.regs.set_special(':', text.clone());
+                self.run_ex(&text);
+            }
+            CmdKind::Search(fwd) => self.do_search(&text, fwd),
+        }
+    }
+
+    /// Run an Ex command as one undoable step.
+    pub fn run_ex(&mut self, text: &str) {
+        let snap = self.buf().snapshot();
+        let bid = self.buf().id;
+        self.undo_managed = false;
+        if let Err(e) = self.exec_ex(text) {
+            self.error(e);
+        }
+        if !self.undo_managed && !matches!(self.mode, Mode::Insert | Mode::Replace) {
+            self.commit_undo(bid, snap);
+        }
+        self.undo_managed = false;
+    }
+
+    fn do_search(&mut self, text: &str, fwd: bool) {
+        let b = self.buf();
+        let here = (b.cursor, b.top, b.left);
+        let (from, top, left) = self.search_origin.take().unwrap_or(here);
+        self.bufm().cursor = from;
+        let pat = if text.is_empty() {
+            match &self.last_search {
+                Some(p) => p.clone(),
+                None => {
+                    self.error("E35: No previous regular expression");
+                    return;
+                }
+            }
+        } else {
+            text.to_string()
+        };
+        self.last_search = Some(pat.clone());
+        self.last_search_fwd = fwd;
+        self.hl_off = false;
+        self.regs.set_special('/', pat.clone());
+        let pending = self.search_pending.take();
+        let n = match pending {
+            Some(SearchPending::Op { count, .. }) => count.unwrap_or(1).max(1),
+            _ => 1,
+        };
+        let mut found = Some(from);
+        for _ in 0..n {
+            found = found.and_then(|p| self.search_step(&pat, p, fwd).map(|r| r.0));
+        }
+        match (found, pending) {
+            (Some(p), Some(SearchPending::Op { op, reg, .. })) => {
+                let (s, e) = if p < from { (p, from) } else { (from, p) };
+                let r = self.exclusive_range(s, e);
+                self.bufm().cursor = s;
+                self.apply_op(op, r, reg, 1);
+                self.finish_pending_change();
+            }
+            (Some(p), Some(SearchPending::Visual(m))) => {
+                self.mode = m;
+                self.bufm().cursor = p;
+            }
+            (Some(p), None) => {
+                let b = self.bufm();
+                b.marks.insert('\'', from);
+                b.cursor = p;
+            }
+            (None, pending) => {
+                let b = self.bufm();
+                b.top = top;
+                b.left = left;
+                match pending {
+                    Some(SearchPending::Op { .. }) => {
+                        self.dot_rec = None;
+                        self.undo_snap = None;
+                    }
+                    Some(SearchPending::Visual(m)) => self.mode = m,
+                    None => {}
+                }
+            }
+        }
+    }
+
+    fn update_incsearch(&mut self) {
+        let CmdKind::Search(fwd) = self.cmd_kind else { return };
+        if self.mode != Mode::Command {
+            return;
+        }
+        let Some((from, top, left)) = self.search_origin else { return };
+        self.inc_match = None;
+        {
+            let b = self.bufm();
+            b.cursor = from;
+            b.top = top;
+            b.left = left;
+        }
+        if !self.set.incsearch || self.cmdline.is_empty() {
+            return;
+        }
+        let Ok(re) = self.regex_for(&self.cmdline.clone()) else { return };
+        if let Some((s, e, _)) = search::find(self.buf(), &re, from, fwd, self.set.wrapscan) {
+            self.bufm().cursor = s;
+            self.inc_match = Some((s, e));
+        }
+    }
+
+    fn history_nav(&mut self, up: bool) {
+        let hist = match self.cmd_kind {
+            CmdKind::Ex => &self.cmd_hist,
+            CmdKind::Search(_) => &self.search_hist,
+        };
+        if hist.is_empty() {
+            return;
+        }
+        let pos = match (self.hist_pos, up) {
+            (None, true) => hist.len() - 1,
+            (None, false) => return,
+            (Some(p), true) => p.saturating_sub(1),
+            (Some(p), false) => {
+                if p + 1 >= hist.len() {
+                    self.hist_pos = None;
+                    self.cmdline.clear();
+                    return;
+                }
+                p + 1
+            }
+        };
+        self.hist_pos = Some(pos);
+        self.cmdline = hist[pos].clone();
+    }
+
+    fn complete_cmdline(&mut self) {
+        let Some((head, word)) = self.cmdline.rsplit_once(' ') else { return };
+        let (dir, prefix) = match word.rfind('/') {
+            Some(i) => (&word[..=i], &word[i + 1..]),
+            None => ("", word),
+        };
+        let real_dir = if dir.is_empty() { ".".to_string() } else { crate::ex::expand_tilde(dir) };
+        let Ok(rd) = std::fs::read_dir(&real_dir) else { return };
+        let mut names: Vec<String> = rd
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if !n.starts_with(prefix) || (n.starts_with('.') && !prefix.starts_with('.')) {
+                    return None;
+                }
+                Some(if e.file_type().is_ok_and(|t| t.is_dir()) { format!("{n}/") } else { n })
+            })
+            .collect();
+        names.sort();
+        if names.is_empty() {
+            return;
+        }
+        let mut common = names[0].clone();
+        for n in &names[1..] {
+            while !n.starts_with(&common) {
+                common.pop();
+            }
+        }
+        self.cmdline = format!("{head} {dir}{common}");
+        if names.len() > 1 {
+            self.info(names.join("  "));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ed(text: &str) -> Editor {
+        let mut e = Editor::new();
+        e.regs.no_clipboard = true;
+        e.bufs[0] = Buffer::from_text(text);
+        e
+    }
+
+    fn run(text: &str, keys: &str) -> (String, Pos) {
+        let mut e = ed(text);
+        e.feed_str(keys);
+        (e.buf().contents(), e.buf().cursor)
+    }
+
+    fn t(text: &str, keys: &str) -> String {
+        run(text, keys).0
+    }
+
+    #[test]
+    fn delete_words_and_lines() {
+        assert_eq!(t("foo bar baz", "dw"), "bar baz\n");
+        assert_eq!(t("foo bar baz", "2dw"), "baz\n");
+        assert_eq!(t("foo bar\nbaz", "wdw"), "foo \nbaz\n");
+        assert_eq!(t("a\nb\nc\nd", "jdd"), "a\nc\nd\n");
+        assert_eq!(t("a\nb\nc\nd", "j2dd"), "a\nd\n");
+        assert_eq!(t("a\nb\nc", "Gdd"), "a\nb\n");
+        assert_eq!(t("a\nb\nc", "dG"), "");
+        assert_eq!(t("abc def", "d$"), "\n");
+        assert_eq!(t("abc def", "wD"), "abc \n");
+        assert_eq!(t("abcdef", "3x"), "def\n");
+        assert_eq!(t("abc", "$x"), "ab\n");
+        assert_eq!(t("one two", "dfo"), "\n");
+        assert_eq!(t("a(b, c)d", "fbdt)"), "a()d\n");
+        assert_eq!(t("p1\np1\n\np2", "d}"), "\np2\n");
+        assert_eq!(t("x\na\nb", "jdk"), "b\n");
+    }
+
+    #[test]
+    fn change_and_insert() {
+        assert_eq!(t("foo bar", "cwxx<Esc>"), "xx bar\n");
+        assert_eq!(t("foo bar", "ciwxx<Esc>"), "xx bar\n");
+        assert_eq!(t("a f(x, y) b", "fxci(z<Esc>"), "a f(z) b\n");
+        assert_eq!(t(r#"s = "hello""#, "fhci\"bye<Esc>"), "s = \"bye\"\n");
+        assert_eq!(t("abc", "Ax<Esc>"), "abcx\n");
+        assert_eq!(t("  abc", "Ix<Esc>"), "  xabc\n");
+        assert_eq!(t("a", "3ix<Esc>"), "xxxa\n");
+        assert_eq!(t("a", "ob<Esc>"), "a\nb\n");
+        assert_eq!(t("a", "Ob<Esc>"), "b\na\n");
+        assert_eq!(t("a", "2ob<Esc>"), "a\nb\nb\n");
+        assert_eq!(t("    x", "ccy<Esc>"), "    y\n");
+        assert_eq!(t("abc", "ix<BS>y<Esc>"), "yabc\n");
+        assert_eq!(t("ab", "A<CR>c<Esc>"), "ab\nc\n");
+        assert_eq!(t("abc", "Rxy<Esc>"), "xyc\n");
+        assert_eq!(t("abc", "Rxyzw<BS><BS><Esc>"), "xyc\n");
+        assert_eq!(t("hello world", "A<C-w><C-w>x<Esc>"), "x\n");
+    }
+
+    #[test]
+    fn autoindent_and_smartindent() {
+        assert_eq!(t("fn x() {", "ob;<Esc>"), "fn x() {\n    b;\n");
+        assert_eq!(t("    a", "ob<Esc>"), "    a\n    b\n");
+        assert_eq!(t("    a", "o<Esc>"), "    a\n\n");
+        assert_eq!(t("if x {", "A<CR>y<CR>}<Esc>"), "if x {\n    y\n}\n");
+    }
+
+    #[test]
+    fn yank_put() {
+        assert_eq!(t("a\nb", "yyp"), "a\na\nb\n");
+        assert_eq!(t("a\nb", "yyjp"), "a\nb\na\n");
+        assert_eq!(t("a\nb", "jyyP"), "a\nb\nb\n");
+        assert_eq!(t("abc", "ylp"), "aabc\n");
+        assert_eq!(t("abc", "xp"), "bac\n");
+        assert_eq!(t("one two", "yiwwviwp"), "one one\n");
+        assert_eq!(t("a b", "\"qyiww\"qP"), "a ab\n");
+        assert_eq!(t("a\nb\nc", "ddjp"), "b\nc\na\n");
+        assert_eq!(t("x", "yy3p"), "x\nx\nx\nx\n");
+    }
+
+    #[test]
+    fn undo_redo_and_dot() {
+        assert_eq!(t("abc", "xu"), "abc\n");
+        assert_eq!(t("abc", "xxuu<C-r>"), "bc\n");
+        assert_eq!(t("a b c d", "dw.."), "d\n");
+        assert_eq!(t("a\nb\nc\nd", "dd2."), "d\n");
+        assert_eq!(t("x\ny", "Afoo<Esc>j."), "xfoo\nyfoo\n");
+        assert_eq!(t("one two three", "cwX<Esc>w."), "X X three\n");
+        assert_eq!(t("abc", "ifoo<Esc>u"), "abc\n");
+        assert_eq!(t("a\nb", "ox<Esc>oy<Esc>u"), "a\nx\nb\n");
+        // A whole insert session undoes in one step even with newlines.
+        assert_eq!(t("", "ia<CR>b<CR>c<Esc>u"), "");
+    }
+
+    #[test]
+    fn visual() {
+        assert_eq!(t("abcdef", "lvlld"), "aef\n");
+        assert_eq!(t("a\nb\nc", "Vjd"), "c\n");
+        assert_eq!(t("abc def", "viwU"), "ABC def\n");
+        assert_eq!(t("a\nb", "Vj>"), "    a\n    b\n");
+        assert_eq!(t("a\nb\nc", "VjJ"), "a b\nc\n");
+        assert_eq!(t("abc", "vlrx"), "xxc\n");
+        assert_eq!(t("abc def", "wvecX<Esc>"), "abc X\n");
+        assert_eq!(t("a\nb\nc", "Vj:s/$/!/<CR>"), "a!\nb!\nc\n");
+    }
+
+    #[test]
+    fn motions() {
+        let (_, p) = run("abc def\nghi", "wjgg$");
+        assert_eq!(p, Pos::new(0, 6));
+        let (_, p) = run("a\nb\nc", "G");
+        assert_eq!(p, Pos::new(2, 0));
+        let (_, p) = run("a\nb\nc", "2G");
+        assert_eq!(p, Pos::new(1, 0));
+        let (_, p) = run("long line\nx\nlong line", "$jj");
+        assert_eq!(p, Pos::new(2, 8));
+        let (_, p) = run("f(a[b]c)", "%");
+        assert_eq!(p, Pos::new(0, 7));
+        let (_, p) = run("a,b,c,d", "f,;;,");
+        assert_eq!(p, Pos::new(0, 3));
+        let (_, p) = run("a\nb\na\nb", "*");
+        assert_eq!(p, Pos::new(2, 0));
+        let (_, p) = run("foo\nbar\nfoo bar", "/bar<CR>n");
+        assert_eq!(p, Pos::new(2, 4));
+        let (_, p) = run("foo\nbar\nfoo bar", "G$?foo<CR>");
+        assert_eq!(p, Pos::new(2, 0));
+        let (_, p) = run("a\nb\nc", "jmaggd'a");
+        assert_eq!(p, Pos::new(0, 0));
+        let (_, p) = run("日本語のテキスト", "w");
+        assert_eq!(p, Pos::new(0, 3));
+    }
+
+    #[test]
+    fn want_col_in_batch_mode() {
+        // Vertical motions inside :normal must still honour the column.
+        assert_eq!(t("abcdef\nx\nabcdef", ":norm $jjx<CR>"), "abcdef\nx\nabcde\n");
+        assert_eq!(t("abcdef\nx\nabcdef", ":norm 3ljjx<CR>"), "abcdef\nx\nabcef\n");
+        assert_eq!(t("ab\ncd", ":norm lAz<CR>jx"), "abz\nc\n");
+    }
+
+    #[test]
+    fn macros() {
+        assert_eq!(t("1\n2\n3", "qaA!<Esc>jq2@a"), "1!\n2!\n3!\n");
+        assert_eq!(t("a\nb\nc", "qqI- <Esc>jq@q@@"), "- a\n- b\n- c\n");
+        assert_eq!(t("x 1\nx 1\nx 1", "qa<C-a>jq:2,3norm @a<CR>"), "x 2\nx 2\nx 2\n");
+        // Error (search fails) stops a long repeat.
+        assert_eq!(t("a\na\nb", "qa/a<CR>rXq100@a"), "X\nX\nb\n");
+        let mut e = ed("x");
+        e.feed_str("qwq\"wp");
+        assert_eq!(e.buf().contents(), "x\n");
+    }
+
+    #[test]
+    fn misc_commands() {
+        assert_eq!(t("a\n  b", "J"), "a b\n");
+        assert_eq!(t("a\nb", "gJ"), "ab\n");
+        assert_eq!(t("x 41 y", "<C-a>"), "x 42 y\n");
+        assert_eq!(t("x -1 y", "5<C-a>"), "x 4 y\n");
+        assert_eq!(t("x 10", "<C-x>"), "x 9\n");
+        assert_eq!(t("abc", "~~"), "ABc\n");
+        assert_eq!(t("abc", "2rx"), "xxc\n");
+        assert_eq!(t("Hello", "g~~"), "hELLO\n");
+        assert_eq!(t("hello world", "gUiw"), "HELLO world\n");
+        assert_eq!(t("a\nb", ">>j>>"), "    a\n    b\n");
+        assert_eq!(t("        a", "<<"), "    a\n");
+    }
+
+    #[test]
+    fn ex_commands() {
+        assert_eq!(t("foo foo\nfoo", ":%s/foo/bar/g<CR>"), "bar bar\nbar\n");
+        assert_eq!(t("foo foo\nfoo", ":s/foo/bar/<CR>"), "bar foo\nfoo\n");
+        assert_eq!(t("a\nb\nc\nd", ":2,3d<CR>"), "a\nd\n");
+        assert_eq!(t("c\na\nb", ":sort<CR>"), "a\nb\nc\n");
+        assert_eq!(t("a\nb\nc", ":%norm Ax<CR>"), "ax\nbx\ncx\n");
+        assert_eq!(t("a\nb\nc", ":%norm Ax<CR>u"), "a\nb\nc\n");
+        assert_eq!(t("a\nb\nc", ":1t$<CR>"), "a\nb\nc\na\n");
+        assert_eq!(t("a\nb\nc", ":1m$<CR>"), "b\nc\na\n");
+        assert_eq!(t("a\nb\nc", ":3m0<CR>"), "c\na\nb\n");
+        assert_eq!(t("b\na", ":%!sort<CR>"), "a\nb\n");
+        assert_eq!(t("x", ":s/x/a\\rb/<CR>"), "a\nb\n");
+        assert_eq!(t("a\nb\nc", ":2<CR>dd"), "a\nc\n");
+        assert_eq!(t("a b", ":s/\\(a\\)/[\\1]/<CR>"), "[a] b\n");
+        assert_eq!(t("(a) b", ":s/(a)/[&]/<CR>"), "[(a)] b\n"); // magic: bare parens are literal
+        assert_eq!(t("a1 b22", ":s/\\v(\\d+)/<\\1>/g<CR>"), "a<1> b<22>\n");
+        assert_eq!(t("x\ny", ":%s/$/;/<CR>u"), "x\ny\n");
+    }
+
+    #[test]
+    fn global_command() {
+        assert_eq!(t("a1\nb\na2\nc", ":g/a/d<CR>"), "b\nc\n");
+        assert_eq!(t("a1\nb\na2\nc", ":v/a/d<CR>"), "a1\na2\n");
+        assert_eq!(t("a1\nb\na2\nc", ":g!/a/d<CR>"), "a1\na2\n");
+        assert_eq!(t("a1\nb\na2", ":g/a/s//X/<CR>"), "X1\nb\nX2\n");
+        assert_eq!(t("a\nb\nc", ":g/^/m0<CR>"), "c\nb\na\n");
+        assert_eq!(t("a\nb", ":g/./t.<CR>"), "a\na\nb\nb\n");
+        assert_eq!(t("x1\ny\nx2", ":g/x/norm A;<CR>"), "x1;\ny\nx2;\n");
+        assert_eq!(t("x1\ny\nx2", ":g/x/norm A;<CR>u"), "x1\ny\nx2\n");
+        assert_eq!(t("a\nb\na", ":g/a/d<CR>"), "b\n");
+        assert_eq!(t("a\nb\na", ":g/./d<CR>"), "");
+        assert_eq!(t("a\nb\na", ":g/./d<CR>u"), "a\nb\na\n");
+        assert_eq!(t("a\nb\nc", ":2,3g/./d<CR>"), "a\n");
+        assert_eq!(t("a\nb\nc", ":g/b/d<CR>p"), "a\nc\nb\n");
+    }
+
+    #[test]
+    fn search_as_motion() {
+        assert_eq!(t("abc foo def foo x", "d/foo<CR>"), "foo def foo x\n");
+        assert_eq!(t("abc foo def foo x", "d2/foo<CR>"), "foo x\n");
+        assert_eq!(t("abc foo def foo x", "$d?def<CR>"), "abc foo x\n");
+        assert_eq!(t("abc foo def foo x", "c/def<CR>X <Esc>"), "X def foo x\n");
+        assert_eq!(t("a1 b a2 b a3", "d/b<CR>w."), "b b a3\n");
+        assert_eq!(t("a1 b a2 b a3", "d/b<CR>u"), "a1 b a2 b a3\n");
+        assert_eq!(t("abc foo", "d/zzz<CR>"), "abc foo\n");
+        assert_eq!(t("abc foo", "d/fo<Esc>x"), "bc foo\n");
+        assert_eq!(t("ab cd ef", "v/ef<CR>d"), "f\n");
+    }
+
+    #[test]
+    fn write_and_quit_guard() {
+        let dir = std::env::temp_dir().join(format!("kiri-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("t.txt");
+        std::fs::write(&p, "hello\r\nworld\r\n").unwrap();
+        let mut e = Editor::new();
+        e.regs.no_clipboard = true;
+        e.open(&p).unwrap();
+        e.feed_str("x:q<CR>");
+        assert!(!e.quit);
+        assert!(e.msg.as_ref().unwrap().1);
+        e.feed_str(":wq<CR>");
+        assert!(e.quit);
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "ello\r\nworld\r\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

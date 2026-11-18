@@ -1,0 +1,17 @@
+//! kiri — a Vim-compatible modal text editor.
+//!
+//! The core (`editor`, `buffer`, `motion`, `parser`, `ex`, `search`) has no
+//! terminal dependency; `render` draws it and `rpc` exposes it to programs.
+
+pub mod buffer;
+pub mod editor;
+pub mod ex;
+pub mod key;
+pub mod motion;
+pub mod parser;
+pub mod register;
+pub mod render;
+pub mod rpc;
+pub mod search;
+pub mod settings;
+pub mod syntax;

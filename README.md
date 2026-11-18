@@ -1,0 +1,129 @@
+# kiri（霧）— Rust 製の Vim 互換エディタ
+
+Vim / Neovim を置き換えることを目標にした、Rust 製のモーダルエディタです。狙いは 2 つあります。
+
+- **言語の置き換えによる効果を確かめる**: C（Vim）や C と Lua（Neovim）から Rust に置き換えると、何が変わるのかを実測します。
+- **AI の協働を前提にした作りにする**: 外部のプログラム（AI エージェントや、将来作るかもしれない協働用のハブ）が、JSON の RPC でエディタを操作・観察できます。
+
+エディタ本体（バッファ、モーション、キーのパーサ、Ex コマンド、検索）は端末に依存しない作りです。そのため、テスト・ヘッドレス実行・RPC から同じコードを動かせます。
+
+## ビルドと起動
+
+```sh
+cd kiri
+cargo build --release          # target/release/kiri（約 2MB、依存は crossterm / ropey / regex / unicode-width / serde_json）
+./target/release/kiri file.rs  # 通常の起動
+cargo test                     # 単体テスト 42 件
+```
+
+| オプション | 内容 |
+|---|---|
+| `+N` | N 行目から開く |
+| `-c <cmd>` | ファイルを読み込んだ後に Ex コマンドを実行する（複数指定可） |
+| `--keys <keys>` | 読み込んだ後にキーを送る（Vim の表記。例: `'ggdG<Esc>'`） |
+| `--clean` | 設定ファイル `~/.config/kiri/kirirc` を読まない |
+| `--headless` | 画面を出さずに `-c` / `--keys` を実行して終了する（メッセージは標準エラー出力へ） |
+| `--embed` | 画面を出さずに、標準入出力で JSON-lines の RPC を受け付ける |
+| `--listen <sock>` | 通常の画面に加えて、Unix ソケットで RPC を受け付ける |
+
+設定ファイル `~/.config/kiri/kirirc` には、1 行に 1 つ Ex コマンドを書きます（`"` で始まる行はコメント）。
+
+```vim
+set nonumber relativenumber
+set ts=4 sw=2
+```
+
+## できること
+
+- **モード**: ノーマル、挿入、置換（`R`）、ビジュアル（`v` / `V`）、コマンドライン（`:` `/` `?`）
+- **モーション**: `h j k l w b e W B E ge 0 ^ $ gg G f t F T ; , % { } H M L n N * # 'x` `` `x `` `+ - _`、カウント付き
+- **オペレータ**: `d c y > < gu gU g~`。モーション、テキストオブジェクト（`iw aw iW aW i" a" i' a' i( a( i{ a{ i[ i< ip ap`）、検索（`d/foo<CR>`）を範囲にできる
+- **その他のコマンド**: `x X s S D C Y p P J gJ r ~ u Ctrl-R . Ctrl-A Ctrl-X m{a-z} q{r} @{r} @@ gv zz zt zb Ctrl-D Ctrl-U Ctrl-F Ctrl-B Ctrl-E Ctrl-Y ZZ ZQ`
+- **レジスタ**: 無名、`0`、`1`〜`9`、`-`、`a`〜`z`（大文字は追記）、`_`、`+` / `*`（`pbcopy` / `wl-copy` / `xclip` 経由でシステムのクリップボード）
+- **挿入モード**: 自動インデント、`{` の後のインデント追加と `}` での戻し、`Ctrl-W` `Ctrl-U` `Ctrl-R {r}` `Ctrl-T` `Ctrl-D`、カウント付き挿入（`3ifoo<Esc>`）
+- **Ex コマンド**: `:w :q :wq :x :wa :qa :e :e! :enew :bn :bp :b N :bd :ls :s :& :g :v :d :y :j :> :< :t :m :sort :norm :r :r !cmd :!cmd :{範囲}!filter :set :noh :reg :cd :pwd :sav :up :f`。範囲は `% . $ N 'x '<,'> /pat/ ±N`
+- **正規表現**: Vim の magic 構文（`\(\)` `\|` `\+` `\?` `\{n,m}` `\{-}` `\<\>` `\s\d\w\a\l\u\x` `\%(\)` `\c\C`）を Rust の regex に変換して実行する。`\v` を付けると、以降を Rust の構文として扱う。`&` / `\1` / `\r` による置換に対応。`ignorecase` / `smartcase`
+- **日本語**: 全角文字の表示幅、ひらがな・カタカナ・漢字の切れ目で止まる単語移動（`w` `b` `e` `iw`）
+- **ファイル**: 改行コード（LF / CRLF）を保持、末尾の改行の扱いは Vim と同じ（空のファイルと「空行 1 行」を区別する）、一時ファイルに書いてから rename する保存（シンボリックリンクの先と権限を保つ）、不正な UTF-8 は置換文字に変えて読み込む
+- **表示**: 行番号、相対行番号、シンタックスハイライト（Rust、C/C++、Go、JS/TS、Python、Elixir、sh、Lua、TOML、YAML、JSON、Markdown）、検索結果の強調、インクリメンタルサーチ、カーソル行の強調、前のフレームとの差分だけを描画（synchronized update でちらつかない）、モードごとのカーソル形状、ブラケットペースト
+
+`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline`。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる）。
+
+## Vim との互換性の検証
+
+[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Vim 9.1 / Neovim 0.12 / kiri が書き出すファイルを**バイト単位で**比べます。239 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・空のファイルなど）。
+
+```sh
+python3 tools/vim_compat.py target/release/kiri
+# kiri == Vim   : 236/239
+# kiri == Neovim: 236/239
+```
+
+一致しない 3 件は、比較方法による差です。Vim 側はキーを `:normal` で流すので、`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されます。この 3 件は、疑似端末で**対話モードの Vim** にキーを打ち込んで、kiri と一致することを確かめました。
+
+## 外部からの操作（RPC）
+
+1 行に 1 つの JSON を送ると、1 行の JSON が返ります。位置は 0 始まりの `{line, col}` で、`col` は Unicode のスカラー値の数です。
+
+```sh
+$ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | kiri --embed file.py
+{"id":1,"result":{"lines":["def add(a, b):","    return a + b"],"start":0,"version":2}}
+```
+
+| メソッド | 引数 | 内容 |
+|---|---|---|
+| `state` | | モード、ファイル、カーソル、`version`、変更の有無、行数、メッセージ、バッファの一覧 |
+| `get_lines` / `get_text` | `start`, `end` | 行の配列 / 全文（どちらも `version` 付き） |
+| `set_lines` | `start`, `end`, `lines`, `if_version`? | 行 `[start, end)` を置き換える（`start == end` で挿入、`lines: []` で削除、`start == line_count` で末尾に追加） |
+| `edit` / `insert` | `start`+`end` / `at`, `text`, `if_version`? | 文字の範囲を置き換える / 挿入する |
+| `keys` | `keys` | Vim の表記でキーを送る（`"ggdd"`, `"ihello<Esc>"`） |
+| `ex` | `cmd` | Ex コマンドを実行する（エラーは RPC のエラーとして返る） |
+| `search` | `pattern`, `limit`? | 一致した箇所の一覧 |
+| `open` / `save` / `set_cursor` / `quit` | | ファイルを開く / 保存 / カーソルを動かす / 終了（`force`） |
+| `subscribe` | | 以後、変更のたびに `{"method":"changed","params":<state>}` が届く（`--listen` のとき） |
+
+**複数のエージェントで同じバッファを編集する前提の作り**です。
+
+- 書き込みのメソッドに `if_version` を付けると、その version から変わっていた場合はエラー 409 で拒否します（楽観的排他制御）。拒否されたら、読み直してからやり直します。
+- 範囲外の位置を指定するとエラー 400 になります。黙って丸めることはしません。
+- RPC による編集は、1 回の呼び出しで 1 つの Undo ステップになります。画面で編集している人のカーソル位置は、その編集に合わせてずらします。
+
+[tools/agents_demo.py](tools/agents_demo.py) では、画面で人が入力している同じバッファに 2 つのエージェントがソケットから書き込み、version の衝突・再試行・変更通知が起きる流れを再現しています。macOS では Unix ソケットのパスは 104 バイトまでなので、短いパスを指定してください。
+
+Elixir（BEAM）で協働用のハブを作る場合は、このプロトコルの上に、セッション管理や変更の配信、エージェントの監視（supervision）を載せる想定です。
+
+## 性能: 言語の置き換えで何が変わったか
+
+[tools/bench.py](tools/bench.py) で、設定を読まない状態（`vim -u NONE`、`nvim --clean`、`kiri --clean`）の 3 つを比べました。Apple M3、Vim 9.1、Neovim 0.12.6 で、時間は中央値、メモリは最大 RSS です。テスト用のファイルは 79MB・100 万行（日本語を含む）です。
+
+| 操作 | kiri | Vim | Neovim |
+|---|---|---|---|
+| 起動して終了（ファイルなし） | **15ms** / 2MB | 20ms / 7MB | 24ms / 12MB |
+| 100 万行を開いて終了 | **72ms** / 92MB | 142ms / 93MB | 100ms / 99MB |
+| `:%s/foo/bar/g` して保存 | **531ms** / 183MB | 754ms / 255MB | 1761ms / 302MB |
+| `:g/7 日/d` して保存 | **504ms** / 174MB | 512ms / **110MB** | 1655ms / 122MB |
+| 末尾の行まで検索 | **94ms** | 332ms | 166ms |
+| 20 万行に `:%norm A;` | **340ms** / 15MB | 385ms / 44MB | 18196ms / 61MB |
+| 20 万行に `:%sort!` | **92ms** | 418ms | 1206ms |
+
+`:%s` の結果は 3 つともバイト単位で一致しています。
+
+**わかったこと**
+
+1. **速さの差のほとんどは、言語ではなくデータの持ち方から来ている。** 最初の実装では、メモリ（100 万行を開くと 171MB）、検索（407ms）、`:%norm`（706ms）で Vim に負けていました。直したのは次の 4 点で、どれも言語とは関係ありません。
+   - ファイルを Rope に少しずつ読み込む（全文を文字列として持たない）
+   - 置換で変わる行が多いときは、Rope を一括で作り直す
+   - 検索は 4096 行をまとめて正規表現にかける
+   - 行の長さを、文字列の断片を作らずに求める
+2. **Rust が効いたのは、速く書けて壊れにくいこと。** Rope の複製は O(1) なので、Undo を「変更前の Rope を丸ごと取っておく」だけで実装できました（C で同じことをすると、参照カウントと解放の管理が重くなります）。オペレータ・モード・テキストオブジェクトを列挙型で表したので、場合分けの漏れはコンパイラが指摘します。また、メモリ破壊の心配をせずに最適化を何度も試せました。
+3. **Neovim の遅い項目は、言語より設計の層の多さが原因。** `:%norm` が Vim の約 47 倍遅いのが目立ちます。C で書かれていても、機能を積み重ねると遅くなる例です。
+4. **苦手な点**: `:g/…/d` のメモリは Vim より多く使います。Undo のために変更前の Rope を丸ごと残すのに、削除後の Rope は作り直しになるため、2 つの Rope が共有する部分がほとんどないからです。
+
+## まだできないこと
+
+- 画面の分割・タブ、長い行の折り返し表示（今は横スクロール）、マウス
+- プラグインと LSP、スワップファイル、Undo の永続化、Undo ツリー（Undo の履歴は一直線）
+- Vim の正規表現の後方参照（`\1` をパターンの中で使う）、`\zs` / `\ze`、複数行にまたがるパターン
+- `:normal` の中でのマクロの記録、`gq` などの整形、`Ctrl-V` の矩形選択、`:s` の確認フラグ `c`
+- 置換の `~`、`:g` の中で後ろの行に及ぶ変更（行番号の追跡は、変更が現在の行かそれより前にある前提）
+- Windows（Unix ソケットとシェルの呼び出しが Unix 前提）

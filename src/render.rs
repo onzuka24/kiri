@@ -1,0 +1,472 @@
+//! Rendering: build a cell grid from editor state, then emit only rows that
+//! changed since the previous frame (inside a synchronized update).
+
+use std::io::{self, Write};
+
+use crossterm::cursor::{Hide, MoveTo, SetCursorStyle, Show};
+use crossterm::style::{Attribute, Color, Print, SetAttribute, SetBackgroundColor, SetForegroundColor};
+use crossterm::terminal::{BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate};
+use crossterm::queue;
+use unicode_width::UnicodeWidthStr;
+
+use crate::buffer::{char_width, Pos};
+use crate::editor::{CmdKind, Editor, Mode};
+use crate::search;
+use crate::syntax::{self, Tok};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Style {
+    pub fg: Option<Color>,
+    pub bg: Option<Color>,
+    pub bold: bool,
+    pub reverse: bool,
+}
+
+impl Style {
+    fn fg(c: Color) -> Style {
+        Style { fg: Some(c), ..Default::default() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cell {
+    /// Empty string marks the right half of a wide character.
+    pub sym: String,
+    pub style: Style,
+}
+
+impl Default for Cell {
+    fn default() -> Self {
+        Cell { sym: " ".into(), style: Style::default() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Block,
+    Bar,
+    Underline,
+}
+
+#[derive(Clone)]
+pub struct Frame {
+    pub w: usize,
+    pub h: usize,
+    pub cells: Vec<Cell>,
+    pub cursor: (usize, usize),
+    pub shape: Shape,
+}
+
+impl Frame {
+    fn new(w: usize, h: usize) -> Frame {
+        Frame { w, h, cells: vec![Cell::default(); w * h], cursor: (0, 0), shape: Shape::Block }
+    }
+
+    fn put(&mut self, x: usize, y: usize, sym: &str, style: Style) {
+        if x < self.w && y < self.h {
+            self.cells[y * self.w + x] = Cell { sym: sym.to_string(), style };
+        }
+    }
+
+    /// Write a string; returns the next x.
+    fn text(&mut self, mut x: usize, y: usize, s: &str, style: Style) -> usize {
+        for c in s.chars() {
+            let w = char_width(c, 0, 1).max(1);
+            if x + w > self.w {
+                break;
+            }
+            self.put(x, y, c.encode_utf8(&mut [0; 4]), style);
+            if w == 2 {
+                self.put(x + 1, y, "", style);
+            }
+            x += w;
+        }
+        x
+    }
+
+    fn fill_row(&mut self, y: usize, style: Style) {
+        for x in 0..self.w {
+            self.put(x, y, " ", style);
+        }
+    }
+
+    pub fn row_text(&self, y: usize) -> String {
+        self.cells[y * self.w..(y + 1) * self.w].iter().map(|c| c.sym.as_str()).collect()
+    }
+}
+
+fn tok_style(t: Tok) -> Style {
+    match t {
+        Tok::Normal => Style::default(),
+        Tok::Keyword => Style::fg(Color::Magenta),
+        Tok::Type => Style::fg(Color::Yellow),
+        Tok::Str => Style::fg(Color::Green),
+        Tok::Comment => Style::fg(Color::DarkGrey),
+        Tok::Number => Style::fg(Color::Cyan),
+        Tok::Function => Style::fg(Color::Blue),
+        Tok::Heading => Style { fg: Some(Color::Magenta), bold: true, ..Default::default() },
+    }
+}
+
+const MAX_HL_LEN: usize = 5000;
+
+pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
+    let mut f = Frame::new(w, h);
+    if w < 4 || h < 3 {
+        return f;
+    }
+    let b = ed.buf();
+    let ts = ed.set.tabstop;
+    let text_h = h - 2;
+    let gw = ed.gutter_width();
+    let tw = w.saturating_sub(gw);
+    let nlines = b.line_count();
+    let hl = ed.highlight_regex();
+    let lang = b.lang.filter(|_| ed.set.syntax);
+    let visual = matches!(ed.mode, Mode::Visual | Mode::VisualLine).then(|| ed.visual_bounds());
+
+    // Recover block-comment state from a bounded window above the viewport.
+    let mut in_block = false;
+    if let Some(lang) = lang.filter(|l| l.block_comment.is_some()) {
+        for l in b.top.saturating_sub(500)..b.top.min(nlines) {
+            if b.line_len(l) <= MAX_HL_LEN {
+                let chars: Vec<char> = b.line_slice(l).chars().collect();
+                syntax::advance_state(lang, &chars, &mut in_block);
+            }
+        }
+    }
+
+    for row in 0..text_h {
+        let l = b.top + row;
+        if l >= nlines {
+            f.put(0, row, "~", Style::fg(Color::Blue));
+            continue;
+        }
+        let is_cur = l == b.cursor.line;
+        let line_bg = if ed.set.cursorline && is_cur { Some(Color::AnsiValue(236)) } else { None };
+        if gw > 0 {
+            let num = if ed.set.relativenumber && !is_cur { l.abs_diff(b.cursor.line) } else { l + 1 };
+            let s = format!("{:>width$} ", num, width = gw - 1);
+            let st = if is_cur { Style { fg: Some(Color::Yellow), bg: line_bg, ..Default::default() } } else { Style::fg(Color::DarkGrey) };
+            f.text(0, row, &s, st);
+        }
+        if let Some(bg) = line_bg {
+            for x in gw..w {
+                f.put(x, row, " ", Style { bg: Some(bg), ..Default::default() });
+            }
+        }
+        let len = b.line_len(l);
+        let chars: Vec<char> = b.line_slice(l).chars().collect();
+        let mut styles = vec![Style { bg: line_bg, ..Default::default() }; len + 1];
+        if let Some(lang) = lang {
+            if len <= MAX_HL_LEN {
+                for (i, t) in syntax::highlight(lang, &chars, &mut in_block).into_iter().enumerate() {
+                    styles[i] = Style { bg: line_bg, ..tok_style(t) };
+                }
+            }
+        }
+        let mut mark = |s: usize, e: usize, st: Style| {
+            for x in styles.iter_mut().take(e.min(len + 1)).skip(s) {
+                *x = st;
+            }
+        };
+        if let Some(re) = &hl {
+            if len <= MAX_HL_LEN {
+                let line = b.line_cow(l);
+                for (s, e) in search::line_matches(&line, re) {
+                    mark(s, e, Style { fg: Some(Color::Black), bg: Some(Color::Yellow), ..Default::default() });
+                }
+            }
+        }
+        if let Some((s, e)) = ed.inc_match {
+            if s.line == l {
+                let end = if e.line == l { e.col } else { len };
+                mark(s.col, end.max(s.col + 1), Style { fg: Some(Color::Black), bg: Some(Color::DarkYellow), ..Default::default() });
+            }
+        }
+        if let Some((vs, ve)) = visual {
+            if l >= vs.line && l <= ve.line {
+                let (s, e) = if ed.mode == Mode::VisualLine {
+                    (0, len + 1)
+                } else {
+                    let s = if l == vs.line { vs.col } else { 0 };
+                    let e = if l == ve.line { ve.col + 1 } else { len + 1 };
+                    (s, e)
+                };
+                for st in styles.iter_mut().take(e.min(len + 1)).skip(s) {
+                    st.reverse = true;
+                }
+            }
+        }
+
+        let mut d = 0usize;
+        let left = b.left;
+        let put_vis = |f: &mut Frame, from: usize, to: usize, sym: &str, st: Style| {
+            for k in from.max(left)..to.min(left + tw) {
+                f.put(gw + k - left, row, sym, st);
+            }
+        };
+        for (ci, &c) in chars.iter().enumerate() {
+            let cw = char_width(c, d, ts);
+            if d >= left + tw {
+                break;
+            }
+            let st = styles[ci];
+            if d + cw > left {
+                if c == '\t' {
+                    put_vis(&mut f, d, d + cw, " ", st);
+                } else if (c as u32) < 0x20 || c == '\u{7f}' {
+                    let ctl = if c == '\u{7f}' { '?' } else { char::from_u32(c as u32 + 0x40).unwrap_or('?') };
+                    let cs = Style { fg: Some(Color::Blue), ..st };
+                    put_vis(&mut f, d, d + 1, "^", cs);
+                    put_vis(&mut f, d + 1, d + 2, ctl.encode_utf8(&mut [0; 4]), cs);
+                } else if cw == 0 {
+                    if d > left && d - left <= tw {
+                        let x = gw + d - left - 1;
+                        let idx = row * f.w + x;
+                        f.cells[idx].sym.push(c);
+                    }
+                } else if cw == 2 && (d < left || d + 2 > left + tw) {
+                    put_vis(&mut f, d, d + 2, " ", st);
+                } else {
+                    let x = gw + d - left;
+                    f.put(x, row, c.encode_utf8(&mut [0; 4]), st);
+                    if cw == 2 {
+                        f.put(x + 1, row, "", st);
+                    }
+                }
+            }
+            d += cw;
+        }
+        // Show selected / highlighted line ends (e.g. empty lines in visual mode).
+        if styles[len].reverse && d >= left && d < left + tw {
+            f.put(gw + d - left, row, " ", styles[len]);
+        }
+    }
+
+    // Status line.
+    let sy = h - 2;
+    let bar = Style { reverse: true, ..Default::default() };
+    f.fill_row(sy, bar);
+    let mode_bg = match ed.mode {
+        Mode::Normal | Mode::Command => Color::Blue,
+        Mode::Insert => Color::Green,
+        Mode::Replace => Color::Red,
+        Mode::Visual | Mode::VisualLine => Color::Magenta,
+    };
+    let mut x = f.text(0, sy, &format!(" {} ", ed.mode.name()), Style { fg: Some(Color::Black), bg: Some(mode_bg), bold: true, reverse: false });
+    let pct = if nlines <= text_h {
+        "All".to_string()
+    } else if b.top == 0 {
+        "Top".to_string()
+    } else if b.top + text_h >= nlines {
+        "Bot".to_string()
+    } else {
+        format!("{}%", b.top * 100 / (nlines - text_h))
+    };
+    let right = format!(
+        "{}  {}  {}:{}  {} ",
+        b.lang.map_or("text", |l| l.name),
+        if b.crlf { "dos" } else { "unix" },
+        b.cursor.line + 1,
+        b.cursor.col + 1,
+        pct
+    );
+    let rw = right.width();
+    let flag = if b.modified() { " [+]" } else { "" };
+    let avail = w.saturating_sub(x + rw + flag.len() + 2);
+    let mut name = b.display_name();
+    if name.width() > avail {
+        // Keep the tail of long paths: "<…/dir/file.rs".
+        let mut acc = 0;
+        let tail: Vec<char> = name.chars().rev().take_while(|c| {
+            acc += char_width(*c, 0, 1);
+            acc < avail
+        }).collect();
+        name = std::iter::once('<').chain(tail.into_iter().rev()).collect();
+    }
+    x = f.text(x, sy, &format!(" {name}{flag}"), bar);
+    if x + rw < w {
+        f.text(w - rw, sy, &right, bar);
+    }
+
+    // Command / message line(s).
+    let cy = h - 1;
+    match ed.mode {
+        Mode::Command => {
+            let prefix = match ed.cmd_kind {
+                CmdKind::Ex => ":",
+                CmdKind::Search(true) => "/",
+                CmdKind::Search(false) => "?",
+            };
+            let s = format!("{prefix}{}", ed.cmdline);
+            let sw = s.width();
+            let start = sw.saturating_sub(w - 1);
+            let visible: String = {
+                let mut acc = 0;
+                s.chars()
+                    .skip_while(|c| {
+                        let skip = acc < start;
+                        acc += char_width(*c, 0, 1);
+                        skip
+                    })
+                    .collect()
+            };
+            let x = f.text(0, cy, &visible, Style::default());
+            f.cursor = (x.min(w - 1), cy);
+            f.shape = Shape::Bar;
+            return f;
+        }
+        _ => {
+            if let Some((m, err)) = &ed.msg {
+                let st = if *err { Style { fg: Some(Color::Red), bold: true, ..Default::default() } } else { Style::default() };
+                let lines: Vec<&str> = m.lines().collect();
+                let start_row = h - lines.len().min(h);
+                for (k, line) in lines.iter().enumerate().skip(lines.len().saturating_sub(h)) {
+                    let y = start_row + k - lines.len().saturating_sub(h);
+                    if lines.len() > 1 {
+                        f.fill_row(y, Style::default());
+                    }
+                    let st = if lines.len() > 1 && k == lines.len() - 1 { Style::fg(Color::Green) } else { st };
+                    f.text(0, y, line, st);
+                }
+            } else if matches!(ed.mode, Mode::Insert | Mode::Replace | Mode::Visual | Mode::VisualLine) {
+                let s = match ed.mode {
+                    Mode::Insert => "-- INSERT --",
+                    Mode::Replace => "-- REPLACE --",
+                    Mode::Visual => "-- VISUAL --",
+                    _ => "-- VISUAL LINE --",
+                };
+                f.text(0, cy, s, Style { bold: true, ..Default::default() });
+            }
+            if let Some((r, _)) = &ed.recording {
+                if ed.msg.is_none() {
+                    let x = if matches!(ed.mode, Mode::Normal) { 0 } else { 20 };
+                    f.text(x, cy, &format!("recording @{r}"), Style::default());
+                }
+            }
+            let pend = ed.pending_display();
+            if !pend.is_empty() && w > 12 {
+                f.text(w - 12, cy, &pend.chars().take(10).collect::<String>(), Style::default());
+            }
+        }
+    }
+
+    // Cursor.
+    let cur = b.cursor;
+    let mut dcol = b.display_col(cur.line, cur.col, ts);
+    if !matches!(ed.mode, Mode::Insert | Mode::Replace) && b.char_at(cur) == Some('\t') {
+        // Like Vim, a Normal-mode cursor on a tab sits on its last cell.
+        dcol += char_width('\t', dcol, ts) - 1;
+    }
+    let cx = gw + dcol.saturating_sub(b.left);
+    let cy = cur.line.saturating_sub(b.top);
+    f.cursor = (cx.min(w - 1), cy.min(text_h - 1));
+    f.shape = match ed.mode {
+        Mode::Insert => Shape::Bar,
+        Mode::Replace => Shape::Underline,
+        _ => Shape::Block,
+    };
+    f
+}
+
+/// Cursor position helper for tests and RPC (screen coordinates).
+pub fn cursor_cell(ed: &Editor) -> Pos {
+    let b = ed.buf();
+    Pos::new(b.cursor.line - b.top, ed.gutter_width() + b.display_col(b.cursor.line, b.cursor.col, ed.set.tabstop) - b.left)
+}
+
+#[derive(Default)]
+pub struct Terminal {
+    prev: Option<Frame>,
+}
+
+impl Terminal {
+    pub fn invalidate(&mut self) {
+        self.prev = None;
+    }
+
+    pub fn draw<W: Write>(&mut self, out: &mut W, f: &Frame) -> io::Result<()> {
+        queue!(out, BeginSynchronizedUpdate, Hide)?;
+        let full = self.prev.as_ref().is_none_or(|p| p.w != f.w || p.h != f.h);
+        if full {
+            queue!(out, SetAttribute(Attribute::Reset), Clear(ClearType::All))?;
+        }
+        for y in 0..f.h {
+            let row = &f.cells[y * f.w..(y + 1) * f.w];
+            if !full {
+                if let Some(p) = &self.prev {
+                    if &p.cells[y * f.w..(y + 1) * f.w] == row {
+                        continue;
+                    }
+                }
+            }
+            queue!(out, MoveTo(0, y as u16), SetAttribute(Attribute::Reset))?;
+            let mut cur = Style::default();
+            for cell in row {
+                if cell.sym.is_empty() {
+                    continue;
+                }
+                if cell.style != cur {
+                    queue!(out, SetAttribute(Attribute::Reset))?;
+                    if let Some(c) = cell.style.fg {
+                        queue!(out, SetForegroundColor(c))?;
+                    }
+                    if let Some(c) = cell.style.bg {
+                        queue!(out, SetBackgroundColor(c))?;
+                    }
+                    if cell.style.bold {
+                        queue!(out, SetAttribute(Attribute::Bold))?;
+                    }
+                    if cell.style.reverse {
+                        queue!(out, SetAttribute(Attribute::Reverse))?;
+                    }
+                    cur = cell.style;
+                }
+                queue!(out, Print(&cell.sym))?;
+            }
+            queue!(out, SetAttribute(Attribute::Reset))?;
+        }
+        let shape = match f.shape {
+            Shape::Block => SetCursorStyle::SteadyBlock,
+            Shape::Bar => SetCursorStyle::SteadyBar,
+            Shape::Underline => SetCursorStyle::SteadyUnderScore,
+        };
+        queue!(out, MoveTo(f.cursor.0 as u16, f.cursor.1 as u16), shape, Show, EndSynchronizedUpdate)?;
+        out.flush()?;
+        self.prev = Some(f.clone());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::buffer::Buffer;
+
+    #[test]
+    fn renders_wide_and_tabs() {
+        let mut ed = Editor::new();
+        ed.bufs[0] = Buffer::from_text("\tあい\nx");
+        ed.set.number = false;
+        ed.resize(20, 5);
+        let f = build(&ed, 20, 5);
+        assert_eq!(f.row_text(0).trim_end(), "        あい");
+        assert_eq!(f.row_text(1).trim_end(), "x");
+        assert_eq!(f.row_text(2).trim_end(), "~");
+        assert!(f.row_text(3).contains("NORMAL"));
+        assert_eq!(f.cursor, (7, 0));
+    }
+
+    #[test]
+    fn horizontal_scroll() {
+        let mut ed = Editor::new();
+        ed.bufs[0] = Buffer::from_text(&"0123456789".repeat(5));
+        ed.set.number = false;
+        ed.resize(10, 4);
+        ed.feed_str("$");
+        let f = build(&ed, 10, 4);
+        assert_eq!(f.row_text(0), "0123456789");
+        assert_eq!(f.cursor, (9, 0));
+    }
+}

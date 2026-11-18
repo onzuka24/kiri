@@ -1,0 +1,560 @@
+//! Incremental parser for Normal / Visual mode key sequences:
+//! `["x][count]operator[count](motion|textobject|operator)` and simple commands.
+
+use crate::key::Key;
+use crate::register;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motion {
+    Left,
+    Right,
+    Up,
+    Down,
+    LineStart,
+    FirstNonBlank,
+    LineEnd,
+    WordFwd(bool),
+    WordBack(bool),
+    WordEnd(bool),
+    WordEndBack(bool),
+    GotoLine,
+    GotoFirst,
+    Find { c: char, fwd: bool, till: bool },
+    RepeatFind(bool),
+    MatchPair,
+    ParaFwd,
+    ParaBack,
+    ScreenTop,
+    ScreenMid,
+    ScreenBottom,
+    SearchNext(bool),
+    SearchWord(bool),
+    NextLine,
+    PrevLine,
+    CurLine,
+    Mark(char, bool),
+    /// `/` or `?` after an operator (or in Visual mode): prompts for a pattern.
+    SearchPrompt(bool),
+}
+
+impl Motion {
+    pub fn is_jump(self) -> bool {
+        use Motion::*;
+        matches!(
+            self,
+            GotoLine | GotoFirst | MatchPair | ParaFwd | ParaBack | ScreenTop | ScreenMid | ScreenBottom | SearchNext(_) | SearchWord(_) | Mark(..) | SearchPrompt(_)
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    Delete,
+    Change,
+    Yank,
+    Indent,
+    Dedent,
+    Lower,
+    Upper,
+    Toggle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextObj {
+    Word(bool),
+    Quote(char),
+    Bracket(char, char),
+    Para,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Motion(Motion),
+    Object(TextObj, bool),
+    Line,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InsertAt {
+    Before,
+    After,
+    LineStart,
+    LineEnd,
+    Below,
+    Above,
+    Col0,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scroll {
+    HalfDown,
+    HalfUp,
+    PageDown,
+    PageUp,
+    LineDown,
+    LineUp,
+    Center,
+    Top,
+    Bottom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    Move(Motion),
+    Op { op: Op, count2: Option<usize>, target: Target },
+    Insert(InsertAt),
+    ReplaceChar(char),
+    ReplaceMode,
+    ToggleCaseChar,
+    Put { after: bool },
+    Join { spaces: bool },
+    Undo,
+    Redo,
+    Repeat,
+    Visual,
+    VisualLine,
+    Reselect,
+    CmdLine,
+    Search { fwd: bool },
+    Scroll(Scroll),
+    WriteQuit,
+    QuitForce,
+    SetMark(char),
+    Increment(i64),
+    FileInfo,
+    Interrupt,
+    Record(char),
+    StopRecord,
+    PlayMacro(char),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cmd {
+    pub count: Option<usize>,
+    pub reg: Option<char>,
+    pub act: Act,
+}
+
+impl Cmd {
+    /// Commands that modify text and are therefore repeatable with `.`.
+    pub fn is_change(&self) -> bool {
+        match self.act {
+            Act::Op { op, .. } => op != Op::Yank,
+            Act::Insert(_)
+            | Act::ReplaceChar(_)
+            | Act::ReplaceMode
+            | Act::ToggleCaseChar
+            | Act::Put { .. }
+            | Act::Join { .. }
+            | Act::Increment(_) => true,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VAct {
+    Move(Motion),
+    Object(TextObj, bool),
+    Op(Op, bool),
+    Swap,
+    Mode(bool),
+    Exit,
+    ReplaceChar(char),
+    Join(bool),
+    Put,
+    CmdLine,
+    Scroll(Scroll),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VCmd {
+    pub count: Option<usize>,
+    pub reg: Option<char>,
+    pub act: VAct,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Parsed<T> {
+    Incomplete,
+    Invalid,
+    Done(T),
+}
+
+enum P<T> {
+    Inc,
+    Bad,
+    Ok(T),
+}
+
+fn count_at(keys: &[Key], i: &mut usize) -> Option<usize> {
+    let mut n: Option<usize> = None;
+    while let Some(Key::Char(c @ '0'..='9')) = keys.get(*i) {
+        if *c == '0' && n.is_none() {
+            break;
+        }
+        n = Some(n.unwrap_or(0).saturating_mul(10).saturating_add(*c as usize - '0' as usize));
+        *i += 1;
+    }
+    n
+}
+
+/// Leading `"x` and count prefixes, in any order.
+fn prefix(keys: &[Key], i: &mut usize) -> P<(Option<usize>, Option<char>)> {
+    let mut reg = None;
+    let mut count = None;
+    loop {
+        if let Some(Key::Char('"')) = keys.get(*i) {
+            match keys.get(*i + 1) {
+                None => return P::Inc,
+                Some(Key::Char(c)) if register::valid_name(*c) => {
+                    reg = Some(*c);
+                    *i += 2;
+                    continue;
+                }
+                _ => return P::Bad,
+            }
+        }
+        let save = *i;
+        if let Some(n) = count_at(keys, i) {
+            count = Some(count.unwrap_or(1) * n);
+        }
+        if *i == save {
+            return P::Ok((count, reg));
+        }
+    }
+}
+
+fn char_arg(k: Option<&Key>) -> P<char> {
+    match k {
+        None => P::Inc,
+        Some(Key::Char(c)) => P::Ok(*c),
+        Some(Key::Tab) => P::Ok('\t'),
+        Some(Key::Enter) => P::Ok('\n'),
+        _ => P::Bad,
+    }
+}
+
+fn parse_motion(keys: &[Key], i: usize) -> P<Motion> {
+    use Key::*;
+    use Motion as M;
+    let Some(&k) = keys.get(i) else { return P::Inc };
+    P::Ok(match k {
+        Char('h') | Left | Backspace | Ctrl('h') => M::Left,
+        Char('l') | Right | Char(' ') => M::Right,
+        Char('j') | Down | Ctrl('n') | Ctrl('j') => M::Down,
+        Char('k') | Up | Ctrl('p') => M::Up,
+        Char('0') | Home => M::LineStart,
+        Char('^') => M::FirstNonBlank,
+        Char('$') | End => M::LineEnd,
+        Char('w') => M::WordFwd(false),
+        Char('W') => M::WordFwd(true),
+        Char('b') => M::WordBack(false),
+        Char('B') => M::WordBack(true),
+        Char('e') => M::WordEnd(false),
+        Char('E') => M::WordEnd(true),
+        Char('G') => M::GotoLine,
+        Char('%') => M::MatchPair,
+        Char('}') => M::ParaFwd,
+        Char('{') => M::ParaBack,
+        Char('H') => M::ScreenTop,
+        Char('M') => M::ScreenMid,
+        Char('L') => M::ScreenBottom,
+        Char('n') => M::SearchNext(false),
+        Char('N') => M::SearchNext(true),
+        Char('*') => M::SearchWord(true),
+        Char('#') => M::SearchWord(false),
+        Char('+') | Enter => M::NextLine,
+        Char('-') => M::PrevLine,
+        Char('_') => M::CurLine,
+        Char('/') => M::SearchPrompt(true),
+        Char('?') => M::SearchPrompt(false),
+        Char(';') => M::RepeatFind(false),
+        Char(',') => M::RepeatFind(true),
+        Char(c @ ('f' | 'F' | 't' | 'T')) => match char_arg(keys.get(i + 1)) {
+            P::Ok(t) => M::Find { c: t, fwd: c == 'f' || c == 't', till: c == 't' || c == 'T' },
+            P::Inc => return P::Inc,
+            P::Bad => return P::Bad,
+        },
+        Char(c @ ('\'' | '`')) => match keys.get(i + 1) {
+            None => return P::Inc,
+            Some(Char(m)) => M::Mark(*m, c == '\''),
+            _ => return P::Bad,
+        },
+        Char('g') => match keys.get(i + 1) {
+            None => return P::Inc,
+            Some(Char('g')) => M::GotoFirst,
+            Some(Char('e')) => M::WordEndBack(false),
+            Some(Char('E')) => M::WordEndBack(true),
+            _ => return P::Bad,
+        },
+        _ => return P::Bad,
+    })
+}
+
+fn parse_textobj(keys: &[Key], i: usize) -> P<(TextObj, bool)> {
+    let around = keys[i] == Key::Char('a');
+    let obj = match keys.get(i + 1) {
+        None => return P::Inc,
+        Some(Key::Char(c)) => match c {
+            'w' => TextObj::Word(false),
+            'W' => TextObj::Word(true),
+            '"' | '\'' | '`' => TextObj::Quote(*c),
+            '(' | ')' | 'b' => TextObj::Bracket('(', ')'),
+            '{' | '}' | 'B' => TextObj::Bracket('{', '}'),
+            '[' | ']' => TextObj::Bracket('[', ']'),
+            '<' | '>' => TextObj::Bracket('<', '>'),
+            'p' => TextObj::Para,
+            _ => return P::Bad,
+        },
+        _ => return P::Bad,
+    };
+    P::Ok((obj, around))
+}
+
+fn scroll_key(k: Key) -> Option<Scroll> {
+    Some(match k {
+        Key::Ctrl('d') => Scroll::HalfDown,
+        Key::Ctrl('u') => Scroll::HalfUp,
+        Key::Ctrl('f') | Key::PageDown => Scroll::PageDown,
+        Key::Ctrl('b') | Key::PageUp => Scroll::PageUp,
+        Key::Ctrl('e') => Scroll::LineDown,
+        Key::Ctrl('y') => Scroll::LineUp,
+        _ => return None,
+    })
+}
+
+pub fn parse_normal(keys: &[Key]) -> Parsed<Cmd> {
+    use Key::*;
+    let mut i = 0;
+    let (count, reg) = match prefix(keys, &mut i) {
+        P::Inc => return Parsed::Incomplete,
+        P::Bad => return Parsed::Invalid,
+        P::Ok(x) => x,
+    };
+    let Some(&k) = keys.get(i) else { return Parsed::Incomplete };
+    let done = |act| Parsed::Done(Cmd { count, reg, act });
+    let op_target = |op, target| done(Act::Op { op, count2: None, target });
+
+    // Operators.
+    let op = match k {
+        Char('d') => Some((Op::Delete, 1)),
+        Char('c') => Some((Op::Change, 1)),
+        Char('y') => Some((Op::Yank, 1)),
+        Char('>') => Some((Op::Indent, 1)),
+        Char('<') => Some((Op::Dedent, 1)),
+        Char('g') => match keys.get(i + 1) {
+            None => return Parsed::Incomplete,
+            Some(Char('u')) => Some((Op::Lower, 2)),
+            Some(Char('U')) => Some((Op::Upper, 2)),
+            Some(Char('~')) => Some((Op::Toggle, 2)),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some((op, oplen)) = op {
+        let mut j = i + oplen;
+        let count2 = count_at(keys, &mut j);
+        let Some(&k2) = keys.get(j) else { return Parsed::Incomplete };
+        let line = Parsed::Done(Cmd { count, reg, act: Act::Op { op, count2, target: Target::Line } });
+        if k2 == keys[i + oplen - 1] {
+            return line;
+        }
+        if oplen == 2 && k2 == Char('g') {
+            match keys.get(j + 1) {
+                None => return Parsed::Incomplete,
+                Some(k3) if *k3 == keys[i + 1] => return line,
+                _ => {}
+            }
+        }
+        if let Char('i' | 'a') = k2 {
+            return match parse_textobj(keys, j) {
+                P::Inc => Parsed::Incomplete,
+                P::Bad => Parsed::Invalid,
+                P::Ok((o, a)) => Parsed::Done(Cmd { count, reg, act: Act::Op { op, count2, target: Target::Object(o, a) } }),
+            };
+        }
+        return match parse_motion(keys, j) {
+            P::Inc => Parsed::Incomplete,
+            P::Bad => Parsed::Invalid,
+            P::Ok(m) => Parsed::Done(Cmd { count, reg, act: Act::Op { op, count2, target: Target::Motion(m) } }),
+        };
+    }
+
+    if let Some(s) = scroll_key(k) {
+        return done(Act::Scroll(s));
+    }
+    let next = keys.get(i + 1);
+    let act = match k {
+        Char('i') => Act::Insert(InsertAt::Before),
+        Char('a') => Act::Insert(InsertAt::After),
+        Char('I') => Act::Insert(InsertAt::LineStart),
+        Char('A') => Act::Insert(InsertAt::LineEnd),
+        Char('o') => Act::Insert(InsertAt::Below),
+        Char('O') => Act::Insert(InsertAt::Above),
+        Char('x') | Delete => return op_target(Op::Delete, Target::Motion(Motion::Right)),
+        Char('X') => return op_target(Op::Delete, Target::Motion(Motion::Left)),
+        Char('s') => return op_target(Op::Change, Target::Motion(Motion::Right)),
+        Char('S') => return op_target(Op::Change, Target::Line),
+        Char('D') => return op_target(Op::Delete, Target::Motion(Motion::LineEnd)),
+        Char('C') => return op_target(Op::Change, Target::Motion(Motion::LineEnd)),
+        Char('Y') => return op_target(Op::Yank, Target::Line),
+        Char('r') => match char_arg(next) {
+            P::Inc => return Parsed::Incomplete,
+            P::Bad => return Parsed::Invalid,
+            P::Ok(c) => Act::ReplaceChar(c),
+        },
+        Char('R') => Act::ReplaceMode,
+        Char('~') => Act::ToggleCaseChar,
+        Char('p') => Act::Put { after: true },
+        Char('P') => Act::Put { after: false },
+        Char('J') => Act::Join { spaces: true },
+        Char('u') => Act::Undo,
+        Ctrl('r') => Act::Redo,
+        Char('.') => Act::Repeat,
+        Char('v') => Act::Visual,
+        Char('V') => Act::VisualLine,
+        Char(':') => Act::CmdLine,
+        Char('/') => Act::Search { fwd: true },
+        Char('?') => Act::Search { fwd: false },
+        Ctrl('a') => Act::Increment(1),
+        Ctrl('x') => Act::Increment(-1),
+        Ctrl('g') => Act::FileInfo,
+        Ctrl('c') => Act::Interrupt,
+        Char('z') => match next {
+            None => return Parsed::Incomplete,
+            Some(Char('z' | '.')) => Act::Scroll(Scroll::Center),
+            Some(Char('t') | Enter) => Act::Scroll(Scroll::Top),
+            Some(Char('b' | '-')) => Act::Scroll(Scroll::Bottom),
+            _ => return Parsed::Invalid,
+        },
+        Char('Z') => match next {
+            None => return Parsed::Incomplete,
+            Some(Char('Z')) => Act::WriteQuit,
+            Some(Char('Q')) => Act::QuitForce,
+            _ => return Parsed::Invalid,
+        },
+        Char('q') if reg.is_none() && count.is_none() => match next {
+            None => return Parsed::Incomplete,
+            Some(Char(c)) if c.is_ascii_alphanumeric() || *c == '"' => Act::Record(*c),
+            _ => return Parsed::Invalid,
+        },
+        Char('@') => match next {
+            None => return Parsed::Incomplete,
+            Some(Char(c)) if c.is_ascii_alphanumeric() || *c == '@' || *c == ':' || *c == '"' => Act::PlayMacro(*c),
+            _ => return Parsed::Invalid,
+        },
+        Char('m') => match next {
+            None => return Parsed::Incomplete,
+            Some(Char(c)) if c.is_ascii_alphabetic() || *c == '\'' || *c == '`' => Act::SetMark(*c),
+            _ => return Parsed::Invalid,
+        },
+        Char('g') => match next {
+            Some(Char('J')) => Act::Join { spaces: false },
+            Some(Char('I')) => Act::Insert(InsertAt::Col0),
+            Some(Char('v')) => Act::Reselect,
+            _ => match parse_motion(keys, i) {
+                P::Inc => return Parsed::Incomplete,
+                P::Bad => return Parsed::Invalid,
+                P::Ok(m) => Act::Move(m),
+            },
+        },
+        _ => match parse_motion(keys, i) {
+            P::Inc => return Parsed::Incomplete,
+            P::Bad => return Parsed::Invalid,
+            P::Ok(m) => Act::Move(m),
+        },
+    };
+    done(act)
+}
+
+pub fn parse_visual(keys: &[Key]) -> Parsed<VCmd> {
+    use Key::*;
+    let mut i = 0;
+    let (count, reg) = match prefix(keys, &mut i) {
+        P::Inc => return Parsed::Incomplete,
+        P::Bad => return Parsed::Invalid,
+        P::Ok(x) => x,
+    };
+    let Some(&k) = keys.get(i) else { return Parsed::Incomplete };
+    let done = |act| Parsed::Done(VCmd { count, reg, act });
+    if let Some(s) = scroll_key(k) {
+        return done(VAct::Scroll(s));
+    }
+    let next = keys.get(i + 1);
+    let act = match k {
+        Esc | Ctrl('c') => VAct::Exit,
+        Char('d' | 'x') | Delete => VAct::Op(Op::Delete, false),
+        Char('X' | 'D') => VAct::Op(Op::Delete, true),
+        Char('y') => VAct::Op(Op::Yank, false),
+        Char('Y') => VAct::Op(Op::Yank, true),
+        Char('c' | 's') => VAct::Op(Op::Change, false),
+        Char('C' | 'S' | 'R') => VAct::Op(Op::Change, true),
+        Char('>') => VAct::Op(Op::Indent, false),
+        Char('<') => VAct::Op(Op::Dedent, false),
+        Char('~') => VAct::Op(Op::Toggle, false),
+        Char('u') => VAct::Op(Op::Lower, false),
+        Char('U') => VAct::Op(Op::Upper, false),
+        Char('J') => VAct::Join(true),
+        Char('o' | 'O') => VAct::Swap,
+        Char('v') => VAct::Mode(false),
+        Char('V') => VAct::Mode(true),
+        Char('p' | 'P') => VAct::Put,
+        Char(':') => VAct::CmdLine,
+        Char('r') => match char_arg(next) {
+            P::Inc => return Parsed::Incomplete,
+            P::Bad => return Parsed::Invalid,
+            P::Ok(c) => VAct::ReplaceChar(c),
+        },
+        Char('g') => match next {
+            None => return Parsed::Incomplete,
+            Some(Char('J')) => VAct::Join(false),
+            Some(Char('u')) => VAct::Op(Op::Lower, false),
+            Some(Char('U')) => VAct::Op(Op::Upper, false),
+            Some(Char('~')) => VAct::Op(Op::Toggle, false),
+            _ => match parse_motion(keys, i) {
+                P::Inc => return Parsed::Incomplete,
+                P::Bad => return Parsed::Invalid,
+                P::Ok(m) => VAct::Move(m),
+            },
+        },
+        Char('i' | 'a') => match parse_textobj(keys, i) {
+            P::Inc => return Parsed::Incomplete,
+            P::Bad => return Parsed::Invalid,
+            P::Ok((o, a)) => VAct::Object(o, a),
+        },
+        _ => match parse_motion(keys, i) {
+            P::Inc => return Parsed::Incomplete,
+            P::Bad => return Parsed::Invalid,
+            P::Ok(m) => VAct::Move(m),
+        },
+    };
+    done(act)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn n(s: &str) -> Parsed<Cmd> {
+        parse_normal(&Key::parse_seq(s))
+    }
+
+    #[test]
+    fn grammar() {
+        assert_eq!(n("d"), Parsed::Incomplete);
+        assert_eq!(n("2"), Parsed::Incomplete);
+        assert_eq!(n("\"a"), Parsed::Incomplete);
+        assert!(matches!(n("\"a3dd"), Parsed::Done(Cmd { count: Some(3), reg: Some('a'), act: Act::Op { op: Op::Delete, target: Target::Line, .. } })));
+        assert!(matches!(n("d2w"), Parsed::Done(Cmd { act: Act::Op { count2: Some(2), target: Target::Motion(Motion::WordFwd(false)), .. }, .. })));
+        assert!(matches!(n("ci("), Parsed::Done(Cmd { act: Act::Op { op: Op::Change, target: Target::Object(TextObj::Bracket('(', ')'), false), .. }, .. })));
+        assert!(matches!(n("gUU"), Parsed::Done(Cmd { act: Act::Op { op: Op::Upper, target: Target::Line, .. }, .. })));
+        assert!(matches!(n("gugu"), Parsed::Done(Cmd { act: Act::Op { op: Op::Lower, target: Target::Line, .. }, .. })));
+        assert!(matches!(n("dgg"), Parsed::Done(Cmd { act: Act::Op { target: Target::Motion(Motion::GotoFirst), .. }, .. })));
+        assert!(matches!(n("dt)"), Parsed::Done(Cmd { act: Act::Op { target: Target::Motion(Motion::Find { c: ')', fwd: true, till: true }), .. }, .. })));
+        assert!(matches!(n("0"), Parsed::Done(Cmd { count: None, act: Act::Move(Motion::LineStart), .. })));
+        assert!(matches!(n("10j"), Parsed::Done(Cmd { count: Some(10), act: Act::Move(Motion::Down), .. })));
+        assert_eq!(n("dq"), Parsed::Invalid);
+        assert_eq!(n("z"), Parsed::Incomplete);
+    }
+}

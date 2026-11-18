@@ -1,0 +1,601 @@
+//! Text buffer: a rope plus file metadata, cursor/view state and undo history.
+//!
+//! Invariant: the rope never stores the file's final line terminator, and line
+//! endings are normalised to `\n`. Thus `rope.len_lines()` equals the number of
+//! lines Vim would show, and every line except the last is terminated by `\n`.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{self, BufWriter, Read, Write};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+use ropey::{Rope, RopeBuilder, RopeSlice};
+use unicode_width::UnicodeWidthChar;
+
+use crate::syntax::{self, Lang};
+
+static VERSION: AtomicU64 = AtomicU64::new(1);
+static BUF_ID: AtomicUsize = AtomicUsize::new(1);
+
+fn next_version() -> u64 {
+    VERSION.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Pos {
+    pub line: usize,
+    pub col: usize,
+}
+
+impl Pos {
+    pub fn new(line: usize, col: usize) -> Pos {
+        Pos { line, col }
+    }
+}
+
+/// A point-in-time copy of the buffer. Cloning a rope is O(1) (shared nodes),
+/// so snapshot-based undo costs memory only for the parts that changed.
+#[derive(Clone)]
+pub struct Snapshot {
+    pub text: Rope,
+    pub cursor: Pos,
+    pub version: u64,
+    pub empty: bool,
+}
+
+pub struct Buffer {
+    pub id: usize,
+    pub text: Rope,
+    /// No lines at all (Vim's "--No lines in buffer--"): written as 0 bytes.
+    /// Distinguishes an empty file from a file holding one empty line.
+    pub empty: bool,
+    pub path: Option<PathBuf>,
+    pub crlf: bool,
+    pub version: u64,
+    pub saved_version: u64,
+    pub cursor: Pos,
+    /// Desired display column for vertical motions (`usize::MAX` = end of line).
+    pub want_col: usize,
+    /// `want_col` is stale and must be recomputed from the cursor before use
+    /// (set during batch execution to avoid a line scan per key).
+    pub want_dirty: bool,
+    pub top: usize,
+    pub left: usize,
+    pub undo: Vec<Snapshot>,
+    pub redo: Vec<Snapshot>,
+    pub marks: HashMap<char, Pos>,
+    pub lang: Option<&'static Lang>,
+}
+
+/// Display width of `c` when it starts at display column `dcol`.
+pub fn char_width(c: char, dcol: usize, tabstop: usize) -> usize {
+    if c == '\t' {
+        let ts = tabstop.max(1);
+        ts - dcol % ts
+    } else if (c as u32) < 0x20 || c == '\u{7f}' {
+        2 // shown as ^X
+    } else {
+        UnicodeWidthChar::width(c).unwrap_or(0)
+    }
+}
+
+impl Buffer {
+    pub fn empty() -> Buffer {
+        Buffer::from_rope(Rope::new(), false)
+    }
+
+    pub fn from_text(s: &str) -> Buffer {
+        Buffer::from_string(s.to_string())
+    }
+
+    fn from_string(mut s: String) -> Buffer {
+        let crlf = s
+            .find('\n')
+            .is_some_and(|i| i > 0 && s.as_bytes()[i - 1] == b'\r');
+        if crlf {
+            s = s.replace("\r\n", "\n");
+        }
+        let empty = s.is_empty();
+        if s.ends_with('\n') {
+            s.pop();
+        }
+        let mut b = Buffer::from_rope(Rope::from_str(&s), crlf);
+        b.empty = empty;
+        b
+    }
+
+    fn from_rope(text: Rope, crlf: bool) -> Buffer {
+        let v = next_version();
+        Buffer {
+            id: BUF_ID.fetch_add(1, Ordering::Relaxed),
+            empty: text.len_chars() == 0,
+            text,
+            path: None,
+            crlf,
+            version: v,
+            saved_version: v,
+            cursor: Pos::default(),
+            want_col: 0,
+            want_dirty: false,
+            top: 0,
+            left: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            marks: HashMap::new(),
+            lang: None,
+        }
+    }
+
+    /// Stream a file into a rope in 64 KiB pieces so peak memory stays close
+    /// to the rope itself (no full-file `String`). CRLF is normalised on the
+    /// fly. Returns `None` for invalid UTF-8 (caller falls back to lossy).
+    fn stream_load(path: &Path) -> io::Result<Option<(Buffer, usize)>> {
+        let mut f = fs::File::open(path)?;
+        let mut builder = RopeBuilder::new();
+        let mut buf = vec![0u8; 1 << 16];
+        let mut pend: Vec<u8> = Vec::new();
+        let mut crlf: Option<bool> = None;
+        let mut total = 0;
+        loop {
+            let n = f.read(&mut buf)?;
+            let eof = n == 0;
+            total += n;
+            pend.extend_from_slice(&buf[..n]);
+            let mut upto = match std::str::from_utf8(&pend) {
+                Ok(_) => pend.len(),
+                Err(e) if e.error_len().is_none() && !eof => e.valid_up_to(),
+                Err(_) => return Ok(None),
+            };
+            // Hold back a trailing '\r' so a CRLF pair never straddles pieces.
+            if !eof && upto > 0 && pend[upto - 1] == b'\r' {
+                upto -= 1;
+            }
+            let s = std::str::from_utf8(&pend[..upto]).expect("validated above");
+            if crlf.is_none() {
+                if let Some(i) = s.find('\n') {
+                    crlf = Some(i > 0 && s.as_bytes()[i - 1] == b'\r');
+                }
+            }
+            if crlf == Some(true) {
+                builder.append(&s.replace("\r\n", "\n"));
+            } else {
+                builder.append(s);
+            }
+            pend.drain(..upto);
+            if eof {
+                break;
+            }
+        }
+        let mut rope = builder.finish();
+        let empty = rope.len_chars() == 0;
+        let len = rope.len_chars();
+        if len > 0 && rope.char(len - 1) == '\n' {
+            rope.remove(len - 1..len);
+        }
+        let mut b = Buffer::from_rope(rope, crlf == Some(true));
+        b.empty = empty;
+        Ok(Some((b, total)))
+    }
+
+    /// Open a file. A missing file yields an empty buffer bound to that path.
+    /// Returns the buffer and an informational message.
+    pub fn open(path: &Path) -> io::Result<(Buffer, String)> {
+        let name = path.display().to_string();
+        let streamed = match Buffer::stream_load(path) {
+            Ok(r) => r,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        if let Some((mut b, nbytes)) = streamed {
+            let mut msg = format!("\"{name}\" {}L, {}B", b.line_count(), nbytes);
+            if b.crlf {
+                msg.push_str(" [dos]");
+            }
+            b.lang = syntax::detect(path);
+            b.path = Some(path.to_path_buf());
+            return Ok((b, msg));
+        }
+        let (mut buf, msg) = match fs::read(path) {
+            Ok(bytes) => {
+                let nbytes = bytes.len();
+                let (s, lossy) = match String::from_utf8(bytes) {
+                    Ok(s) => (s, false),
+                    Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), true),
+                };
+                let b = Buffer::from_string(s);
+                let mut msg = format!("\"{name}\" {}L, {}B", b.line_count(), nbytes);
+                if b.crlf {
+                    msg.push_str(" [dos]");
+                }
+                if lossy {
+                    msg.push_str(" [invalid UTF-8 replaced]");
+                }
+                (b, msg)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                (Buffer::empty(), format!("\"{name}\" [New]"))
+            }
+            Err(e) => return Err(e),
+        };
+        buf.lang = syntax::detect(path);
+        buf.path = Some(path.to_path_buf());
+        Ok((buf, msg))
+    }
+
+    pub fn display_name(&self) -> String {
+        match &self.path {
+            Some(p) => p.display().to_string(),
+            None => "[No Name]".to_string(),
+        }
+    }
+
+    pub fn set_path(&mut self, p: PathBuf) {
+        self.lang = syntax::detect(&p);
+        self.path = Some(p);
+    }
+
+    pub fn modified(&self) -> bool {
+        self.version != self.saved_version
+    }
+
+    // ---- geometry -------------------------------------------------------
+
+    pub fn line_count(&self) -> usize {
+        self.text.len_lines()
+    }
+
+    pub fn last_line(&self) -> usize {
+        self.text.len_lines() - 1
+    }
+
+    /// Length of line `l` in chars, excluding the newline. Computed from line
+    /// start offsets (O(log n), no slice construction); exact because the rope
+    /// only treats `\n` as a line break (ropey built without unicode_lines).
+    pub fn line_len(&self, l: usize) -> usize {
+        let s = self.text.line_to_char(l);
+        if l + 1 < self.text.len_lines() {
+            self.text.line_to_char(l + 1) - s - 1
+        } else {
+            self.text.len_chars() - s
+        }
+    }
+
+    pub fn line_start(&self, l: usize) -> usize {
+        self.text.line_to_char(l)
+    }
+
+    /// Char index just past the last char of line `l` (i.e. at its `\n`).
+    pub fn line_end(&self, l: usize) -> usize {
+        self.line_start(l) + self.line_len(l)
+    }
+
+    pub fn line_slice(&self, l: usize) -> RopeSlice<'_> {
+        let s = self.line_start(l);
+        self.text.slice(s..s + self.line_len(l))
+    }
+
+    pub fn line_string(&self, l: usize) -> String {
+        self.line_slice(l).to_string()
+    }
+
+    /// Line contents without the newline, borrowing when the line is contiguous.
+    pub fn line_cow(&self, l: usize) -> std::borrow::Cow<'_, str> {
+        let sl = self.line_slice(l);
+        match sl.as_str() {
+            Some(s) => std::borrow::Cow::Borrowed(s),
+            None => std::borrow::Cow::Owned(sl.to_string()),
+        }
+    }
+
+    pub fn pos_to_idx(&self, p: Pos) -> usize {
+        let line = p.line.min(self.last_line());
+        self.line_start(line) + p.col.min(self.line_len(line))
+    }
+
+    pub fn idx_to_pos(&self, i: usize) -> Pos {
+        let i = i.min(self.text.len_chars());
+        let line = self.text.char_to_line(i);
+        Pos::new(line, i - self.line_start(line))
+    }
+
+    pub fn char_at(&self, p: Pos) -> Option<char> {
+        if p.line >= self.line_count() || p.col >= self.line_len(p.line) {
+            None
+        } else {
+            Some(self.text.char(self.line_start(p.line) + p.col))
+        }
+    }
+
+    pub fn first_non_blank(&self, l: usize) -> usize {
+        self.line_slice(l)
+            .chars()
+            .position(|c| c != ' ' && c != '\t')
+            .unwrap_or_else(|| self.line_len(l))
+    }
+
+    pub fn leading_ws(&self, l: usize) -> String {
+        self.line_slice(l)
+            .chars()
+            .take_while(|&c| c == ' ' || c == '\t')
+            .collect()
+    }
+
+    pub fn is_blank_line(&self, l: usize) -> bool {
+        self.line_len(l) == 0
+    }
+
+    /// Display column at which char `col` of `line` starts.
+    pub fn display_col(&self, line: usize, col: usize, ts: usize) -> usize {
+        let mut d = 0;
+        for c in self.line_slice(line).chars().take(col) {
+            d += char_width(c, d, ts);
+        }
+        d
+    }
+
+    /// Char column covering display column `target` (line length if beyond).
+    pub fn col_for_display(&self, line: usize, target: usize, ts: usize) -> usize {
+        let mut d = 0;
+        for (i, c) in self.line_slice(line).chars().enumerate() {
+            let w = char_width(c, d, ts);
+            if d + w > target {
+                return i;
+            }
+            d += w;
+        }
+        self.line_len(line)
+    }
+
+    /// Effective desired column for vertical motions.
+    pub fn want(&self, ts: usize) -> usize {
+        if self.want_dirty {
+            self.display_col(self.cursor.line, self.cursor.col, ts)
+        } else {
+            self.want_col
+        }
+    }
+
+    // ---- editing --------------------------------------------------------
+
+    fn bump(&mut self) {
+        self.version = next_version();
+    }
+
+    pub fn insert(&mut self, idx: usize, s: &str) {
+        if s.is_empty() {
+            return;
+        }
+        self.text.insert(idx, s);
+        self.empty = false;
+        self.bump();
+    }
+
+    pub fn remove(&mut self, r: Range<usize>) {
+        if r.start >= r.end {
+            return;
+        }
+        self.text.remove(r);
+        self.bump();
+    }
+
+    pub fn replace(&mut self, r: Range<usize>, s: &str) {
+        let start = r.start;
+        if r.start < r.end {
+            self.text.remove(r);
+        }
+        if !s.is_empty() {
+            self.text.insert(start, s);
+            self.empty = false;
+        }
+        self.bump();
+    }
+
+    /// Replace the whole contents (keeps undo history: caller snapshots).
+    pub fn set_text(&mut self, s: &str) {
+        let s = s.replace("\r\n", "\n");
+        let s = s.strip_suffix('\n').unwrap_or(&s);
+        self.empty = s.is_empty();
+        self.text = Rope::from_str(s);
+        self.bump();
+    }
+
+    pub fn set_rope(&mut self, r: Rope) {
+        self.text = r;
+        self.bump();
+    }
+
+    // ---- undo -----------------------------------------------------------
+
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            text: self.text.clone(),
+            cursor: self.cursor,
+            version: self.version,
+            empty: self.empty,
+        }
+    }
+
+    pub fn push_undo(&mut self, s: Snapshot) {
+        self.undo.push(s);
+        self.redo.clear();
+        if self.undo.len() > 10_000 {
+            self.undo.remove(0);
+        }
+    }
+
+    pub fn undo(&mut self) -> bool {
+        match self.undo.pop() {
+            Some(s) => {
+                let cur = self.snapshot();
+                self.redo.push(cur);
+                self.restore(s);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn redo(&mut self) -> bool {
+        match self.redo.pop() {
+            Some(s) => {
+                let cur = self.snapshot();
+                self.undo.push(cur);
+                self.restore(s);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn restore(&mut self, s: Snapshot) {
+        self.text = s.text;
+        self.version = s.version;
+        self.cursor = s.cursor;
+        self.empty = s.empty;
+    }
+
+    // ---- saving ---------------------------------------------------------
+
+    fn write_contents<W: Write>(&self, w: &mut W) -> io::Result<usize> {
+        let mut n = 0;
+        for chunk in self.text.chunks() {
+            if self.crlf {
+                let c = chunk.replace('\n', "\r\n");
+                w.write_all(c.as_bytes())?;
+                n += c.len();
+            } else {
+                w.write_all(chunk.as_bytes())?;
+                n += chunk.len();
+            }
+        }
+        if !(self.empty && self.text.len_chars() == 0) {
+            let eol: &[u8] = if self.crlf { b"\r\n" } else { b"\n" };
+            w.write_all(eol)?;
+            n += eol.len();
+        }
+        Ok(n)
+    }
+
+    /// Write to `path` atomically (temp file + rename), following symlinks and
+    /// preserving permissions. Falls back to an in-place write when the
+    /// directory is not writable. Returns bytes written.
+    pub fn write_to(&self, path: &Path) -> io::Result<usize> {
+        let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let dir = target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let fname = target
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".into());
+        let tmp = dir.join(format!(".{fname}.kiri~{}", std::process::id()));
+        match fs::File::create(&tmp) {
+            Ok(f) => {
+                let res = (|| {
+                    let mut w = BufWriter::with_capacity(1 << 16, f);
+                    let n = self.write_contents(&mut w)?;
+                    let f = w.into_inner().map_err(|e| e.into_error())?;
+                    f.sync_all()?;
+                    if let Ok(meta) = fs::metadata(&target) {
+                        fs::set_permissions(&tmp, meta.permissions())?;
+                    }
+                    fs::rename(&tmp, &target)?;
+                    Ok(n)
+                })();
+                if res.is_err() {
+                    let _ = fs::remove_file(&tmp);
+                }
+                res
+            }
+            Err(_) => {
+                let f = fs::File::create(&target)?;
+                let mut w = BufWriter::with_capacity(1 << 16, f);
+                let n = self.write_contents(&mut w)?;
+                w.flush()?;
+                Ok(n)
+            }
+        }
+    }
+
+    pub fn contents(&self) -> String {
+        let mut v = Vec::new();
+        let _ = self.write_contents(&mut v);
+        String::from_utf8(v).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trailing_newline_and_crlf() {
+        let b = Buffer::from_text("a\r\nb\r\n");
+        assert!(b.crlf);
+        assert_eq!(b.line_count(), 2);
+        assert_eq!(b.line_string(1), "b");
+        assert_eq!(b.contents(), "a\r\nb\r\n");
+        let e = Buffer::from_text("");
+        assert_eq!(e.line_count(), 1);
+        assert_eq!(e.contents(), "");
+        let one = Buffer::from_text("\n");
+        assert_eq!(one.line_count(), 1);
+        assert_eq!(one.contents(), "\n");
+    }
+
+    #[test]
+    fn stream_load_matches_from_text() {
+        let dir = std::env::temp_dir().join(format!("kiri-load-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("f.txt");
+        // Large enough to span many 64 KiB pieces, with multi-byte chars and CRLF.
+        let body: String = (0..20_000).map(|i| format!("行{i} äöü\r\n")).collect();
+        for text in [body.as_str(), "", "\n", "a", "a\nb\n", "x\r\ny\r\n"] {
+            fs::write(&p, text).unwrap();
+            let (b, _) = Buffer::open(&p).unwrap();
+            let r = Buffer::from_text(text);
+            assert_eq!(b.text, r.text);
+            assert_eq!((b.crlf, b.empty), (r.crlf, r.empty));
+            assert_eq!(b.contents(), r.contents());
+        }
+        fs::write(&p, b"ok\xff\n").unwrap();
+        let (b, msg) = Buffer::open(&p).unwrap();
+        assert!(msg.contains("invalid UTF-8"));
+        assert_eq!(b.line_string(0), "ok\u{fffd}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn line_len_ignores_other_breaks() {
+        // \r, \u{2028} etc. are ordinary chars, not line breaks.
+        let b = Buffer::from_text("a\rb\u{2028}c\nxy");
+        assert_eq!(b.line_count(), 2);
+        assert_eq!(b.line_len(0), 5);
+        assert_eq!(b.line_len(1), 2);
+    }
+
+    #[test]
+    fn widths() {
+        let b = Buffer::from_text("\tあいa");
+        assert_eq!(b.display_col(0, 1, 8), 8);
+        assert_eq!(b.display_col(0, 3, 8), 12);
+        assert_eq!(b.col_for_display(0, 9, 8), 1);
+        assert_eq!(b.col_for_display(0, 10, 8), 2);
+    }
+
+    #[test]
+    fn undo_redo() {
+        let mut b = Buffer::from_text("abc");
+        let s = b.snapshot();
+        b.insert(0, "x");
+        b.push_undo(s);
+        assert!(b.modified());
+        assert!(b.undo());
+        assert!(!b.modified());
+        assert!(b.redo());
+        assert_eq!(b.line_string(0), "xabc");
+    }
+}
