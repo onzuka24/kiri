@@ -414,6 +414,11 @@ impl Buffer {
         self.line_len(l) == 0
     }
 
+    /// Empty or only blanks (Vim's `linewhite()`, for `ip` / `ap`).
+    pub fn is_white_line(&self, l: usize) -> bool {
+        self.line_slice(l).chars().all(|c| c == ' ' || c == '\t')
+    }
+
     /// Display column at which char `col` of `line` starts.
     pub fn display_col(&self, line: usize, col: usize, ts: usize) -> usize {
         let mut d = 0;

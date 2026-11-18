@@ -5,6 +5,7 @@
 
 pub mod buffer;
 pub mod editor;
+pub mod format;
 pub mod ex;
 pub mod key;
 pub mod motion;

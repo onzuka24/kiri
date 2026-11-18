@@ -1256,6 +1256,10 @@ impl Editor {
                 self.shift_lines(a, z, op == Op::Indent, times);
                 self.begin_line_sol(a, want);
             }
+            Op::Format | Op::FormatKeep => {
+                let (a, z) = self.range_lines(r);
+                self.format_lines(a, z, op == Op::FormatKeep);
+            }
             Op::Lower | Op::Upper | Op::Toggle => {
                 let b = self.bufm();
                 let (s, e) = match r {
@@ -2095,7 +2099,10 @@ impl Editor {
                 }
             }
             VAct::Exit => self.exit_visual(),
-            VAct::Op(op, force) if self.mode == Mode::VisualBlock && force != VForce::Line => self.block_op(op, force, cmd.reg, n),
+            // `gq` / `gw` format the block's lines (Vim).
+            VAct::Op(op, force) if self.mode == Mode::VisualBlock && force != VForce::Line && !matches!(op, Op::Format | Op::FormatKeep) => {
+                self.block_op(op, force, cmd.reg, n)
+            }
             VAct::Op(op, force) => {
                 let r = self.visual_range(force != VForce::No);
                 let (s, _) = self.visual_bounds();

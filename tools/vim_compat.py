@@ -27,6 +27,16 @@ LONG = ("alpha beta gamma delta " * 8).strip() + "\nshort\n" + "a" + "あいう�
 TALL = "".join(f"{i} " + ("word " * (8 + 30 * (i % 3 == 0))).strip() + "\n" for i in range(40))
 BLK = "abcdefgh\nab\tcdefg\nあいうえお\nxy\n0123456789\n"
 ASC = "abcdefghijkl\n" * 4
+FMT = ("one two three four five six seven eight nine ten eleven twelve\nthirteen fourteen.  fifteen\n\n"
+       "    indented para alpha beta gamma delta epsilon zeta eta theta\n  second line with other indent iota kappa\n   \n"
+       "// comment one two three four five six seven eight nine ten\n// comment eleven twelve\n"
+       "# hash one two three four five six seven eight nine ten eleven\n> quoted one two three four five six seven eight nine ten\n"
+       "> > nested quote one two three four five six seven eight\n- item one two three four five six seven eight nine ten eleven\n"
+       "- item two\naverylongwordthatdoesnotfitanywhereatall short words here\n"
+       "日本語の文章はスペースがないので折り返されないはずですがどうでしょうか確認します\nlast (paren\n) close\n")
+RUSTC = ("/// doc one two three four five six seven\n/// doc eight\n// line one two three four five six\n"
+         "    //! inner one two three four five six\nplain after\n\nfn x() {} // trailing comment\n// next one two\n")
+PYC = "# one two three four five six seven eight\n#no blank one two three four\n- item one two three four five six\nplain\n\n#  wide gap one two three\n"
 PROSE = "The quick brown fox jumps over the lazy dog.\nfoo.bar(baz) + qux\n\n  indented line here\nlast line\n"
 CASES = [
   (PROSE, "dw"), (PROSE, "3dw"), (PROSE, "d2w"), (PROSE, "wwdw"), (PROSE, "$dw"), (PROSE, "dW"), (PROSE, "jdW"),
@@ -109,6 +119,14 @@ CASES = [
   *[(ASC, "lll<C-v>jl" + k) for k in ["d.", "d<Esc>jj.", "lld0.", "rZw.", "IX<Esc>j.", "AY<Esc>w.", "cQ<Esc>jj.",
                                       "y<Esc>gvd", "<Esc>gv$d", "o<Esc>x", "Oy", "3>", "~", "y$p", "yP", "y2p", "jjjd",
                                       "$d", "<Esc>vgvd", "vd"]],
+  # gq / gw (#5): 'textwidth', indent, blank lines, comment leaders, list items.
+  *[(FMT, ":set tw=30<CR>" + k) for k in ["gqG", "gqq", "gqap", "wgww", "wwwgwap", "jgqj", "3gqq", "Vjgq", "Gkgqj", "6Ggqj",
+                                          "4Ggqap", "gqip}j.", "gwip", "<C-v>jjgq", "9Ggqj", "10Ggqj", "12Ggq2j", "gqGu",
+                                          "gqgq", "wgwgw", "jjjgww", "Gkkgqip", "4Gwwgwj", "gqGgg"]],
+  *[(FMT, k) for k in [":set noai tw=30<CR>4Ggqap", ":set nonu<CR>gqG", ":set tw=12<CR>gqG"]],
+  # Comment leaders by file type (third item: the file extension).
+  *[(RUSTC, ":set tw=24<CR>" + k, "rs") for k in ["gqG", "gqap", "4Ggqap", "Ggqk", "jgwap"]],
+  *[(PYC, ":set tw=24<CR>" + k, "py") for k in ["gqG", "gqap", "Ggqap"]],
   # H, M, L and zz / zt / zb count screen rows with 'wrap'.
   *[(TALL, ":set nonu so=0<CR>" + k) for k in ["Lx", "Mx", "Hx", "GHx", "GMx", "20jztHx", "20jzbLx", "20jzzHx", "20jzzLx",
                                                 "20jzzMx", "<C-e>Hx", "3<C-e>Lx", "G<C-y>Lx", "20Gzt<C-y>Hx"]],
@@ -194,10 +212,11 @@ def run_vim(text, keys, opts, path):
             "-c", "1", "-c", norm, "-c", "wq", "-c", "qa!"]
     return run(args, path, text)
 
-def run_case(i, text, keys, opts, work):
-    n = run_nvim(text, keys, opts, os.path.join(work, f"{i}-n.txt"))
-    k = run_kiri(text, keys, opts, os.path.join(work, f"{i}-k.txt"))
-    v = run_vim(text, keys, opts, os.path.join(work, f"{i}-v.txt"))
+def run_case(i, text, keys, opts, work, ext="txt"):
+    # The extension sets the file type, which can matter (e.g. 'comments').
+    n = run_nvim(text, keys, opts, os.path.join(work, f"{i}-n.{ext}"))
+    k = run_kiri(text, keys, opts, os.path.join(work, f"{i}-k.{ext}"))
+    v = run_vim(text, keys, opts, os.path.join(work, f"{i}-v.{ext}"))
     return n, k, v
 
 def version(exe):
@@ -219,11 +238,11 @@ def main():
     print(f"vim : {version(opts.vim)}\nnvim: {version(opts.nvim)}\n")
     work = tempfile.mkdtemp(prefix="kiri-compat-")
     with concurrent.futures.ThreadPoolExecutor(opts.jobs) as ex:
-        results = list(ex.map(lambda c: run_case(c[0], *c[1], opts, work), enumerate(CASES)))
+        results = list(ex.map(lambda c: run_case(c[0], c[1][0], c[1][1], opts, work, *c[1][2:]), enumerate(CASES)))
     shutil.rmtree(work, ignore_errors=True)
 
     unexpected, fixed, known, vim_diff = [], [], [], []
-    for (text, keys), ((nf, ns), (kf, ks), vf) in zip(CASES, results):
+    for (text, keys, *_), ((nf, ns), (kf, ks), vf) in zip(CASES, results):
         case = (text, keys)
         what = [w for w, a, b in (("file", nf, kf), ("cursor", ns and ns["cursor"], ks and ks["cursor"]),
                                   ("registers", ns and ns["regs"], ks and ks["regs"])) if a != b]
