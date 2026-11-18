@@ -378,3 +378,15 @@ fn wrap_tall_line() {
         (19, 2),
     );
 }
+
+
+/// Visual block: only the block's columns are highlighted, on a short line
+/// as far as it goes.
+#[test]
+fn visual_block() {
+    let e = ed("abcdef\nab\nabcdef", 20, 6, ":set nonu<CR>l<C-v>jjl");
+    let f = check(&e, &["abcdef", "ab", "abcdef", "~", " V-BLOCK  [No Name]", "-- VISUAL BLOCK --"], (2, 2));
+    assert_eq!(styles(&f, 0), ".rr.................");
+    assert_eq!(styles(&f, 1), ".r..................");
+    assert_eq!(styles(&f, 2), ".rr.................");
+}

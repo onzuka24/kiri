@@ -25,6 +25,8 @@ INDENTED = "aaaa bbbb cccc\n      dddd eeee\n  ffff gggg hhhh\n        iiii\njjj
 NUMBERED = "".join(f"line {i}\n" for i in range(1, 16))
 LONG = ("alpha beta gamma delta " * 8).strip() + "\nshort\n" + "a" + "あいうえお" * 20 + "\nend\n"
 TALL = "".join(f"{i} " + ("word " * (8 + 30 * (i % 3 == 0))).strip() + "\n" for i in range(40))
+BLK = "abcdefgh\nab\tcdefg\nあいうえお\nxy\n0123456789\n"
+ASC = "abcdefghijkl\n" * 4
 PROSE = "The quick brown fox jumps over the lazy dog.\nfoo.bar(baz) + qux\n\n  indented line here\nlast line\n"
 CASES = [
   (PROSE, "dw"), (PROSE, "3dw"), (PROSE, "d2w"), (PROSE, "wwdw"), (PROSE, "$dw"), (PROSE, "dW"), (PROSE, "jdW"),
@@ -100,6 +102,13 @@ CASES = [
   *[(LONG, ":set nonu<CR>" + k) for k in ["gjx", "wgjx", "2gjx", "gjgkx", "jgkx", "g$x", "gjg0x", "gjg$x", "$gkx", "$gjx",
                                           "dgj", "gjdg0", "gjdg$", "4gjx", "jjgjx", "jjgjgjx", "jj$gkx", "Ggkx", "jj3gkx"]],
   *[(LONG, ":set nonu nowrap<CR>" + k) for k in ["g$x", "gjx", "jjgkx"]],
+  # Visual block (#4): tabs and double-width chars cut by the block, short lines.
+  *[(BLK, "lll<C-v>jjjjl" + k) for k in ["d", "y", "yGp", "yggP", "IXY<Esc>", "AXY<Esc>", "cZ<Esc>", "rZ", ">", "U", "x",
+                                         "D", "C!<Esc>", "X", "Y", "J", "<lt>", "$AXY<Esc>", "$d", "$y", "o<Esc>x", "Od"]],
+  *[(BLK, k) for k in ["l<C-v>jjjjOd", "<C-v>jjjjIZ<Esc>", "j$<C-v>jAZ<Esc>", "jl<C-v>jjd", "jll<C-v>jjy$p"]],
+  *[(ASC, "lll<C-v>jl" + k) for k in ["d.", "d<Esc>jj.", "lld0.", "rZw.", "IX<Esc>j.", "AY<Esc>w.", "cQ<Esc>jj.",
+                                      "y<Esc>gvd", "<Esc>gv$d", "o<Esc>x", "Oy", "3>", "~", "y$p", "yP", "y2p", "jjjd",
+                                      "$d", "<Esc>vgvd", "vd"]],
   # H, M, L and zz / zt / zb count screen rows with 'wrap'.
   *[(TALL, ":set nonu so=0<CR>" + k) for k in ["Lx", "Mx", "Hx", "GHx", "GMx", "20jztHx", "20jzbLx", "20jzzHx", "20jzzLx",
                                                 "20jzzMx", "<C-e>Hx", "3<C-e>Lx", "G<C-y>Lx", "20Gzt<C-y>Hx"]],
@@ -111,11 +120,11 @@ assert set(KNOWN) <= set(CASES), "KNOWN lists a case that is not in CASES"
 SETTINGS = "set ai et sw=4 sts=4 ts=8 ic scs nosi ws nojs bs=indent,eol,start"
 REGS = '"0123456789-abcdefghijklmnopqrstuvwxyz'
 # One key per item: `<CR>`-style names stay whole, everything else is a char.
-KEY = re.compile(r"<(?:Esc|CR|BS|Tab|C-[a-z\"])>|.", re.S)
+KEY = re.compile(r"<(?:Esc|CR|BS|Tab|lt|C-[a-z\"])>|.", re.S)
 
 def vim_keys(k):
     s = k.replace("\\", "\\\\").replace('"', '\\"')
-    return re.sub(r"<(Esc|CR|BS|Tab|C-[a-z\"])>", lambda m: "\\<" + m.group(1) + ">", s)
+    return re.sub(r"<(Esc|CR|BS|Tab|lt|C-[a-z\"])>", lambda m: "\\<" + m.group(1) + ">", s)
 
 def run(args, path, text):
     with open(path, "w", newline="") as f:
@@ -143,7 +152,8 @@ def run_nvim(text, keys, opts, path):
         for r in REGS:
             t = nv.request("nvim_call_function", "getreg", [r])
             if t:
-                regs[r] = (t, nv.request("nvim_call_function", "getregtype", [r]) == "V")
+                kind = nv.request("nvim_call_function", "getregtype", [r])
+                regs[r] = (t, "line" if kind == "V" else "block" if kind.startswith("\x16") else "char")
         try:
             nv.request("nvim_command", "w")
         except RuntimeError:
@@ -175,7 +185,7 @@ def run_kiri(text, keys, opts, path):
     with open(path, newline="") as f:
         text = f.read()
     return text, {"cursor": (st["cursor"]["line"], st["cursor"]["col"]),
-                  "regs": {r: (v["text"], v["linewise"]) for r, v in regs.items()}}
+                  "regs": {r: (v["text"], "line" if v["linewise"] else "block" if v.get("blockwise") else "char") for r, v in regs.items()}}
 
 def run_vim(text, keys, opts, path):
     norm = 'exe "norm ' + vim_keys(keys) + '"'

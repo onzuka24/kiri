@@ -9,6 +9,9 @@ use std::process::{Command, Stdio};
 pub struct Reg {
     pub text: String,
     pub linewise: bool,
+    /// Blockwise (`CTRL-V`), with the block's width: one line of the block
+    /// per line of `text`.
+    pub block: Option<usize>,
 }
 
 #[derive(Default)]
@@ -34,7 +37,7 @@ impl Registers {
 
     /// Set a read-only/special register (`/`, `:`, `.`).
     pub fn set_special(&mut self, name: char, text: String) {
-        self.map.insert(name, Reg { text, linewise: false });
+        self.map.insert(name, Reg { text, linewise: false, block: None });
     }
 
     fn put_named(&mut self, name: char, reg: Reg) -> bool {
@@ -46,7 +49,7 @@ impl Registers {
             }
             'A'..='Z' => {
                 let k = name.to_ascii_lowercase();
-                let e = self.map.entry(k).or_insert(Reg { text: String::new(), linewise: reg.linewise });
+                let e = self.map.entry(k).or_insert(Reg { text: String::new(), linewise: reg.linewise, block: reg.block });
                 if reg.linewise && !e.linewise && !e.text.is_empty() {
                     e.text.push('\n');
                 }
@@ -134,7 +137,7 @@ impl Registers {
                 if out.status.success() {
                     let text = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
                     let linewise = text.ends_with('\n');
-                    return Some(Reg { text, linewise });
+                    return Some(Reg { text, linewise, block: None });
                 }
             }
         }
@@ -149,14 +152,14 @@ mod tests {
     #[test]
     fn numbered_shift_and_append() {
         let mut r = Registers { no_clipboard: true, ..Default::default() };
-        r.delete(None, Reg { text: "a\n".into(), linewise: true });
-        r.delete(None, Reg { text: "b\n".into(), linewise: true });
+        r.delete(None, Reg { text: "a\n".into(), linewise: true, block: None });
+        r.delete(None, Reg { text: "b\n".into(), linewise: true, block: None });
         assert_eq!(r.get('1').unwrap().text, "b\n");
         assert_eq!(r.get('2').unwrap().text, "a\n");
-        r.delete(None, Reg { text: "x".into(), linewise: false });
+        r.delete(None, Reg { text: "x".into(), linewise: false, block: None });
         assert_eq!(r.get('-').unwrap().text, "x");
-        r.yank(Some('q'), Reg { text: "1".into(), linewise: false });
-        r.yank(Some('Q'), Reg { text: "2".into(), linewise: false });
+        r.yank(Some('q'), Reg { text: "1".into(), linewise: false, block: None });
+        r.yank(Some('Q'), Reg { text: "2".into(), linewise: false, block: None });
         assert_eq!(r.get('q').unwrap().text, "12");
         assert_eq!(r.get('"').unwrap().text, "12");
     }
