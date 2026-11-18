@@ -3,7 +3,7 @@
 //! can be driven by tests, the headless runner or RPC clients.
 
 use std::cell::{Cell, RefCell};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use regex::Regex;
 
@@ -15,6 +15,7 @@ use crate::vblock::BlockInsert;
 use crate::register::{Reg, Registers};
 use crate::search;
 use crate::settings::Settings;
+use crate::undo::{self, Step};
 use crate::window::{self, Layout, View, Window};
 use crate::wrap;
 
@@ -298,7 +299,8 @@ impl Editor {
             self.switch_buffer(i);
             return Ok(());
         }
-        let (b, msg) = Buffer::open(path).map_err(|e| format!("\"{}\": {e}", path.display()))?;
+        let (mut b, msg) = Buffer::open(path).map_err(|e| format!("\"{}\": {e}", path.display()))?;
+        self.read_undo(&mut b);
         let c = self.buf();
         if c.path.is_none() && !c.modified() && c.text.len_chars() == 0 && !self.shown_elsewhere(self.cur) {
             self.bufs[self.cur] = b;
@@ -411,6 +413,44 @@ impl Editor {
         v.apply(b);
     }
 
+    /// The directory of 'undodir'.
+    fn undo_dir(&self) -> PathBuf {
+        PathBuf::from(crate::ex::expand_tilde(&self.set.undodir))
+    }
+
+    /// Buffer `i` was written to its own file: it is no longer modified,
+    /// the state is marked for `:earlier 1f`, and with 'undofile' the undo
+    /// tree goes to disk. Failing to write the undo file is reported, but
+    /// the file itself is written (`:wq` still quits).
+    pub(crate) fn written(&mut self, i: usize) {
+        let dir = self.undo_dir();
+        let undofile = self.set.undofile;
+        let b = &mut self.bufs[i];
+        b.saved_version = b.version;
+        let now = b.snapshot();
+        b.undo.sync(now);
+        b.undo.mark_saved();
+        // Without a state there is nothing to keep (and inside `:g`, before
+        // the first change is recorded, nothing that could be written).
+        if !undofile || b.undo.is_empty() {
+            return;
+        }
+        let Some(f) = b.undo_file(&dir) else { return };
+        if let Err(e) = b.save_undo(&f) {
+            self.error(format!("E828: Cannot open undo file for writing: {}: {e}", f.display()));
+        }
+    }
+
+    /// With 'undofile', take the undo tree a new buffer had when its file
+    /// was last written (if the text is still the same).
+    fn read_undo(&self, b: &mut Buffer) {
+        if self.set.undofile {
+            if let Some(f) = b.undo_file(&self.undo_dir()) {
+                b.load_undo(&f);
+            }
+        }
+    }
+
     fn commit_undo(&mut self, bid: usize, snap: Snapshot) {
         if self.undo_suspend > 0 {
             return;
@@ -451,7 +491,7 @@ impl Editor {
     }
 
     fn run_normal(&mut self, cmd: Cmd, keys: Vec<Key>) {
-        let manages_undo = matches!(cmd.act, Act::Undo | Act::Redo | Act::Repeat);
+        let manages_undo = matches!(cmd.act, Act::Undo | Act::Redo | Act::Repeat | Act::Earlier | Act::Later);
         let snap = self.buf().snapshot();
         let bid = self.buf().id;
         if cmd.is_change() && !self.replaying {
@@ -520,20 +560,15 @@ impl Editor {
                 self.join_lines(l, n.max(2), spaces);
             }
             Act::Undo => {
-                for _ in 0..n {
-                    if !self.undo_step(false) {
-                        self.info("Already at oldest change");
-                        break;
-                    }
-                }
+                self.undo_run(&vec![Step::Undo; n], true);
             }
             Act::Redo => {
-                for _ in 0..n {
-                    if !self.undo_step(true) {
-                        self.info("Already at newest change");
-                        break;
-                    }
-                }
+                self.undo_run(&vec![Step::Redo(None); n], false);
+            }
+            Act::Earlier | Act::Later => {
+                let older = cmd.act == Act::Earlier;
+                let seq = self.buf().undo.seq_by_count(if older { -(n as i64) } else { n as i64 });
+                self.undo_goto(seq, older);
             }
             Act::Repeat => self.repeat(cmd.count),
             Act::Visual => self.enter_visual(Mode::Visual),
@@ -589,14 +624,14 @@ impl Editor {
     /// Undo (or redo) one step. Like Vim, the cursor goes to the first line
     /// that changed: to where it was before the change if that was on this
     /// line, otherwise as `begin_line_sol` puts it.
-    pub(crate) fn undo_step(&mut self, redo: bool) -> bool {
+    pub(crate) fn undo_do(&mut self, step: Step) -> bool {
         let want = self.buf().want(self.set.tabstop);
         let before = self.buf().text.clone();
         let b = self.bufm();
-        if !(if redo { b.redo() } else { b.undo() }) {
+        if !b.undo_step(step) {
             return false;
         }
-        // `Buffer::undo` / `redo` restored the cursor saved with the step.
+        // `Buffer::undo_step` restored the cursor saved with the change.
         let saved = b.cursor;
         if let Some(l) = first_diff_line(&before, &b.text) {
             if l != saved.line {
@@ -604,6 +639,63 @@ impl Editor {
             }
         }
         true
+    }
+
+    /// Take `steps` in the undo tree and report like Vim ("1 line less;
+    /// before #3  5 seconds ago"); `older` says which end was reached when
+    /// nothing could be done. Returns whether anything changed.
+    pub(crate) fn undo_run(&mut self, steps: &[Step], older: bool) -> bool {
+        let lines = self.buf().line_count() as i64;
+        let mut last = None;
+        let mut done = 0;
+        for &s in steps {
+            if !self.undo_do(s) {
+                break;
+            }
+            last = Some(s);
+            done += 1;
+        }
+        let Some(last) = last else {
+            self.info(if older { "Already at oldest change" } else { "Already at newest change" });
+            return false;
+        };
+        let b = self.buf();
+        let what = match b.line_count() as i64 - lines {
+            -1 => "1 line less".to_string(),
+            d if d < 0 => format!("{} fewer lines", -d),
+            1 => "1 more line".to_string(),
+            d if d > 0 => format!("{d} more lines"),
+            _ if done == 1 => "1 change".to_string(),
+            _ => format!("{done} changes"),
+        };
+        // The change last undone ("before") or redone ("after").
+        let (word, node) = match last {
+            Step::Undo => ("before", b.undo.next_redo()),
+            Step::Redo(_) => ("after", b.undo.current()),
+        };
+        if let Some(n) = node {
+            let ago = match undo::now().saturating_sub(n.time) {
+                1 => "1 second ago".to_string(),
+                s if s < 100 => format!("{s} seconds ago"),
+                s if s < 6000 => format!("{} minutes ago", s / 60),
+                s if s < 360_000 => format!("{} hours ago", s / 3600),
+                s => format!("{} days ago", s / 86_400),
+            };
+            let msg = format!("{what}; {word} #{}  {ago}", n.seq);
+            self.info(msg);
+        }
+        true
+    }
+
+    /// Go to the text state numbered `seq` (`g-`, `:undo N`, `:earlier`).
+    pub(crate) fn undo_goto(&mut self, seq: u64, older: bool) -> bool {
+        match self.buf().undo.path_to(seq) {
+            Some(steps) => self.undo_run(&steps, older),
+            None => {
+                self.info(if older { "Already at oldest change" } else { "Already at newest change" });
+                false
+            }
+        }
     }
 
     fn stop_recording(&mut self) {
@@ -2726,6 +2818,72 @@ mod tests {
         e.feed_str(":wq<CR>");
         assert!(e.quit);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "ello\r\nworld\r\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn undo_file_keeps_the_tree() {
+        let dir = std::env::temp_dir().join(format!("kiri-undo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let udir = dir.join("undo");
+        let open = |p: &Path, undofile: bool| {
+            let mut e = Editor::new();
+            e.regs.no_clipboard = true;
+            e.set.undofile = undofile;
+            e.set.undodir = udir.to_string_lossy().into_owned();
+            e.open(p).unwrap();
+            e
+        };
+        let text = |e: &Editor| e.buf().text.to_string();
+
+        // Off (the default): nothing is written.
+        let q = dir.join("off.txt");
+        std::fs::write(&q, "abc\n").unwrap();
+        open(&q, false).feed_str("x:w<CR>");
+        assert!(!udir.exists());
+
+        // States 1 and 2, back to 1, then 3 (written) and 4 (written).
+        let p = dir.join("t.txt");
+        std::fs::write(&p, "one two three\nsecond\n").unwrap();
+        let mut e = open(&p, true);
+        e.feed_str("xxudw:w<CR>x:w<CR>");
+        assert!(!e.msg.as_ref().unwrap().1, "{:?}", e.msg);
+        let f = e.buf().undo_file(&udir).unwrap();
+        assert!(f.exists());
+
+        let mut e = open(&p, true);
+        assert_eq!(e.buf().undo.seq(), (4, 4));
+        assert!(!e.buf().modified());
+        e.feed_str("u");
+        assert_eq!(text(&e), "two three\nsecond");
+        assert_eq!(e.buf().cursor, Pos { line: 0, col: 0 });
+        e.feed_str("uu");
+        assert_eq!(text(&e), "one two three\nsecond");
+        e.feed_str(":undo 2<CR>");
+        assert_eq!(text(&e), "e two three\nsecond");
+        e.feed_str("g+g+:earlier 1f<CR>");
+        assert_eq!(text(&e), "two three\nsecond");
+        // What was read is a tree like any other: change, write, read.
+        e.feed_str(":later 1f<CR>ix<Esc>:w<CR>");
+        let mut e = open(&p, true);
+        assert_eq!(e.buf().undo.seq(), (5, 5));
+        e.feed_str("u");
+        assert_eq!(text(&e), "wo three\nsecond");
+
+        // The file changed behind our back: the undo file is not for it.
+        std::fs::write(&p, "something else\n").unwrap();
+        let mut e = open(&p, true);
+        assert!(e.buf().undo.is_empty());
+        e.feed_str("u");
+        assert_eq!(text(&e), "something else");
+
+        // A file that is not ours (Neovim's, in a shared directory) stays.
+        std::fs::write(&f, b"Vim\x9fUnDo\xe5 not ours").unwrap();
+        e.feed_str("x:w<CR>");
+        assert!(e.msg.as_ref().is_some_and(|(m, err)| *err && m.starts_with("E828")), "{:?}", e.msg);
+        assert!(!e.buf().modified());
+        assert_eq!(std::fs::read(&f).unwrap(), b"Vim\x9fUnDo\xe5 not ours");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "omething else\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

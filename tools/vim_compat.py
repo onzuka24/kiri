@@ -127,6 +127,12 @@ CASES = [
   # Comment leaders by file type (third item: the file extension).
   *[(RUSTC, ":set tw=24<CR>" + k, "rs") for k in ["gqG", "gqap", "4Ggqap", "Ggqk", "jgwap"]],
   *[(PYC, ":set tw=24<CR>" + k, "py") for k in ["gqG", "gqap", "Ggqap"]],
+  # The undo tree (#6): after x, x, u, dd, x the states are 0-1-2 and 1-3-4.
+  *[("abcdef\nsecond line\nthird\n", "xxujddk$x" + k) for k in [
+      "g-", "g-g-", "g-g-g-", "g-g-g-g-", "5g-", "g-g-g+", "g-g-<C-r>", "g-g-u", "g-g-uu<C-r>", "g-g-g-<C-r><C-r>", ":undo 0<CR>",
+      ":undo 2<CR>", ":undo 2<CR>u", ":undo 2<CR><C-r>", ":undo 3<CR>", ":undo 9<CR>", ":earlier 2<CR>", ":earlier 2<CR>:later 1<CR>",
+      ":earlier 10<CR>", ":later 5<CR>", "uu", "uuu", "uuu<C-r><C-r><C-r>", "u3g-", "2g-g+", ":undo 2<CR>ix<Esc>g-", "uuug+g+g+g+",
+      ":earlier 1f<CR>", ":later 1f<CR>", "g-g-ix<Esc>g-g-g+g+g+", ":undo 1<CR>ddg-g-u<C-r>", "uuuu<C-r>g+", ":ea 3<CR>:lat 2<CR>x"]],
   # H, M, L and zz / zt / zb count screen rows with 'wrap'.
   *[(TALL, ":set nonu so=0<CR>" + k) for k in ["Lx", "Mx", "Hx", "GHx", "GMx", "20jztHx", "20jzbLx", "20jzzHx", "20jzzLx",
                                                 "20jzzMx", "<C-e>Hx", "3<C-e>Lx", "G<C-y>Lx", "20Gzt<C-y>Hx"]],

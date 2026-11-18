@@ -15,7 +15,7 @@ Vim / Neovim を置き換えることを目標にした、Rust 製のモーダ�
 cd kiri
 cargo build --release          # target/release/kiri（約 2MB、依存は crossterm / ropey / regex / unicode-width / serde_json）
 ./target/release/kiri file.rs  # 通常の起動
-cargo test                     # 単体テスト 101 件（画面のスナップショット、ランダムな入力を含む）
+cargo test                     # 単体テスト 109 件（画面のスナップショット、ランダムな入力を含む）
 ```
 
 | オプション | 内容 |
@@ -44,24 +44,25 @@ set ts=4 sw=2
 - **ウィンドウ**: `:sp` `:vs` `:new` `:vnew` `:close` `:only` `:resize` `:vertical {cmd}` `:wincmd`、`Ctrl-W` の `s v n c q o w W p t b h j k l = + - < > _ |`（カウント付き）。同じバッファを複数のウィンドウで開くと、カーソルと表示位置はウィンドウごとに持ち、ほかのウィンドウで行を足したり消したりしても同じ文の上に留まる（Vim の `mark_adjust` と同じ規則）。分割したときと閉じたときは、全ウィンドウの大きさをそろえる（Vim の `equalalways`）
 - **モーション**: `h j k l w b e W B E ge 0 ^ $ gg G f t F T ; , % { } H M L n N * # 'x` `` `x `` `+ - _`、表示行の単位の `gj gk g0 g$`、カウント付き
 - **オペレータ**: `d c y > < gu gU g~ gq gw`。モーション、テキストオブジェクト（`iw aw iW aW i" a" i' a' i( a( i{ a{ i[ i< ip ap`）、検索（`d/foo<CR>`）を範囲にできる
-- **その他のコマンド**: `x X s S D C Y p P J gJ r ~ u Ctrl-R . Ctrl-A Ctrl-X m{a-z} q{r} @{r} @@ gv zz zt zb Ctrl-D Ctrl-U Ctrl-F Ctrl-B Ctrl-E Ctrl-Y ZZ ZQ`
+- **その他のコマンド**: `x X s S D C Y p P J gJ r ~ u Ctrl-R g- g+ . Ctrl-A Ctrl-X m{a-z} q{r} @{r} @@ gv zz zt zb Ctrl-D Ctrl-U Ctrl-F Ctrl-B Ctrl-E Ctrl-Y ZZ ZQ`
+- **Undo ツリー**: `u` の後に別の変更をしても、前の枝は消えない。`g-` / `g+` は変更した順（状態の番号）にたどり、`:undo N` は状態 N へ移る。`:earlier` / `:later` は回数（`3`）、時間（`10s` `5m` `2h` `1d`）、保存の回数（`1f`）で戻る・進む。`undofile` を入れると、保存のたびに Undo の履歴を `undodir`（既定は `~/.local/state/kiri/undo`）へ書き、次に開いたときに読む。ファイルの中身が変わっていたら読まない。Neovim の Undo ファイルとは形式が違うので、`undodir` は Neovim と分ける（Neovim のファイルは上書きせず、`E828` を出す）
 - **レジスタ**: 無名、`0`、`1`〜`9`、`-`、`a`〜`z`（大文字は追記）、`_`、`+` / `*`（`pbcopy` / `wl-copy` / `xclip` 経由でシステムのクリップボード）
 - **挿入モード**: 自動インデント、`{` の後のインデント追加と `}` での戻し、`Ctrl-W` `Ctrl-U` `Ctrl-R {r}` `Ctrl-T` `Ctrl-D`、カウント付き挿入（`3ifoo<Esc>`）
-- **Ex コマンド**: `:w :q :wq :x :wa :qa :e :e! :enew :bn :bp :b N :bd :ls :s :& :g :v :d :y :j :> :< :t :m :sort :norm :r :r !cmd :!cmd :{範囲}!filter :set :noh :reg :cd :pwd :sav :up :f`。範囲は `% . $ N 'x '<,'> /pat/ ±N`
+- **Ex コマンド**: `:w :q :wq :x :wa :qa :e :e! :enew :bn :bp :b N :bd :ls :s :& :g :v :d :y :j :> :< :t :m :sort :norm :r :r !cmd :!cmd :{範囲}!filter :set :noh :reg :cd :pwd :sav :up :f :undo :redo :earlier :later`。範囲は `% . $ N 'x '<,'> /pat/ ±N`
 - **正規表現**: Vim の magic 構文（`\(\)` `\|` `\+` `\?` `\{n,m}` `\{-}` `\<\>` `\s\d\w\a\l\u\x` `\%(\)` `\c\C`）を Rust の regex に変換して実行する。`\v` を付けると、以降を Rust の構文として扱う。`&` / `\1` / `\r` による置換に対応。`ignorecase` / `smartcase`
 - **日本語**: 全角文字の表示幅、ひらがな・カタカナ・漢字の切れ目で止まる単語移動（`w` `b` `e` `iw`）
 - **ファイル**: 改行コード（LF / CRLF）を保持、末尾の改行の扱いは Vim と同じ（空のファイルと「空行 1 行」を区別する）、一時ファイルに書いてから rename する保存（シンボリックリンクの先と権限を保つ）、不正な UTF-8 は置換文字に変えて読み込む
 - **表示**: 長い行の折り返し（`wrap`、既定。全角文字が入らないセルは `>`、収まらない最後の行は `@@@`、画面より長い行の途中からの表示は `<<<` で、Neovim と同じ。`nowrap` なら横スクロール）、行番号、相対行番号、シンタックスハイライト（Rust、C/C++、Go、JS/TS、Python、Elixir、sh、Lua、TOML、YAML、JSON、Markdown）、検索結果の強調、インクリメンタルサーチ、カーソル行の強調、前のフレームとの差分だけを描画（synchronized update でちらつかない）、モードごとのカーソル形状、ブラケットペースト
 
-`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth`。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
+`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir`。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
 
 ## Vim との互換性の検証
 
-[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Neovim 0.12 と kiri の結果を比べます。比べるのは、書き出したファイル（バイト単位）、カーソルの位置、レジスタの中身です。259 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・空のファイル・ウィンドウの分割など）。
+[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Neovim 0.12 と kiri の結果を比べます。比べるのは、書き出したファイル（バイト単位）、カーソルの位置、レジスタの中身です。501 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・空のファイル・ウィンドウの分割など）。
 
 ```sh
 python3 tools/vim_compat.py target/release/kiri
-# kiri == Neovim (file, cursor, registers): 468/468  (0 known, 0 unexpected)
+# kiri == Neovim (file, cursor, registers): 501/501  (0 known, 0 unexpected)
 # Vim (:normal, file only) != Neovim: 3/259
 ```
 
@@ -69,7 +70,7 @@ Vim と Neovim で挙動が違う所は Neovim に合わせる方針なので、
 
 今は既知の差はありません。Neovim と違うことを承知で残す差が出たら、理由を付けてスクリプトの `KNOWN` に載せます。
 
-Vim は参考として、キーを `:normal` で流し、書き出したファイルだけを比べます。`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されるので、3 件で Neovim と結果が分かれます。
+Vim は参考として、キーを `:normal` で流し、書き出したファイルだけを比べます。`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されるので、58 件で Neovim と結果が分かれます（多くは Undo を使うケース）。
 
 ## 外部からの操作（RPC）
 
@@ -82,7 +83,7 @@ $ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | k
 
 | メソッド | 引数 | 内容 |
 |---|---|---|
-| `state` | | モード、ファイル、カーソル、`version`、変更の有無、行数、メッセージ、バッファの一覧、ウィンドウの一覧（`window` は今のウィンドウの id、`windows` は各ウィンドウのバッファ・カーソル・表示位置・画面上の位置と大きさ） |
+| `state` | | モード、ファイル、カーソル、`version`、変更の有無、Undo ツリーの状態の番号（`undo.seq` が今、`undo.last` が最新。`:undo N` の N）、行数、メッセージ、バッファの一覧、ウィンドウの一覧（`window` は今のウィンドウの id、`windows` は各ウィンドウのバッファ・カーソル・表示位置・画面上の位置と大きさ） |
 | `get_lines` / `get_text` | `start`, `end` | 行の配列 / 全文（どちらも `version` 付き） |
 | `set_lines` | `start`, `end`, `lines`, `if_version`? | 行 `[start, end)` を置き換える（`start == end` で挿入、`lines: []` で削除、`start == line_count` で末尾に追加） |
 | `edit` / `insert` | `start`+`end` / `at`, `text`, `if_version`? | 文字の範囲を置き換える / 挿入する |
@@ -133,8 +134,8 @@ Elixir（BEAM）で協働用のハブを作る場合は、このプロトコル�
 ## まだできないこと
 
 - タブページ、`linebreak` / `breakindent` / `smoothscroll`、マウス、ウィンドウの入れ替え（`Ctrl-W x` `r` `H` `J` `K` `L`）
-- プラグインと LSP、スワップファイル、Undo の永続化、Undo ツリー（Undo の履歴は一直線）
+- プラグインと LSP、スワップファイル、`undodir` の複数指定と `.`（ファイルと同じ場所）、`:undolist`、`undolevels`（Undo ツリーは 1 万状態を超えると古い方から捨てる）
 - Vim の正規表現の後方参照（`\1` をパターンの中で使う）、`\zs` / `\ze`、複数行にまたがるパターン
-- `:normal` の中でのマクロの記録、`gq` などの整形、`Ctrl-V` の矩形選択、`:s` の確認フラグ `c`
+- `:normal` の中でのマクロの記録、`:s` の確認フラグ `c`
 - 置換の `~`、`:g` の中で後ろの行に及ぶ変更（行番号の追跡は、変更が現在の行かそれより前にある前提）
 - Windows（Unix ソケットとシェルの呼び出しが Unix 前提）

@@ -39,12 +39,15 @@ type R = Result<Value, RpcError>;
 
 pub fn state(ed: &Editor) -> Value {
     let b = ed.buf();
+    let (seq, last) = b.undo.seq();
     json!({
         "mode": ed.mode.name(),
         "buffer": ed.cur,
         "path": b.path.as_ref().map(|p| p.display().to_string()),
         "version": b.version,
         "modified": b.modified(),
+        // The state in the undo tree (`:undo N` goes to one) and the newest.
+        "undo": {"seq": seq, "last": last},
         "line_count": b.line_count(),
         "cursor": {"line": b.cursor.line, "col": b.cursor.col},
         "message": ed.msg.as_ref().map(|(m, err)| json!({"text": m, "error": err})),

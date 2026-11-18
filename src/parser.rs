@@ -144,6 +144,9 @@ pub enum Act {
     Record(char),
     StopRecord,
     PlayMacro(char),
+    /// `g-` / `g+`: to the text state before / after, in time.
+    Earlier,
+    Later,
     /// `CTRL-W {c}`: window command (`CTRL-W CTRL-x` and arrows normalised to `x`).
     Window(char),
 }
@@ -524,6 +527,8 @@ pub fn parse_normal(keys: &[Key]) -> Parsed<Cmd> {
             Some(Char('J')) => Act::Join { spaces: false },
             Some(Char('I')) => Act::Insert(InsertAt::Col0),
             Some(Char('v')) => Act::Reselect,
+            Some(Char('-')) => Act::Earlier,
+            Some(Char('+')) => Act::Later,
             _ => match parse_motion(keys, i) {
                 P::Inc => return Parsed::Incomplete,
                 P::Bad => return Parsed::Invalid,
