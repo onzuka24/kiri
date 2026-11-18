@@ -216,9 +216,10 @@ impl Editor {
 
         if name.is_empty() {
             if let Some((_, z)) = range {
+                let want = self.buf().want(self.set.tabstop);
                 let b = self.bufm();
                 b.marks.insert('\'', b.cursor);
-                b.cursor = Pos::new(z, b.first_non_blank(z));
+                self.begin_line_sol(z, want);
             }
             return Ok(());
         }
@@ -376,6 +377,9 @@ impl Editor {
             self.join_lines(a, n, !bang);
         } else if name.starts_with('>') || name.starts_with('<') {
             self.shift_lines(lines.0, lines.1, name.starts_with('>'), name.len());
+            // Like Vim, `:>` leaves the cursor on the last line of the range.
+            let b = self.bufm();
+            b.cursor = Pos::new(lines.1, b.first_non_blank(lines.1));
         } else if is("normal", 4) {
             let keys = raw.strip_prefix(' ').unwrap_or(&raw).to_string();
             self.ex_normal(range, &keys);
@@ -757,6 +761,7 @@ impl Editor {
     }
 
     fn copy_move(&mut self, (a, z): (usize, usize), arg: &str, mv: bool) -> Result<(), String> {
+        let want = self.buf().want(self.set.tabstop);
         let arg = arg.trim();
         let dest: Option<usize> = if arg == "0" {
             None
@@ -803,7 +808,7 @@ impl Editor {
             }
         }
         let l = b.cursor.line;
-        b.cursor.col = b.first_non_blank(l);
+        self.begin_line_sol(l, want);
         Ok(())
     }
 }

@@ -18,6 +18,7 @@ pub struct Settings {
     pub cursorline: bool,
     pub splitbelow: bool,
     pub splitright: bool,
+    pub startofline: bool,
 }
 
 impl Default for Settings {
@@ -40,6 +41,7 @@ impl Default for Settings {
             cursorline: false,
             splitbelow: false,
             splitright: false,
+            startofline: false,
         }
     }
 }
@@ -69,6 +71,7 @@ impl Settings {
             "cursorline" | "cul" => ("cursorline", Opt::Bool(&mut self.cursorline)),
             "splitbelow" | "sb" => ("splitbelow", Opt::Bool(&mut self.splitbelow)),
             "splitright" | "spr" => ("splitright", Opt::Bool(&mut self.splitright)),
+            "startofline" | "sol" => ("startofline", Opt::Bool(&mut self.startofline)),
             _ => return None,
         })
     }
@@ -77,7 +80,7 @@ impl Settings {
     pub fn apply(&mut self, args: &str) -> Result<Option<String>, String> {
         let mut shown = Vec::new();
         if args.trim().is_empty() || args.trim() == "all" {
-            for n in ["number", "relativenumber", "tabstop", "shiftwidth", "expandtab", "autoindent", "smartindent", "ignorecase", "smartcase", "hlsearch", "incsearch", "wrapscan", "scrolloff", "syntax", "cursorline", "splitbelow", "splitright"] {
+            for n in ["number", "relativenumber", "tabstop", "shiftwidth", "expandtab", "autoindent", "smartindent", "ignorecase", "smartcase", "hlsearch", "incsearch", "wrapscan", "scrolloff", "syntax", "cursorline", "splitbelow", "splitright", "startofline"] {
                 shown.push(self.show(n).unwrap());
             }
             return Ok(Some(shown.join("  ")));
