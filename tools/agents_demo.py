@@ -6,8 +6,9 @@ Part 1 drives `kiri --embed` over stdio. Part 2 starts the TUI in a PTY with
 (`if_version` -> 409), change notifications, and a human typing meanwhile.
 <work dir> must be short: macOS limits Unix socket paths to 104 bytes.
 """
-import json, os, pty, select, socket, struct, fcntl, termios, time, subprocess, sys
-kiri, d = sys.argv[1], sys.argv[2]
+import json, os, pty, select, shutil, socket, struct, fcntl, termios, time, subprocess, sys
+# Resolve before chdir: accepts a relative path or a name on PATH.
+kiri, d = os.path.abspath(shutil.which(sys.argv[1]) or sys.argv[1]), sys.argv[2]
 os.chdir(d); path, sock = "shared.py", "kiri.sock"
 open(path, "w").write("def add(a, b):\n    return a + b\n")
 

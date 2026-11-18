@@ -7,7 +7,8 @@ Neovim waiting for terminal query replies that the PTY never sends, so it is
 not a fair comparison.
 """
 import os, pty, re, select, shutil, statistics, struct, fcntl, termios, subprocess, sys, time
-KIRI, D = sys.argv[1], sys.argv[2]
+# Resolve before chdir: accepts a relative path or a name on PATH.
+KIRI, D = os.path.abspath(shutil.which(sys.argv[1]) or sys.argv[1]), sys.argv[2]
 os.chdir(D)
 BIG = "big.txt"
 if not os.path.exists(BIG):
