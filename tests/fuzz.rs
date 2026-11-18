@@ -132,12 +132,15 @@ fn command(r: &mut Rng) -> String {
             r.pick(&["x", "X", "D", "Y", "p", "P", "J", "gJ", "rx", "r<CR>", "~", "u", "<C-r>", ".", "<C-a>", "<C-x>", "ma", "gv<Esc>"])
         ),
         9 | 10 => {
-            let mode = r.pick(&["v", "V"]);
+            let mode = r.pick(&["v", "V", "<C-v>", "<C-v>"]);
             let mut s = format!("{mode}{}", r.pick(MOTIONS));
             if r.chance(40) {
                 s.push_str(r.pick(OBJECTS));
             }
-            let act = r.pick(&["d", "y", "c<Esc>", ">", "<lt>", "~", "u", "U", "rz", "J", "p", "P", "o<Esc>", "<Esc>", ":s/a/b/<CR>"]);
+            let act = r.pick(&[
+                "d", "y", "c<Esc>", ">", "<lt>", "~", "u", "U", "rz", "J", "p", "P", "o<Esc>", "<Esc>", ":s/a/b/<CR>", "IXy<Esc>",
+                "A z<Esc>", "$A!<Esc>", "Od", "D", "C-<Esc>", "X", "Y", "gv<Esc>", "yP", "y$p", "cab<Esc>", "I<CR><Esc>",
+            ]);
             format!("{s}{act}")
         }
         11 => format!("{}{}<CR>", r.pick(&["/", "?"]), r.pick(&["a", "x", "\\<a", "a\\|b", "[0-9]", "^", "$", "zz", ""])),
@@ -197,7 +200,7 @@ fn check(e: &Editor, step: &str) {
     assert!(c.line <= b.last_line(), "{step}: cursor line {} past {}", c.line, b.last_line());
     let len = b.line_len(c.line);
     let max = match e.mode {
-        Mode::Insert | Mode::Replace | Mode::Visual | Mode::VisualLine => len,
+        Mode::Insert | Mode::Replace | Mode::Visual | Mode::VisualLine | Mode::VisualBlock => len,
         _ => len.saturating_sub(1),
     };
     if e.mode != Mode::Command {

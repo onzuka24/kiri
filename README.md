@@ -15,7 +15,7 @@ Vim / Neovim を置き換えることを目標にした、Rust 製のモーダ�
 cd kiri
 cargo build --release          # target/release/kiri（約 2MB、依存は crossterm / ropey / regex / unicode-width / serde_json）
 ./target/release/kiri file.rs  # 通常の起動
-cargo test                     # 単体テスト 97 件（画面のスナップショット、ランダムな入力を含む）
+cargo test                     # 単体テスト 98 件（画面のスナップショット、ランダムな入力を含む）
 ```
 
 | オプション | 内容 |
@@ -38,7 +38,8 @@ set ts=4 sw=2
 
 ## できること
 
-- **モード**: ノーマル、挿入、置換（`R`）、ビジュアル（`v` / `V`）、コマンドライン（`:` `/` `?`）
+- **モード**: ノーマル、挿入、置換（`R`）、ビジュアル（`v` / `V` / `Ctrl-V`）、コマンドライン（`:` `/` `?`）
+- **矩形選択（`Ctrl-V`）**: `d x c y > < ~ u U r J p P D C`、`I` / `A`（`Esc` で各行に反映）、`$` で行末まで、`o` / `O` で角を移す、`gv`、`.` で同じ大きさの矩形に繰り返す。矩形の端で切れるタブや全角文字、矩形に届かない短い行の扱いは Neovim と同じ。矩形でヤンクしたレジスタは `p` / `P` で矩形のまま貼る
 - **ウィンドウ**: `:sp` `:vs` `:new` `:vnew` `:close` `:only` `:resize` `:vertical {cmd}` `:wincmd`、`Ctrl-W` の `s v n c q o w W p t b h j k l = + - < > _ |`（カウント付き）。同じバッファを複数のウィンドウで開くと、カーソルと表示位置はウィンドウごとに持ち、ほかのウィンドウで行を足したり消したりしても同じ文の上に留まる（Vim の `mark_adjust` と同じ規則）。分割したときと閉じたときは、全ウィンドウの大きさをそろえる（Vim の `equalalways`）
 - **モーション**: `h j k l w b e W B E ge 0 ^ $ gg G f t F T ; , % { } H M L n N * # 'x` `` `x `` `+ - _`、表示行の単位の `gj gk g0 g$`、カウント付き
 - **オペレータ**: `d c y > < gu gU g~`。モーション、テキストオブジェクト（`iw aw iW aW i" a" i' a' i( a( i{ a{ i[ i< ip ap`）、検索（`d/foo<CR>`）を範囲にできる
@@ -59,7 +60,7 @@ set ts=4 sw=2
 
 ```sh
 python3 tools/vim_compat.py target/release/kiri
-# kiri == Neovim (file, cursor, registers): 386/386  (0 known, 0 unexpected)
+# kiri == Neovim (file, cursor, registers): 433/433  (0 known, 0 unexpected)
 # Vim (:normal, file only) != Neovim: 3/259
 ```
 
@@ -88,7 +89,7 @@ $ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | k
 | `ex` | `cmd` | Ex コマンドを実行する（エラーは RPC のエラーとして返る） |
 | `search` | `pattern`, `limit`? | 一致した箇所の一覧 |
 | `open` / `save` / `set_cursor` / `quit` | | ファイルを開く / 保存 / カーソルを動かす / 終了（`force`） |
-| `registers` | | 中身のあるレジスタ（`"` `0`〜`9` `-` `a`〜`z`）の `{text, linewise}` |
+| `registers` | | 中身のあるレジスタ（`"` `0`〜`9` `-` `a`〜`z`）の `{text, linewise, blockwise}` |
 | `subscribe` | | 今の状態を返し、以後、変更のたびに `{"method":"changed","params":<state>}` が届く（通知は `--listen` のときだけ） |
 
 **複数のエージェントで同じバッファを編集する前提の作り**です。

@@ -660,7 +660,7 @@ impl Editor {
         let l = (targets.last().unwrap() + 1 - targets.len()).min(b.last_line());
         b.cursor = Pos::new(l, b.first_non_blank(l));
         for text in last_deleted {
-            self.regs.delete(None, crate::register::Reg { text, linewise: true });
+            self.regs.delete(None, crate::register::Reg { text, linewise: true, block: None });
         }
         if targets.len() > 2 {
             self.info(format!("{} fewer lines", targets.len()));

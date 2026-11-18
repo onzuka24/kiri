@@ -245,7 +245,7 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
             let mut out = serde_json::Map::new();
             for c in "\"0123456789-abcdefghijklmnopqrstuvwxyz".chars() {
                 if let Some(r) = ed.regs.get(c).filter(|r| !r.text.is_empty()) {
-                    out.insert(c.to_string(), json!({"text": r.text, "linewise": r.linewise}));
+                    out.insert(c.to_string(), json!({"text": r.text, "linewise": r.linewise, "blockwise": r.block.is_some()}));
                 }
             }
             Ok(Value::Object(out))
@@ -349,9 +349,9 @@ mod tests {
         ed.bufs[0] = Buffer::from_text("one two\nthree");
         ed.feed_str("yy\"aywwdw");
         let r = call(&mut ed, r#"{"id":1,"method":"registers"}"#)["result"].clone();
-        assert_eq!(r["0"], json!({"text": "one two\n", "linewise": true}));
-        assert_eq!(r["a"], json!({"text": "one ", "linewise": false}));
-        assert_eq!(r["-"], json!({"text": "two", "linewise": false}));
+        assert_eq!(r["0"], json!({"text": "one two\n", "linewise": true, "blockwise": false}));
+        assert_eq!(r["a"], json!({"text": "one ", "linewise": false, "blockwise": false}));
+        assert_eq!(r["-"], json!({"text": "two", "linewise": false, "blockwise": false}));
         assert_eq!(r["\""], r["-"]);
         assert!(r.get("1").is_none());
     }

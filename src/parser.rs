@@ -126,6 +126,7 @@ pub enum Act {
     Repeat,
     Visual,
     VisualLine,
+    VisualBlock,
     Reselect,
     CmdLine,
     Search { fwd: bool },
@@ -171,9 +172,16 @@ impl Cmd {
 pub enum VAct {
     Move(Motion),
     Object(TextObj, bool),
-    Op(Op, bool),
+    Op(Op, VForce),
+    /// `o`: to the other end of the area.
     Swap,
-    Mode(bool),
+    /// `O`: in a block, to the other corner on the same line (else like `o`).
+    SwapCorner,
+    Mode(VMode),
+    /// `I` / `A` in a block (`true`: append).
+    BlockInsert(bool),
+    /// `gv`: swap with the previous Visual area.
+    Reselect,
     Exit,
     ReplaceChar(char),
     Join(bool),
@@ -181,6 +189,25 @@ pub enum VAct {
     Put(bool),
     CmdLine,
     Scroll(Scroll),
+}
+
+/// How an uppercase Visual operator widens the area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VForce {
+    No,
+    /// `S`, `R`: whole lines.
+    Line,
+    /// `X`, `Y`: whole lines; a block stays a block (Neovim).
+    LineOrBlock,
+    /// `D`, `C`: whole lines; a block runs to the end of each line.
+    LineOrEol,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VMode {
+    Char,
+    Line,
+    Block,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -450,6 +477,7 @@ pub fn parse_normal(keys: &[Key]) -> Parsed<Cmd> {
         Char('.') => Act::Repeat,
         Char('v') => Act::Visual,
         Char('V') => Act::VisualLine,
+        Ctrl('v') => Act::VisualBlock,
         Char(':') => Act::CmdLine,
         Char('/') => Act::Search { fwd: true },
         Char('?') => Act::Search { fwd: false },
@@ -521,21 +549,27 @@ pub fn parse_visual(keys: &[Key]) -> Parsed<VCmd> {
     let next = keys.get(i + 1);
     let act = match k {
         Esc | Ctrl('c') => VAct::Exit,
-        Char('d' | 'x') | Delete => VAct::Op(Op::Delete, false),
-        Char('X' | 'D') => VAct::Op(Op::Delete, true),
-        Char('y') => VAct::Op(Op::Yank, false),
-        Char('Y') => VAct::Op(Op::Yank, true),
-        Char('c' | 's') => VAct::Op(Op::Change, false),
-        Char('C' | 'S' | 'R') => VAct::Op(Op::Change, true),
-        Char('>') => VAct::Op(Op::Indent, false),
-        Char('<') => VAct::Op(Op::Dedent, false),
-        Char('~') => VAct::Op(Op::Toggle, false),
-        Char('u') => VAct::Op(Op::Lower, false),
-        Char('U') => VAct::Op(Op::Upper, false),
+        Char('d' | 'x') | Delete => VAct::Op(Op::Delete, VForce::No),
+        Char('X') => VAct::Op(Op::Delete, VForce::LineOrBlock),
+        Char('D') => VAct::Op(Op::Delete, VForce::LineOrEol),
+        Char('y') => VAct::Op(Op::Yank, VForce::No),
+        Char('Y') => VAct::Op(Op::Yank, VForce::LineOrBlock),
+        Char('c' | 's') => VAct::Op(Op::Change, VForce::No),
+        Char('C') => VAct::Op(Op::Change, VForce::LineOrEol),
+        Char('S' | 'R') => VAct::Op(Op::Change, VForce::Line),
+        Char('>') => VAct::Op(Op::Indent, VForce::No),
+        Char('<') => VAct::Op(Op::Dedent, VForce::No),
+        Char('~') => VAct::Op(Op::Toggle, VForce::No),
+        Char('u') => VAct::Op(Op::Lower, VForce::No),
+        Char('U') => VAct::Op(Op::Upper, VForce::No),
         Char('J') => VAct::Join(true),
-        Char('o' | 'O') => VAct::Swap,
-        Char('v') => VAct::Mode(false),
-        Char('V') => VAct::Mode(true),
+        Char('o') => VAct::Swap,
+        Char('O') => VAct::SwapCorner,
+        Char('v') => VAct::Mode(VMode::Char),
+        Char('V') => VAct::Mode(VMode::Line),
+        Ctrl('v') => VAct::Mode(VMode::Block),
+        Char('I') => VAct::BlockInsert(false),
+        Char('A') => VAct::BlockInsert(true),
         Char('p') => VAct::Put(false),
         Char('P') => VAct::Put(true),
         Char(':') => VAct::CmdLine,
@@ -547,9 +581,10 @@ pub fn parse_visual(keys: &[Key]) -> Parsed<VCmd> {
         Char('g') => match next {
             None => return Parsed::Incomplete,
             Some(Char('J')) => VAct::Join(false),
-            Some(Char('u')) => VAct::Op(Op::Lower, false),
-            Some(Char('U')) => VAct::Op(Op::Upper, false),
-            Some(Char('~')) => VAct::Op(Op::Toggle, false),
+            Some(Char('v')) => VAct::Reselect,
+            Some(Char('u')) => VAct::Op(Op::Lower, VForce::No),
+            Some(Char('U')) => VAct::Op(Op::Upper, VForce::No),
+            Some(Char('~')) => VAct::Op(Op::Toggle, VForce::No),
             _ => match parse_motion(keys, i) {
                 P::Inc => return Parsed::Incomplete,
                 P::Bad => return Parsed::Invalid,
@@ -661,7 +696,11 @@ mod tests {
         assert_eq!(act("a{"), VAct::Object(TextObj::Bracket('{', '}'), true));
         assert_eq!(act("p"), VAct::Put(false));
         assert_eq!(act("P"), VAct::Put(true));
-        assert_eq!(act("d"), VAct::Op(Op::Delete, false));
+        assert_eq!(act("d"), VAct::Op(Op::Delete, VForce::No));
+        assert_eq!(act("D"), VAct::Op(Op::Delete, VForce::LineOrEol));
+        assert_eq!(act("<C-v>"), VAct::Mode(VMode::Block));
+        assert_eq!(act("O"), VAct::SwapCorner);
+        assert_eq!(act("A"), VAct::BlockInsert(true));
         assert_eq!(act("o"), VAct::Swap);
         assert_eq!(act("<Esc>"), VAct::Exit);
         assert_eq!(act("$"), VAct::Move(Motion::LineEnd));

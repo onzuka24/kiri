@@ -172,11 +172,12 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
                     let st = if lines.len() > 1 && k == lines.len() - 1 { Style::fg(Color::Green) } else { st };
                     used = f.text(0, y, line, st);
                 }
-            } else if matches!(ed.mode, Mode::Insert | Mode::Replace | Mode::Visual | Mode::VisualLine) {
+            } else if matches!(ed.mode, Mode::Insert | Mode::Replace | Mode::Visual | Mode::VisualLine | Mode::VisualBlock) {
                 let s = match ed.mode {
                     Mode::Insert => "-- INSERT --",
                     Mode::Replace => "-- REPLACE --",
                     Mode::Visual => "-- VISUAL --",
+                    Mode::VisualBlock => "-- VISUAL BLOCK --",
                     _ => "-- VISUAL LINE --",
                 };
                 used = f.text(0, cy, s, Style { bold: true, ..Default::default() });
@@ -217,7 +218,8 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
     let nlines = b.line_count();
     let hl = ed.highlight_regex();
     let lang = b.lang.filter(|_| ed.set.syntax);
-    let visual = (active && matches!(ed.mode, Mode::Visual | Mode::VisualLine)).then(|| ed.visual_bounds());
+    let visual = (active && matches!(ed.mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock)).then(|| ed.visual_bounds());
+    let block = (active && ed.mode == Mode::VisualBlock).then(|| ed.block());
     let inc_match = if active { ed.inc_match } else { None };
     // Another window may have shortened the buffer since this view was fixed.
     let top = view.top.min(b.last_line());
@@ -294,7 +296,12 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
                 mark(s.col, end.max(s.col + 1), Style { fg: Some(Color::Black), bg: Some(Color::DarkYellow), ..Default::default() });
             }
         }
-        if let Some((vs, ve)) = visual {
+        if let Some(blk) = block.filter(|k| l >= k.top && l <= k.bot) {
+            let (s, e) = ed.block_chars(&blk, l);
+            for st in styles.iter_mut().take(e).skip(s) {
+                st.reverse = true;
+            }
+        } else if let Some((vs, ve)) = visual {
             if l >= vs.line && l <= ve.line {
                 let (s, e) = if ed.mode == Mode::VisualLine {
                     (0, len + 1)
@@ -398,7 +405,7 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
             Mode::Normal | Mode::Command => Color::Blue,
             Mode::Insert => Color::Green,
             Mode::Replace => Color::Red,
-            Mode::Visual | Mode::VisualLine => Color::Magenta,
+            Mode::Visual | Mode::VisualLine | Mode::VisualBlock => Color::Magenta,
         };
         x = f.text_until(x, sy, &format!(" {} ", ed.mode.name()), Style { fg: Some(Color::Black), bg: Some(mode_bg), bold: true, reverse: false }, end);
     }

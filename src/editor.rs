@@ -10,7 +10,8 @@ use regex::Regex;
 use crate::buffer::{first_diff_line, Buffer, Pos, Snapshot};
 use crate::key::Key;
 use crate::motion::{self, class, is_keyword_char, Class};
-use crate::parser::{parse_normal, parse_visual, Act, Cmd, InsertAt, Motion, Op, Parsed, Scroll, Target, TextObj, VAct};
+use crate::parser::{parse_normal, parse_visual, Act, Cmd, InsertAt, Motion, Op, Parsed, Scroll, Target, TextObj, VAct, VForce, VMode};
+use crate::vblock::BlockInsert;
 use crate::register::{Reg, Registers};
 use crate::search;
 use crate::settings::Settings;
@@ -24,6 +25,7 @@ pub enum Mode {
     Replace,
     Visual,
     VisualLine,
+    VisualBlock,
     Command,
 }
 
@@ -35,6 +37,7 @@ impl Mode {
             Mode::Replace => "REPLACE",
             Mode::Visual => "VISUAL",
             Mode::VisualLine => "V-LINE",
+            Mode::VisualBlock => "V-BLOCK",
             Mode::Command => "COMMAND",
         }
     }
@@ -107,7 +110,10 @@ pub struct Editor {
     pub(crate) undo_suspend: usize,
     pub(crate) undo_managed: bool,
     pub vanchor: Pos,
-    last_visual: Option<(Mode, Pos, Pos)>,
+    /// Mode, anchor, cursor, and whether it ran to the line ends (`$`).
+    last_visual: Option<(Mode, Pos, Pos, bool)>,
+    /// Text typed after `I`, `A` or `c` on a block, to repeat on its lines.
+    pub(crate) block_insert: Option<BlockInsert>,
     search_origin: Option<(Pos, usize, usize)>,
     search_pending: Option<SearchPending>,
     pub inc_match: Option<(Pos, Pos)>,
@@ -146,7 +152,7 @@ fn opens_block(s: &str, python: bool) -> bool {
     t.ends_with(['{', '[', '(']) || (python && t.ends_with(':'))
 }
 
-fn case_map(c: char, op: Op) -> String {
+pub(crate) fn case_map(c: char, op: Op) -> String {
     match op {
         Op::Lower => c.to_lowercase().collect(),
         Op::Upper => c.to_uppercase().collect(),
@@ -204,6 +210,7 @@ impl Editor {
             undo_managed: false,
             vanchor: Pos::default(),
             last_visual: None,
+            block_insert: None,
             search_origin: None,
             search_pending: None,
             inc_match: None,
@@ -344,7 +351,7 @@ impl Editor {
         match self.mode {
             Mode::Normal => self.normal_key(key),
             Mode::Insert | Mode::Replace => self.insert_key(key),
-            Mode::Visual | Mode::VisualLine => self.visual_key(key),
+            Mode::Visual | Mode::VisualLine | Mode::VisualBlock => self.visual_key(key),
             Mode::Command => self.cmdline_key(key),
         }
         self.finish_key();
@@ -382,7 +389,7 @@ impl Editor {
 
     pub fn clamp_cursor(&mut self) {
         // Like Vim, Visual mode may put the cursor on the line break (`v$`).
-        let insertish = matches!(self.mode, Mode::Insert | Mode::Replace | Mode::Visual | Mode::VisualLine);
+        let insertish = matches!(self.mode, Mode::Insert | Mode::Replace | Mode::Visual | Mode::VisualLine | Mode::VisualBlock);
         let b = self.bufm();
         let last = b.last_line();
         if b.cursor.line > last {
@@ -531,8 +538,9 @@ impl Editor {
             Act::Repeat => self.repeat(cmd.count),
             Act::Visual => self.enter_visual(Mode::Visual),
             Act::VisualLine => self.enter_visual(Mode::VisualLine),
+            Act::VisualBlock => self.enter_visual(Mode::VisualBlock),
             Act::Reselect => {
-                if let Some((m, a, c)) = self.last_visual {
+                if let Some((m, a, c, dollar)) = self.last_visual {
                     // Lines may have gone since: keep both ends in the buffer.
                     let b = self.bufm();
                     let fit = |p: Pos| {
@@ -541,6 +549,11 @@ impl Editor {
                     };
                     let (a, c) = (fit(a), fit(c));
                     b.cursor = c;
+                    if dollar {
+                        b.want_col = usize::MAX;
+                        b.want_dirty = false;
+                        self.want = Want::Keep;
+                    }
                     self.mode = m;
                     self.vanchor = a;
                 }
@@ -597,7 +610,7 @@ impl Editor {
         if let Some((r, mut keys)) = self.recording.take() {
             keys.pop(); // the `q` that stopped recording
             let text: String = keys.iter().map(|k| k.to_notation()).collect();
-            let reg = Reg { text, linewise: false };
+            let reg = Reg { text, linewise: false, block: None };
             if r.is_ascii_uppercase() {
                 self.regs.yank(Some(r), reg);
             } else {
@@ -649,7 +662,7 @@ impl Editor {
 
     fn do_move(&mut self, m: Motion, count: Option<usize>) {
         if let Motion::SearchPrompt(fwd) = m {
-            if matches!(self.mode, Mode::Visual | Mode::VisualLine) {
+            if matches!(self.mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock) {
                 self.search_pending = Some(SearchPending::Visual(self.mode));
             }
             self.enter_cmdline(CmdKind::Search(fwd), String::new());
@@ -845,7 +858,7 @@ impl Editor {
             }
             Motion::Right => {
                 let len = b.line_len(cur.line);
-                let visual = matches!(self.mode, Mode::Visual | Mode::VisualLine);
+                let visual = matches!(self.mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock);
                 let max = if for_op || visual { len } else { len.saturating_sub(1) };
                 if cur.col >= max {
                     return (for_op && len == 0).then_some((cur, Exclusive));
@@ -870,7 +883,7 @@ impl Editor {
             Motion::FirstNonBlank => (fnb(cur.line), Exclusive),
             Motion::LineEnd => {
                 let l = (cur.line + n - 1).min(last);
-                let end = if matches!(self.mode, Mode::Visual | Mode::VisualLine) { b.line_len(l) } else { b.line_len(l).saturating_sub(1) };
+                let end = if matches!(self.mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock) { b.line_len(l) } else { b.line_len(l).saturating_sub(1) };
                 (Pos::new(l, end), Inclusive)
             }
             Motion::WordFwd(big) => {
@@ -1136,9 +1149,9 @@ impl Editor {
             Range::Lines(a, z) => {
                 let mut text = b.text.slice(b.line_start(a)..b.line_end(z)).to_string();
                 text.push('\n');
-                Reg { text, linewise: true }
+                Reg { text, linewise: true, block: None }
             }
-            Range::Chars(s, e) => Reg { text: b.text.slice(s..e).to_string(), linewise: false },
+            Range::Chars(s, e) => Reg { text: b.text.slice(s..e).to_string(), linewise: false, block: None },
         }
     }
 
@@ -1289,6 +1302,13 @@ impl Editor {
             self.error(format!("E353: Nothing in register {name}"));
             return;
         };
+        self.put_reg(r, after, n);
+    }
+
+    pub(crate) fn put_reg(&mut self, r: Reg, after: bool, n: usize) {
+        if r.block.is_some() {
+            return self.put_block(&r, after, n);
+        }
         let b = self.bufm();
         let cur = b.cursor;
         if r.linewise {
@@ -1595,6 +1615,11 @@ impl Editor {
         self.begin_insert_mode(n, prefix);
     }
 
+    /// Insert mode at the cursor (`I` / `A` / `c` on a block).
+    pub(crate) fn start_insert_here(&mut self) {
+        self.begin_insert_mode(1, None);
+    }
+
     fn begin_insert_mode(&mut self, n: usize, prefix: Option<Key>) {
         self.mode = Mode::Insert;
         self.insert_count = n;
@@ -1833,6 +1858,7 @@ impl Editor {
 
     fn finish_insert(&mut self) {
         self.insert_ctrl_r = false;
+        let block_home = self.finish_block_insert();
         if self.insert_count > 1 {
             let keys = std::mem::take(&mut self.insert_keys);
             for _ in 1..self.insert_count {
@@ -1856,6 +1882,10 @@ impl Editor {
         }
         if b.cursor.col > 0 {
             b.cursor.col -= 1;
+        }
+        if let Some(p) = block_home {
+            // After `I`, `A` or `c` on a block: its top left (Vim).
+            b.cursor = p;
         }
         self.mode = Mode::Normal;
         if let Some((bid, snap)) = self.undo_snap.take() {
@@ -1896,7 +1926,7 @@ impl Editor {
                 self.update_incsearch();
             }
             _ => {
-                if matches!(self.mode, Mode::Visual | Mode::VisualLine) {
+                if matches!(self.mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock) {
                     self.exit_visual();
                 }
                 let snap = self.buf().snapshot();
@@ -1913,15 +1943,22 @@ impl Editor {
     fn enter_visual(&mut self, m: Mode) {
         self.mode = m;
         self.vanchor = self.buf().cursor;
+        // Like Vim, starting Visual mode keeps the desired column (`$` then
+        // `CTRL-V` still runs to the line ends).
+        self.want = Want::Keep;
+    }
+
+    /// The Visual anchor, kept in the buffer: lines may have gone while in
+    /// Visual mode (a failed `.`, an RPC edit).
+    pub(crate) fn vanchor_in_buffer(&self) -> Pos {
+        let b = self.buf();
+        let l = self.vanchor.line.min(b.last_line());
+        Pos::new(l, self.vanchor.col.min(b.line_len(l)))
     }
 
     pub fn visual_bounds(&self) -> (Pos, Pos) {
-        let b = self.buf();
-        let c = b.cursor;
-        // Lines may have gone while in Visual mode (a failed `.`, an RPC
-        // edit): keep the anchor in the buffer.
-        let l = self.vanchor.line.min(b.last_line());
-        let a = Pos::new(l, self.vanchor.col.min(b.line_len(l)));
+        let c = self.buf().cursor;
+        let a = self.vanchor_in_buffer();
         if a <= c {
             (a, c)
         } else {
@@ -1929,14 +1966,15 @@ impl Editor {
         }
     }
 
-    fn exit_visual(&mut self) {
+    pub(crate) fn exit_visual(&mut self) {
         let (s, e) = self.visual_bounds();
         let mode = self.mode;
         let cur = self.buf().cursor;
+        let dollar = self.buf().want(self.set.tabstop) == usize::MAX;
         let b = self.bufm();
         b.marks.insert('<', s);
         b.marks.insert('>', e);
-        self.last_visual = Some((mode, self.vanchor, cur));
+        self.last_visual = Some((mode, self.vanchor, cur, dollar));
         self.mode = Mode::Normal;
     }
 
@@ -1976,6 +2014,7 @@ impl Editor {
         let repeatable = match cmd.act {
             VAct::Op(op, _) => op != Op::Yank,
             VAct::ReplaceChar(_) | VAct::Join(_) => true,
+            VAct::BlockInsert(_) => self.mode == Mode::VisualBlock,
             _ => false,
         };
         if repeatable && !self.replaying {
@@ -2010,13 +2049,45 @@ impl Editor {
                     }
                 }
             }
-            VAct::Swap => {
+            VAct::Reselect => {
+                // Swap the current area with the previous one (Vim).
+                if let Some((m, a, c, dollar)) = self.last_visual {
+                    let cur = self.buf().cursor;
+                    let dollar_now = self.buf().want(self.set.tabstop) == usize::MAX;
+                    self.last_visual = Some((self.mode, self.vanchor, cur, dollar_now));
+                    let b = self.bufm();
+                    let fit = |p: Pos| {
+                        let l = p.line.min(b.last_line());
+                        Pos::new(l, p.col.min(b.line_len(l)))
+                    };
+                    let (a, c) = (fit(a), fit(c));
+                    b.cursor = c;
+                    if dollar {
+                        b.want_col = usize::MAX;
+                        b.want_dirty = false;
+                    }
+                    self.want = if dollar { Want::Keep } else { Want::Update };
+                    self.mode = m;
+                    self.vanchor = a;
+                }
+            }
+            VAct::SwapCorner if self.mode == Mode::VisualBlock => self.block_swap_corner(),
+            VAct::Swap | VAct::SwapCorner => {
                 let c = self.buf().cursor;
-                self.bufm().cursor = self.vanchor;
+                self.bufm().cursor = self.vanchor_in_buffer();
                 self.vanchor = c;
             }
-            VAct::Mode(line) => {
-                let target = if line { Mode::VisualLine } else { Mode::Visual };
+            VAct::BlockInsert(append) => {
+                if self.mode == Mode::VisualBlock {
+                    self.block_insert(append);
+                }
+            }
+            VAct::Mode(m) => {
+                let target = match m {
+                    VMode::Char => Mode::Visual,
+                    VMode::Line => Mode::VisualLine,
+                    VMode::Block => Mode::VisualBlock,
+                };
                 if self.mode == target {
                     self.exit_visual();
                 } else {
@@ -2024,13 +2095,15 @@ impl Editor {
                 }
             }
             VAct::Exit => self.exit_visual(),
+            VAct::Op(op, force) if self.mode == Mode::VisualBlock && force != VForce::Line => self.block_op(op, force, cmd.reg, n),
             VAct::Op(op, force) => {
-                let r = self.visual_range(force);
+                let r = self.visual_range(force != VForce::No);
                 let (s, _) = self.visual_bounds();
                 self.exit_visual();
                 self.bufm().cursor = s;
                 self.apply_op(op, r, cmd.reg, n);
             }
+            VAct::ReplaceChar(c) if self.mode == Mode::VisualBlock => self.block_replace(c),
             VAct::ReplaceChar(c) => {
                 let r = self.visual_range(false);
                 self.exit_visual();
@@ -2054,6 +2127,16 @@ impl Editor {
                     self.error(format!("E353: Nothing in register {name}"));
                     return;
                 };
+                if self.mode == Mode::VisualBlock {
+                    // Delete the block, then put the register where it was.
+                    let blk = self.block();
+                    let old = self.block_reg(&blk);
+                    self.block_op(Op::Delete, VForce::No, Some('_'), 1);
+                    self.put_reg(rg, false, n);
+                    if !keep_regs {
+                        self.regs.delete(None, old);
+                    }
+                } else {
                 let r = self.visual_range(false);
                 let old = self.range_reg(r);
                 self.exit_visual();
@@ -2082,6 +2165,7 @@ impl Editor {
                 if !keep_regs {
                     self.regs.delete(None, old);
                 }
+                }
             }
             VAct::CmdLine => {
                 self.exit_visual();
@@ -2105,6 +2189,9 @@ impl Editor {
     /// area: the same number of lines; within one line the same number of
     /// characters; over several lines the same column in the last line.
     fn visual_dot_keys(&self) -> Vec<Key> {
+        if self.mode == Mode::VisualBlock {
+            return Key::parse_seq(&Self::block_dot_keys(&self.block()));
+        }
         let (s, e) = self.visual_bounds();
         let n = |k: usize, key: char| -> String { if k == 0 { String::new() } else { format!("{k}{key}") } };
         let keys = if self.mode == Mode::VisualLine {
