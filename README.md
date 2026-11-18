@@ -13,7 +13,7 @@ Vim / Neovim を置き換えることを目標にした、Rust 製のモーダ�
 cd kiri
 cargo build --release          # target/release/kiri（約 2MB、依存は crossterm / ropey / regex / unicode-width / serde_json）
 ./target/release/kiri file.rs  # 通常の起動
-cargo test                     # 単体テスト 61 件
+cargo test                     # 単体テスト 63 件
 ```
 
 | オプション | 内容 |
@@ -57,13 +57,13 @@ set ts=4 sw=2
 
 ```sh
 python3 tools/vim_compat.py target/release/kiri
-# kiri == Neovim (file, cursor, registers): 273/282  (9 known, 0 unexpected)
+# kiri == Neovim (file, cursor, registers): 325/325  (0 known, 0 unexpected)
 # Vim (:normal, file only) != Neovim: 3/259
 ```
 
 Vim と Neovim で挙動が違う所は Neovim に合わせる方針なので、合否は Neovim との比較で決めます。Neovim は `nvim --embed` で起動し、キーを RPC（`nvim_input`）で送ります。打ったキーとして扱われるので、Undo のまとまり方などが対話的に使ったときと同じになります。既知の差（`KNOWN`）以外に一致しないケースがあると、終了コードが 1 になります。GitHub Actions でも、バージョンを固定した Vim と Neovim で毎回回しています。
 
-既知の差は 9 件あります。`:join` や `:sort` の後のカーソル、ビジュアルモードでの `p` の後のカーソル、`:g/…/d` で番号付きレジスタをずらさないこと、などです。理由はスクリプトの `KNOWN` に書いてあります。
+今は既知の差はありません。Neovim と違うことを承知で残す差が出たら、理由を付けてスクリプトの `KNOWN` に載せます。
 
 Vim は参考として、キーを `:normal` で流し、書き出したファイルだけを比べます。`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されるので、3 件で Neovim と結果が分かれます。
 

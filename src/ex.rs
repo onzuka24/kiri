@@ -375,6 +375,9 @@ impl Editor {
             let (a, z) = lines;
             let n = if range.is_some() && z > a { z - a + 1 } else { 2 };
             self.join_lines(a, n, !bang);
+            // Unlike `J`, `:join` leaves the cursor on the first non-blank.
+            let b = self.bufm();
+            b.cursor = Pos::new(a, b.first_non_blank(a));
         } else if name.starts_with('>') || name.starts_with('<') {
             self.shift_lines(lines.0, lines.1, name.starts_with('>'), name.len());
             // Like Vim, `:>` leaves the cursor on the last line of the range.
@@ -413,12 +416,12 @@ impl Editor {
             }
         } else if is("undo", 1) {
             self.undo_managed = true;
-            if !self.bufm().undo() {
+            if !self.undo_step(false) {
                 self.info("Already at oldest change");
             }
         } else if is("redo", 3) {
             self.undo_managed = true;
-            if !self.bufm().redo() {
+            if !self.undo_step(true) {
                 self.info("Already at newest change");
             }
         } else if is("copy", 2) || name == "t" {
@@ -608,7 +611,10 @@ impl Editor {
     fn delete_lines_bulk(&mut self, targets: &[usize]) {
         let b = self.buf();
         let total = b.line_count();
-        let last_deleted = format!("{}\n", b.line_string(*targets.last().unwrap()));
+        // Each `:d` shifts the numbered registers, so they end up holding the
+        // last nine deleted lines; deleting those one by one gives the same.
+        let last_deleted: Vec<String> =
+            targets[targets.len().saturating_sub(9)..].iter().map(|&t| format!("{}\n", b.line_string(t))).collect();
         let mut bld = ropey::RopeBuilder::new();
         let mut keep_from = 0;
         for &t in targets {
@@ -638,7 +644,9 @@ impl Editor {
         }
         let l = (targets.last().unwrap() + 1 - targets.len()).min(b.last_line());
         b.cursor = Pos::new(l, b.first_non_blank(l));
-        self.regs.delete(None, crate::register::Reg { text: last_deleted, linewise: true });
+        for text in last_deleted {
+            self.regs.delete(None, crate::register::Reg { text, linewise: true });
+        }
         if targets.len() > 2 {
             self.info(format!("{} fewer lines", targets.len()));
         }
@@ -706,7 +714,7 @@ impl Editor {
         if b.text.slice(s..e) != new.as_str() {
             b.replace(s..e, &new);
         }
-        b.cursor = Pos::new(a, 0);
+        b.cursor = Pos::new(a, b.first_non_blank(a));
     }
 
     fn insert_lines_below(&mut self, text: &str) {
