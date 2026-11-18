@@ -96,7 +96,10 @@ fn split_sub(s: &str) -> Result<(String, String, String), String> {
 }
 
 impl Editor {
-    fn parse_addr(&self, c: &[char], i: &mut usize) -> Result<Option<usize>, String> {
+    fn parse_addr(&mut self, c: &[char], i: &mut usize) -> Result<Option<usize>, String> {
+        // A pattern in an address becomes the last search pattern and
+        // direction (for `//`, `n`, `N`).
+        let mut used_pat = None;
         let b = self.buf();
         let cur = b.cursor.line as isize;
         let last = b.last_line() as isize;
@@ -140,8 +143,14 @@ impl Editor {
                 let from = if d == '/' { Pos::new(cur as usize, b.line_len(cur as usize)) } else { Pos::new(cur as usize, 0) };
                 let (p, _, _) = search::find(b, &re, from, d == '/', self.set.wrapscan).ok_or_else(|| format!("E486: Pattern not found: {pat}"))?;
                 base = Some(p.line as isize);
+                used_pat = Some((pat, d == '/'));
             }
             _ => {}
+        }
+        if let Some((pat, fwd)) = used_pat {
+            self.last_search = Some(pat);
+            self.last_search_fwd = fwd;
+            self.hl_off = false;
         }
         loop {
             let sign = match c.get(*i) {
@@ -162,14 +171,20 @@ impl Editor {
         Ok(base.map(|v| v.clamp(0, last) as usize))
     }
 
-    fn parse_range(&self, c: &[char], i: &mut usize) -> Result<Option<(usize, usize)>, String> {
+    fn parse_range(&mut self, c: &[char], i: &mut usize) -> Result<Option<(usize, usize)>, String> {
         if c.get(*i) == Some(&'%') {
             *i += 1;
             return Ok(Some((0, self.buf().last_line())));
         }
         let Some(a) = self.parse_addr(c, i)? else { return Ok(None) };
-        if matches!(c.get(*i), Some(',' | ';')) {
+        if let Some(&sep @ (',' | ';')) = c.get(*i) {
             *i += 1;
+            if sep == ';' {
+                // `a;b`: the cursor moves to `a` before `b` is read.
+                let b = self.bufm();
+                b.cursor.line = a;
+                b.cursor.col = b.cursor.col.min(b.line_len(a).saturating_sub(1));
+            }
             let z = self.parse_addr(c, i)?.unwrap_or(a);
             return Ok(Some((a.min(z), a.max(z))));
         }
@@ -518,7 +533,7 @@ impl Editor {
 
     fn substitute(&mut self, (l1, l2): (usize, usize), arg: &str, repeat: bool) -> Result<(), String> {
         let (pat, rep, flags) = if repeat || arg.is_empty() || arg.starts_with(|c: char| c.is_ascii_alphabetic() || c == '&') {
-            let (p, r, f) = self.last_sub.clone().ok_or("E35: No previous regular expression")?;
+            let (p, r, f) = self.last_sub.clone().ok_or("E33: No previous substitute regular expression")?;
             let extra = arg.trim_start_matches('&');
             (p, r, if arg.starts_with('&') { f + extra } else { extra.to_string() })
         } else {
@@ -824,6 +839,101 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ed(text: &str) -> Editor {
+        let mut e = Editor::new();
+        e.regs.no_clipboard = true;
+        e.bufs[0] = Buffer::from_text(text);
+        e
+    }
+
+    fn line(e: &Editor) -> usize {
+        e.buf().cursor.line
+    }
+
+    /// The error message of an Ex command, if it failed.
+    fn err(e: &mut Editor, cmd: &str) -> String {
+        e.exec_ex(cmd).expect_err(cmd)
+    }
+
+    const TEXT: &str = "l1\nl2\nfoo\nl4\nbar\nl6";
+
+    #[test]
+    fn addresses() {
+        let mut e = ed(TEXT);
+        for (cmd, want) in [("3", 2), ("$", 5), ("1", 0), (".+2", 2), ("+", 3), ("-2", 1), ("$-1", 4), ("99", 5), ("0", 0)] {
+            e.run_ex(cmd);
+            assert_eq!(line(&e), want, ":{cmd}");
+        }
+        // Patterns search from the current line, forward or back, with offsets.
+        e.run_ex("1");
+        e.run_ex("/foo/");
+        assert_eq!(line(&e), 2);
+        e.run_ex("/l/+1");
+        assert_eq!(line(&e), 4);
+        e.run_ex("?l?");
+        assert_eq!(line(&e), 3);
+        e.run_ex("//"); // the last pattern again, here from `?l?`
+        assert_eq!(line(&e), 5);
+        e.run_ex("??");
+        assert_eq!(line(&e), 3);
+        // Marks.
+        e.feed_str("2Gma");
+        e.run_ex("$");
+        e.run_ex("'a");
+        assert_eq!(line(&e), 1);
+    }
+
+    #[test]
+    fn ranges() {
+        let mut e = ed(TEXT);
+        e.run_ex("2,3d");
+        assert_eq!(e.buf().contents(), "l1\nl4\nbar\nl6\n");
+        let mut e = ed(TEXT);
+        e.run_ex("/foo/,/bar/d");
+        assert_eq!(e.buf().contents(), "l1\nl2\nl6\n");
+        let mut e = ed(TEXT);
+        e.run_ex("3;+1d"); // `;`: `+1` counts from line 3
+        assert_eq!(e.buf().contents(), "l1\nl2\nbar\nl6\n");
+        let mut e = ed(TEXT);
+        e.run_ex("2;/l/d");
+        assert_eq!(e.buf().contents(), "l1\nbar\nl6\n");
+        // Reversed ranges are put in order (Vim asks first; RPC Neovim fails).
+        let mut e = ed(TEXT);
+        e.run_ex("4,2d");
+        assert_eq!(e.buf().contents(), "l1\nbar\nl6\n");
+        // The Visual area.
+        let mut e = ed(TEXT);
+        e.feed_str("jVj<Esc>");
+        e.run_ex("'<,'>d");
+        assert_eq!(e.buf().contents(), "l1\nl4\nbar\nl6\n");
+        let mut e = ed(TEXT);
+        e.run_ex("%s/l/L/");
+        assert_eq!(e.buf().contents(), "L1\nL2\nfoo\nL4\nbar\nL6\n");
+        let mut e = ed(TEXT);
+        e.run_ex(".,+1y a");
+        assert_eq!(e.regs.get('a').unwrap().text, "l1\nl2\n");
+    }
+
+    #[test]
+    fn error_messages() {
+        let mut e = ed(TEXT);
+        assert_eq!(err(&mut e, "nope"), "E492: Not an editor command: nope");
+        assert_eq!(err(&mut e, "'z"), "E20: Mark not set");
+        assert_eq!(err(&mut e, "/zzz/"), "E486: Pattern not found: zzz");
+        assert_eq!(err(&mut e, "s"), "E33: No previous substitute regular expression");
+        assert_eq!(err(&mut e, "w"), "E32: No file name");
+        assert_eq!(err(&mut e, "b 9"), "E86: Buffer 9 does not exist");
+        assert_eq!(err(&mut e, "close"), "E444: Cannot close last window");
+        assert_eq!(err(&mut e, "wincmd"), "E471: Argument required");
+        assert_eq!(err(&mut e, "resize x"), "E475: Invalid argument: x");
+        assert_eq!(err(&mut e, "saveas"), "E471: Argument required");
+        assert_eq!(err(&mut e, "s/zz/y/"), "E486: Pattern not found: zz");
+        e.feed_str("x");
+        assert_eq!(err(&mut e, "q"), "E37: No write since last change (add ! to override)");
+        assert!(e.exec_ex("q!").is_ok());
+        assert!(e.quit);
+    }
 
     #[test]
     fn sub_fields() {

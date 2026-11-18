@@ -118,6 +118,8 @@ fn apply_edit(ed: &mut Editor, s: usize, e: usize, text: &str, all_lines_deleted
 fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
     match method {
         "state" => Ok(state(ed)),
+        // The subscription itself is made by the socket server (`server.rs`).
+        "subscribe" => Ok(state(ed)),
         "keys" => {
             ed.feed(&Key::parse_seq(str_param(p, "keys")?));
             Ok(state(ed))
