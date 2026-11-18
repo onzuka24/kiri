@@ -1,0 +1,311 @@
+//! Screen snapshots: the frame `render::build` makes for a few situations,
+//! as text plus (where it matters) one character per cell for its style.
+//! Small on purpose: they run in CI with the unit tests.
+
+use crossterm::style::Color;
+use kiri::buffer::Buffer;
+use kiri::editor::Editor;
+use kiri::render::{build, Frame, Style};
+
+/// Editor with `text`, sized `w` x `h`, after `keys`.
+fn ed(text: &str, w: usize, h: usize, keys: &str) -> Editor {
+    let mut e = Editor::new();
+    e.regs.no_clipboard = true;
+    e.bufs[0] = Buffer::from_text(text);
+    e.resize(w, h);
+    e.feed_str(keys);
+    e
+}
+
+/// The frame as text, trailing spaces removed.
+fn text(f: &Frame) -> String {
+    (0..f.h).map(|y| f.row_text(y).trim_end().to_string()).collect::<Vec<_>>().join("\n")
+}
+
+/// One char per cell: `.` plain, `r` reversed (selection, status line),
+/// `s` search match, `i` incremental match, `m` mode badge, `e` error,
+/// `c` other colours (syntax, line numbers), `n` inactive status line.
+fn styles(f: &Frame, y: usize) -> String {
+    f.cells[y * f.w..(y + 1) * f.w]
+        .iter()
+        .filter(|c| !c.sym.is_empty())
+        .map(|c| style_char(&c.style))
+        .collect()
+}
+
+fn style_char(s: &Style) -> char {
+    match (s.bg, s.fg) {
+        (Some(Color::Yellow), _) => 's',
+        (Some(Color::DarkYellow), _) => 'i',
+        (Some(Color::Blue | Color::Green | Color::Red | Color::Magenta), Some(Color::Black)) => 'm',
+        (Some(Color::AnsiValue(238)), _) => 'n',
+        (_, Some(Color::Red)) if s.bold => 'e',
+        _ if s.reverse => 'r',
+        (_, Some(_)) | (Some(_), _) => 'c',
+        _ => '.',
+    }
+}
+
+const WIDE: &str = "日本語のテキスト\tx\u{1}y\u{7f}\naあいうえおかきくけこさしすせそ";
+
+fn status_editor() -> Editor {
+    let lines: Vec<String> = (0..40).map(|i| format!("let x{i} = {i}; // n")).collect();
+    let mut e = ed(&lines.join("\n"), 48, 6, "");
+    e.bufs[0].set_path("/very/long/directory/name/main.rs".into());
+    e.bufs[0].crlf = true;
+    e.feed_str("20Gx");
+    e
+}
+
+/// Build the frame and compare its rows (trailing spaces removed) and the
+/// cursor cell (column, row).
+fn check(e: &Editor, rows: &[&str], cursor: (usize, usize)) -> Frame {
+    let f = build(e, e.screen.0, e.screen.1);
+    assert_eq!(text(&f), rows.join("\n"));
+    assert_eq!(f.cursor, cursor);
+    f
+}
+
+/// Line numbers, a tab (Normal-mode cursor on its last cell), `~` past the end.
+#[test]
+fn basic() {
+    let e = ed("fn main() {\n\tprintln!(\"hi\");\n}", 24, 7, "j");
+    let f = check(
+        &e,
+        &[
+            "  1 fn main() {",
+            "  2         println!(\"hi",
+            "  3 }",
+            "~",
+            "~",
+            " NORMAL  [No Name]",
+            "",
+        ],
+        (11, 1),
+    );
+    assert_eq!(styles(&f, 5), "mmmmmmmmrrrrrrrrrrrrrrrr");
+}
+
+/// A double-width character that does not fit at the right edge is left out.
+#[test]
+fn wide() {
+    let e = ed(WIDE, 20, 4, ":set nonu<CR>");
+    check(
+        &e,
+        &[
+            "日本語のテキスト",
+            "aあいうえおかきくけ",
+            " NORMAL  [No Name]",
+            "",
+        ],
+        (0, 0),
+    );
+}
+
+/// Scrolled right: a double-width character cut by the left edge shows as a space;
+/// control characters as `^A`, `^?`.
+#[test]
+fn wide_scroll() {
+    let e = ed(WIDE, 20, 4, ":set nonu<CR>j$");
+    let f = check(
+        &e,
+        &[
+            " スト        x^Ay^?",
+            "かきくけこさしすせそ",
+            " NORMAL  [No Name]",
+            "",
+        ],
+        (18, 1),
+    );
+    assert_eq!(styles(&f, 0), "............cc.cc.");
+}
+
+/// Relative numbers, absolute on the cursor line, which is highlighted.
+#[test]
+fn rnu() {
+    let e = ed("a\nb\nc\nd\ne", 20, 7, ":set rnu cul<CR>jj");
+    let f = check(
+        &e,
+        &[
+            "  2 a",
+            "  1 b",
+            "  3 c",
+            "  1 d",
+            "  2 e",
+            " NORMAL  [No Name]",
+            "",
+        ],
+        (4, 2),
+    );
+    assert_eq!(styles(&f, 1), "cccc................");
+    assert_eq!(styles(&f, 2), "cccccccccccccccccccc");
+}
+
+/// Search matches, and a Visual selection ending on a line break.
+#[test]
+fn search_visual() {
+    let e = ed("foo bar\nbaz foo\nqux", 20, 6, "/foo<CR>vj");
+    let f = check(
+        &e,
+        &[
+            "  1 foo bar",
+            "  2 baz foo",
+            "  3 qux",
+            "~",
+            " VISUAL  [No Name]",
+            "-- VISUAL --",
+        ],
+        (7, 2),
+    );
+    assert_eq!(styles(&f, 0), "ccccsss.............");
+    assert_eq!(styles(&f, 1), "cccc....sssr........");
+    assert_eq!(styles(&f, 2), "ccccrrrr............");
+}
+
+/// Incremental search while typing the pattern; the cursor is on the command line.
+#[test]
+fn incsearch() {
+    let e = ed("foo bar\nbaz foo\nqux", 20, 6, "/ba");
+    let f = check(
+        &e,
+        &[
+            "  1 foo bar",
+            "  2 baz foo",
+            "  3 qux",
+            "~",
+            " COMMAND  [No Name]",
+            "/ba",
+        ],
+        (3, 5),
+    );
+    assert_eq!(styles(&f, 0), "cccc....ii..........");
+    assert_eq!(styles(&f, 4), "mmmmmmmmmrrrrrrrrrrr");
+}
+
+/// A long path is cut from the left to keep the position part; modified, `dos`, percentage.
+#[test]
+fn status() {
+    let e = status_editor();
+    let f = check(
+        &e,
+        &[
+            " 18 let x17 = 17; // n",
+            " 19 let x18 = 18; // n",
+            " 20 et x19 = 19; // n",
+            " 21 let x20 = 20; // n",
+            " NORMAL  <name/main.rs [+] rust  dos  20:1  47%",
+            "",
+        ],
+        (4, 2),
+    );
+    assert_eq!(styles(&f, 4), "mmmmmmmmrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr");
+}
+
+/// An error message, cut at the screen edge.
+#[test]
+fn error() {
+    let e = ed("abc", 20, 4, ":nope<CR>");
+    let f = check(
+        &e,
+        &[
+            "  1 abc",
+            "~",
+            " NORMAL  [No Name]",
+            "E492: Not an editor",
+        ],
+        (4, 0),
+    );
+    assert_eq!(styles(&f, 3), "eeeeeeeeeeeeeeeeeeee");
+}
+
+/// A message of several lines covers the bottom rows and asks for Enter.
+#[test]
+fn multiline() {
+    let e = {
+        let mut e = ed("abc", 30, 6, "");
+        e.bufs.push(Buffer::from_text("x"));
+        e.feed_str(":ls<CR>");
+        e
+    };
+    let f = check(
+        &e,
+        &[
+            "  1 abc",
+            "~",
+            "~",
+            "  1 %a   \"[No Name]\" line 1",
+            "  2      \"[No Name]\" line 1",
+            "Press ENTER to continue",
+        ],
+        (4, 0),
+    );
+    assert_eq!(styles(&f, 5), "ccccccccccccccccccccccc.......");
+}
+
+/// Pending keys go right of `recording @a`, not over it.
+#[test]
+fn pending() {
+    let e = ed("abc", 20, 4, "qa2d");
+    check(
+        &e,
+        &[
+            "  1 abc",
+            "~",
+            " NORMAL  [No Name]",
+            "recording @a 2d",
+        ],
+        (4, 0),
+    );
+}
+
+/// Split windows: separators, the active status line and the inactive ones.
+#[test]
+fn splits() {
+    let e = ed("one\ntwo", 24, 9, ":vs<CR>:sp<CR>");
+    let f = check(
+        &e,
+        &[
+            "  1 one     │  1 one",
+            "  2 two     │  2 two",
+            "~           │~",
+            " NORMAL  <e]│~",
+            "  1 one     │~",
+            "  2 two     │~",
+            "~           │~",
+            " [No Name]  │ [No Name]",
+            "",
+        ],
+        (4, 0),
+    );
+    assert_eq!(styles(&f, 3), "mmmmmmmmrrrrcc..........");
+    assert_eq!(styles(&f, 7), "nnnnnnnnnnnncnnnnnnnnnnn");
+}
+
+/// Too small to draw anything.
+#[test]
+fn tiny() {
+    let e = ed("abc", 3, 2, "");
+    check(
+        &e,
+        &[
+            "",
+            "",
+        ],
+        (0, 0),
+    );
+}
+
+/// The smallest screen with a text row.
+#[test]
+fn minimal() {
+    let e = ed("abc", 8, 3, "");
+    check(
+        &e,
+        &[
+            "  1 abc",
+            " NORMAL",
+            "",
+        ],
+        (4, 0),
+    );
+}

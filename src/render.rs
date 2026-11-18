@@ -157,6 +157,8 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
             return f;
         }
         _ => {
+            // Columns used on the last row, so the pending keys do not cover them.
+            let mut used = 0;
             if let Some((m, err)) = &ed.msg {
                 let st = if *err { Style { fg: Some(Color::Red), bold: true, ..Default::default() } } else { Style::default() };
                 let lines: Vec<&str> = m.lines().collect();
@@ -167,7 +169,7 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
                         f.fill_row(y, Style::default());
                     }
                     let st = if lines.len() > 1 && k == lines.len() - 1 { Style::fg(Color::Green) } else { st };
-                    f.text(0, y, line, st);
+                    used = f.text(0, y, line, st);
                 }
             } else if matches!(ed.mode, Mode::Insert | Mode::Replace | Mode::Visual | Mode::VisualLine) {
                 let s = match ed.mode {
@@ -176,17 +178,19 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
                     Mode::Visual => "-- VISUAL --",
                     _ => "-- VISUAL LINE --",
                 };
-                f.text(0, cy, s, Style { bold: true, ..Default::default() });
+                used = f.text(0, cy, s, Style { bold: true, ..Default::default() });
             }
             if let Some((r, _)) = &ed.recording {
                 if ed.msg.is_none() {
                     let x = if matches!(ed.mode, Mode::Normal) { 0 } else { 20 };
-                    f.text(x, cy, &format!("recording @{r}"), Style::default());
+                    used = f.text(x, cy, &format!("recording @{r}"), Style::default());
                 }
             }
-            let pend = ed.pending_display();
-            if !pend.is_empty() && w > 12 {
-                f.text(w - 12, cy, &pend.chars().take(10).collect::<String>(), Style::default());
+            // Pending keys (Vim's 'showcmd') near the right, after what is there.
+            let pend: String = ed.pending_display().chars().take(10).collect();
+            let x = w.saturating_sub(12).max(used + 1);
+            if !pend.is_empty() && x + pend.width() <= w {
+                f.text(x, cy, &pend, Style::default());
             }
         }
     }
@@ -386,11 +390,12 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
     let rw = right.width();
     let flag = if b.modified() { " [+]" } else { "" };
     let mut name = b.display_name();
-    // Room for " name[+]"; the right part is dropped when both do not fit
-    // (narrow windows), so the name gets that room instead.
+    // Room for " name[+]". Like Vim, a long name is cut from the left to keep
+    // the right part; only when that would leave the name fewer than 8
+    // columns (narrow windows) is the right part dropped instead.
     let room = text_w.saturating_sub(x - ox + flag.len() + 1);
-    let show_right = name.width() + rw < room;
-    let avail = if show_right { room - rw } else { room };
+    let show_right = room >= rw + 1 + name.width().min(8);
+    let avail = if show_right { room - rw - 1 } else { room };
     if name.width() > avail {
         // Keep the tail of long paths: "<…/dir/file.rs".
         let mut acc = 0;
