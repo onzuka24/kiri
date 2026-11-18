@@ -58,7 +58,7 @@ Vim / Neovim を置き換える Rust 製エディタ。2026-11-18 に初版を�
    - 軽さの基準（#10）: 既定のビルドの release バイナリは 3MB まで（2026-11-18 の時点で 2.2MB）。`kiri --clean` の起動時間と最大 RSS は、README の表の値（起動して終了で 15ms / 2MB）から 10% まで。超えたら理由を書く
 5. RPC: `python3 tools/agents_demo.py target/release/kiri <短いパス>`
 
-CI（`.github/workflows/ci.yml`）は 1 と 2 を回す。Rust 1.99.1、Vim 9.1.1752（タグからビルドしてキャッシュ）、Neovim 0.12.6 に固定している。手元のバージョンを上げたら、ここも合わせる。
+CI（`.github/workflows/ci.yml`）は 1 と 2 を回す。Rust は `mise.toml` に書いた版（今は 1.99.1）を使う。CI もこのファイルから版を読むので、Rust の版を上げるときは `mise.toml` だけを書き換える。Vim 9.1.1752（タグからビルドしてキャッシュ）と Neovim 0.12.6 は `ci.yml` に書いて固定している。手元の Vim / Neovim の版を上げたら、`ci.yml` も合わせる。
 
 プロファイルは macOS の `sample` で取った。`CARGO_PROFILE_RELEASE_DEBUG=true CARGO_PROFILE_RELEASE_STRIP=false cargo build --release --target-dir <作業用>` でシンボル付きのバイナリを作り、`--headless` で重い処理を走らせて `sample <pid> 2` する。`:%norm` が遅かった原因は、`line_len` が毎回 `RopeSlice` を作っていたことと、キーごとに `want_col` を計算するために行全体を走査していたことだった。
 

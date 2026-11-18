@@ -9,6 +9,8 @@ Vim / Neovim を置き換えることを目標にした、Rust 製のモーダ�
 
 ## ビルドと起動
 
+開発と検証には Rust 1.99.1 を使っています。版は [mise.toml](mise.toml) に書いてあり、[mise](https://mise.jdx.dev/) を使っている場合は `mise install` で同じ版が入ります。
+
 ```sh
 cd kiri
 cargo build --release          # target/release/kiri（約 2MB、依存は crossterm / ropey / regex / unicode-width / serde_json）
