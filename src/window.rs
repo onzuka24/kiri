@@ -15,6 +15,7 @@
 use crate::buffer::{char_width, Buffer, Pos};
 use crate::editor::Editor;
 use crate::settings::Settings;
+use crate::wrap;
 
 /// Per-window view of a buffer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,11 +25,12 @@ pub struct View {
     pub want_dirty: bool,
     pub top: usize,
     pub left: usize,
+    pub skip: usize,
 }
 
 impl View {
     pub fn of(b: &Buffer) -> View {
-        View { cursor: b.cursor, want_col: b.want_col, want_dirty: b.want_dirty, top: b.top, left: b.left }
+        View { cursor: b.cursor, want_col: b.want_col, want_dirty: b.want_dirty, top: b.top, left: b.left, skip: b.skip }
     }
 
     pub fn apply(self, b: &mut Buffer) {
@@ -37,6 +39,7 @@ impl View {
         b.want_dirty = self.want_dirty;
         b.top = self.top;
         b.left = self.left;
+        b.skip = self.skip;
     }
 
     /// Keep the cursor inside the buffer (Normal-mode rules). Needed for
@@ -50,7 +53,12 @@ impl View {
 
     /// Scroll so the cursor is visible in a text area of `h` rows and `tw`
     /// columns (gutter excluded), keeping `scrolloff` lines of context.
-    pub fn scroll_into_view(&mut self, b: &Buffer, h: usize, tw: usize, scrolloff: usize, ts: usize) {
+    pub fn scroll_into_view(&mut self, b: &Buffer, h: usize, tw: usize, scrolloff: usize, ts: usize, wrap: bool) {
+        if wrap {
+            self.left = 0;
+            return self.scroll_wrapped(b, h.max(1), tw.max(2), scrolloff, ts);
+        }
+        self.skip = 0;
         let h = h.max(1);
         let tw = tw.max(1);
         let so = scrolloff.min((h - 1) / 2);
@@ -70,6 +78,98 @@ impl View {
             self.left = d;
         } else if d + cw > self.left + tw {
             self.left = d + cw - tw;
+        }
+    }
+}
+
+impl View {
+    /// `scroll_into_view` with 'wrap': the same, counted in screen rows. The
+    /// window starts at the beginning of line `top`, except that a line
+    /// taller than the window may be shown from row `skip` (Vim's skipcol).
+    fn scroll_wrapped(&mut self, b: &Buffer, h: usize, w: usize, scrolloff: usize, ts: usize) {
+        let so = scrolloff.min((h - 1) / 2);
+        let last = b.last_line();
+        let rows = |l: usize| wrap::rows(b, l, w, ts);
+        let cl = self.cursor.line;
+        let crow = wrap::place(b, cl, self.cursor.col, w, ts).0;
+        // Context that exists: rows above the cursor row, and below it.
+        let need_above = {
+            let (mut n, mut l) = (crow, cl);
+            while n < so && l > 0 {
+                l -= 1;
+                n += rows(l);
+            }
+            n.min(so)
+        };
+        let cl_rows = rows(cl).max(crow + 1);
+        let rest = cl_rows - 1 - crow;
+        let need_below = {
+            let (mut n, mut l) = (rest, cl);
+            while n < so && l < last {
+                l += 1;
+                n += rows(l);
+            }
+            // Like Vim, a cursor line that fits is shown whole.
+            let n = n.min(so);
+            if cl_rows <= h { n.max(rest) } else { n }
+        };
+        self.top = self.top.min(last);
+        if rows(self.top) <= h {
+            self.skip = 0;
+        }
+        // Rows from the window's first row down to the cursor row. Every line
+        // takes a row at least, so a cursor `h` lines down is below the
+        // window without counting (`G` in a long file).
+        let dist = if cl < self.top {
+            None
+        } else if cl - self.top > h {
+            Some(usize::MAX / 2)
+        } else {
+            let before: usize = (self.top..cl).map(rows).sum();
+            (before + crow).checked_sub(self.skip)
+        };
+        // A cursor line taller than the window is shown from the window's top
+        // (Vim), starting no later than needed to show the cursor row.
+        let tall = cl_rows > h;
+        match dist {
+            Some(d) if d >= need_above && d + 1 + need_below <= h && (!tall || cl == self.top) => {}
+            Some(d) if d >= need_above => {
+                if tall {
+                    self.top = cl;
+                    self.skip = (crow + 1 + need_below).saturating_sub(h);
+                    return;
+                }
+                // Below the window: the earliest whole line that still
+                // shows the cursor row and the context under it.
+                let (mut top, mut acc) = (cl, crow);
+                while top > 0 && acc + rows(top - 1) + 1 + need_below <= h {
+                    top -= 1;
+                    acc += rows(top);
+                }
+                self.top = top;
+                self.skip = 0;
+            }
+            _ => {
+                // Above the window: the latest whole line with enough rows
+                // above the cursor.
+                let (mut top, mut acc) = (cl, crow);
+                while acc < need_above && top > 0 {
+                    top -= 1;
+                    acc += rows(top);
+                }
+                if acc + 1 + need_below > h {
+                    // The lines above are too tall to keep as context: start
+                    // at the cursor line, from row `skip` if it is taller
+                    // than the window itself.
+                    // Show as much of a tall line as fits (Neovim): end it at
+                    // the bottom unless that would hide the cursor row.
+                    self.top = cl;
+                    self.skip = if tall { crow.saturating_sub(need_above).min(cl_rows - h) } else { 0 };
+                } else {
+                    self.top = top;
+                    self.skip = 0;
+                }
+            }
         }
     }
 }
@@ -536,7 +636,7 @@ impl Editor {
             let b = &self.bufs[self.wins[i].buf];
             let mut v = self.wins[i].view;
             v.clamp(b);
-            v.scroll_into_view(b, r.text_h(), r.text_w().saturating_sub(gutter_width(b, &self.set)), so, ts);
+            v.scroll_into_view(b, r.text_h(), r.text_w().saturating_sub(gutter_width(b, &self.set)), so, ts, self.set.wrap);
             self.wins[i].view = v;
         }
         self.scroll_to_cursor();

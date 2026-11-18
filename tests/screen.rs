@@ -66,7 +66,8 @@ fn check(e: &Editor, rows: &[&str], cursor: (usize, usize)) -> Frame {
     f
 }
 
-/// Line numbers, a tab (Normal-mode cursor on its last cell), `~` past the end.
+/// Line numbers, a tab (Normal-mode cursor on its last cell), a wrapped
+/// line, `~` past the end.
 #[test]
 fn basic() {
     let e = ed("fn main() {\n\tprintln!(\"hi\");\n}", 24, 7, "j");
@@ -75,8 +76,8 @@ fn basic() {
         &[
             "  1 fn main() {",
             "  2         println!(\"hi",
+            "    \");",
             "  3 }",
-            "~",
             "~",
             " NORMAL  [No Name]",
             "",
@@ -86,15 +87,18 @@ fn basic() {
     assert_eq!(styles(&f, 5), "mmmmmmmmrrrrrrrrrrrrrrrr");
 }
 
-/// A double-width character that does not fit at the right edge is left out.
+/// Wrapped: a tab runs on into the next row, and a double-width character
+/// that does not fit in the last cell goes to the next row, leaving `>`.
 #[test]
 fn wide() {
-    let e = ed(WIDE, 20, 4, ":set nonu<CR>");
+    let e = ed(WIDE, 20, 6, ":set nonu<CR>");
     check(
         &e,
         &[
             "日本語のテキスト",
-            "aあいうえおかきくけ",
+            "    x^Ay^?",
+            "aあいうえおかきくけ>",
+            "こさしすせそ",
             " NORMAL  [No Name]",
             "",
         ],
@@ -102,11 +106,12 @@ fn wide() {
     );
 }
 
-/// Scrolled right: a double-width character cut by the left edge shows as a space;
+/// 'nowrap', scrolled right: a double-width character cut by the left edge
+/// shows as a space;
 /// control characters as `^A`, `^?`.
 #[test]
 fn wide_scroll() {
-    let e = ed(WIDE, 20, 4, ":set nonu<CR>j$");
+    let e = ed(WIDE, 20, 4, ":set nonu nowrap<CR>j$");
     let f = check(
         &e,
         &[
@@ -307,5 +312,69 @@ fn minimal() {
             "",
         ],
         (4, 0),
+    );
+}
+
+
+/// 'wrap': a long line continues on the next rows, with an empty number
+/// column; the cursor line is highlighted on all of its rows.
+#[test]
+fn wrap_cursorline() {
+    let e = ed(&format!("short\n{}\nend", "z".repeat(70)), 24, 8, ":set cul<CR>j");
+    let f = check(
+        &e,
+        &[
+            "  1 short",
+            "  2 zzzzzzzzzzzzzzzzzzzz",
+            "    zzzzzzzzzzzzzzzzzzzz",
+            "    zzzzzzzzzzzzzzzzzzzz",
+            "    zzzzzzzzzz",
+            "  3 end",
+            " NORMAL  [No Name]",
+            "",
+        ],
+        (4, 1),
+    );
+    for y in 1..=4 {
+        assert_eq!(styles(&f, y), "c".repeat(24));
+    }
+    assert_eq!(styles(&f, 5), "cccc....................");
+}
+
+/// A line that does not fit at the bottom ends in `@@@` (Neovim's
+/// 'display' "lastline").
+#[test]
+fn wrap_lastline() {
+    let e = ed(&format!("short\n{}\nend", "z".repeat(70)), 20, 6, ":set nonu<CR>");
+    check(
+        &e,
+        &[
+            "short",
+            "zzzzzzzzzzzzzzzzzzzz",
+            "zzzzzzzzzzzzzzzzzzzz",
+            "zzzzzzzzzzzzzzzzz@@@",
+            " NORMAL  [No Name]",
+            "",
+        ],
+        (0, 0),
+    );
+}
+
+/// A line taller than the window is shown from the row that keeps the
+/// cursor in view, marked `<<<` (Neovim's skipcol).
+#[test]
+fn wrap_tall_line() {
+    let e = ed(&format!("a\n{}\nb", "0123456789".repeat(20)), 20, 6, ":set nonu<CR>j$");
+    check(
+        &e,
+        &[
+            "<<<34567890123456789",
+            "01234567890123456789",
+            "01234567890123456789",
+            "b",
+            " NORMAL  [No Name]",
+            "",
+        ],
+        (19, 2),
     );
 }

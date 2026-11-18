@@ -15,6 +15,7 @@ use crate::register::{Reg, Registers};
 use crate::search;
 use crate::settings::Settings;
 use crate::window::{self, Layout, View, Window};
+use crate::wrap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -399,7 +400,7 @@ impl Editor {
         let (h, so, ts) = (self.text_height, self.set.scrolloff, self.set.tabstop);
         let b = &mut self.bufs[self.cur];
         let mut v = View::of(b);
-        v.scroll_into_view(b, h, tw, so, ts);
+        v.scroll_into_view(b, h, tw, so, ts, self.set.wrap);
         v.apply(b);
     }
 
@@ -669,7 +670,7 @@ impl Editor {
         b.cursor = p;
         self.want = match m {
             _ if keeps_col => Want::Keep,
-            Motion::Up | Motion::Down => Want::Keep,
+            Motion::Up | Motion::Down | Motion::ScreenUp | Motion::ScreenDown => Want::Keep,
             Motion::LineEnd => Want::End,
             _ => Want::Update,
         };
@@ -746,7 +747,13 @@ impl Editor {
     fn eval_motion(&mut self, m: Motion, count: Option<usize>, for_op: bool) -> Option<(Pos, MKind)> {
         use MKind::*;
         let n = count.unwrap_or(1).max(1);
-        if matches!(m, Motion::Up | Motion::Down) {
+        // Without 'wrap' a screen row is a line.
+        let m = match m {
+            Motion::ScreenDown if !self.set.wrap => Motion::Down,
+            Motion::ScreenUp if !self.set.wrap => Motion::Up,
+            m => m,
+        };
+        if matches!(m, Motion::Up | Motion::Down | Motion::ScreenUp | Motion::ScreenDown) {
             self.materialize_want();
         }
         match m {
@@ -813,6 +820,11 @@ impl Editor {
         let h = self.text_height.max(1);
         let so = self.set.scrolloff.min((h - 1) / 2);
         let ts = self.set.tabstop;
+        // Text width of the window, for screen-row motions.
+        let tw = self.width.saturating_sub(self.gutter_width()).max(2);
+        let wrap = self.set.wrap;
+        let shown = self.shown_lines();
+        let mut screen_want = None;
         let b = self.buf();
         let r = &b.text;
         let cur = b.cursor;
@@ -902,14 +914,55 @@ impl Editor {
                 let off = if b.top == 0 { 0 } else { so };
                 (sol((b.top + (n - 1).max(off)).min(last)), Linewise)
             }
-            Motion::ScreenMid => {
-                let bottom = (b.top + h - 1).min(last);
-                (sol((b.top + bottom) / 2), Linewise)
-            }
+            Motion::ScreenMid => (sol(shown.1), Linewise),
             Motion::ScreenBottom => {
-                let bottom = (b.top + h - 1).min(last);
+                let bottom = shown.0;
                 let off = if bottom == last { 0 } else { so };
                 (sol(bottom.saturating_sub((n - 1).max(off)).max(b.top)), Linewise)
+            }
+            Motion::ScreenDown | Motion::ScreenUp => {
+                // Like Vim's `nv_screengo`: keep the column within the row.
+                let want = b.want(ts);
+                let scol = if want == usize::MAX { tw - 1 } else { want % tw };
+                let (mut line, mut row) = (cur.line, wrap::place(b, cur.line, cur.col, tw, ts).0);
+                let mut moved = false;
+                for _ in 0..n {
+                    if m == Motion::ScreenDown {
+                        if row + 1 < wrap::rows(b, line, tw, ts) {
+                            row += 1;
+                        } else if line < last {
+                            line += 1;
+                            row = 0;
+                        } else {
+                            break;
+                        }
+                    } else if row > 0 {
+                        row -= 1;
+                    } else if line > 0 {
+                        line -= 1;
+                        row = wrap::rows(b, line, tw, ts) - 1;
+                    } else {
+                        break;
+                    }
+                    moved = true;
+                }
+                if !moved {
+                    return None;
+                }
+                screen_want = Some(if want == usize::MAX { want } else { row * tw + scol });
+                (Pos::new(line, wrap::char_at(b, line, row, scol, tw, ts).unwrap_or(0)), Exclusive)
+            }
+            Motion::ScreenLineStart | Motion::ScreenLineEnd => {
+                let start = m == Motion::ScreenLineStart;
+                let col = if wrap {
+                    let row = wrap::place(b, cur.line, cur.col, tw, ts).0;
+                    wrap::char_at(b, cur.line, row, if start { 0 } else { tw - 1 }, tw, ts).unwrap_or(0)
+                } else {
+                    // The first / last char in view.
+                    let c = b.col_for_display(cur.line, if start { b.left } else { b.left + tw - 1 }, ts);
+                    c.min(b.line_len(cur.line).saturating_sub(1))
+                };
+                (Pos::new(cur.line, col), if start { Exclusive } else { Inclusive })
             }
             Motion::NextLine => {
                 if cur.line >= last {
@@ -935,7 +988,39 @@ impl Editor {
             Motion::SearchPrompt(_) => return None,
             Motion::Find { .. } | Motion::RepeatFind(_) | Motion::SearchNext(_) | Motion::SearchWord(_) => unreachable!(),
         };
+        if let Some(w) = screen_want {
+            let b = self.bufm();
+            b.want_col = w;
+            b.want_dirty = false;
+        }
         Some(res)
+    }
+
+    /// The last line shown whole in the window, and the line in the middle
+    /// of the rows those lines use (for `L` and `M`; with 'wrap' counted in
+    /// screen rows, like Vim).
+    fn shown_lines(&self) -> (usize, usize) {
+        let b = self.buf();
+        let h = self.text_height.max(1);
+        let last = b.last_line();
+        if !self.set.wrap {
+            let bottom = (b.top + h - 1).min(last);
+            return (bottom, (b.top + bottom) / 2);
+        }
+        let tw = self.width.saturating_sub(self.gutter_width()).max(2);
+        let rows = |l: usize| wrap::rows(b, l, tw, self.set.tabstop);
+        let (mut bottom, mut used) = (b.top, rows(b.top).saturating_sub(b.skip));
+        while bottom < last && used + rows(bottom + 1) <= h {
+            bottom += 1;
+            used += rows(bottom);
+        }
+        // The line holding the middle row.
+        let (mut mid, mut acc) = (b.top, rows(b.top).saturating_sub(b.skip));
+        while acc < used.div_ceil(2) && mid < bottom {
+            mid += 1;
+            acc += rows(mid);
+        }
+        (bottom, mid)
     }
 
     fn op_range(&mut self, op: Op, target: Target, count: Option<usize>) -> Option<Range> {
@@ -1367,7 +1452,31 @@ impl Editor {
         let so = self.set.scrolloff.min((h - 1) / 2);
         let ts = self.set.tabstop;
         self.want = Want::Keep;
+        if self.set.wrap && s == Scroll::LineUp {
+            // As below, but the last line in view comes from the screen rows.
+            {
+                let b = self.bufm();
+                b.top = b.top.saturating_sub(count.unwrap_or(1));
+                b.skip = 0;
+            }
+            let bottom = self.shown_lines().0;
+            let b = self.bufm();
+            let lim = if bottom == b.last_line() { bottom } else { bottom.saturating_sub(so) };
+            if b.cursor.line > lim {
+                b.cursor.line = lim.max(b.top);
+            }
+            let l = b.cursor.line;
+            b.cursor.col = b.col_for_display(l, b.want_col, ts);
+            return;
+        }
+        if self.set.wrap && matches!(s, Scroll::Center | Scroll::Top | Scroll::Bottom) {
+            let tw = self.width.saturating_sub(self.gutter_width()).max(2);
+            self.bufm().top = self.wrapped_top(s, h, tw, so);
+            self.bufm().skip = 0;
+            return;
+        }
         let b = self.bufm();
+        b.skip = 0;
         let last = b.last_line();
         let max_top = last.saturating_sub(h - 1);
         match s {
@@ -1419,6 +1528,29 @@ impl Editor {
         }
         let l = b.cursor.line;
         b.cursor.col = b.col_for_display(l, b.want_col, ts);
+    }
+
+    /// With 'wrap', the top line for `zz` / `zt` / `zb`: whole lines above
+    /// the cursor line filling half the window, `scrolloff` rows, or the
+    /// window less the cursor line and `scrolloff` rows.
+    fn wrapped_top(&self, s: Scroll, h: usize, tw: usize, so: usize) -> usize {
+        let b = self.buf();
+        let rows = |l: usize| wrap::rows(b, l, tw, self.set.tabstop);
+        let cl = b.cursor.line;
+        let room = match s {
+            Scroll::Center => h.saturating_sub(rows(cl)) / 2,
+            Scroll::Top => so,
+            _ => {
+                let below: usize = (cl + 1..=b.last_line()).take(so).map(rows).sum::<usize>().min(so);
+                h.saturating_sub(rows(cl) + below)
+            }
+        };
+        let (mut top, mut above) = (cl, 0);
+        while top > 0 && above + rows(top - 1) <= room {
+            top -= 1;
+            above += rows(top);
+        }
+        top
     }
 
     // ---- insert mode ------------------------------------------------------

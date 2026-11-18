@@ -17,3 +17,4 @@ pub mod server;
 pub mod settings;
 pub mod syntax;
 pub mod window;
+pub mod wrap;
