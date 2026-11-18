@@ -15,7 +15,7 @@ Vim / Neovim を置き換えることを目標にした、Rust 製のモーダ�
 cd kiri
 cargo build --release          # target/release/kiri（約 2MB、依存は crossterm / ropey / regex / unicode-width / serde_json）
 ./target/release/kiri file.rs  # 通常の起動
-cargo test                     # 単体テスト 98 件（画面のスナップショット、ランダムな入力を含む）
+cargo test                     # 単体テスト 101 件（画面のスナップショット、ランダムな入力を含む）
 ```
 
 | オプション | 内容 |
@@ -39,10 +39,11 @@ set ts=4 sw=2
 ## できること
 
 - **モード**: ノーマル、挿入、置換（`R`）、ビジュアル（`v` / `V` / `Ctrl-V`）、コマンドライン（`:` `/` `?`）
+- **整形（`gq` / `gw`）**: `textwidth`（0 なら幅 − 1、最大 79）で段落を詰め直す。字下げ、空行や空白だけの行での区切り、コメントの印（`//` `#` `>` など、言語ごとに Neovim と同じ）、箇条書き（`- `）、行末のコメントの続きを Neovim と同じに扱う。空白のない日本語の文は折り返さない。`gw` はカーソルを同じ文字の上に残す
 - **矩形選択（`Ctrl-V`）**: `d x c y > < ~ u U r J p P D C`、`I` / `A`（`Esc` で各行に反映）、`$` で行末まで、`o` / `O` で角を移す、`gv`、`.` で同じ大きさの矩形に繰り返す。矩形の端で切れるタブや全角文字、矩形に届かない短い行の扱いは Neovim と同じ。矩形でヤンクしたレジスタは `p` / `P` で矩形のまま貼る
 - **ウィンドウ**: `:sp` `:vs` `:new` `:vnew` `:close` `:only` `:resize` `:vertical {cmd}` `:wincmd`、`Ctrl-W` の `s v n c q o w W p t b h j k l = + - < > _ |`（カウント付き）。同じバッファを複数のウィンドウで開くと、カーソルと表示位置はウィンドウごとに持ち、ほかのウィンドウで行を足したり消したりしても同じ文の上に留まる（Vim の `mark_adjust` と同じ規則）。分割したときと閉じたときは、全ウィンドウの大きさをそろえる（Vim の `equalalways`）
 - **モーション**: `h j k l w b e W B E ge 0 ^ $ gg G f t F T ; , % { } H M L n N * # 'x` `` `x `` `+ - _`、表示行の単位の `gj gk g0 g$`、カウント付き
-- **オペレータ**: `d c y > < gu gU g~`。モーション、テキストオブジェクト（`iw aw iW aW i" a" i' a' i( a( i{ a{ i[ i< ip ap`）、検索（`d/foo<CR>`）を範囲にできる
+- **オペレータ**: `d c y > < gu gU g~ gq gw`。モーション、テキストオブジェクト（`iw aw iW aW i" a" i' a' i( a( i{ a{ i[ i< ip ap`）、検索（`d/foo<CR>`）を範囲にできる
 - **その他のコマンド**: `x X s S D C Y p P J gJ r ~ u Ctrl-R . Ctrl-A Ctrl-X m{a-z} q{r} @{r} @@ gv zz zt zb Ctrl-D Ctrl-U Ctrl-F Ctrl-B Ctrl-E Ctrl-Y ZZ ZQ`
 - **レジスタ**: 無名、`0`、`1`〜`9`、`-`、`a`〜`z`（大文字は追記）、`_`、`+` / `*`（`pbcopy` / `wl-copy` / `xclip` 経由でシステムのクリップボード）
 - **挿入モード**: 自動インデント、`{` の後のインデント追加と `}` での戻し、`Ctrl-W` `Ctrl-U` `Ctrl-R {r}` `Ctrl-T` `Ctrl-D`、カウント付き挿入（`3ifoo<Esc>`）
@@ -52,7 +53,7 @@ set ts=4 sw=2
 - **ファイル**: 改行コード（LF / CRLF）を保持、末尾の改行の扱いは Vim と同じ（空のファイルと「空行 1 行」を区別する）、一時ファイルに書いてから rename する保存（シンボリックリンクの先と権限を保つ）、不正な UTF-8 は置換文字に変えて読み込む
 - **表示**: 長い行の折り返し（`wrap`、既定。全角文字が入らないセルは `>`、収まらない最後の行は `@@@`、画面より長い行の途中からの表示は `<<<` で、Neovim と同じ。`nowrap` なら横スクロール）、行番号、相対行番号、シンタックスハイライト（Rust、C/C++、Go、JS/TS、Python、Elixir、sh、Lua、TOML、YAML、JSON、Markdown）、検索結果の強調、インクリメンタルサーチ、カーソル行の強調、前のフレームとの差分だけを描画（synchronized update でちらつかない）、モードごとのカーソル形状、ブラケットペースト
 
-`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap`。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
+`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth`。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
 
 ## Vim との互換性の検証
 
@@ -60,7 +61,7 @@ set ts=4 sw=2
 
 ```sh
 python3 tools/vim_compat.py target/release/kiri
-# kiri == Neovim (file, cursor, registers): 433/433  (0 known, 0 unexpected)
+# kiri == Neovim (file, cursor, registers): 468/468  (0 known, 0 unexpected)
 # Vim (:normal, file only) != Neovim: 3/259
 ```
 

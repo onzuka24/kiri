@@ -20,6 +20,7 @@ pub struct Settings {
     pub splitright: bool,
     pub startofline: bool,
     pub wrap: bool,
+    pub textwidth: usize,
 }
 
 impl Default for Settings {
@@ -44,6 +45,7 @@ impl Default for Settings {
             splitright: false,
             startofline: false,
             wrap: true,
+            textwidth: 0,
         }
     }
 }
@@ -75,6 +77,7 @@ impl Settings {
             "splitright" | "spr" => ("splitright", Opt::Bool(&mut self.splitright)),
             "startofline" | "sol" => ("startofline", Opt::Bool(&mut self.startofline)),
             "wrap" => ("wrap", Opt::Bool(&mut self.wrap)),
+            "textwidth" | "tw" => ("textwidth", Opt::Num(&mut self.textwidth)),
             _ => return None,
         })
     }
@@ -83,7 +86,7 @@ impl Settings {
     pub fn apply(&mut self, args: &str) -> Result<Option<String>, String> {
         let mut shown = Vec::new();
         if args.trim().is_empty() || args.trim() == "all" {
-            for n in ["number", "relativenumber", "tabstop", "shiftwidth", "expandtab", "autoindent", "smartindent", "ignorecase", "smartcase", "hlsearch", "incsearch", "wrapscan", "scrolloff", "syntax", "cursorline", "splitbelow", "splitright", "startofline", "wrap"] {
+            for n in ["number", "relativenumber", "tabstop", "shiftwidth", "expandtab", "autoindent", "smartindent", "ignorecase", "smartcase", "hlsearch", "incsearch", "wrapscan", "scrolloff", "syntax", "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth"] {
                 shown.push(self.show(n).unwrap());
             }
             return Ok(Some(shown.join("  ")));

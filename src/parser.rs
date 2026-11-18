@@ -70,6 +70,10 @@ pub enum Op {
     Lower,
     Upper,
     Toggle,
+    /// `gq`: format, cursor on the last formatted line.
+    Format,
+    /// `gw`: format, cursor stays on its text.
+    FormatKeep,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -395,6 +399,8 @@ pub fn parse_normal(keys: &[Key]) -> Parsed<Cmd> {
             Some(Char('u')) => Some((Op::Lower, 2)),
             Some(Char('U')) => Some((Op::Upper, 2)),
             Some(Char('~')) => Some((Op::Toggle, 2)),
+            Some(Char('q')) => Some((Op::Format, 2)),
+            Some(Char('w')) => Some((Op::FormatKeep, 2)),
             _ => None,
         },
         _ => None,
@@ -585,6 +591,8 @@ pub fn parse_visual(keys: &[Key]) -> Parsed<VCmd> {
             Some(Char('u')) => VAct::Op(Op::Lower, VForce::No),
             Some(Char('U')) => VAct::Op(Op::Upper, VForce::No),
             Some(Char('~')) => VAct::Op(Op::Toggle, VForce::No),
+            Some(Char('q')) => VAct::Op(Op::Format, VForce::No),
+            Some(Char('w')) => VAct::Op(Op::FormatKeep, VForce::No),
             _ => match parse_motion(keys, i) {
                 P::Inc => return Parsed::Incomplete,
                 P::Bad => return Parsed::Invalid,

@@ -92,7 +92,7 @@ const MOTIONS: &[&str] = &[
     "<C-y>", "zz", "zt", "zb", "gj", "gk", "g0", "g$",
 ];
 const OBJECTS: &[&str] = &["iw", "aw", "iW", "aW", "i\"", "a\"", "i'", "a'", "i(", "a(", "i{", "a{", "i[", "i<lt>", "ip", "ap"];
-const OPS: &[&str] = &["d", "c", "y", ">", "<lt>", "gu", "gU", "g~"];
+const OPS: &[&str] = &["d", "c", "y", ">", "<lt>", "gu", "gU", "g~", "gq", "gw"];
 
 fn count(r: &mut Rng) -> String {
     if r.chance(25) {
@@ -149,7 +149,7 @@ fn command(r: &mut Rng) -> String {
             r.pick(&[
                 "s/a/b/g", "%s/x/yy/", "s/\\(a\\)/\\1\\1/", "&", "g/a/d", "v/b/d", "g/x/s/x/z/", "2,3m0", "t.", "sort", "sort!",
                 "3", "$", ".,+1d", "%j", "j!", ">", "<lt>", "normal Ax", "%normal x", "undo", "redo", "y a", "d b", "noh",
-                "set sol", "set nosol", "set rnu", "set nonu", "set nowrap", "set wrap", "2;+1d", "/a/", "?b?", "registers",
+                "set sol", "set nosol", "set rnu", "set nonu", "set nowrap", "set wrap", "set tw=12", "set tw=0", "2;+1d", "/a/", "?b?", "registers",
             ])
         ),
         13 => r

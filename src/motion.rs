@@ -387,11 +387,13 @@ pub fn obj_bracket(b: &Buffer, pos: Pos, open: char, close: char, around: bool, 
 }
 
 /// Paragraph text object: inclusive line range.
+/// `ip` / `ap`. Unlike `{` / `}`, lines of only blanks count as blank
+/// (Vim's `linewhite()`).
 pub fn obj_para(b: &Buffer, line: usize, around: bool, count: usize) -> (usize, usize) {
     let last = b.last_line();
-    let blank = b.is_blank_line(line);
+    let blank = b.is_white_line(line);
     let mut a = line;
-    while a > 0 && b.is_blank_line(a - 1) == blank {
+    while a > 0 && b.is_white_line(a - 1) == blank {
         a -= 1;
     }
     let mut z = line;
@@ -402,20 +404,20 @@ pub fn obj_para(b: &Buffer, line: usize, around: bool, count: usize) -> (usize, 
             }
             z += 1;
         }
-        let bl = b.is_blank_line(z);
-        while z < last && b.is_blank_line(z + 1) == bl {
+        let bl = b.is_white_line(z);
+        while z < last && b.is_white_line(z + 1) == bl {
             z += 1;
         }
     }
     if around {
         if z < last {
-            let bl = b.is_blank_line(z + 1);
+            let bl = b.is_white_line(z + 1);
             z += 1;
-            while z < last && b.is_blank_line(z + 1) == bl {
+            while z < last && b.is_white_line(z + 1) == bl {
                 z += 1;
             }
         } else {
-            while a > 0 && b.is_blank_line(a - 1) != blank {
+            while a > 0 && b.is_white_line(a - 1) != blank {
                 a -= 1;
             }
         }
