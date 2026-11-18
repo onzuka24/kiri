@@ -1,15 +1,19 @@
 """Differential test: run the same keys on the same text in Vim, Neovim and kiri,
 then compare the written files byte for byte.
 
-usage: python3 tools/vim_compat.py target/release/kiri
+usage: python3 tools/vim_compat.py [-j N] [--vim vim] [--nvim nvim] target/release/kiri
+
+Neovim is the reference (where Vim and Neovim differ, kiri follows Neovim; see
+CLAUDE.md). The exit status is 1 when kiri differs from Neovim on a case not in
+KNOWN, or when a KNOWN case starts to match (so that the list stays accurate).
+Cases where Vim and Neovim disagree are only reported.
 
 Vim/Neovim run the keys through `:exe "norm ..."`; kiri gets them as real key
 input. Known artefacts of `:normal` (not kiri bugs): all changes inside one
 `:normal` form a single undo block, and a failing motion aborts the rest.
 """
-import subprocess, sys, os, re, tempfile
-KIRI = sys.argv[1]
-W = tempfile.mkdtemp(prefix="kiri-compat-")
+import argparse, concurrent.futures, os, re, shutil, subprocess, sys, tempfile
+
 CODE = "fn main() {\n    let x = foo(a, b);\n    if x > 1 {\n        bar(\"hi there\", 'c');\n    }\n}\n"
 PROSE = "The quick brown fox jumps over the lazy dog.\nfoo.bar(baz) + qux\n\n  indented line here\nlast line\n"
 CASES = [
@@ -63,28 +67,90 @@ CASES = [
   (PROSE, "jj<C-w>s<C-w>jdd<C-w>kx"), (CODE, "jjj<C-w>s<C-w>jk3dd<C-w>kx"), (PROSE, "j$<C-w>s<C-w>jkJ<C-w>kx"),
   (CODE, "jjw<C-w>s<C-w>jkwd}<C-w>kx"), (CODE, "jjj<C-w>sgg<C-w>jdG<C-w>kx"), (PROSE, "G<C-w>s<C-w>jggyGP<C-w>kx"),
 ]
+# kiri differs from Vim/Neovim here only because of how they are driven
+# (`:normal`); checked by hand against interactive Vim in a PTY.
+KNOWN = {
+  (PROSE, "dddduu<C-r>"): "`:normal` makes one undo block",
+  (PROSE, "dd..u"): "`:normal` makes one undo block",
+  (PROSE, "jjjjjjdd"): "a failing motion aborts the rest of `:normal`",
+}
+assert set(KNOWN) <= set(CASES), "KNOWN lists a case that is not in CASES"
+SETTINGS = "set ai et sw=4 sts=4 ts=8 ic scs nosi ws nojs bs=indent,eol,start"
+
 def vim_keys(k):
     s = k.replace("\\", "\\\\").replace('"', '\\"')
     return re.sub(r"<(Esc|CR|BS|Tab|C-[a-z\"])>", lambda m: "\\<" + m.group(1) + ">", s)
-def run_vim(text, keys, exe):
-    p = os.path.join(W, "v.txt"); open(p, "w", newline="").write(text)
-    args = [exe, "-u", "NONE", "-i", "NONE", "-N", "-n", "-es", "-c", "set ai et sw=4 sts=4 ts=8 ic scs nosi ws nojs bs=indent,eol,start", "-c", "1",
-            "-c", 'exe "norm ' + vim_keys(keys) + '"', "-c", "wq", "-c", "qa!", p]
-    if exe == "nvim": args = ["nvim", "--clean", "--headless", "-n", "-c", "set ai et sw=4 sts=4 ts=8 ic scs nosi ws nojs bs=indent,eol,start", "-c", "1", "-c", 'exe "norm ' + vim_keys(keys) + '"', "-c", "wq", "-c", "qa!", p]
-    subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-    return open(p, newline="").read()
-def run_kiri(text, keys):
-    p = os.path.join(W, "k.txt"); open(p, "w", newline="").write(text)
-    subprocess.run([KIRI, "--headless", "--clean", "-c", "set nosi", "--keys", keys + "<Esc><Esc>:wq!<CR>", p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-    return open(p, newline="").read()
-fails = 0
-nfails = 0; vn = 0
-for text, keys in CASES:
-    v = run_vim(text, keys, "vim"); n = run_vim(text, keys, "nvim"); k = run_kiri(text, keys)
-    vn += v != n
-    if v != k or n != k:
-        fails += v != k; nfails += n != k
-        print(f"DIFF keys={keys!r} text={text[:24]!r}\n   vim : {v!r}\n   nvim: {n!r}\n   kiri: {k!r}")
-print(f"\nkiri == Vim   : {len(CASES) - fails}/{len(CASES)}")
-print(f"kiri == Neovim: {len(CASES) - nfails}/{len(CASES)}")
-print(f"(Vim != Neovim on {vn} cases)")
+
+def run(args, path, text):
+    with open(path, "w", newline="") as f:
+        f.write(text)
+    try:
+        subprocess.run(args + [path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+    except subprocess.TimeoutExpired:
+        return "<timeout>"
+    with open(path, newline="") as f:
+        return f.read()
+
+def run_case(i, text, keys, opts, work):
+    norm = 'exe "norm ' + vim_keys(keys) + '"'
+    # `wq` only closes a window when there are several; `qa!` then exits.
+    tail = ["-c", "1", "-c", norm, "-c", "wq", "-c", "qa!"]
+    vim = [opts.vim, "-u", "NONE", "-i", "NONE", "-N", "-n", "-es", "-c", SETTINGS] + tail
+    nvim = [opts.nvim, "--clean", "--headless", "-n", "-c", SETTINGS] + tail
+    kiri = [opts.kiri, "--headless", "--clean", "-c", "set nosi", "--keys", keys + "<Esc><Esc>:wq!<CR>"]
+    return (run(vim, os.path.join(work, f"{i}-v.txt"), text),
+            run(nvim, os.path.join(work, f"{i}-n.txt"), text),
+            run(kiri, os.path.join(work, f"{i}-k.txt"), text))
+
+def version(exe):
+    out = subprocess.run([exe, "--version"], capture_output=True, text=True).stdout.splitlines()
+    patches = next((l for l in out if l.startswith("Included patches")), "")
+    return " ".join(x for x in [out[0] if out else "?", patches] if x)
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("kiri")
+    ap.add_argument("--vim", default="vim")
+    ap.add_argument("--nvim", default="nvim")
+    ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)
+    opts = ap.parse_args()
+    opts.kiri = os.path.abspath(shutil.which(opts.kiri) or opts.kiri)
+    for exe in (opts.vim, opts.nvim):
+        if not shutil.which(exe):
+            sys.exit(f"{exe}: not found")
+    print(f"vim : {version(opts.vim)}\nnvim: {version(opts.nvim)}\n")
+    work = tempfile.mkdtemp(prefix="kiri-compat-")
+    with concurrent.futures.ThreadPoolExecutor(opts.jobs) as ex:
+        results = list(ex.map(lambda c: run_case(c[0], *c[1], opts, work), enumerate(CASES)))
+    shutil.rmtree(work, ignore_errors=True)
+
+    unexpected, fixed, known, split = [], [], [], []
+    for (text, keys), (v, n, k) in zip(CASES, results):
+        case = (text, keys)
+        if v != n:
+            split.append((keys, text, v, n, k))
+        if k != n and case not in KNOWN:
+            unexpected.append((keys, text, v, n, k))
+        elif k == n and case in KNOWN:
+            fixed.append(keys)
+        elif k != n:
+            known.append(keys)
+    def show(title, rows):
+        for keys, text, v, n, k in rows:
+            print(f"{title} keys={keys!r} text={text[:24]!r}\n   vim : {v!r}\n   nvim: {n!r}\n   kiri: {k!r}")
+    show("DIFF", unexpected)
+    show("VIM!=NVIM", split)
+    for keys in known:
+        print(f"known: keys={keys!r} ({KNOWN[next(c for c in KNOWN if c[1] == keys)]})")
+    for keys in fixed:
+        print(f"FIXED: keys={keys!r} now matches Neovim; remove it from KNOWN")
+    n = len(CASES)
+    vim_ok = sum(r[0] == r[2] for r in results)
+    nvim_ok = sum(r[1] == r[2] for r in results)
+    print(f"\nkiri == Vim   : {vim_ok}/{n}")
+    print(f"kiri == Neovim: {nvim_ok}/{n}  ({len(known)} known, {len(unexpected)} unexpected)")
+    print(f"(Vim != Neovim on {len(split)} cases)")
+    sys.exit(1 if unexpected or fixed else 0)
+
+if __name__ == "__main__":
+    main()

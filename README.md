@@ -58,8 +58,10 @@ set ts=4 sw=2
 ```sh
 python3 tools/vim_compat.py target/release/kiri
 # kiri == Vim   : 256/259
-# kiri == Neovim: 256/259
+# kiri == Neovim: 256/259  (3 known, 0 unexpected)
 ```
+
+Vim と Neovim で挙動が違う所は Neovim に合わせる方針なので、合否は Neovim との比較で決めます。既知の差（`KNOWN`）以外に一致しないケースがあると、終了コードが 1 になります。GitHub Actions でも、バージョンを固定した Vim と Neovim で毎回回しています。
 
 一致しない 3 件は、比較方法による差です。Vim 側はキーを `:normal` で流すので、`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されます。この 3 件は、疑似端末で**対話モードの Vim** にキーを打ち込んで、kiri と一致することを確かめました。
 
