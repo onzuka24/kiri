@@ -18,7 +18,7 @@ use crate::key::Key;
 use crate::search;
 
 pub const METHODS: &[&str] = &[
-    "state", "keys", "ex", "get_lines", "get_text", "set_lines", "edit", "insert", "search", "open", "save", "set_cursor", "subscribe", "quit",
+    "state", "keys", "ex", "get_lines", "get_text", "set_lines", "edit", "insert", "search", "open", "save", "set_cursor", "registers", "subscribe", "quit",
 ];
 
 struct RpcError(i64, String);
@@ -238,6 +238,16 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
             ed.scroll_to_cursor();
             Ok(state(ed))
         }
+        "registers" => {
+            // Registers that hold text (not the clipboard or read-only ones).
+            let mut out = serde_json::Map::new();
+            for c in "\"0123456789-abcdefghijklmnopqrstuvwxyz".chars() {
+                if let Some(r) = ed.regs.get(c).filter(|r| !r.text.is_empty()) {
+                    out.insert(c.to_string(), json!({"text": r.text, "linewise": r.linewise}));
+                }
+            }
+            Ok(Value::Object(out))
+        }
         "quit" => {
             let force = p.get("force").and_then(Value::as_bool).unwrap_or(false);
             dispatch(ed, "ex", &json!({"cmd": if force { "qa!" } else { "qa" }}))
@@ -328,6 +338,20 @@ mod tests {
         let r = call(&mut ed, r#"{"id":3,"method":"insert","params":{"at":{"line":1,"col":2},"text":"x"}}"#);
         assert!(r.get("result").is_some());
         assert_eq!(ed.buf().contents(), "ab\ncdx\n");
+    }
+
+    #[test]
+    fn registers() {
+        let mut ed = Editor::new();
+        ed.regs.no_clipboard = true;
+        ed.bufs[0] = Buffer::from_text("one two\nthree");
+        ed.feed_str("yy\"aywwdw");
+        let r = call(&mut ed, r#"{"id":1,"method":"registers"}"#)["result"].clone();
+        assert_eq!(r["0"], json!({"text": "one two\n", "linewise": true}));
+        assert_eq!(r["a"], json!({"text": "one ", "linewise": false}));
+        assert_eq!(r["-"], json!({"text": "two", "linewise": false}));
+        assert_eq!(r["\""], r["-"]);
+        assert!(r.get("1").is_none());
     }
 
     #[test]

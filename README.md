@@ -13,7 +13,7 @@ Vim / Neovim を置き換えることを目標にした、Rust 製のモーダ�
 cd kiri
 cargo build --release          # target/release/kiri（約 2MB、依存は crossterm / ropey / regex / unicode-width / serde_json）
 ./target/release/kiri file.rs  # 通常の起動
-cargo test                     # 単体テスト 59 件
+cargo test                     # 単体テスト 60 件
 ```
 
 | オプション | 内容 |
@@ -53,17 +53,19 @@ set ts=4 sw=2
 
 ## Vim との互換性の検証
 
-[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Vim 9.1 / Neovim 0.12 / kiri が書き出すファイルを**バイト単位で**比べます。259 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・空のファイル・ウィンドウの分割など）。
+[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Neovim 0.12 と kiri の結果を比べます。比べるのは、書き出したファイル（バイト単位）、カーソルの位置、レジスタの中身です。259 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・空のファイル・ウィンドウの分割など）。
 
 ```sh
 python3 tools/vim_compat.py target/release/kiri
-# kiri == Vim   : 256/259
-# kiri == Neovim: 256/259  (3 known, 0 unexpected)
+# kiri == Neovim (file, cursor, registers): 235/259  (24 known, 0 unexpected)
+# Vim (:normal, file only) != Neovim: 3/259
 ```
 
-Vim と Neovim で挙動が違う所は Neovim に合わせる方針なので、合否は Neovim との比較で決めます。既知の差（`KNOWN`）以外に一致しないケースがあると、終了コードが 1 になります。GitHub Actions でも、バージョンを固定した Vim と Neovim で毎回回しています。
+Vim と Neovim で挙動が違う所は Neovim に合わせる方針なので、合否は Neovim との比較で決めます。Neovim は `nvim --embed` で起動し、キーを RPC（`nvim_input`）で送ります。打ったキーとして扱われるので、Undo のまとまり方などが対話的に使ったときと同じになります。既知の差（`KNOWN`）以外に一致しないケースがあると、終了コードが 1 になります。GitHub Actions でも、バージョンを固定した Vim と Neovim で毎回回しています。
 
-一致しない 3 件は、比較方法による差です。Vim 側はキーを `:normal` で流すので、`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されます。この 3 件は、疑似端末で**対話モードの Vim** にキーを打ち込んで、kiri と一致することを確かめました。
+既知の差は 24 件あります。15 件は `startofline` の差で、kiri は Vim と同じく `dd` や `>>` の後に行の最初の非空白文字へ移りますが、Neovim の既定は `nostartofline`（列を保つ）です。残りは `:join` や `:sort` の後のカーソル、ビジュアルモードでの `p` の後のカーソル、`:g/…/d` で番号付きレジスタをずらさないこと、などです。理由はスクリプトの `KNOWN` に書いてあります。
+
+Vim は参考として、キーを `:normal` で流し、書き出したファイルだけを比べます。`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されるので、3 件で Neovim と結果が分かれます。
 
 ## 外部からの操作（RPC）
 
@@ -84,6 +86,7 @@ $ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | k
 | `ex` | `cmd` | Ex コマンドを実行する（エラーは RPC のエラーとして返る） |
 | `search` | `pattern`, `limit`? | 一致した箇所の一覧 |
 | `open` / `save` / `set_cursor` / `quit` | | ファイルを開く / 保存 / カーソルを動かす / 終了（`force`） |
+| `registers` | | 中身のあるレジスタ（`"` `0`〜`9` `-` `a`〜`z`）の `{text, linewise}` |
 | `subscribe` | | 以後、変更のたびに `{"method":"changed","params":<state>}` が届く（`--listen` のとき） |
 
 **複数のエージェントで同じバッファを編集する前提の作り**です。
