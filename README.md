@@ -13,7 +13,7 @@ Vim / Neovim を置き換えることを目標にした、Rust 製のモーダ�
 cd kiri
 cargo build --release          # target/release/kiri（約 2MB、依存は crossterm / ropey / regex / unicode-width / serde_json）
 ./target/release/kiri file.rs  # 通常の起動
-cargo test                     # 単体テスト 76 件
+cargo test                     # 単体テスト 89 件（画面のスナップショットを含む）
 ```
 
 | オプション | 内容 |

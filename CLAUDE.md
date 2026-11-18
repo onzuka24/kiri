@@ -48,9 +48,9 @@ Vim / Neovim を置き換える Rust 製エディタ。2026-11-18 に初版を�
 
 ## 検証の手順（変更したら必ず回す）
 
-1. `cargo test`（ライブラリ 71 件、`main.rs` の引数の解析と起動処理 5 件）と `cargo clippy --all-targets`（警告 0 を保っている）
+1. `cargo test`（ライブラリ 71 件、`main.rs` の引数の解析と起動処理 5 件、画面のスナップショット 13 件）と `cargo clippy --all-targets`（警告 0 を保っている）
 2. `cargo build --release && python3 tools/vim_compat.py target/release/kiri` → 終了コード 0 が合格（今は 332/332 が一致し、`KNOWN` は空）。基準は **Neovim**。Neovim を `nvim --embed` で起動し、キーを `nvim_input` でまとめて送る（打ったキーとして扱われるので、`:normal` と違って Undo はコマンドごとに区切られ、失敗したモーションの後も続く）。比べるのは、書き出したファイル、カーソル（行と文字単位の列）、レジスタ（`"` `0`〜`9` `-` `a`〜`z` と、行単位かどうか）。kiri は `kiri --embed` の RPC（`state`、`registers`）で同じものを取り出す。Neovim と違い、かつ `KNOWN` にないケースがあると失敗する。`KNOWN` のケースが一致するようになった場合も失敗する（一覧を正確に保つため）。Vim は `:normal` で動かしてファイルだけを比べる参考で、合否には使わない（`:normal` による差の 3 件が `VIM!=NVIM` として出る。Vim の `-es` ではカーソルが**最終行**から始まるので、先に `-c 1` を入れている。最後に `-c wq -c qa!` を実行するのは、ウィンドウが複数あると `wq` は窓を閉じるだけになるため）。msgpack-RPC のクライアントは `tools/nvim_rpc.py`（標準ライブラリだけで書いてある）。Neovim は待ち状態（カウントや演算子の入力中）では RPC の要求を処理しないので、キーを 1 つずつ送って応答を待つと止まる。ケースは並列に実行する（`-j`、手元で約 5 秒）。ケースを足すときは `CASES` に `(テキスト, キー)` を加える。
-3. 画面: pyte を入れた仮想環境で、PTY 上の画面を再現して確かめた（tmux は入っていない）。`pip install pyte` を作業用ディレクトリの venv に入れ、`pty.fork` で起動して `pyte.ByteStream` に流す。
+3. 画面: `tests/screen.rs` のスナップショットテスト（`cargo test` に含まれる）が、`render::build` の結果を文字列で比べる。画面は小さく（24 桁 × 8 行ほど）、色や反転は必要な行だけを 1 文字ずつの記号（`styles`）で比べる。描画を変えて差が出たら、出力を目で確かめてから期待値を直す。実際の端末での見た目は `tools/screen.py`（PTY と pyte。pyte は作業用の venv に入れる）で確かめる。こちらは CI では回さない。
 4. 性能: `python3 tools/bench.py target/release/kiri <作業ディレクトリ>`。TUI の起動時間は、Vim / Neovim が端末への問い合わせの応答を待つ時間を含むので、比較には使わない。
    - 軽さの基準（#10）: 既定のビルドの release バイナリは 3MB まで（2026-11-18 の時点で 2.2MB）。`kiri --clean` の起動時間と最大 RSS は、README の表の値（起動して終了で 15ms / 2MB）から 10% まで。超えたら理由を書く
 5. RPC: `python3 tools/agents_demo.py target/release/kiri <短いパス>`
