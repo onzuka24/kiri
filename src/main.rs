@@ -1,6 +1,6 @@
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc;
 use std::thread;
 
 use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -9,7 +9,7 @@ use crossterm::{cursor::SetCursorStyle, execute};
 
 use kiri::editor::Editor;
 use kiri::key::Key;
-use kiri::{render, rpc};
+use kiri::{render, rpc, server};
 
 const USAGE: &str = "usage: kiri [options] [+N] [file ...]
   -o / -O           open one window per file, stacked / side by side
@@ -22,6 +22,7 @@ const USAGE: &str = "usage: kiri [options] [+N] [file ...]
   -h, --help        show this help
   -V, --version     show version";
 
+#[derive(Debug, Default, PartialEq)]
 struct Args {
     files: Vec<PathBuf>,
     cmds: Vec<String>,
@@ -35,19 +36,21 @@ struct Args {
     split: Option<bool>,
 }
 
-fn parse_args() -> Result<Args, String> {
-    let mut a = Args { files: vec![], cmds: vec![], keys: vec![], clean: false, headless: false, embed: false, listen: None, line: None, split: None };
-    let mut it = std::env::args().skip(1);
+#[derive(Debug, PartialEq)]
+enum Cli {
+    Run(Args),
+    /// `-h` / `-V`: print this and exit.
+    Print(String),
+}
+
+/// Parse the arguments (without the program name).
+fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Cli, String> {
+    let mut a = Args::default();
+    let mut it = argv.into_iter();
     while let Some(s) = it.next() {
         match s.as_str() {
-            "-h" | "--help" => {
-                println!("{USAGE}");
-                std::process::exit(0);
-            }
-            "-V" | "--version" => {
-                println!("kiri {}", env!("CARGO_PKG_VERSION"));
-                std::process::exit(0);
-            }
+            "-h" | "--help" => return Ok(Cli::Print(USAGE.to_string())),
+            "-V" | "--version" => return Ok(Cli::Print(format!("kiri {}", env!("CARGO_PKG_VERSION")))),
             "-c" => a.cmds.push(it.next().ok_or("-c needs an argument")?),
             "--keys" => a.keys.push(it.next().ok_or("--keys needs an argument")?),
             "--clean" | "-u" => {
@@ -67,7 +70,7 @@ fn parse_args() -> Result<Args, String> {
             _ => a.files.push(s.into()),
         }
     }
-    Ok(a)
+    Ok(Cli::Run(a))
 }
 
 fn load_config(ed: &mut Editor) {
@@ -153,43 +156,7 @@ fn to_key(k: KeyEvent) -> Option<Key> {
 
 enum Msg {
     Term(Event),
-    Rpc(String, Sender<String>),
-    Subscribe(Sender<String>),
-}
-
-fn spawn_listener(path: PathBuf, tx: Sender<Msg>) -> io::Result<()> {
-    use std::os::unix::net::UnixListener;
-    let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path)?;
-    thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let tx = tx.clone();
-            thread::spawn(move || {
-                let Ok(mut writer) = stream.try_clone() else { return };
-                let (otx, orx) = mpsc::channel::<String>();
-                thread::spawn(move || {
-                    for line in orx {
-                        if writeln!(writer, "{line}").is_err() {
-                            break;
-                        }
-                    }
-                });
-                for line in BufReader::new(stream).lines().map_while(Result::ok) {
-                    if line.trim().is_empty() {
-                        continue;
-                    }
-                    let is_sub = line.contains("\"subscribe\"");
-                    if tx.send(Msg::Rpc(line, otx.clone())).is_err() {
-                        break;
-                    }
-                    if is_sub && tx.send(Msg::Subscribe(otx.clone())).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-    });
-    Ok(())
+    Server(server::Request),
 }
 
 fn restore_terminal() {
@@ -201,7 +168,7 @@ fn restore_terminal() {
 fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
     let (tx, rx) = mpsc::channel::<Msg>();
     if let Some(p) = &listen {
-        spawn_listener(p.clone(), tx.clone())?;
+        server::spawn_listener(p.clone(), tx.clone(), Msg::Server)?;
     }
     terminal::enable_raw_mode()?;
     let mut out = io::BufWriter::with_capacity(1 << 16, io::stdout());
@@ -223,8 +190,7 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
     }
 
     let mut term = render::Terminal::default();
-    let mut subscribers: Vec<Sender<String>> = Vec::new();
-    let mut last_seen = (usize::MAX, 0u64);
+    let mut hub = server::Hub::default();
     let res = (|| -> io::Result<()> {
         loop {
             let (w, h) = terminal::size()?;
@@ -248,23 +214,13 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
                     Msg::Term(Event::Paste(s)) => ed.paste(&s),
                     Msg::Term(Event::Resize(..)) => term.invalidate(),
                     Msg::Term(_) => {}
-                    Msg::Rpc(line, reply) => {
-                        if let Some(resp) = rpc::handle_line(&mut ed, &line) {
-                            let _ = reply.send(resp);
-                        }
-                    }
-                    Msg::Subscribe(s) => subscribers.push(s),
+                    Msg::Server(req) => hub.handle(&mut ed, req),
                 }
                 if ed.quit {
                     break;
                 }
             }
-            let seen = (ed.buf().id, ed.buf().version);
-            if seen != last_seen && !subscribers.is_empty() {
-                let n = rpc::notification(&ed);
-                subscribers.retain(|s| s.send(n.clone()).is_ok());
-            }
-            last_seen = seen;
+            hub.notify(&ed);
         }
     })();
     restore_terminal();
@@ -294,8 +250,12 @@ fn run_embed(mut ed: Editor) -> io::Result<()> {
 }
 
 fn main() {
-    let args = match parse_args() {
-        Ok(a) => a,
+    let args = match parse_args(std::env::args().skip(1)) {
+        Ok(Cli::Run(a)) => a,
+        Ok(Cli::Print(s)) => {
+            println!("{s}");
+            return;
+        }
         Err(e) => {
             eprintln!("{e}");
             std::process::exit(2);
@@ -333,5 +293,106 @@ fn main() {
     if let Err(e) = run_tui(ed, args.listen) {
         eprintln!("kiri: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(s: &[&str]) -> Result<Cli, String> {
+        parse_args(s.iter().map(|x| x.to_string()))
+    }
+
+    fn run(s: &[&str]) -> Args {
+        match args(s) {
+            Ok(Cli::Run(a)) => a,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_options() {
+        let a = run(&["-c", "set ts=4", "--keys", "dd", "-c", "w", "+3", "-O", "a.txt", "b.txt"]);
+        assert_eq!(a.cmds, ["set ts=4", "w"]);
+        assert_eq!(a.keys, ["dd"]);
+        assert_eq!(a.line, Some(3));
+        assert_eq!(a.split, Some(true));
+        assert_eq!(a.files, [PathBuf::from("a.txt"), PathBuf::from("b.txt")]);
+        // `+` alone means the last line; `-u FILE` (Vim's vimrc) is skipped.
+        assert_eq!(run(&["+"]).line, Some(usize::MAX));
+        let a = run(&["-u", "NONE", "-o", "--headless", "--", "-x", "+1"]);
+        assert!(a.clean && a.headless);
+        assert_eq!(a.split, Some(false));
+        assert_eq!(a.files, [PathBuf::from("-x"), PathBuf::from("+1")]);
+        assert_eq!(run(&["--listen", "/tmp/s", "--embed"]).listen, Some(PathBuf::from("/tmp/s")));
+    }
+
+    #[test]
+    fn rejects_bad_options() {
+        assert!(args(&["--nope"]).unwrap_err().starts_with("unknown option: --nope"));
+        assert_eq!(args(&["-c"]).unwrap_err(), "-c needs an argument");
+        assert_eq!(args(&["--listen"]).unwrap_err(), "--listen needs a socket path");
+        assert_eq!(args(&["-h", "--nope"]), Ok(Cli::Print(USAGE.to_string())));
+        assert!(matches!(args(&["-V"]), Ok(Cli::Print(v)) if v.starts_with("kiri ")));
+    }
+
+    /// Files in a fresh directory; returns their paths.
+    fn files(names: &[(&str, &str)]) -> Vec<PathBuf> {
+        let dir = std::env::temp_dir().join(format!("kiri-main-{}-{}", std::process::id(), names[0].0));
+        std::fs::create_dir_all(&dir).unwrap();
+        names
+            .iter()
+            .map(|(n, text)| {
+                let p = dir.join(n);
+                std::fs::write(&p, text).unwrap();
+                p
+            })
+            .collect()
+    }
+
+    fn start(a: &Args) -> Editor {
+        let mut ed = Editor::new();
+        setup(a, &mut ed);
+        ed
+    }
+
+    #[test]
+    fn opens_files_in_order() {
+        let f = files(&[("one", "1\n"), ("two", "2\n2\n2\n")]);
+        let ed = start(&Args { files: f.clone(), clean: true, ..Default::default() });
+        // Like Vim: buffer 1 is the first file and is shown first.
+        assert_eq!(ed.bufs.len(), 2);
+        assert_eq!(ed.buf().path.as_ref(), Some(&f[0]));
+        assert_eq!(ed.bufs[1].path.as_ref(), Some(&f[1]));
+        assert_eq!(ed.wins.len(), 1);
+    }
+
+    #[test]
+    fn one_window_per_file() {
+        let f = files(&[("o1", "1\n"), ("o2", "2\n"), ("o3", "3\n")]);
+        for vertical in [false, true] {
+            let ed = start(&Args { files: f.clone(), clean: true, split: Some(vertical), ..Default::default() });
+            // Top (or left) to bottom (or right): file 1, 2, 3; the first is active.
+            let shown: Vec<usize> = ed.layout.ids().into_iter().map(|id| ed.win_state(id).0).collect();
+            assert_eq!(shown, [0, 1, 2]);
+            assert_eq!(ed.win, ed.layout.ids()[0]);
+            let rects = ed.layout.rects();
+            assert_eq!(rects[1].1.x > 0, vertical);
+        }
+    }
+
+    #[test]
+    fn line_commands_and_keys() {
+        let f = files(&[("l1", "a\nb\nc\nd\n")]);
+        let a = Args { files: f, clean: true, line: Some(3), cmds: vec!["s/c/C/".into()], keys: vec!["x".into()], ..Default::default() };
+        let ed = start(&a);
+        // `+3` goes to line 3, `-c` runs there, then `--keys`.
+        assert_eq!(ed.buf().contents(), "a\nb\n\nd\n");
+        assert_eq!(ed.buf().cursor.line, 2);
+        // Past the end (`+` alone): the last line.
+        let f = files(&[("l2", "a\nb\n")]);
+        let ed = start(&Args { files: f, clean: true, line: Some(usize::MAX), ..Default::default() });
+        assert_eq!(ed.buf().cursor.line, 1);
     }
 }

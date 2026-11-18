@@ -27,7 +27,8 @@ Vim / Neovim を置き換える Rust 製エディタ。2026-11-18 に初版を�
 | `search.rs` | Vim の magic 構文から Rust の regex への変換、ブロック単位の検索、置換 |
 | `window.rs` | ウィンドウとレイアウトの木（Vim の frame にあたる）、分割・閉じる・大きさの調整、`Ctrl-W` |
 | `render.rs` | セルの格子をウィンドウごとに作り、前のフレームと違う行だけを出力する |
-| `rpc.rs` | JSON-lines の RPC。`main.rs` が標準入出力 / Unix ソケットとつなぐ |
+| `rpc.rs` | JSON-lines の RPC のメソッド。`--embed` では `main.rs` が標準入出力とつなぐ |
+| `server.rs` | `--listen` の Unix ソケット。接続ごとのスレッドが要求を `Editor` を持つスレッドへ送り、`Hub` が答えて購読者に変更を知らせる。画面のループもテストも同じ `Hub` を使う |
 
 ## 守っている不変条件（崩すとバグになる）
 
@@ -47,8 +48,8 @@ Vim / Neovim を置き換える Rust 製エディタ。2026-11-18 に初版を�
 
 ## 検証の手順（変更したら必ず回す）
 
-1. `cargo test`（63 件）と `cargo clippy --all-targets`（警告 0 を保っている）
-2. `cargo build --release && python3 tools/vim_compat.py target/release/kiri` → 終了コード 0 が合格（今は 325/325 が一致し、`KNOWN` は空）。基準は **Neovim**。Neovim を `nvim --embed` で起動し、キーを `nvim_input` でまとめて送る（打ったキーとして扱われるので、`:normal` と違って Undo はコマンドごとに区切られ、失敗したモーションの後も続く）。比べるのは、書き出したファイル、カーソル（行と文字単位の列）、レジスタ（`"` `0`〜`9` `-` `a`〜`z` と、行単位かどうか）。kiri は `kiri --embed` の RPC（`state`、`registers`）で同じものを取り出す。Neovim と違い、かつ `KNOWN` にないケースがあると失敗する。`KNOWN` のケースが一致するようになった場合も失敗する（一覧を正確に保つため）。Vim は `:normal` で動かしてファイルだけを比べる参考で、合否には使わない（`:normal` による差の 3 件が `VIM!=NVIM` として出る。Vim の `-es` ではカーソルが**最終行**から始まるので、先に `-c 1` を入れている。最後に `-c wq -c qa!` を実行するのは、ウィンドウが複数あると `wq` は窓を閉じるだけになるため）。msgpack-RPC のクライアントは `tools/nvim_rpc.py`（標準ライブラリだけで書いてある）。Neovim は待ち状態（カウントや演算子の入力中）では RPC の要求を処理しないので、キーを 1 つずつ送って応答を待つと止まる。ケースは並列に実行する（`-j`、手元で約 5 秒）。ケースを足すときは `CASES` に `(テキスト, キー)` を加える。
+1. `cargo test`（ライブラリ 71 件、`main.rs` の引数の解析と起動処理 5 件）と `cargo clippy --all-targets`（警告 0 を保っている）
+2. `cargo build --release && python3 tools/vim_compat.py target/release/kiri` → 終了コード 0 が合格（今は 332/332 が一致し、`KNOWN` は空）。基準は **Neovim**。Neovim を `nvim --embed` で起動し、キーを `nvim_input` でまとめて送る（打ったキーとして扱われるので、`:normal` と違って Undo はコマンドごとに区切られ、失敗したモーションの後も続く）。比べるのは、書き出したファイル、カーソル（行と文字単位の列）、レジスタ（`"` `0`〜`9` `-` `a`〜`z` と、行単位かどうか）。kiri は `kiri --embed` の RPC（`state`、`registers`）で同じものを取り出す。Neovim と違い、かつ `KNOWN` にないケースがあると失敗する。`KNOWN` のケースが一致するようになった場合も失敗する（一覧を正確に保つため）。Vim は `:normal` で動かしてファイルだけを比べる参考で、合否には使わない（`:normal` による差の 3 件が `VIM!=NVIM` として出る。Vim の `-es` ではカーソルが**最終行**から始まるので、先に `-c 1` を入れている。最後に `-c wq -c qa!` を実行するのは、ウィンドウが複数あると `wq` は窓を閉じるだけになるため）。msgpack-RPC のクライアントは `tools/nvim_rpc.py`（標準ライブラリだけで書いてある）。Neovim は待ち状態（カウントや演算子の入力中）では RPC の要求を処理しないので、キーを 1 つずつ送って応答を待つと止まる。ケースは並列に実行する（`-j`、手元で約 5 秒）。ケースを足すときは `CASES` に `(テキスト, キー)` を加える。
 3. 画面: pyte を入れた仮想環境で、PTY 上の画面を再現して確かめた（tmux は入っていない）。`pip install pyte` を作業用ディレクトリの venv に入れ、`pty.fork` で起動して `pyte.ByteStream` に流す。
 4. 性能: `python3 tools/bench.py target/release/kiri <作業ディレクトリ>`。TUI の起動時間は、Vim / Neovim が端末への問い合わせの応答を待つ時間を含むので、比較には使わない。
    - 軽さの基準（#10）: 既定のビルドの release バイナリは 3MB まで（2026-11-18 の時点で 2.2MB）。`kiri --clean` の起動時間と最大 RSS は、README の表の値（起動して終了で 15ms / 2MB）から 10% まで。超えたら理由を書く

@@ -460,7 +460,8 @@ pub fn parse_normal(keys: &[Key]) -> Parsed<Cmd> {
             Some(Char('Q')) => Act::QuitForce,
             _ => return Parsed::Invalid,
         },
-        Char('q') if reg.is_none() && count.is_none() => match next {
+        // A count or register before `q` is ignored, as in Vim (`2qa`).
+        Char('q') => match next {
             None => return Parsed::Incomplete,
             Some(Char(c)) if c.is_ascii_alphanumeric() || *c == '"' => Act::Record(*c),
             _ => return Parsed::Invalid,
@@ -583,5 +584,76 @@ mod tests {
         assert!(matches!(n("10j"), Parsed::Done(Cmd { count: Some(10), act: Act::Move(Motion::Down), .. })));
         assert_eq!(n("dq"), Parsed::Invalid);
         assert_eq!(n("z"), Parsed::Incomplete);
+    }
+
+    fn done(s: &str) -> Cmd {
+        match n(s) {
+            Parsed::Done(c) => c,
+            other => panic!("{s}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn counts_and_registers() {
+        // Both counts are kept; the editor multiplies them.
+        assert!(matches!(done("2d3w").act, Act::Op { count2: Some(3), .. }));
+        assert_eq!(done("2d3w").count, Some(2));
+        // Register and count in either order.
+        for s in ["3\"ayy", "\"a3yy"] {
+            let c = done(s);
+            assert_eq!((c.count, c.reg), (Some(3), Some('a')), "{s}");
+        }
+        assert_eq!(n("\""), Parsed::Incomplete);
+        assert_eq!(n("\"%"), Parsed::Invalid);
+        // `0` is a motion, except inside a count.
+        assert_eq!(n("1"), Parsed::Incomplete);
+        assert_eq!(n("10"), Parsed::Incomplete);
+        assert_eq!(done("d0").act, Act::Op { op: Op::Delete, count2: None, target: Target::Motion(Motion::LineStart) });
+    }
+
+    #[test]
+    fn incomplete_and_invalid() {
+        for s in ["d", "di", "df", "g", "gu", "r", "q", "Z", "m", "@", "\"a", "<C-w>", "<C-w>3", "z"] {
+            assert_eq!(n(s), Parsed::Incomplete, "{s}");
+        }
+        for s in ["dix", "Zx", "z?", "m!", "<C-w><Esc>", "<C-w><C-c>"] {
+            assert_eq!(n(s), Parsed::Invalid, "{s}");
+        }
+        assert_eq!(done("rx").act, Act::ReplaceChar('x'));
+        assert_eq!(done("qa").act, Act::Record('a'));
+        assert_eq!(done("2qa").act, Act::Record('a'));
+        assert_eq!(done("\"bqc").act, Act::Record('c'));
+        assert_eq!(done("ZZ").act, Act::WriteQuit);
+        assert_eq!(done("@@").act, Act::PlayMacro('@'));
+    }
+
+    #[test]
+    fn window_commands() {
+        assert_eq!(done("<C-w>s").act, Act::Window('s'));
+        assert_eq!(done("<C-w><C-w>").act, Act::Window('w'));
+        assert_eq!(done("<C-w><Down>").act, Act::Window('j'));
+        assert_eq!(done("<C-w><BS>").act, Act::Window('h'));
+        // A count before or after CTRL-W.
+        assert_eq!(done("2<C-w>+").count, Some(2));
+        let c = done("<C-w>12_");
+        assert_eq!((c.count, c.act), (Some(12), Act::Window('_')));
+    }
+
+    #[test]
+    fn visual_grammar() {
+        let v = |s: &str| parse_visual(&Key::parse_seq(s));
+        let act = |s: &str| match v(s) {
+            Parsed::Done(c) => c.act,
+            other => panic!("{s}: {other:?}"),
+        };
+        assert_eq!(v("i"), Parsed::Incomplete);
+        assert_eq!(act("iw"), VAct::Object(TextObj::Word(false), false));
+        assert_eq!(act("a{"), VAct::Object(TextObj::Bracket('{', '}'), true));
+        assert_eq!(act("p"), VAct::Put(false));
+        assert_eq!(act("P"), VAct::Put(true));
+        assert_eq!(act("d"), VAct::Op(Op::Delete, false));
+        assert_eq!(act("o"), VAct::Swap);
+        assert_eq!(act("<Esc>"), VAct::Exit);
+        assert_eq!(act("$"), VAct::Move(Motion::LineEnd));
     }
 }

@@ -87,6 +87,9 @@ CASES = [
   *[(CODE, k) for k in ["jjvi{y", "jjdi{", "jjjvi{d", "jjva{d", "jjvi{>", "jjvi{<Esc>x"]],
   *[(NUMBERED, k) for k in [":g/[13579]$/d<CR>", ":g/1/d<CR>", "dd:g/0$/d<CR>", "yy:g/line/d<CR>"]],
   ("", "x"), ("", "cwab<Esc>"), ("", "dw"),
+  # Ex addresses (`;`, patterns becoming the last search) and `q` after a count.
+  *[(NUMBERED, k) for k in [":3;+1d<CR>", ":2;/1/d<CR>", ":/line 5/<CR>nx", ":?line 1?<CR>Nx", ":4<CR>://<CR>x",
+                            "2qaxjq@a", "\"bqcddq@c"]],
 ]
 # Differences from Neovim that are accepted, with the reason (none at the
 # moment; #21 fixed the last ones).

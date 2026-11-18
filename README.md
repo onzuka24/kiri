@@ -13,7 +13,7 @@ Vim / Neovim を置き換えることを目標にした、Rust 製のモーダ�
 cd kiri
 cargo build --release          # target/release/kiri（約 2MB、依存は crossterm / ropey / regex / unicode-width / serde_json）
 ./target/release/kiri file.rs  # 通常の起動
-cargo test                     # 単体テスト 63 件
+cargo test                     # 単体テスト 76 件
 ```
 
 | オプション | 内容 |
@@ -57,7 +57,7 @@ set ts=4 sw=2
 
 ```sh
 python3 tools/vim_compat.py target/release/kiri
-# kiri == Neovim (file, cursor, registers): 325/325  (0 known, 0 unexpected)
+# kiri == Neovim (file, cursor, registers): 332/332  (0 known, 0 unexpected)
 # Vim (:normal, file only) != Neovim: 3/259
 ```
 
@@ -87,7 +87,7 @@ $ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | k
 | `search` | `pattern`, `limit`? | 一致した箇所の一覧 |
 | `open` / `save` / `set_cursor` / `quit` | | ファイルを開く / 保存 / カーソルを動かす / 終了（`force`） |
 | `registers` | | 中身のあるレジスタ（`"` `0`〜`9` `-` `a`〜`z`）の `{text, linewise}` |
-| `subscribe` | | 以後、変更のたびに `{"method":"changed","params":<state>}` が届く（`--listen` のとき） |
+| `subscribe` | | 今の状態を返し、以後、変更のたびに `{"method":"changed","params":<state>}` が届く（通知は `--listen` のときだけ） |
 
 **複数のエージェントで同じバッファを編集する前提の作り**です。
 

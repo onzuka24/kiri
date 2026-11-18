@@ -13,6 +13,7 @@ pub mod register;
 pub mod render;
 pub mod rpc;
 pub mod search;
+pub mod server;
 pub mod settings;
 pub mod syntax;
 pub mod window;
