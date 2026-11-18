@@ -15,6 +15,7 @@ use ropey::{Rope, RopeBuilder, RopeSlice};
 use unicode_width::UnicodeWidthChar;
 
 use crate::syntax::{self, Lang};
+use crate::undo::{self, Step, UndoTree};
 
 static VERSION: AtomicU64 = AtomicU64::new(1);
 static BUF_ID: AtomicUsize = AtomicUsize::new(1);
@@ -103,8 +104,7 @@ pub struct Buffer {
     /// With 'wrap', screen rows of line `top` scrolled off (only when that
     /// line is taller than the window, as Vim's `w_skipcol`).
     pub skip: usize,
-    pub undo: Vec<Snapshot>,
-    pub redo: Vec<Snapshot>,
+    pub undo: UndoTree,
     pub marks: HashMap<char, Pos>,
     pub lang: Option<&'static Lang>,
     /// Edits since the editor last looked, recorded only while another
@@ -208,8 +208,7 @@ impl Buffer {
             top: 0,
             left: 0,
             skip: 0,
-            undo: Vec::new(),
-            redo: Vec::new(),
+            undo: UndoTree::default(),
             marks: HashMap::new(),
             lang: None,
             changes: None,
@@ -545,19 +544,28 @@ impl Buffer {
         }
     }
 
-    pub fn push_undo(&mut self, s: Snapshot) {
-        self.undo.push(s);
-        self.redo.clear();
-        if self.undo.len() > 10_000 {
-            self.undo.remove(0);
-        }
+    /// Record the change from `before` to the buffer as it is now.
+    pub fn push_undo(&mut self, before: Snapshot) {
+        let after = self.snapshot();
+        self.undo.push(before, after);
     }
 
     pub fn undo(&mut self) -> bool {
-        match self.undo.pop() {
+        self.undo_step(Step::Undo)
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.undo_step(Step::Redo(None))
+    }
+
+    /// One step in the undo tree. Afterwards `cursor` is where it was
+    /// before the change undone or redone (see `Editor::undo_do`).
+    pub fn undo_step(&mut self, step: Step) -> bool {
+        // A change nothing recorded yet is a state of its own.
+        let now = self.snapshot();
+        self.undo.sync(now);
+        match self.undo.step(step) {
             Some(s) => {
-                let cur = self.snapshot();
-                self.redo.push(cur);
                 self.restore(s);
                 true
             }
@@ -565,16 +573,47 @@ impl Buffer {
         }
     }
 
-    pub fn redo(&mut self) -> bool {
-        match self.redo.pop() {
-            Some(s) => {
-                let cur = self.snapshot();
-                self.undo.push(cur);
-                self.restore(s);
+    /// Write the undo tree to `path` ('undofile'), replacing the file whole.
+    pub fn save_undo(&self, path: &Path) -> io::Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        // Never replace a file that is not ours (an 'undodir' shared with
+        // Neovim holds its undo files under the same names).
+        if let Ok(mut f) = fs::File::open(path) {
+            let mut magic = [0u8; 8];
+            if f.read_exact(&mut magic).is_err() || magic != undo::MAGIC[..8] {
+                return Err(io::Error::other("not a kiri undo file"));
+            }
+        }
+        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+        let res = (|| {
+            let mut w = BufWriter::new(fs::File::create(&tmp)?);
+            self.undo.write(&mut w, &self.text, self.empty)?;
+            w.flush()?;
+            fs::rename(&tmp, path)
+        })();
+        if res.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        res
+    }
+
+    /// Take the undo tree from `path` if it was written for this text.
+    pub fn load_undo(&mut self, path: &Path) -> bool {
+        let Ok(f) = fs::File::open(path) else { return false };
+        match UndoTree::read(&mut io::BufReader::new(f), &self.text, self.empty, self.version, next_version) {
+            Some(t) => {
+                self.undo = t;
                 true
             }
             None => false,
         }
+    }
+
+    /// Where this buffer's undo file goes under `dir`.
+    pub fn undo_file(&self, dir: &Path) -> Option<PathBuf> {
+        self.path.as_deref().map(|p| undo::file_for(dir, p))
     }
 
     fn restore(&mut self, s: Snapshot) {

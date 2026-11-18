@@ -21,6 +21,10 @@ pub struct Settings {
     pub startofline: bool,
     pub wrap: bool,
     pub textwidth: usize,
+    /// Keep the undo tree of a file across sessions.
+    pub undofile: bool,
+    /// Directory for the undo files (one directory, not a list).
+    pub undodir: String,
 }
 
 impl Default for Settings {
@@ -46,6 +50,8 @@ impl Default for Settings {
             startofline: false,
             wrap: true,
             textwidth: 0,
+            undofile: false,
+            undodir: crate::undo::default_dir().to_string_lossy().into_owned(),
         }
     }
 }
@@ -53,6 +59,7 @@ impl Default for Settings {
 enum Opt<'a> {
     Bool(&'a mut bool),
     Num(&'a mut usize),
+    Str(&'a mut String),
 }
 
 impl Settings {
@@ -78,6 +85,8 @@ impl Settings {
             "startofline" | "sol" => ("startofline", Opt::Bool(&mut self.startofline)),
             "wrap" => ("wrap", Opt::Bool(&mut self.wrap)),
             "textwidth" | "tw" => ("textwidth", Opt::Num(&mut self.textwidth)),
+            "undofile" | "udf" => ("undofile", Opt::Bool(&mut self.undofile)),
+            "undodir" | "udir" => ("undodir", Opt::Str(&mut self.undodir)),
             _ => return None,
         })
     }
@@ -86,7 +95,7 @@ impl Settings {
     pub fn apply(&mut self, args: &str) -> Result<Option<String>, String> {
         let mut shown = Vec::new();
         if args.trim().is_empty() || args.trim() == "all" {
-            for n in ["number", "relativenumber", "tabstop", "shiftwidth", "expandtab", "autoindent", "smartindent", "ignorecase", "smartcase", "hlsearch", "incsearch", "wrapscan", "scrolloff", "syntax", "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth"] {
+            for n in ["number", "relativenumber", "tabstop", "shiftwidth", "expandtab", "autoindent", "smartindent", "ignorecase", "smartcase", "hlsearch", "incsearch", "wrapscan", "scrolloff", "syntax", "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir"] {
                 shown.push(self.show(n).unwrap());
             }
             return Ok(Some(shown.join("  ")));
@@ -96,6 +105,7 @@ impl Settings {
                 let (_, o) = self.opt(k).ok_or_else(|| format!("E518: Unknown option: {k}"))?;
                 match o {
                     Opt::Num(n) => *n = v.parse().map_err(|_| format!("E521: Number required after =: {a}"))?,
+                    Opt::Str(s) => *s = v.to_string(),
                     Opt::Bool(_) => return Err(format!("E474: Invalid argument: {a}")),
                 }
                 continue;
@@ -116,7 +126,7 @@ impl Settings {
             let (_, o) = self.opt(name).ok_or_else(|| format!("E518: Unknown option: {name}"))?;
             match o {
                 Opt::Bool(b) => *b = val.unwrap_or(!*b),
-                Opt::Num(_) => shown.push(self.show(name).unwrap()),
+                Opt::Num(_) | Opt::Str(_) => shown.push(self.show(name).unwrap()),
             }
         }
         Ok(if shown.is_empty() { None } else { Some(shown.join("  ")) })
@@ -137,6 +147,7 @@ impl Settings {
                 }
             }
             Opt::Num(n) => format!("  {full}={n}"),
+            Opt::Str(s) => format!("  {full}={s}"),
         })
     }
 }
@@ -154,5 +165,9 @@ mod tests {
         assert!(s.number && !s.relativenumber);
         assert!(s.apply("bogus").is_err());
         assert_eq!(s.apply("ts?").unwrap().unwrap().trim(), "tabstop=4");
+        s.apply("udf undodir=~/.cache/undo").unwrap();
+        assert!(s.undofile);
+        assert_eq!(s.apply("udir?").unwrap().unwrap().trim(), "undodir=~/.cache/undo");
+        assert!(s.apply("noundodir").is_err());
     }
 }

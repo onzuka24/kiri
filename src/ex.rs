@@ -8,6 +8,7 @@ use crate::buffer::{Buffer, Pos};
 use crate::editor::{same_file, Editor, Mode, Range};
 use crate::key::Key;
 use crate::search;
+use crate::undo::Step;
 
 pub const HELP: &str = "kiri — a Vim-compatible editor in Rust
   Modes: i a I A o O (insert)  v V (visual)  R (replace)  : / ? (command line)
@@ -269,11 +270,14 @@ impl Editor {
             if arg.is_empty() {
                 return Err("E471: Argument required".into());
             }
-            self.write(None, &arg, bang)?;
             let p = expand_path(&arg);
-            let b = self.bufm();
-            b.set_path(p);
-            b.saved_version = b.version;
+            // Without a name, or under its own name, `write` does it all.
+            let own = self.buf().path.as_ref().is_none_or(|q| same_file(q, &p));
+            self.write(None, &arg, bang)?;
+            if !own {
+                self.bufm().set_path(p);
+                self.written(self.cur);
+            }
         } else if is("qall", 2) || is("quitall", 5) {
             if !bang {
                 if let Some(b) = self.bufs.iter().find(|b| b.modified()) {
@@ -431,14 +435,40 @@ impl Editor {
             }
         } else if is("undo", 1) {
             self.undo_managed = true;
-            if !self.undo_step(false) {
-                self.info("Already at oldest change");
+            if arg.is_empty() {
+                self.undo_run(&[Step::Undo], true);
+            } else {
+                // `:undo N`: to the state after change N (0: the original).
+                let n: u64 = arg.parse().map_err(|_| format!("E474: Invalid argument: {arg}"))?;
+                let Some(steps) = self.buf().undo.path_to(n).filter(|_| !self.buf().undo.is_empty()).or((n == 0).then(Vec::new)) else {
+                    return Err(format!("E830: Undo number {n} not found"));
+                };
+                if !steps.is_empty() {
+                    let older = n < self.buf().undo.seq().0;
+                    self.undo_run(&steps, older);
+                }
             }
         } else if is("redo", 3) {
             self.undo_managed = true;
-            if !self.undo_step(true) {
-                self.info("Already at newest change");
-            }
+            self.undo_run(&[Step::Redo(None)], false);
+        } else if is("earlier", 2) || is("later", 3) {
+            // `:earlier {N}`, `{N}s`, `{N}m`, `{N}h`, `{N}d`, `{N}f`.
+            self.undo_managed = true;
+            let older = name.starts_with('e');
+            let digits = arg.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+            let n: i64 = if digits.is_empty() { 1 } else { digits.parse().map_err(|_| format!("E475: Invalid argument: {arg}"))? };
+            let n = if older { -n } else { n };
+            let tree = &self.buf().undo;
+            let seq = match &arg[digits.len()..] {
+                "" => tree.seq_by_count(n),
+                "s" => tree.seq_by_time(n),
+                "m" => tree.seq_by_time(n.saturating_mul(60)),
+                "h" => tree.seq_by_time(n.saturating_mul(3600)),
+                "d" => tree.seq_by_time(n.saturating_mul(86_400)),
+                "f" => tree.seq_by_write(n),
+                _ => return Err(format!("E475: Invalid argument: {arg}")),
+            };
+            self.undo_goto(seq, older);
         } else if is("copy", 2) || name == "t" {
             self.copy_move(lines, &arg, false)?;
         } else if is("move", 1) {
@@ -492,11 +522,10 @@ impl Editor {
             self.bufm().set_path(path.clone());
             is_own = true;
         }
-        if is_own {
-            let b = self.bufm();
-            b.saved_version = b.version;
-        }
         self.info(format!("\"{}\" {nlines}L, {nbytes}B written", path.display()));
+        if is_own {
+            self.written(self.cur);
+        }
         Ok(())
     }
 
@@ -508,7 +537,7 @@ impl Editor {
             let b = &mut self.bufs[i];
             let p = b.path.clone().ok_or("E141: No file name for buffer")?;
             b.write_to(&p).map_err(|e| format!("E212: Can't open file for writing: {e}"))?;
-            b.saved_version = b.version;
+            self.written(i);
         }
         Ok(())
     }

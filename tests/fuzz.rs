@@ -129,7 +129,7 @@ fn command(r: &mut Rng) -> String {
         8 => format!(
             "{}{c}{}",
             reg(r),
-            r.pick(&["x", "X", "D", "Y", "p", "P", "J", "gJ", "rx", "r<CR>", "~", "u", "<C-r>", ".", "<C-a>", "<C-x>", "ma", "gv<Esc>"])
+            r.pick(&["x", "X", "D", "Y", "p", "P", "J", "gJ", "rx", "r<CR>", "~", "u", "<C-r>", ".", "<C-a>", "<C-x>", "ma", "gv<Esc>", "g-", "g+", "u", "g-"])
         ),
         9 | 10 => {
             let mode = r.pick(&["v", "V", "<C-v>", "<C-v>"]);
@@ -149,7 +149,7 @@ fn command(r: &mut Rng) -> String {
             r.pick(&[
                 "s/a/b/g", "%s/x/yy/", "s/\\(a\\)/\\1\\1/", "&", "g/a/d", "v/b/d", "g/x/s/x/z/", "2,3m0", "t.", "sort", "sort!",
                 "3", "$", ".,+1d", "%j", "j!", ">", "<lt>", "normal Ax", "%normal x", "undo", "redo", "y a", "d b", "noh",
-                "set sol", "set nosol", "set rnu", "set nonu", "set nowrap", "set wrap", "set tw=12", "set tw=0", "2;+1d", "/a/", "?b?", "registers",
+                "set sol", "set nosol", "set rnu", "set nonu", "set nowrap", "set wrap", "set tw=12", "set tw=0", "undo 0", "undo 2", "undo 99", "earlier 3", "later 2", "earlier 1f", "later 10s", "earlier 5s", "earlier 9223372036854775807d", "later 9223372036854775807", "later 9223372036854775807f", "2;+1d", "/a/", "?b?", "registers",
             ])
         ),
         13 => r
@@ -217,6 +217,13 @@ fn check(e: &Editor, step: &str) {
             assert_eq!(b.skip, 0, "{step}: skip without 'wrap'");
         }
     }
+    // The undo tree's current state is the buffer, once a command is done.
+    if e.mode == Mode::Normal && e.pending_display().is_empty() {
+        if let Some(n) = b.undo.current() {
+            assert_eq!(n.snap.version, b.version, "{step}: the buffer is not the undo tree's current state");
+            assert!(n.snap.text == b.text, "{step}: the undo tree's current text differs");
+        }
+    }
     // Windows: the layout and the window list agree, every view fits.
     let mut ids = e.layout.ids();
     ids.sort_unstable();
@@ -263,11 +270,34 @@ fn run_case(seed: u64) -> Result<(), String> {
         check(&e, "<Esc><Esc>");
         // Undo everything, then redo everything: back to the same text.
         let text = e.buf().text.to_string();
-        let n = e.buf().undo.len();
+        let n = e.buf().undo.depth();
         e.feed_str(&"u".repeat(n));
         e.feed_str(&"<C-r>".repeat(n));
         assert_eq!(e.buf().text.to_string(), text, "undo/redo round trip");
         check(&e, "u…<C-r>…");
+        // The undo file ('undofile'), written to memory and read back,
+        // gives every state of the tree again.
+        let b = e.buf();
+        if b.undo.is_empty() {
+            return;
+        }
+        let mut file = Vec::new();
+        b.undo.write(&mut file, &b.text, b.empty).unwrap();
+        let mut fresh = u64::MAX / 2;
+        let mut read = |bytes: &[u8]| {
+            kiri::undo::UndoTree::read(&mut &bytes[..], &b.text, b.empty, b.version, || {
+                fresh += 1;
+                fresh
+            })
+        };
+        assert!(read(&file[..file.len() / 2]).is_none(), "half an undo file was read");
+        let read = read(&file).expect("the undo file reads back");
+        assert_eq!((read.len(), read.seq()), (b.undo.len(), b.undo.seq()), "undo file: shape");
+        for i in 0..read.len() {
+            let (x, y) = (read.node(i), b.undo.node(i));
+            assert_eq!((x.parent, x.seq, x.snap.empty, x.snap.cursor), (y.parent, y.seq, y.snap.empty, y.snap.cursor), "undo file: state {i}");
+            assert!(x.snap.text == y.snap.text, "undo file: text of state {i}");
+        }
     }));
     // Nothing may touch the file system (the test runs in an empty directory).
     let written: Vec<String> = std::fs::read_dir(".").unwrap().flatten().map(|f| f.file_name().to_string_lossy().into_owned()).collect();
