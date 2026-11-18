@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Same versions as the development machine (see CLAUDE.md). Vim and Neovim
+  # behave differently between versions, so the differential test pins them.
+  RUST_VERSION: "1.99.1"
+  VIM_VERSION: "9.1.1752"
+  NVIM_VERSION: "0.12.6"
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
+          rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test
+      - run: cargo clippy --all-targets -- -D warnings
+
+  compat:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@v2
+      - name: Cache Vim
+        id: vim-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/vim
+          key: vim-${{ env.VIM_VERSION }}-ubuntu-24.04
+      - name: Build Vim
+        if: steps.vim-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libncurses-dev
+          git clone --depth 1 --branch "v$VIM_VERSION" https://github.com/vim/vim.git /tmp/vim-src
+          cd /tmp/vim-src
+          ./configure --prefix="$HOME/vim" --with-features=huge --enable-gui=no --without-x --disable-nls
+          make -j"$(nproc)"
+          make install
+      - name: Install Neovim
+        run: |
+          curl -fsSL "https://github.com/neovim/neovim/releases/download/v$NVIM_VERSION/nvim-linux-x86_64.tar.gz" | tar xz -C "$HOME"
+      - run: cargo build --release
+      - name: Compare with Vim and Neovim
+        run: python3 tools/vim_compat.py --vim "$HOME/vim/bin/vim" --nvim "$HOME/nvim-linux-x86_64/bin/nvim" target/release/kiri
