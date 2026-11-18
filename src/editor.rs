@@ -2,7 +2,7 @@
 //! dot-repeat and undo grouping. Completely independent of the terminal, so it
 //! can be driven by tests, the headless runner or RPC clients.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 
 use regex::Regex;
@@ -124,6 +124,9 @@ pub struct Editor {
     pub(crate) next_win: usize,
     /// `:vertical` modifier is in effect for the Ex command being run.
     pub(crate) ex_vertical: bool,
+    /// The last operator range was an exclusive motion made linewise
+    /// (`:h exclusive-linewise`); deleting it ignores 'startofline'.
+    excl_linewise: Cell<bool>,
     pub(crate) want: Want,
     /// Register being recorded into with `q`, and the keys so far.
     pub recording: Option<(char, Vec<Key>)>,
@@ -213,6 +216,7 @@ impl Editor {
             layout: Layout::new(1, 80, 23),
             next_win: 2,
             ex_vertical: false,
+            excl_linewise: Cell::new(false),
             want: Want::Update,
             recording: None,
             last_macro: None,
@@ -412,6 +416,9 @@ impl Editor {
     // ---- normal mode ------------------------------------------------------
 
     fn normal_key(&mut self, key: Key) {
+        // Keys that do not run a command leave the desired column alone
+        // (`$` then `2j` or `dd` must still aim at the line end).
+        self.want = Want::Keep;
         if key == Key::Esc {
             self.pending.clear();
             return;
@@ -429,6 +436,7 @@ impl Editor {
             }
             Parsed::Done(c) => c,
         };
+        self.want = Want::Update;
         let keys = std::mem::take(&mut self.pending);
         self.run_normal(cmd, keys);
     }
@@ -620,12 +628,19 @@ impl Editor {
         }
         let before = self.buf().cursor;
         let Some((p, _)) = self.eval_motion(m, count, false) else { return };
+        let keeps_col = !self.set.startofline && m.honours_sol();
+        if keeps_col {
+            // The column came from the desired column; keep it (and fix it
+            // now if it is tracked lazily, before the cursor moves).
+            self.materialize_want();
+        }
         let b = self.bufm();
         if m.is_jump() {
             b.marks.insert('\'', before);
         }
         b.cursor = p;
         self.want = match m {
+            _ if keeps_col => Want::Keep,
             Motion::Up | Motion::Down => Want::Keep,
             Motion::LineEnd => Want::End,
             _ => Want::Update,
@@ -679,6 +694,24 @@ impl Editor {
         if b.want_dirty {
             b.want_col = b.want(ts);
             b.want_dirty = false;
+        }
+    }
+
+    /// Put the cursor on line `l` like Vim's `beginline(BL_SOL | BL_FIX)`:
+    /// with 'startofline' on the first non-blank, otherwise (Neovim's
+    /// default) in the desired column `want`, which is kept. `want` must be
+    /// taken before the command changes the text or moves the cursor.
+    pub(crate) fn begin_line_sol(&mut self, l: usize, want: usize) {
+        let (sol, ts) = (self.set.startofline, self.set.tabstop);
+        let b = self.bufm();
+        let l = l.min(b.last_line());
+        if sol {
+            b.cursor = Pos::new(l, b.first_non_blank(l));
+        } else {
+            b.cursor = Pos::new(l, b.col_for_display(l, want, ts));
+            b.want_col = want;
+            b.want_dirty = false;
+            self.want = Want::Keep;
         }
     }
 
@@ -758,6 +791,9 @@ impl Editor {
         let last = b.last_line();
         let idx = b.pos_to_idx(cur);
         let fnb = |l: usize| Pos::new(l, b.first_non_blank(l));
+        // `G`, `gg`, `H`, `M`, `L`: see `begin_line_sol`.
+        let want = if self.set.startofline || !m.honours_sol() { 0 } else { b.want(ts) };
+        let sol = |l: usize| if self.set.startofline { fnb(l) } else { Pos::new(l, b.col_for_display(l, want, ts)) };
         let res = match m {
             Motion::Left => {
                 if cur.col == 0 {
@@ -825,23 +861,23 @@ impl Editor {
                 }
                 (b.idx_to_pos(i), Inclusive)
             }
-            Motion::GotoLine => (fnb(count.map_or(last, |c| c.saturating_sub(1).min(last))), Linewise),
-            Motion::GotoFirst => (fnb(count.map_or(0, |c| c.saturating_sub(1).min(last))), Linewise),
+            Motion::GotoLine => (sol(count.map_or(last, |c| c.saturating_sub(1).min(last))), Linewise),
+            Motion::GotoFirst => (sol(count.map_or(0, |c| c.saturating_sub(1).min(last))), Linewise),
             Motion::MatchPair => (motion::match_pair(b, cur)?, Inclusive),
             Motion::ParaFwd => (motion::para_fwd(b, cur.line, n), Exclusive),
             Motion::ParaBack => (motion::para_back(b, cur.line, n), Exclusive),
             Motion::ScreenTop => {
                 let off = if b.top == 0 { 0 } else { so };
-                (fnb((b.top + (n - 1).max(off)).min(last)), Linewise)
+                (sol((b.top + (n - 1).max(off)).min(last)), Linewise)
             }
             Motion::ScreenMid => {
                 let bottom = (b.top + h - 1).min(last);
-                (fnb((b.top + bottom) / 2), Linewise)
+                (sol((b.top + bottom) / 2), Linewise)
             }
             Motion::ScreenBottom => {
                 let bottom = (b.top + h - 1).min(last);
                 let off = if bottom == last { 0 } else { so };
-                (fnb(bottom.saturating_sub((n - 1).max(off)).max(b.top)), Linewise)
+                (sol(bottom.saturating_sub((n - 1).max(off)).max(b.top)), Linewise)
             }
             Motion::NextLine => {
                 if cur.line >= last {
@@ -871,6 +907,7 @@ impl Editor {
     }
 
     fn op_range(&mut self, op: Op, target: Target, count: Option<usize>) -> Option<Range> {
+        self.excl_linewise.set(false);
         let n = count.unwrap_or(1).max(1);
         match target {
             Target::Line => {
@@ -927,6 +964,7 @@ impl Editor {
         let b = self.buf();
         if e.col == 0 && e.line > s.line {
             if s.col <= b.first_non_blank(s.line) {
+                self.excl_linewise.set(true);
                 return Range::Lines(s.line, e.line - 1);
             }
             e = Pos::new(e.line - 1, b.line_len(e.line - 1));
@@ -1002,6 +1040,9 @@ impl Editor {
     }
 
     pub(crate) fn apply_op(&mut self, op: Op, r: Range, reg: Option<char>, times: usize) {
+        // Desired column before anything changes, for `begin_line_sol`.
+        let want = if matches!(op, Op::Delete | Op::Indent | Op::Dedent) { self.buf().want(self.set.tabstop) } else { 0 };
+        let excl_linewise = self.excl_linewise.replace(false);
         match op {
             Op::Yank => {
                 let rg = self.range_reg(r);
@@ -1024,6 +1065,13 @@ impl Editor {
                 self.regs.delete(reg, rg);
                 let before = self.buf().line_count();
                 self.delete_range(r);
+                // Neovim: a linewise delete keeps the column unless the range
+                // came from an exclusive motion (`d}` from column 0), which
+                // goes to the first non-blank like `delete_range` does.
+                if matches!(r, Range::Lines(..)) && !excl_linewise {
+                    let l = self.buf().cursor.line;
+                    self.begin_line_sol(l, want);
+                }
                 let gone = before - self.buf().line_count();
                 if gone > 2 {
                     self.info(format!("{gone} fewer lines"));
@@ -1051,6 +1099,7 @@ impl Editor {
             Op::Indent | Op::Dedent => {
                 let (a, z) = self.range_lines(r);
                 self.shift_lines(a, z, op == Op::Indent, times);
+                self.begin_line_sol(a, want);
             }
             Op::Lower | Op::Upper | Op::Toggle => {
                 let b = self.bufm();
@@ -1709,9 +1758,14 @@ impl Editor {
 
     fn visual_key(&mut self, key: Key) {
         self.pending.push(key);
+        // As in `normal_key`: no command, no change to the desired column.
         let cmd = match parse_visual(&self.pending) {
-            Parsed::Incomplete => return,
+            Parsed::Incomplete => {
+                self.want = Want::Keep;
+                return;
+            }
             Parsed::Invalid => {
+                self.want = Want::Keep;
                 self.pending.clear();
                 return;
             }
@@ -2176,6 +2230,23 @@ mod tests {
         assert_eq!(t("a\nb", "ox<Esc>oy<Esc>u"), "a\nx\nb\n");
         // A whole insert session undoes in one step even with newlines.
         assert_eq!(t("", "ia<CR>b<CR>c<Esc>u"), "");
+    }
+
+    #[test]
+    fn startofline() {
+        let text = "aaaa bbbb cccc\n  dddd eeee ffff\nx";
+        // Neovim's default 'nostartofline': keep the desired column.
+        assert_eq!(run(text, "wwjG").1, Pos::new(2, 0));
+        assert_eq!(run(text, "wwGk").1, Pos::new(1, 10));
+        assert_eq!(run(text, "wwdd").1, Pos::new(0, 10));
+        assert_eq!(run(text, "ww>>").1, Pos::new(0, 10));
+        assert_eq!(run(text, "$jdd").1, Pos::new(1, 0));
+        assert_eq!(run(text, "$:1<CR>j").1, Pos::new(1, 15));
+        // `:d` and exclusive motions made linewise go to the first non-blank.
+        assert_eq!(run(text, "ww:1d<CR>").1, Pos::new(0, 2));
+        // Vim's default.
+        assert_eq!(run(text, ":set sol<CR>wwGk").1, Pos::new(1, 0));
+        assert_eq!(run(text, ":set sol<CR>wwdd").1, Pos::new(0, 2));
     }
 
     #[test]

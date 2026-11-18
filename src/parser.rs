@@ -45,6 +45,13 @@ impl Motion {
             GotoLine | GotoFirst | MatchPair | ParaFwd | ParaBack | ScreenTop | ScreenMid | ScreenBottom | SearchNext(_) | SearchWord(_) | Mark(..) | SearchPrompt(_)
         )
     }
+
+    /// Goes to the first non-blank only with 'startofline'; otherwise keeps
+    /// the desired column (Neovim's default).
+    pub fn honours_sol(self) -> bool {
+        use Motion::*;
+        matches!(self, GotoLine | GotoFirst | ScreenTop | ScreenMid | ScreenBottom)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

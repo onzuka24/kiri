@@ -13,7 +13,7 @@ Vim / Neovim を置き換えることを目標にした、Rust 製のモーダ�
 cd kiri
 cargo build --release          # target/release/kiri（約 2MB、依存は crossterm / ropey / regex / unicode-width / serde_json）
 ./target/release/kiri file.rs  # 通常の起動
-cargo test                     # 単体テスト 60 件
+cargo test                     # 単体テスト 61 件
 ```
 
 | オプション | 内容 |
@@ -49,7 +49,7 @@ set ts=4 sw=2
 - **ファイル**: 改行コード（LF / CRLF）を保持、末尾の改行の扱いは Vim と同じ（空のファイルと「空行 1 行」を区別する）、一時ファイルに書いてから rename する保存（シンボリックリンクの先と権限を保つ）、不正な UTF-8 は置換文字に変えて読み込む
 - **表示**: 行番号、相対行番号、シンタックスハイライト（Rust、C/C++、Go、JS/TS、Python、Elixir、sh、Lua、TOML、YAML、JSON、Markdown）、検索結果の強調、インクリメンタルサーチ、カーソル行の強調、前のフレームとの差分だけを描画（synchronized update でちらつかない）、モードごとのカーソル形状、ブラケットペースト
 
-`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright`。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる）。
+`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline`。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
 
 ## Vim との互換性の検証
 
@@ -57,13 +57,13 @@ set ts=4 sw=2
 
 ```sh
 python3 tools/vim_compat.py target/release/kiri
-# kiri == Neovim (file, cursor, registers): 235/259  (24 known, 0 unexpected)
+# kiri == Neovim (file, cursor, registers): 273/282  (9 known, 0 unexpected)
 # Vim (:normal, file only) != Neovim: 3/259
 ```
 
 Vim と Neovim で挙動が違う所は Neovim に合わせる方針なので、合否は Neovim との比較で決めます。Neovim は `nvim --embed` で起動し、キーを RPC（`nvim_input`）で送ります。打ったキーとして扱われるので、Undo のまとまり方などが対話的に使ったときと同じになります。既知の差（`KNOWN`）以外に一致しないケースがあると、終了コードが 1 になります。GitHub Actions でも、バージョンを固定した Vim と Neovim で毎回回しています。
 
-既知の差は 24 件あります。15 件は `startofline` の差で、kiri は Vim と同じく `dd` や `>>` の後に行の最初の非空白文字へ移りますが、Neovim の既定は `nostartofline`（列を保つ）です。残りは `:join` や `:sort` の後のカーソル、ビジュアルモードでの `p` の後のカーソル、`:g/…/d` で番号付きレジスタをずらさないこと、などです。理由はスクリプトの `KNOWN` に書いてあります。
+既知の差は 9 件あります。`:join` や `:sort` の後のカーソル、ビジュアルモードでの `p` の後のカーソル、`:g/…/d` で番号付きレジスタをずらさないこと、などです。理由はスクリプトの `KNOWN` に書いてあります。
 
 Vim は参考として、キーを `:normal` で流し、書き出したファイルだけを比べます。`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されるので、3 件で Neovim と結果が分かれます。
 

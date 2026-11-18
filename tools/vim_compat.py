@@ -21,6 +21,7 @@ import argparse, concurrent.futures, json, os, re, shutil, subprocess, sys, temp
 from nvim_rpc import Nvim
 
 CODE = "fn main() {\n    let x = foo(a, b);\n    if x > 1 {\n        bar(\"hi there\", 'c');\n    }\n}\n"
+INDENTED = "aaaa bbbb cccc\n      dddd eeee\n  ffff gggg hhhh\n        iiii\njjjj kkkk\n"
 PROSE = "The quick brown fox jumps over the lazy dog.\nfoo.bar(baz) + qux\n\n  indented line here\nlast line\n"
 CASES = [
   (PROSE, "dw"), (PROSE, "3dw"), (PROSE, "d2w"), (PROSE, "wwdw"), (PROSE, "$dw"), (PROSE, "dW"), (PROSE, "jdW"),
@@ -72,13 +73,15 @@ CASES = [
   (PROSE, "<C-w>sjjJ<C-w>jjjjx"), (CODE, "<C-w>s:new<CR>:q<CR><C-w>jGdd"),
   (PROSE, "jj<C-w>s<C-w>jdd<C-w>kx"), (CODE, "jjj<C-w>s<C-w>jk3dd<C-w>kx"), (PROSE, "j$<C-w>s<C-w>jkJ<C-w>kx"),
   (CODE, "jjw<C-w>s<C-w>jkwd}<C-w>kx"), (CODE, "jjj<C-w>sgg<C-w>jdG<C-w>kx"), (PROSE, "G<C-w>s<C-w>jggyGP<C-w>kx"),
+  # 'nostartofline' (Neovim's default): from column 10, these keep the column
+  # (or go to the first non-blank, for `:d` and exclusive motions made linewise).
+  *[(INDENTED, k) for k in ["wwjdd", "ww3dd", "wwdj", "$jdd", "wwjddj", "ww>>", "wwj>j", "wwG", "wwGk", "wwgg",
+                            "wwH", "wwM", "wwL", "ww:3<CR>", "ww:4<CR>j", "ww:2,3m0<CR>", "ww:3t0<CR>", "ww:3d<CR>",
+                            "wwjj:d<CR>", "jjjwwd{", "wwVjd", "ww:3,4>><CR>", "$2jx"]],
 ]
 # Differences from Neovim that are accepted for now, with the reason (to be
 # fixed in #21).
-SOL = "kiri follows Vim's 'startofline' (first non-blank); Neovim's default is 'nostartofline'"
 KNOWN = {
-  **{(PROSE, k): SOL for k in ["3dd", "Gdd", "jjdd", ">>", "3>>", ">j", "Vj>", "dap", "jjjjjjdd", "<C-w>s<C-w>oGdd"]},
-  **{(CODE, k): SOL for k in ["jjj>i{", ":2,3m0<CR>", ":3<CR>dd", "<C-w>n<C-w>jdd", "<C-w>s:new<CR>:q<CR><C-w>jGdd"]},
   (CODE, ":%j<CR>"): "`:join` leaves the cursor at the last join; Neovim: first non-blank",
   (CODE, ":2,3j!<CR>"): "`:join` leaves the cursor at the last join; Neovim: first non-blank",
   (CODE, ":sort<CR>"): "`:sort` leaves the cursor at column 0; Neovim: first non-blank",
