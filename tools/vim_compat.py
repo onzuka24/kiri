@@ -90,6 +90,10 @@ CASES = [
   # Ex addresses (`;`, patterns becoming the last search) and `q` after a count.
   *[(NUMBERED, k) for k in [":3;+1d<CR>", ":2;/1/d<CR>", ":/line 5/<CR>nx", ":?line 1?<CR>Nx", ":4<CR>://<CR>x",
                             "2qaxjq@a", "\"bqcddq@c"]],
+  # Empty line: `s`, `cl`, `ch`, `cw` start inserting, `dl` does nothing (found by tests/fuzz.rs).
+  *[("ab\n\ncd\n", k) for k in ["jsX<Esc>", "jclX<Esc>", "jchX<Esc>", "jcwX<Esc>", "jdlX", "jdlp", "j2sX<Esc>", "jVkc<Esc>j.", "sX<Esc>jVc<Esc>j."]],
+  # `.` after a Visual change: the same amount of text from the cursor (`:h visual-repeat`).
+  *[(INDENTED, k) for k in ["vlld.", "wvjd.", "Vj>j.", "wvllcAB<Esc>w.", "vlr*w.", "VjJj.", "wv~w.", "wvjlU.", "ww<C-v><Esc>vjlx."]],
 ]
 # Differences from Neovim that are accepted, with the reason (none at the
 # moment; #21 fixed the last ones).
