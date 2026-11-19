@@ -280,7 +280,7 @@ def run_case(i, text, keys, opts, work, ext="txt", rc=None):
         rc = f.name
     n = run_nvim(text, keys, opts, os.path.join(work, f"{i}-n.{ext}"), rc)
     k = run_kiri(text, keys, opts, os.path.join(work, f"{i}-k.{ext}"), rc)
-    v = run_vim(text, keys, opts, os.path.join(work, f"{i}-v.{ext}"), rc)
+    v = None if opts.no_vim else run_vim(text, keys, opts, os.path.join(work, f"{i}-v.{ext}"), rc)
     return n, k, v
 
 def version(exe):
@@ -294,23 +294,26 @@ def main():
     ap.add_argument("--vim", default="vim")
     ap.add_argument("--nvim", default="nvim")
     ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)
+    ap.add_argument("-k", "--keys", metavar="TEXT", help="run only the cases whose keys contain TEXT (while working on one command)")
+    ap.add_argument("--no-vim", action="store_true", help="skip the Vim run (a reference only; it does not decide the result)")
     opts = ap.parse_args()
+    cases = [c for c in CASES if opts.keys is None or opts.keys in c[1]]
     opts.kiri = os.path.abspath(shutil.which(opts.kiri) or opts.kiri)
-    for exe in (opts.vim, opts.nvim):
+    for exe in (opts.nvim,) if opts.no_vim else (opts.vim, opts.nvim):
         if not shutil.which(exe):
             sys.exit(f"{exe}: not found")
-    print(f"vim : {version(opts.vim)}\nnvim: {version(opts.nvim)}\n")
+    print("" if opts.no_vim else f"vim : {version(opts.vim)}\n", f"nvim: {version(opts.nvim)}\n", sep="")
     work = tempfile.mkdtemp(prefix="kiri-compat-")
     with concurrent.futures.ThreadPoolExecutor(opts.jobs) as ex:
-        results = list(ex.map(lambda c: run_case(c[0], c[1][0], c[1][1], opts, work, *c[1][2:]), enumerate(CASES)))
+        results = list(ex.map(lambda c: run_case(c[0], c[1][0], c[1][1], opts, work, *c[1][2:]), enumerate(cases)))
     shutil.rmtree(work, ignore_errors=True)
 
     unexpected, fixed, known, vim_diff = [], [], [], []
-    for (text, keys, *more), ((nf, ns), (kf, ks), vf) in zip(CASES, results):
+    for (text, keys, *more), ((nf, ns), (kf, ks), vf) in zip(cases, results):
         case = (text, keys, *more) if len(more) > 1 else (text, keys)
         what = [w for w, a, b in (("file", nf, kf), ("cursor", ns and ns["cursor"], ks and ks["cursor"]),
                                   ("registers", ns and ns["regs"], ks and ks["regs"])) if a != b]
-        if vf != nf:
+        if vf is not None and vf != nf:
             vim_diff.append((keys, text, vf, nf))
         if what and case not in KNOWN:
             unexpected.append((keys + (f" rc={more[1]!r}" if len(more) > 1 else ""), text, what, (nf, ns), (kf, ks)))
@@ -331,10 +334,11 @@ def main():
         print(f"known: keys={case[1]!r} ({KNOWN[case]})")
     for keys in fixed:
         print(f"FIXED: keys={keys!r} now matches Neovim; remove it from KNOWN")
-    n = len(CASES)
+    n = len(cases)
     print(f"\nkiri == Neovim (file, cursor, registers): {n - len(unexpected) - len(known)}/{n}  "
           f"({len(known)} known, {len(unexpected)} unexpected)")
-    print(f"Vim (:normal, file only) != Neovim: {len(vim_diff)}/{n}")
+    if not opts.no_vim:
+        print(f"Vim (:normal, file only) != Neovim: {len(vim_diff)}/{n}")
     sys.exit(1 if unexpected or fixed else 0)
 
 if __name__ == "__main__":
