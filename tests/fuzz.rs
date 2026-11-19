@@ -130,7 +130,7 @@ fn command(r: &mut Rng) -> String {
         8 => format!(
             "{}{c}{}",
             reg(r),
-            r.pick(&["x", "X", "D", "Y", "p", "P", "J", "gJ", "rx", "r<CR>", "~", "u", "<C-r>", ".", "<C-a>", "<C-x>", "ma", "gv<Esc>", "g-", "g+", "u", "g-", " d", ",x", "Q", "gz", "K"])
+            r.pick(&["x", "X", "D", "Y", "p", "P", "J", "gJ", "rx", "r<CR>", "~", "u", "<C-r>", ".", "<C-a>", "<C-x>", "ma", "gv<Esc>", "g-", "g+", "u", "g-", " d", ",x", "Q", "gz", "K", "gcc", "gcj", "gcip", "gcgc", "dgc", "gcG", "gck", "gcc."])
         ),
         9 | 10 => {
             let mode = r.pick(&["v", "V", "<C-v>", "<C-v>"]);
@@ -140,7 +140,7 @@ fn command(r: &mut Rng) -> String {
             }
             let act = r.pick(&[
                 "d", "y", "c<Esc>", ">", "<lt>", "~", "u", "U", "rz", "J", "p", "P", "o<Esc>", "<Esc>", ":s/a/b/<CR>", "IXy<Esc>",
-                "A z<Esc>", "$A!<Esc>", "Od", "D", "C-<Esc>", "X", "Y", "gv<Esc>", "yP", "y$p", "cab<Esc>", "I<CR><Esc>",
+                "A z<Esc>", "$A!<Esc>", "Od", "D", "C-<Esc>", "X", "Y", "gv<Esc>", "yP", "y$p", "cab<Esc>", "I<CR><Esc>", "gc", "gc", "gcgv<Esc>",
             ]);
             format!("{s}{act}")
         }
@@ -164,6 +164,9 @@ fn command(r: &mut Rng) -> String {
                 // Options of the buffer, file types, autocommands.
                 "setlocal ts=2 sw=2 sts=2", "setlocal ts=8 noet", "setglobal ts=4 et", "setlocal tw=20", "set ft=rust", "setlocal ft=yaml", "set ft=",
                 "autocmd FileType * setlocal sw=3", "autocmd FileType rust ++once set ft=python", "autocmd FileType yaml set ft=yaml", "autocmd!", "set",
+                // Comments: marks on one side, on both, none, not valid.
+                "set cms=//\\ %s", "set cms=#%s", "setlocal cms=<!--\\ %s\\ -->", "set cms=/*%s*/", "set cms=", "set cms=x", "nunmap gcc", "ounmap gc",
+                "nnoremap ,x <Plug>(kiri-comment-line)", "nmap gz <Plug>(kiri-comment)ip",
             ])
         ),
         13 => r

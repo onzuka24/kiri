@@ -15,7 +15,7 @@ Vim / Neovim を置き換えることを目標にした、Rust 製のモーダ�
 cd kiri
 cargo build --release          # target/release/kiri（約 2MB、依存は crossterm / ropey / regex / unicode-width / serde_json）
 ./target/release/kiri file.rs  # 通常の起動
-cargo test                     # 単体テスト 119 件（画面のスナップショット、ランダムな入力を含む）
+cargo test                     # 単体テスト 121 件（画面のスナップショット、ランダムな入力を含む）
 ```
 
 | オプション | 内容 |
@@ -44,7 +44,8 @@ set ts=4 sw=2
 - **矩形選択（`Ctrl-V`）**: `d x c y > < ~ u U r J p P D C`、`I` / `A`（`Esc` で各行に反映）、`$` で行末まで、`o` / `O` で角を移す、`gv`、`.` で同じ大きさの矩形に繰り返す。矩形の端で切れるタブや全角文字、矩形に届かない短い行の扱いは Neovim と同じ。矩形でヤンクしたレジスタは `p` / `P` で矩形のまま貼る
 - **ウィンドウ**: `:sp` `:vs` `:new` `:vnew` `:close` `:only` `:resize` `:vertical {cmd}` `:wincmd`、`Ctrl-W` の `s v n c q o w W p t b h j k l = + - < > _ |`（カウント付き）。同じバッファを複数のウィンドウで開くと、カーソルと表示位置はウィンドウごとに持ち、ほかのウィンドウで行を足したり消したりしても同じ文の上に留まる（Vim の `mark_adjust` と同じ規則）。分割したときと閉じたときは、全ウィンドウの大きさをそろえる（Vim の `equalalways`）
 - **モーション**: `h j k l w b e W B E ge 0 ^ $ gg G f t F T ; , % { } H M L n N * # 'x` `` `x `` `+ - _`、表示行の単位の `gj gk g0 g$`、カウント付き
-- **オペレータ**: `d c y > < gu gU g~ gq gw`。モーション、テキストオブジェクト（`iw aw iW aW i" a" i' a' i( a( i{ a{ i[ i< ip ap`）、検索（`d/foo<CR>`）を範囲にできる
+- **コメントの切り替え（`gc` / `gcc`）**: Neovim の組み込みと同じ動き。`gc{モーション}`、`gcc`（カウント付き）、ビジュアルモードの `gc`、オペレータの後の `gc`（カーソルのまわりのコメント行。`dgc`、`gcgc`）。範囲の行がすべてコメントならはずし、そうでなければ付ける。印は範囲の中で一番浅いインデントの位置に入れ、空行には印だけを入れる。印は `commentstring`（ファイルタイプごとの既定値は Neovim と同じ）から取る。キーは `<Plug>(kiri-comment)` `<Plug>(kiri-comment-line)` `<Plug>(kiri-comment-object)` への既定のマッピングなので、`:nmap <leader>/ gc` のように別のキーを足せて、`:nunmap gcc` で消せる
+- **オペレータ**: `d c y > < gu gU g~ gq gw gc`。モーション、テキストオブジェクト（`iw aw iW aW i" a" i' a' i( a( i{ a{ i[ i< ip ap`）、検索（`d/foo<CR>`）を範囲にできる
 - **その他のコマンド**: `x X s S D C Y p P J gJ r ~ u Ctrl-R g- g+ . Ctrl-A Ctrl-X m{a-z} q{r} @{r} @@ gv zz zt zb Ctrl-D Ctrl-U Ctrl-F Ctrl-B Ctrl-E Ctrl-Y ZZ ZQ`
 - **Undo ツリー**: `u` の後に別の変更をしても、前の枝は消えない。`g-` / `g+` は変更した順（状態の番号）にたどり、`:undo N` は状態 N へ移る。`:earlier` / `:later` は回数（`3`）、時間（`10s` `5m` `2h` `1d`）、保存の回数（`1f`）で戻る・進む。`undofile` を入れると、保存のたびに Undo の履歴を `undodir`（既定は `~/.local/state/kiri/undo`）へ書き、次に開いたときに読む。ファイルの中身が変わっていたら読まない。Neovim の Undo ファイルとは形式が違うので、`undodir` は Neovim と分ける（Neovim のファイルは上書きせず、`E828` を出す）
 - **マッピング**: `:map` `:noremap` `:unmap` `:mapclear` と、モード別の `n` `v` `x` `o` `i` `c`（`:nnoremap`、`:vmap`、`:iunmap` など）、`:map!`。`<leader>`（`:let mapleader = " "`）、`<Cmd>…<CR>`、`<Plug>(名前)`、`<Nop>`、`<silent>` に対応。キーの途中まで打った状態では `timeoutlen`（既定 1000 ミリ秒）だけ続きを待つ。再帰する `:map` と再帰しない `:noremap` の区別、カウントの扱い（`3J` は `J` の中身の前に `3` が付く）、失敗したコマンドでマッピングやマクロの残りを打ち切る動きは Neovim と同じ。Neovim の既定のマッピング（`Y` → `y$`、`&` → `:&&<CR>`、`Ctrl-L` → `:nohlsearch`）も最初から入っていて、`:nunmap Y` で消せる。引数なしの `:nmap` は一覧を表示する。`<buffer>` と `<expr>` は未対応
@@ -61,19 +62,19 @@ set ts=4 sw=2
 
 ## Vim との互換性の検証
 
-[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Neovim 0.12 と kiri の結果を比べます。比べるのは、書き出したファイル（バイト単位）、カーソルの位置、レジスタの中身です。701 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・マッピング（Neovim と kiri に同じ kirirc を読ませる）・マクロ・空のファイル・ウィンドウの分割など）。
+[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Neovim 0.12 と kiri の結果を比べます。比べるのは、書き出したファイル（バイト単位）、カーソルの位置、レジスタの中身です。810 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・マッピング（Neovim と kiri に同じ kirirc を読ませる）・マクロ・空のファイル・ウィンドウの分割など）。
 
 ```sh
 python3 tools/vim_compat.py target/release/kiri
-# kiri == Neovim (file, cursor, registers): 701/701  (0 known, 0 unexpected)
+# kiri == Neovim (file, cursor, registers): 809/810  (1 known, 0 unexpected)
 # Vim (:normal, file only) != Neovim: 3/259
 ```
 
 Vim と Neovim で挙動が違う所は Neovim に合わせる方針なので、合否は Neovim との比較で決めます。Neovim は `nvim --embed` で起動し、キーを RPC（`nvim_input`）で送ります。打ったキーとして扱われるので、Undo のまとまり方などが対話的に使ったときと同じになります。既知の差（`KNOWN`）以外に一致しないケースがあると、終了コードが 1 になります。GitHub Actions でも、バージョンを固定した Vim と Neovim で毎回回しています。
 
-今は既知の差はありません。Neovim と違うことを承知で残す差が出たら、理由を付けてスクリプトの `KNOWN` に載せます。
+Neovim と違うことを承知で残す差は、理由を付けてスクリプトの `KNOWN` に載せます。今は 1 件です。インデントの途中（列 0 以外）から `gc}` のように「次の行の先頭で終わるモーション」でコメントを切り替えると、Neovim は何もしませんが（組み込みの `gc` の不具合と見ています）、kiri はその行をコメントにします。
 
-Vim は参考として、キーを `:normal` で流し、書き出したファイルだけを比べます。`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されるので、128 件で Neovim と結果が分かれます（多くは Undo やマクロを使うケース）。
+Vim は参考として、キーを `:normal` で流し、書き出したファイルだけを比べます。`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されるので、215 件で Neovim と結果が分かれます（多くは Undo やマクロを使うケースと、Vim にない `gc` のケース）。
 
 ## 外部からの操作（RPC）
 

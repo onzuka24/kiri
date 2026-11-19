@@ -205,10 +205,27 @@ augroup END
 CASES += [("abc\n  def\n\tghi\n", ":e!<CR>" + k, ext, AURC) for ext in ["foo", "bar"] for k in [
     "I<Tab>x<Esc>>>", "jA<Tab><Tab>y<Esc>", "jjI<BS>z<Esc>", ":setlocal sw=6<CR>>>", ":set sw=5<CR>:new<CR>I<Tab>q<Esc>:q!<CR>>>",
     ":new<CR>:q<CR>A<Tab>y<Esc>", ":setglobal sw=7<CR>>>", ":set ft=mytype<CR>>>", ":setlocal ft=other et<CR>I<Tab>x<Esc>>>"]]
-# Differences from Neovim that are accepted, with the reason (none at the
-# moment; #21 fixed the last ones).
-KNOWN = {}
-assert set(KNOWN) <= set(CASES), "KNOWN lists a case that is not in CASES"
+# `gc` / `gcc` (Neovim's built-in commenting; Vim has none, so its column
+# of the report differs for all of these). The file type gives 'commentstring'.
+COMM = "fn main() {\n    let a = 1;\n\n    // note\n    //   deep\n    let b = 2;\n\t\tnested();\n}\n// top\n//no space\n   \nlast\n"
+GC = ["gcc", "jgcc", "3gcc", "jgcj", "jgc2j", "gcip", "jgcap", "gcG", "4Ggcgg", "jgc}", "jjjgck", "Vjgc", "jvjgc", "jl<C-v>jlgc", "jgcc.", "jgccj.", "jgccu",
+      "jgccgcc", "3Ggcc", "11Ggcc", "4Ggcc", "4Ggcgc", "5Ggcgc", "9Ggcgc", "jgcgc", "4Gdgc", "9Gygcp", "5Gcgcx<Esc>", "jdgc", "jgcjgcc", "4Ggc2j",
+      "9Ggcj", "10Ggcc", "7Ggcc", "jgcjugcc", "gcGgcG", "jgc3jjgcc", "jwgcc", "j$gcj", "Ggcc", "Ggck", "2gcj", "jqagccjq3@a", "jgcc:2<CR>.",
+      ":set cms=#%s<CR>jgcjgcc", ":setlocal commentstring=/*\\ %s\\ */<CR>jgcjjgcc", ":set cms=<CR>jgcj", ":nunmap gcc<CR>jgccx",
+      ":nmap <lt>Space>/ gc<CR>j /j", ":vmap <lt>Space>/ gc<CR>jVj /", ":nunmap gc<CR>jgcc", ":ounmap gc<CR>4Ggcgc", "jv:normal gcc<CR>", ":2,3normal gcc<CR>",
+      ":g/let/normal gcc<CR>", "jgcc:s/a/b/<CR>u", "jwgcip", "jjj$gck", "5G$gck", "Gwgcgg", "jwvjgc", "jwVjgc", "jwvkgc", "4G$gcgc", "5Gwdgc", "jwgc}", "jeegcw",
+      "jwgcG", "3G$gcc", "jw3gcc", "jwgcc.", "j$gcj."]
+CASES += [(COMM, k, "rs") for k in GC]
+CASES += [(COMM.replace("//", "#"), k, "py") for k in GC[:24]]
+CASES += [(COMM.replace("// top", "<!-- top -->").replace("//no space", "<!--no space-->  "), k, "md") for k in ["gcc", "jgcj", "9Ggcc", "10Ggcc", "9Ggcgc", "jgccgcc", "Vjgc", "gcGgcG"]]
+CASES += [(COMM, k, "txt") for k in ["gcc", "jgcj", "11Ggcc", "4Ggcgc", "gcG"]]
+# Differences from Neovim that are accepted, with the reason.
+KNOWN = {
+    (COMM, "jwgc}"): "Neovim's `gc` does nothing when an exclusive motion ends in column 0 and the cursor is in the indent but not in "
+                     "column 0 (its `g@` function sees the start mark after the end mark); kiri comments the lines",
+}
+# (A case is known by its text and keys; one with a kirirc by all four.)
+assert set(KNOWN) <= {c if len(c) > 3 else c[:2] for c in CASES}, "KNOWN lists a case that is not in CASES"
 SETTINGS = "set ai et sw=4 sts=4 ts=8 ic scs nosi ws nojs bs=indent,eol,start"
 REGS = '"0123456789-abcdefghijklmnopqrstuvwxyz'
 # One key per item: `<CR>`-style names stay whole, everything else is a char.

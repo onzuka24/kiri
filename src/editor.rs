@@ -10,7 +10,7 @@ use regex::Regex;
 
 use crate::autocmd::{AutoCmds, Event};
 use crate::buffer::{first_diff_line, Buffer, Pos, Snapshot};
-use crate::key::Key;
+use crate::key::{Builtin, Key};
 use crate::map::{Item, Lookup, MapMode, Maps};
 use crate::motion::{self, class, is_keyword_char, Class};
 use crate::parser::{parse_normal, parse_visual, waits_for, Wait, Act, Cmd, InsertAt, Motion, Op, Parsed, Scroll, Target, TextObj, VAct, VForce, VMode};
@@ -141,6 +141,9 @@ pub struct Editor {
     /// The last operator range was an exclusive motion made linewise
     /// (`:h exclusive-linewise`); deleting it ignores 'startofline'.
     excl_linewise: Cell<bool>,
+    /// Where the last operator's motion began (the earlier of the cursor
+    /// and where the motion went): `gc` leaves the cursor there.
+    pub(crate) op_start: Cell<Option<Pos>>,
     pub(crate) want: Want,
     /// Register being recorded into with `q`, and the keys so far.
     pub recording: Option<(char, Vec<Key>)>,
@@ -255,6 +258,7 @@ impl Editor {
             next_win: 2,
             ex_vertical: false,
             excl_linewise: Cell::new(false),
+            op_start: Cell::new(None),
             want: Want::Update,
             recording: None,
             last_macro: None,
@@ -538,13 +542,20 @@ impl Editor {
             depth = 0;
             self.beeped = false;
             if plug {
-                // No such `<Plug>` name: skip it rather than run its letters.
+                // No mapping has this `<Plug>` name: a built-in feature, or
+                // nothing (then skip it rather than run its letters).
+                let mut name = String::new();
                 while let Some(a) = self.typeahead.pop_front() {
-                    if a.item == Item::Key(Key::Char(')')) {
-                        break;
+                    match a.item {
+                        Item::Key(Key::Char(')')) => break,
+                        Item::Key(Key::Char(c)) if c != '(' => name.push(c),
+                        _ => {}
                     }
                 }
-                self.beeped = true;
+                match Builtin::from_name(&name) {
+                    Some(b) => self.exec_key(Key::Builtin(b)),
+                    None => self.beeped = true,
+                }
             } else {
                 self.exec_key(key);
             }
@@ -773,7 +784,7 @@ impl Editor {
                     // column and `diw` on an empty line do nothing, but
                     // they are not failures: a macro goes on. Neither is
                     // `%` (Neovim maps it to matchit, which never fails).
-                    None => self.beeped = !matches!(target, Target::Motion(Motion::Left | Motion::Right | Motion::MatchPair) | Target::Object(TextObj::Word(_), _)),
+                    None => self.beeped = !matches!(target, Target::Motion(Motion::Left | Motion::Right | Motion::MatchPair) | Target::Object(TextObj::Word(_) | TextObj::Comment, _)),
                 }
             }
             Act::Insert(at) => self.start_insert(at, n),
@@ -1366,13 +1377,16 @@ impl Editor {
 
     fn op_range(&mut self, op: Op, target: Target, count: Option<usize>) -> Option<Range> {
         self.excl_linewise.set(false);
+        self.op_start.set(None);
         let n = count.unwrap_or(1).max(1);
         match target {
             Target::Line => {
                 let b = self.buf();
+                self.op_start.set(Some(b.cursor));
                 let l = b.cursor.line;
                 Some(Range::Lines(l, (l + n - 1).min(b.last_line())))
             }
+            Target::Object(TextObj::Comment, _) => self.comment_object().map(|(a, z)| Range::Lines(a, z)),
             Target::Object(o, around) => self.textobj(o, around, n, op == Op::Change),
             Target::Motion(m) => {
                 let b = self.buf();
@@ -1397,6 +1411,7 @@ impl Editor {
                 let (p, kind) = self.eval_motion(m, count, true)?;
                 let b = self.buf();
                 let (s, mut e) = if p < cur { (p, cur) } else { (cur, p) };
+                self.op_start.set(Some(s));
                 let r = match kind {
                     MKind::Linewise => Range::Lines(s.line, e.line),
                     MKind::Inclusive => {
@@ -1456,6 +1471,7 @@ impl Editor {
         let (s, mut e) = match o {
             TextObj::Word(big) => motion::obj_word(b, cur, big, around)?,
             TextObj::Quote(q) => motion::obj_quote(b, cur, q, around)?,
+            TextObj::Comment => return None, // `op_range` asks `comment_object`
             TextObj::Bracket(op, cl) => match motion::obj_bracket(b, cur, op, cl, around, n)? {
                 motion::ObjRange::Chars(s, e) => (s, e),
                 motion::ObjRange::Lines(a, z) => return Some(Range::Lines(a, z)),
@@ -1587,6 +1603,10 @@ impl Editor {
             Op::Format | Op::FormatKeep => {
                 let (a, z) = self.range_lines(r);
                 self.format_lines(a, z, op == Op::FormatKeep);
+            }
+            Op::Comment => {
+                let (a, z) = self.range_lines(r);
+                self.comment_lines(a, z);
             }
             Op::Lower | Op::Upper | Op::Toggle => {
                 let b = self.bufm();
@@ -2486,13 +2506,16 @@ impl Editor {
                 }
             }
             VAct::Exit => self.exit_visual(),
-            // `gq` / `gw` format the block's lines (Vim).
-            VAct::Op(op, force) if self.mode == Mode::VisualBlock && force != VForce::Line && !matches!(op, Op::Format | Op::FormatKeep) => {
+            // `gq` / `gw` format the block's lines (Vim); `gc` is by lines too.
+            VAct::Op(op, force) if self.mode == Mode::VisualBlock && force != VForce::Line && !matches!(op, Op::Format | Op::FormatKeep | Op::Comment) => {
                 self.block_op(op, force, cmd.reg, n)
             }
             VAct::Op(op, force) => {
                 let r = self.visual_range(force != VForce::No);
                 let (s, _) = self.visual_bounds();
+                // (For `gc`: the start of a characterwise selection, the
+                // start of the line otherwise, as Neovim's `g@` has it.)
+                self.op_start.set((self.mode == Mode::Visual).then_some(s));
                 self.exit_visual();
                 self.bufm().cursor = s;
                 self.apply_op(op, r, cmd.reg, n);

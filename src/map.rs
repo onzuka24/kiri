@@ -53,8 +53,15 @@ pub enum Kind {
 }
 
 /// Mappings every session starts with: `(modes, lhs, rhs)`, not remapped.
-/// These are Neovim's defaults.
-const DEFAULTS: &[(&str, &str, &str)] = &[("n", "Y", "y$"), ("n", "&", ":&&<CR>"), ("n", "<C-l>", "<Cmd>nohlsearch<CR>")];
+/// These are Neovim's defaults (its `gc` is Lua; ours is `builtin::comment`).
+const DEFAULTS: &[(&str, &str, &str)] = &[
+    ("n", "Y", "y$"),
+    ("n", "&", ":&&<CR>"),
+    ("n", "<C-l>", "<Cmd>nohlsearch<CR>"),
+    ("nx", "gc", "<Plug>(kiri-comment)"),
+    ("n", "gcc", "<Plug>(kiri-comment-line)"),
+    ("o", "gc", "<Plug>(kiri-comment-object)"),
+];
 
 pub struct Maps {
     tables: [Vec<Mapping>; 5],
@@ -320,7 +327,8 @@ mod tests {
         assert_eq!(hit(&m, "gcc", true), "[Cmd(\"echo 1|2\"), Key(Char('x'))]");
         assert_eq!(hit(&m, "gx", true), "none");
         // Each mode has its own table; the defaults are ordinary mappings.
-        assert!(matches!(m.lookup(MapMode::Visual, &keys("gc"), false), Lookup::None));
+        assert!(matches!(m.lookup(MapMode::Insert, &keys("gc"), false), Lookup::None));
+        assert!(matches!(m.lookup(MapMode::Visual, &keys("gc"), false), Lookup::Full(_)));
         assert!(matches!(m.lookup(MapMode::Normal, &keys("Y"), true), Lookup::Full(_)));
         m.unmap(&[MapMode::Normal], "Y").unwrap();
         assert!(matches!(m.lookup(MapMode::Normal, &keys("Y"), true), Lookup::None));
