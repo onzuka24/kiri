@@ -1,15 +1,54 @@
 """Benchmark kiri against Vim and Neovim (all without user config).
 
-usage: python3 tools/bench.py target/release/kiri <work dir>
-Generates a ~79MB / 1M-line file in <work dir>. Reports median wall time and
+usage: python3 tools/bench.py target/release/kiri <work dir> [--ai]
+With --ai only the path that AI agents use is measured (`--embed`: start to
+quit, one RPC round trip, memory), which takes a few seconds. Without it
+that comes last. Generates a ~79MB / 1M-line file in <work dir>. Reports median wall time and
 max RSS (/usr/bin/time -l, macOS). The TUI timing at the end includes Vim /
 Neovim waiting for terminal query replies that the PTY never sends, so it is
 not a fair comparison.
 """
-import os, pty, re, select, shutil, statistics, struct, fcntl, termios, subprocess, sys, time
+import json, os, pty, re, select, shutil, statistics, struct, fcntl, termios, subprocess, sys, time
 # Resolve before chdir: accepts a relative path or a name on PATH.
 KIRI, D = os.path.abspath(shutil.which(sys.argv[1]) or sys.argv[1]), sys.argv[2]
 os.chdir(D)
+
+def ai_path():
+    """The path agents use (#52): `kiri --embed` from start to quit, one RPC
+    round trip (an edit or a read of 20 lines in a 1000-line buffer), and
+    the most memory a session of 2000 calls takes."""
+    quit = json.dumps({"id": 1, "method": "quit", "params": {"force": True}}) + "\n"
+    def start_quit():
+        t = time.perf_counter()
+        subprocess.run([KIRI, "--embed"], input=quit, stdout=subprocess.DEVNULL, text=True)
+        return (time.perf_counter() - t) * 1000
+    starts = sorted(start_quit() for _ in range(40))
+    def request(i):
+        if i == 0: return ("set_lines", {"start": 0, "end": 1, "lines": [f"line {k}" for k in range(1000)]})
+        return ("edit", {"start": {"line": 10, "col": 0}, "end": {"line": 10, "col": 1}, "text": f"x{i % 10}"}) if i % 2 else ("get_lines", {"start": 0, "end": 20})
+    p = subprocess.Popen([KIRI, "--embed"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    lat = []
+    for i in range(2001):
+        m, params = request(i)
+        t = time.perf_counter()
+        p.stdin.write(json.dumps({"id": i, "method": m, "params": params}) + "\n"); p.stdin.flush()
+        p.stdout.readline()
+        lat.append((time.perf_counter() - t) * 1e6)
+    p.stdin.write(quit); p.stdin.flush(); p.wait()
+    lat = sorted(lat[1:])
+    # The same session again under time(1), for the memory.
+    script = "".join(json.dumps({"id": i, "method": m, "params": q}) + "\n" for i, (m, q) in ((i, request(i)) for i in range(2001))) + quit
+    r = subprocess.run(["/usr/bin/time", "-l", KIRI, "--embed"], input=script, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    rss = int(re.search(r"(\d+)\s+maximum resident set size", r.stderr).group(1)) / 1e6
+    print("\nAI から使う経路 (kiri --embed)")
+    print(f"  起動→終了            中央値 {statistics.median(starts):5.1f}ms  (90% が {starts[int(len(starts) * 0.9)]:.1f}ms 以内)")
+    print(f"  RPC の 1 往復         中央値 {statistics.median(lat):5.0f}µs  (99% が {lat[int(len(lat) * 0.99)]:.0f}µs 以内)")
+    print(f"  最大メモリ (2000 往復) {rss:5.1f}MB")
+    print(f"  release バイナリ      {os.path.getsize(KIRI) / 1e6:5.1f}MB")
+
+if "--ai" in sys.argv:
+    ai_path()
+    sys.exit(0)
 BIG = "big.txt"
 if not os.path.exists(BIG):
     with open(BIG, "w") as f:
@@ -88,3 +127,4 @@ def tui(argv, n=10):
 print("\nTUI 起動→描画→:qa! (160x50, 20万行ファイル)")
 for en, argv in [("kiri", [KIRI, "--clean", SMALL]), ("vim", ["vim", "-u", "NONE", "-i", "NONE", "-N", "-n", SMALL]), ("nvim", ["nvim", "--clean", "-n", SMALL])]:
     print(f"  {en:<5} {tui(argv)*1000:6.0f}ms")
+ai_path()

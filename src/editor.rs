@@ -154,6 +154,10 @@ pub struct Editor {
     last_macro: Option<char>,
     macro_depth: usize,
     pub maps: Maps,
+    /// The built-in mappings alone, as without a kirirc: what keys from an
+    /// agent go through (`feed_clean`), whatever the user has mapped.
+    clean_maps: Maps,
+    use_clean_maps: bool,
     pub(crate) autocmds: AutoCmds,
     /// Autocommands being run, one inside the other.
     autocmd_depth: usize,
@@ -270,6 +274,8 @@ impl Editor {
             last_macro: None,
             macro_depth: 0,
             maps: Maps::default(),
+            clean_maps: Maps::default(),
+            use_clean_maps: false,
             autocmds: AutoCmds::default(),
             autocmd_depth: 0,
             filetype_events: 0,
@@ -463,6 +469,24 @@ impl Editor {
         self.feed(&Key::parse_seq(notation));
     }
 
+    /// Type `keys` as in an editor without a kirirc: the user's mappings do
+    /// not apply, the built-in ones (`Y`, `gc`) do. For agents: `J` must
+    /// mean `J` whoever's session it is (#52).
+    pub fn feed_clean(&mut self, keys: &[Key]) {
+        self.use_clean_maps = true;
+        self.feed(keys);
+        self.use_clean_maps = false;
+    }
+
+    /// The mappings in force for the keys being run.
+    fn maps_in_use(&self) -> &Maps {
+        if self.use_clean_maps {
+            &self.clean_maps
+        } else {
+            &self.maps
+        }
+    }
+
     /// A typed key. Mappings apply, so it may wait for the keys after it
     /// (`keys_waiting`).
     pub fn handle_key(&mut self, key: Key) {
@@ -541,14 +565,15 @@ impl Editor {
             // `<Plug>` is mapped wherever it comes from.
             let plug = key == Key::Plug;
             let mode = self.map_mode().filter(|_| plug || !front.noremap);
-            if let Some(mode) = mode.filter(|m| !self.maps.is_empty(*m)) {
-                let longest = self.maps.longest(mode);
+            if let Some(mode) = mode.filter(|m| !self.maps_in_use().is_empty(*m)) {
+                let longest = self.maps_in_use().longest(mode);
                 let run: Vec<Key> = self.typeahead.iter().take(longest).map_while(|a| match a.item {
                     Item::Key(k) if plug || !a.noremap => Some(k),
                     _ => None,
                 }).collect();
                 let more = !timedout && run.len() == self.typeahead.len();
-                match self.maps.lookup(mode, &run, more) {
+                let maps = if self.use_clean_maps { &self.clean_maps } else { &self.maps };
+                match maps.lookup(mode, &run, more) {
                     Lookup::Partial => return,
                     Lookup::Full(m) => {
                         let (n, remap, rhs) = (m.lhs.len(), m.remap, m.rhs.clone());
