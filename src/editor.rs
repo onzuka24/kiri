@@ -2375,12 +2375,22 @@ impl Editor {
     /// place in the text (`Buffer::changes`).
     pub fn external_edit_in(&mut self, i: usize, f: impl FnOnce(&mut Buffer)) {
         let current = i == self.cur;
-        let snap = self.bufs[i].snapshot();
         let bid = self.bufs[i].id;
+        // Someone typing into this buffer has an undo step open: close it
+        // here, so that the edit from outside is a step of its own (else one
+        // `u` would take back both what they typed and this edit). What they
+        // type after it is a new step.
+        let typing = matches!(self.mode, Mode::Insert | Mode::Replace) && self.undo_snap.as_ref().is_some_and(|(b, _)| *b == bid);
+        if typing {
+            if let Some((b, s)) = self.undo_snap.take() {
+                self.commit_undo(b, s);
+            }
+        }
+        let snap = self.bufs[i].snapshot();
         f(&mut self.bufs[i]);
-        // (Typing into the current buffer has its own undo step open.)
-        if !current || !matches!(self.mode, Mode::Insert | Mode::Replace) {
-            self.commit_undo(bid, snap);
+        self.commit_undo(bid, snap);
+        if typing {
+            self.undo_snap = Some((bid, self.bufs[i].snapshot()));
         }
         if current {
             self.clamp_cursor();
@@ -3243,6 +3253,30 @@ mod tests {
         assert_eq!(e.buf().text.to_string(), "");
         e.feed_str(":bp<CR>u");
         assert_eq!(e.buf().text.to_string(), "one\ntwo");
+    }
+
+    #[test]
+    fn an_edit_from_outside_is_its_own_undo_step() {
+        // Someone types " hello" on line 3; an agent changes line 1 in the
+        // middle of it. Each `u` takes back one of them, the latest first.
+        let mut e = ed("one\ntwo\nthree");
+        e.feed_str("jjA hel");
+        e.external_edit(|b| b.replace(0..3, "ONE"));
+        e.feed_str("lo<Esc>");
+        assert_eq!(e.buf().text.to_string(), "ONE\ntwo\nthree hello");
+        e.feed_str("u");
+        assert_eq!(e.buf().text.to_string(), "ONE\ntwo\nthree hel");
+        e.feed_str("u");
+        assert_eq!(e.buf().text.to_string(), "one\ntwo\nthree hel");
+        e.feed_str("u");
+        assert_eq!(e.buf().text.to_string(), "one\ntwo\nthree");
+        // `.` still repeats the whole insert.
+        e.feed_str("<C-r><C-r><C-r>k.");
+        assert_eq!(e.buf().text.to_string(), "ONE\ntwo hello\nthree hello");
+        // Without an edit from outside, an insert stays one step.
+        let mut e = ed("a");
+        e.feed_str("A bc<Esc>u");
+        assert_eq!(e.buf().text.to_string(), "a");
     }
 
     #[test]

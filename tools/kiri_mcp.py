@@ -425,7 +425,9 @@ class Bridge:
         a, b = self._lines(before), self._lines(after)
         for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
             if tag != "equal":
-                self.mine.setdefault(path, []).append({"line": i1 + 1, "pre": a[max(0, i1 - 3):i1], "old": a[i1:i2], "new": b[j1:j2], "post": a[i2:i2 + 3]})
+                # `bof` / `eof`: the context reaches the start / end of the file.
+                self.mine.setdefault(path, []).append({"line": i1 + 1, "pre": a[max(0, i1 - 3):i1], "old": a[i1:i2], "new": b[j1:j2], "post": a[i2:i2 + 3],
+                                                       "bof": i1 <= 3, "eof": i2 + 3 >= len(a)})
 
     @staticmethod
     def _place(lines, h, shift):
@@ -447,6 +449,25 @@ class Bridge:
                 return min(found, key=lambda i: abs(i - (h["line"] - 1 + shift)))
         return None  # not there, or (bare lines that occur several times) no way to tell where
 
+    @staticmethod
+    def _exactly(lines, pre, body, post, bof, eof):
+        """Whether `pre`, `body` and `post` stand together in `lines` (at the
+        start / end of it when `bof` / `eof`)."""
+        n = len(pre) + len(body) + len(post)
+        want = pre + body + post
+        starts = [0] if bof else range(len(lines) - n + 1)
+        return any(lines[i:i + n] == want and (not eof or i + n == len(lines)) for i in starts)
+
+    def _reverted(self, lines, h):
+        """Whether hunk `h` has been taken back in `lines` (the editor now):
+        what it replaced is back, with all its context, and what it put there
+        is not. A change that someone else changed again is not taken back:
+        it stays (and so does one whose surroundings changed)."""
+        if h["old"] == h["new"]:
+            return False
+        bof, eof = h.get("bof", False), h.get("eof", False)
+        return self._exactly(lines, h["pre"], h["old"], h["post"], bof, eof) and not self._exactly(lines, h["pre"], h["new"], h["post"], bof, eof)
+
     def _git(self, root, *args, data=None, env=None, check=True):
         r = subprocess.run(["git", "-C", root, *args], input=data, capture_output=True, env={**os.environ, **(env or {})})
         if check and r.returncode:
@@ -461,6 +482,23 @@ class Bridge:
         mine = {p: h for p, h in self.mine.items() if h and (not only or p in only)}
         if not mine:
             raise ToolError("nothing to commit: you have made no changes with these tools since your last commit")
+        # Changes of mine that are no longer in the editor, because the user
+        # (or someone) undid them, are not committed.
+        undone = []
+        for p in list(mine):
+            now = self._lines(self.kiri.call("get_text", path=p)["text"])
+            kept = []
+            for h in mine[p]:
+                if self._reverted(now, h):
+                    undone.append(f"{os.path.basename(p)} near line {h['line']}")
+                else:
+                    kept.append(h)
+            self.mine[p] = mine[p] = kept
+            if not kept:
+                del mine[p]
+        note = f" Not committed, because they were undone in the editor: your changes at {', '.join(undone)}." if undone else ""
+        if not mine:
+            raise ToolError("nothing to commit: your changes were undone in the editor" + (f" ({', '.join(undone)})" if undone else ""))
         top = subprocess.run(["git", "-C", os.path.dirname(next(iter(mine))), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
         if top.returncode:
             raise ToolError(f"{next(iter(mine))} is not in a git repository")
@@ -541,7 +579,7 @@ class Bridge:
                     self.kiri.call("save", path=p)
                 except ToolError:
                     pass
-            return f"committed {commit[:9]} ({message.splitlines()[0]}): your changes to {', '.join(sorted(files))}. Changes by others stay uncommitted."
+            return f"committed {commit[:9]} ({message.splitlines()[0]}): your changes to {', '.join(sorted(files))}. Changes by others stay uncommitted.{note}"
 
     def _forget(self, mine):
         for p in mine:
