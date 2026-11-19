@@ -15,7 +15,7 @@ Vim / Neovim を置き換えることを目標にした、Rust 製のモーダ�
 cd kiri
 cargo build --release          # target/release/kiri（約 2MB、依存は crossterm / ropey / regex / unicode-width / serde_json）
 ./target/release/kiri file.rs  # 通常の起動
-cargo test                     # 単体テスト 114 件（画面のスナップショット、ランダムな入力を含む）
+cargo test                     # 単体テスト 116 件（画面のスナップショット、ランダムな入力を含む）
 ```
 
 | オプション | 内容 |
@@ -48,23 +48,23 @@ set ts=4 sw=2
 - **その他のコマンド**: `x X s S D C Y p P J gJ r ~ u Ctrl-R g- g+ . Ctrl-A Ctrl-X m{a-z} q{r} @{r} @@ gv zz zt zb Ctrl-D Ctrl-U Ctrl-F Ctrl-B Ctrl-E Ctrl-Y ZZ ZQ`
 - **Undo ツリー**: `u` の後に別の変更をしても、前の枝は消えない。`g-` / `g+` は変更した順（状態の番号）にたどり、`:undo N` は状態 N へ移る。`:earlier` / `:later` は回数（`3`）、時間（`10s` `5m` `2h` `1d`）、保存の回数（`1f`）で戻る・進む。`undofile` を入れると、保存のたびに Undo の履歴を `undodir`（既定は `~/.local/state/kiri/undo`）へ書き、次に開いたときに読む。ファイルの中身が変わっていたら読まない。Neovim の Undo ファイルとは形式が違うので、`undodir` は Neovim と分ける（Neovim のファイルは上書きせず、`E828` を出す）
 - **マッピング**: `:map` `:noremap` `:unmap` `:mapclear` と、モード別の `n` `v` `x` `o` `i` `c`（`:nnoremap`、`:vmap`、`:iunmap` など）、`:map!`。`<leader>`（`:let mapleader = " "`）、`<Cmd>…<CR>`、`<Plug>(名前)`、`<Nop>`、`<silent>` に対応。キーの途中まで打った状態では `timeoutlen`（既定 1000 ミリ秒）だけ続きを待つ。再帰する `:map` と再帰しない `:noremap` の区別、カウントの扱い（`3J` は `J` の中身の前に `3` が付く）、失敗したコマンドでマッピングやマクロの残りを打ち切る動きは Neovim と同じ。Neovim の既定のマッピング（`Y` → `y$`、`&` → `:&&<CR>`、`Ctrl-L` → `:nohlsearch`）も最初から入っていて、`:nunmap Y` で消せる。引数なしの `:nmap` は一覧を表示する。`<buffer>` と `<expr>` は未対応
-- **レジスタ**: 無名、`0`、`1`〜`9`、`-`、`a`〜`z`（大文字は追記）、`_`、`+` / `*`（`pbcopy` / `wl-copy` / `xclip` 経由でシステムのクリップボード）。`q` で記録したマクロは、Vim と同じく制御文字のまま入る（`<CR>` は `\r`）。バッファに貼ると `\r` は改行になる（Vim は `^M` という文字のまま貼る）
-- **挿入モード**: 自動インデント、`{` の後のインデント追加と `}` での戻し、`Ctrl-W` `Ctrl-U` `Ctrl-R {r}` `Ctrl-T` `Ctrl-D`、カウント付き挿入（`3ifoo<Esc>`）
-- **Ex コマンド**: `:w :q :wq :x :wa :qa :e :e! :enew :bn :bp :b N :bd :ls :s :& :g :v :d :y :j :> :< :t :m :sort :norm :r :r !cmd :!cmd :{範囲}!filter :set :noh :reg :cd :pwd :sav :up :f :undo :redo :earlier :later :map 系 :let mapleader :silent :source`。`:normal!` はマッピングを使わない。範囲は `% . $ N 'x '<,'> /pat/ ±N`
+- **レジスタ**: 無名、`0`、`1`〜`9`、`-`、`a`〜`z`（大文字は追記）、`_`、`+` / `*`（`pbcopy` / `wl-copy` / `xclip` 経由でシステムのクリップボード）。`q` で記録したマクロは、Vim と同じく制御文字のまま入る（`<CR>` は `\r`）。バッファに貼ると `\r` は改行になる（Vim は `^M` という文字のまま貼る）。`:set clipboard=unnamedplus`（または `unnamed`）で、レジスタを指定しないヤンク・削除・貼り付けがシステムのクリップボードを使う
+- **挿入モード**: `<Tab>` と `<BS>` は `softtabstop` `smarttab` `expandtab` `shiftwidth` に従う（インデントの中では `shiftwidth` の単位、それ以外は `softtabstop` の単位。`noexpandtab` なら空白をタブにまとめる。打ったばかりの空白は 1 つずつ消す）。自動インデント、`{` の後のインデント追加と `}` での戻し、`Ctrl-W` `Ctrl-U` `Ctrl-R {r}` `Ctrl-T` `Ctrl-D`、カウント付き挿入（`3ifoo<Esc>`）
+- **Ex コマンド**: `:w :q :wq :x :wa :qa :e :e! :enew :bn :bp :b N :bd :ls :s :& :g :v :d :y :j :> :< :t :m :sort :norm :r :r !cmd :!cmd :{範囲}!filter :set :noh :reg :cd :pwd :sav :up :f :undo :redo :earlier :later :map 系 :let mapleader :silent :source`。`:colorscheme`、`:filetype`、`:syntax on` / `off` は、Neovim と共有する kirirc のために受け付ける（配色は固定で、ファイルタイプは常にファイル名から決める）。`:normal!` はマッピングを使わない。範囲は `% . $ N 'x '<,'> /pat/ ±N`
 - **正規表現**: Vim の magic 構文（`\(\)` `\|` `\+` `\?` `\{n,m}` `\{-}` `\<\>` `\s\d\w\a\l\u\x` `\%(\)` `\c\C`）を Rust の regex に変換して実行する。`\v` を付けると、以降を Rust の構文として扱う。`&` / `\1` / `\r` による置換に対応。`ignorecase` / `smartcase`
 - **日本語**: 全角文字の表示幅、ひらがな・カタカナ・漢字の切れ目で止まる単語移動（`w` `b` `e` `iw`）
-- **ファイル**: 改行コード（LF / CRLF）を保持、末尾の改行の扱いは Vim と同じ（空のファイルと「空行 1 行」を区別する）、一時ファイルに書いてから rename する保存（シンボリックリンクの先と権限を保つ）、不正な UTF-8 は置換文字に変えて読み込む
-- **表示**: 長い行の折り返し（`wrap`、既定。全角文字が入らないセルは `>`、収まらない最後の行は `@@@`、画面より長い行の途中からの表示は `<<<` で、Neovim と同じ。`nowrap` なら横スクロール）、行番号、相対行番号、シンタックスハイライト（Rust、C/C++、Go、JS/TS、Python、Elixir、sh、Lua、TOML、YAML、JSON、Markdown）、検索結果の強調、インクリメンタルサーチ、カーソル行の強調、前のフレームとの差分だけを描画（synchronized update でちらつかない）、モードごとのカーソル形状、ブラケットペースト
+- **ファイル**: 改行コード（LF / CRLF）を保持、末尾の改行の扱いは Vim と同じ（空のファイルと「空行 1 行」を区別する）、`:set fileformat=unix` / `dos` で変えられる、一時ファイルに書いてから rename する保存（シンボリックリンクの先と権限を保つ）、不正な UTF-8 は置換文字に変えて読み込む
+- **表示**: 長い行の折り返し（`wrap`、既定。全角文字が入らないセルは `>`、収まらない最後の行は `@@@`、画面より長い行の途中からの表示は `<<<` で、Neovim と同じ。`nowrap` なら横スクロール）、`list` と `listchars`（`eol` `tab` `trail` `lead` `space` `nbsp`。タブの上のカーソルは先頭のセルに置く）、行番号、相対行番号、シンタックスハイライト（Rust、C/C++、Go、JS/TS、Python、Elixir、sh、Lua、TOML、YAML、JSON、Markdown）、検索結果の強調、インクリメンタルサーチ、カーソル行の強調、前のフレームとの差分だけを描画（synchronized update でちらつかない）、モードごとのカーソル形状、ブラケットペースト
 
-`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen`。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
+`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard`（`belloff` と `mouse` は受け付けるだけ）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
 
 ## Vim との互換性の検証
 
-[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Neovim 0.12 と kiri の結果を比べます。比べるのは、書き出したファイル（バイト単位）、カーソルの位置、レジスタの中身です。611 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・マッピング（Neovim と kiri に同じ kirirc を読ませる）・マクロ・空のファイル・ウィンドウの分割など）。
+[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Neovim 0.12 と kiri の結果を比べます。比べるのは、書き出したファイル（バイト単位）、カーソルの位置、レジスタの中身です。683 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・マッピング（Neovim と kiri に同じ kirirc を読ませる）・マクロ・空のファイル・ウィンドウの分割など）。
 
 ```sh
 python3 tools/vim_compat.py target/release/kiri
-# kiri == Neovim (file, cursor, registers): 611/611  (0 known, 0 unexpected)
+# kiri == Neovim (file, cursor, registers): 683/683  (0 known, 0 unexpected)
 # Vim (:normal, file only) != Neovim: 3/259
 ```
 
@@ -72,7 +72,7 @@ Vim と Neovim で挙動が違う所は Neovim に合わせる方針なので、
 
 今は既知の差はありません。Neovim と違うことを承知で残す差が出たら、理由を付けてスクリプトの `KNOWN` に載せます。
 
-Vim は参考として、キーを `:normal` で流し、書き出したファイルだけを比べます。`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されるので、100 件で Neovim と結果が分かれます（多くは Undo やマクロを使うケース）。
+Vim は参考として、キーを `:normal` で流し、書き出したファイルだけを比べます。`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されるので、110 件で Neovim と結果が分かれます（多くは Undo やマクロを使うケース）。
 
 ## 外部からの操作（RPC）
 
@@ -138,6 +138,8 @@ Elixir（BEAM）で協働用のハブを作る場合は、このプロトコル�
 - タブページ、`linebreak` / `breakindent` / `smoothscroll`、マウス、ウィンドウの入れ替え（`Ctrl-W x` `r` `H` `J` `K` `L`）
 - プラグインと LSP、スワップファイル、`undodir` の複数指定と `.`（ファイルと同じ場所）、`:undolist`、`undolevels`（Undo ツリーは 1 万状態を超えると古い方から捨てる）
 - Vim の正規表現の後方参照（`\1` をパターンの中で使う）、`\zs` / `\ze`、複数行にまたがるパターン
+- `listchars` の `extends` `precedes` `multispace`（受け付けるが描かない）。`tab:` のない `listchars` で、Neovim はタブを `^I` と表示するが、kiri は空白のまま。`list` と `eol` があり行がちょうど画面の幅で終わるとき、Neovim は `eol` のために 1 行足すが、kiri は足さない
+- `fileformat=mac`、`mouse`（マウスは使わない）
 - `:normal` の中でのマクロの記録、`:s` の確認フラグ `c`、バッファごとのマッピング（`<buffer>`）、式のマッピング（`<expr>`）、略語（`:abbreviate`）
 - 自分自身を呼ぶマクロは 100 段まで、自分自身を呼び続けるマッピングは 10 万回の展開で `E223` にして止める（Vim は `Ctrl-C` を押すまで続ける）
 - 置換の `~`、`:g` の中で後ろの行に及ぶ変更（行番号の追跡は、変更が現在の行かそれより前にある前提）

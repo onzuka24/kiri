@@ -12,6 +12,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::buffer::{char_width, Buffer, Pos};
 use crate::editor::{CmdKind, Editor, Mode};
 use crate::search;
+use crate::settings::ListChars;
 use crate::syntax::{self, Tok};
 use crate::window::{self, Rect, View};
 use crate::wrap;
@@ -208,8 +209,47 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
 }
 
 /// Draw one window (text, status line, separator) into its rectangle.
+/// What 'list' shows in place of a blank: the first cell, the cells after
+/// it, and the last one (a tab given three characters).
+type ListSym = (char, char, Option<char>);
+
+/// The 'listchars' symbols for the characters of a line (`None`: as it is).
+fn list_syms(chars: &[char], lc: &ListChars) -> Vec<Option<ListSym>> {
+    let blank = |c: &char| *c == ' ' || *c == '\t';
+    let first = chars.iter().position(|c| !blank(c)).unwrap_or(chars.len());
+    let last = chars.iter().rposition(|c| !blank(c));
+    let one = |c: Option<char>| c.map(|c| (c, c, None));
+    chars
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| match c {
+            '\t' => lc.tab,
+            // Trailing wins over leading (a line of blanks is all trailing).
+            ' ' if last.is_none_or(|l| i > l) && lc.trail.is_some() => one(lc.trail),
+            ' ' if i < first && lc.lead.is_some() => one(lc.lead),
+            ' ' => one(lc.space),
+            '\u{a0}' | '\u{202f}' => one(lc.nbsp),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The symbol for cell `k` of the `width` cells of a blank.
+fn list_cell((first, fill, last): ListSym, k: usize, width: usize) -> char {
+    match last {
+        Some(z) if k + 1 == width => z,
+        _ if k == 0 => first,
+        _ => fill,
+    }
+}
+
+fn list_style(st: Style) -> Style {
+    Style { fg: Some(Color::DarkGrey), ..st }
+}
+
 fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, active: bool) {
     let ts = ed.set.tabstop;
+    let list = ed.set.list.then(|| ListChars::parse(&ed.set.listchars).unwrap_or_default());
     let (ox, oy) = (r.x, r.y);
     let text_h = r.text_h();
     let text_w = r.text_w();
@@ -316,8 +356,10 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
             }
         }
 
+        let syms = list.as_ref().map(|lc| list_syms(&chars, lc)).unwrap_or_default();
+        let eol = list.as_ref().and_then(|lc| lc.eol);
         if wrap {
-            draw_wrapped(f, b, l, &styles, WrapArea { x0, y0: y as isize - skip as isize, top: y, bottom: y + shown, width: tw, ts });
+            draw_wrapped(f, b, l, &styles, WrapArea { x0, y0: y as isize - skip as isize, top: y, bottom: y + shown, width: tw, ts }, &syms, eol);
             if skip > 0 {
                 // Like Neovim: the line is shown from its middle.
                 f.text_until(ox, y, "<<<", nontext, ox + text_w);
@@ -347,7 +389,11 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
             }
             let st = styles[ci];
             if d + cw > left {
-                if c == '\t' {
+                if let Some(sym) = syms.get(ci).copied().flatten() {
+                    for k in 0..cw {
+                        put_vis(f, d + k, d + k + 1, list_cell(sym, k, cw).encode_utf8(&mut [0; 4]), list_style(st));
+                    }
+                } else if c == '\t' {
                     put_vis(f, d, d + cw, " ", st);
                 } else if (c as u32) < 0x20 || c == '\u{7f}' {
                     let ctl = if c == '\u{7f}' { '?' } else { char::from_u32(c as u32 + 0x40).unwrap_or('?') };
@@ -374,8 +420,12 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
             d += cw;
         }
         // Show selected / highlighted line ends (e.g. empty lines in visual mode).
-        if styles[len].reverse && d >= left && d < left + tw {
-            f.put(x0 + d - left, y, " ", styles[len]);
+        if d >= left && d < left + tw {
+            if let Some(c) = eol {
+                f.put(x0 + d - left, y, c.encode_utf8(&mut [0; 4]), Style { fg: Some(Color::Blue), ..styles[len] });
+            } else if styles[len].reverse {
+                f.put(x0 + d - left, y, " ", styles[len]);
+            }
         }
         row += 1;
         l += 1;
@@ -463,7 +513,7 @@ struct WrapArea {
 }
 
 /// Draw line `l` wrapped at `a.width` cells (see `wrap::walk`).
-fn draw_wrapped(f: &mut Frame, b: &Buffer, l: usize, styles: &[Style], a: WrapArea) {
+fn draw_wrapped(f: &mut Frame, b: &Buffer, l: usize, styles: &[Style], a: WrapArea, syms: &[Option<ListSym>], eol: Option<char>) {
     let w = a.width.max(2);
     // Put `sym` at cell `cell` of the line (counted from its start), if the
     // row is in the window.
@@ -490,7 +540,11 @@ fn draw_wrapped(f: &mut Frame, b: &Buffer, l: usize, styles: &[Style], a: WrapAr
             }
             let at = cell.row * w + cell.col;
             let st = styles[ci];
-            if c == '\t' {
+            if let Some(sym) = syms.get(ci).copied().flatten() {
+                for k in 0..cell.width {
+                    put(f, at + k, list_cell(sym, k, cell.width).encode_utf8(&mut [0; 4]), list_style(st));
+                }
+            } else if c == '\t' {
                 for k in 0..cell.width {
                     put(f, at + k, " ", st);
                 }
@@ -522,7 +576,12 @@ fn draw_wrapped(f: &mut Frame, b: &Buffer, l: usize, styles: &[Style], a: WrapAr
     }
     // Show selected / highlighted line ends (e.g. empty lines in visual mode).
     let len = styles.len() - 1;
-    if styles[len].reverse {
+    // (A line that fills its last row has no cell left for 'listchars' eol:
+    // Vim gives it one more row, this does not.)
+    let fits = len == 0 || end.1 > 0;
+    if let Some(c) = eol.filter(|_| fits) {
+        put(f, end.0 * w + end.1, c.encode_utf8(&mut [0; 4]), Style { fg: Some(Color::Blue), ..styles[len] });
+    } else if styles[len].reverse {
         put(f, end.0 * w + end.1, " ", styles[len]);
     }
 }
@@ -535,15 +594,17 @@ pub fn cursor_cell(ed: &Editor) -> Pos {
     let gw = ed.gutter_width().min(r.text_w());
     let cur = b.cursor;
     let mut dcol = b.display_col(cur.line, cur.col, ts);
-    if !matches!(ed.mode, Mode::Insert | Mode::Replace) && b.char_at(cur) == Some('\t') {
-        // Like Vim, a Normal-mode cursor on a tab sits on its last cell.
+    // Like Vim, a Normal-mode cursor on a tab sits on its last cell; with
+    // 'list', where the tab is drawn, on its first.
+    let tab_end = !ed.set.list && !matches!(ed.mode, Mode::Insert | Mode::Replace) && b.char_at(cur) == Some('\t');
+    if tab_end {
         dcol += char_width('\t', dcol, ts) - 1;
     }
     if ed.set.wrap {
         let tw = r.text_w().saturating_sub(gw).max(2);
         let (crow, ccol) = wrap::place(b, cur.line, cur.col, tw, ts);
         let mut at = crow * tw + ccol;
-        if !matches!(ed.mode, Mode::Insert | Mode::Replace) && b.char_at(cur) == Some('\t') {
+        if tab_end {
             let d = b.display_col(cur.line, cur.col, ts);
             at += char_width('\t', d, ts) - 1;
         }

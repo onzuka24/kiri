@@ -108,6 +108,9 @@ pub struct Editor {
     insert_keys: Vec<Key>,
     insert_prefix: Option<Key>,
     insert_ctrl_r: bool,
+    /// A space was typed in this Insert mode: `<BS>` then takes spaces one
+    /// by one, even with 'softtabstop' (Vim's `inserted_space`).
+    typed_space: bool,
     replace_backup: Vec<Option<char>>,
     undo_snap: Option<(usize, Snapshot)>,
     pub(crate) undo_suspend: usize,
@@ -224,6 +227,7 @@ impl Editor {
             insert_keys: Vec::new(),
             insert_prefix: None,
             insert_ctrl_r: false,
+            typed_space: false,
             replace_backup: Vec::new(),
             undo_snap: None,
             undo_suspend: 0,
@@ -587,7 +591,7 @@ impl Editor {
         let dir = self.undo_dir();
         let undofile = self.set.undofile;
         let b = &mut self.bufs[i];
-        b.saved_version = b.version;
+        b.mark_saved();
         let now = b.snapshot();
         b.undo.sync(now);
         b.undo.mark_saved();
@@ -1097,7 +1101,9 @@ impl Editor {
         // Text width of the window, for screen-row motions.
         let tw = self.width.saturating_sub(self.gutter_width()).max(2);
         let wrap = self.set.wrap;
-        let shown = self.shown_lines();
+        // Only `M` and `L` need the lines on screen (counting them walks
+        // the wrapped lines).
+        let shown = if matches!(m, Motion::ScreenMid | Motion::ScreenBottom) { self.shown_lines() } else { (0, 0) };
         let mut screen_want = None;
         let b = self.buf();
         let r = &b.text;
@@ -1192,7 +1198,7 @@ impl Editor {
             Motion::ScreenBottom => {
                 let bottom = shown.0;
                 let off = if bottom == last { 0 } else { so };
-                (sol(bottom.saturating_sub((n - 1).max(off)).max(b.top)), Linewise)
+                (sol(bottom.saturating_sub((n - 1).max(off)).max(b.top).min(last)), Linewise)
             }
             Motion::ScreenDown | Motion::ScreenUp => {
                 // Like Vim's `nv_screengo`: keep the column within the row.
@@ -1277,19 +1283,22 @@ impl Editor {
         let b = self.buf();
         let h = self.text_height.max(1);
         let last = b.last_line();
+        // Inside `:normal` and `:g` the window is not scrolled until the
+        // end: lines may have gone, leaving `top` past the last one.
+        let (top, skip) = if b.top > last { (last, 0) } else { (b.top, b.skip) };
         if !self.set.wrap {
-            let bottom = (b.top + h - 1).min(last);
-            return (bottom, (b.top + bottom) / 2);
+            let bottom = (top + h - 1).min(last);
+            return (bottom, (top + bottom) / 2);
         }
         let tw = self.width.saturating_sub(self.gutter_width()).max(2);
         let rows = |l: usize| wrap::rows(b, l, tw, self.set.tabstop);
-        let (mut bottom, mut used) = (b.top, rows(b.top).saturating_sub(b.skip));
+        let (mut bottom, mut used) = (top, rows(top).saturating_sub(skip));
         while bottom < last && used + rows(bottom + 1) <= h {
             bottom += 1;
             used += rows(bottom);
         }
         // The line holding the middle row.
-        let (mut mid, mut acc) = (b.top, rows(b.top).saturating_sub(b.skip));
+        let (mut mid, mut acc) = (top, rows(top).saturating_sub(skip));
         while acc < used.div_ceil(2) && mid < bottom {
             mid += 1;
             acc += rows(mid);
@@ -1897,6 +1906,7 @@ impl Editor {
         self.insert_keys.clear();
         self.insert_prefix = prefix;
         self.replace_backup.clear();
+        self.typed_space = false;
     }
 
     fn insert_key(&mut self, key: Key) {
@@ -2016,6 +2026,7 @@ impl Editor {
     }
 
     fn type_char(&mut self, c: char) {
+        self.typed_space |= c == ' ';
         if c == '\n' {
             self.insert_text("\n");
             return;
@@ -2075,20 +2086,52 @@ impl Editor {
         b.cursor = Pos::new(cur.line + 1, indent.chars().count());
     }
 
+    /// The cursor is in the indent: only blanks before it.
+    fn in_indent(&self) -> bool {
+        let b = self.buf();
+        b.line_slice(b.cursor.line).chars().take(b.cursor.col).all(|c| c == ' ' || c == '\t')
+    }
+
+    /// `<Tab>` in Insert mode, as Vim's `ins_tab`: to the next stop of
+    /// 'shiftwidth' in the indent ('smarttab'), else of 'softtabstop', else
+    /// of 'tabstop'; spaces with 'expandtab', else as many tabs as fit.
     fn insert_tab(&mut self) {
-        if !self.set.expandtab {
+        let (ts, sw, sts, et) = (self.set.tabstop.max(1), self.set.shiftwidth.max(1), self.set.softtabstop, self.set.expandtab);
+        let ind = self.set.smarttab && self.in_indent();
+        if !et && !(ind && ts != sw) && sts == 0 {
             self.insert_text("\t");
             return;
         }
-        let sw = self.set.shiftwidth.max(1);
+        let unit = if ind { sw } else if sts != 0 { sts } else { ts };
         let b = self.buf();
-        let d = b.display_col(b.cursor.line, b.cursor.col, self.set.tabstop);
-        self.insert_text(&" ".repeat(sw - d % sw));
+        let d = b.display_col(b.cursor.line, b.cursor.col, ts);
+        self.insert_text(&" ".repeat(unit - d % unit));
+        if et {
+            return;
+        }
+        // The blanks before the cursor become tabs as far as they go.
+        let b = self.bufm();
+        let cur = b.cursor;
+        let line: Vec<char> = b.line_slice(cur.line).chars().take(cur.col).collect();
+        let start = line.iter().rposition(|c| *c != ' ' && *c != '\t').map_or(0, |i| i + 1);
+        let (mut v, want) = (b.display_col(cur.line, start, ts), b.display_col(cur.line, cur.col, ts));
+        let mut blanks = String::new();
+        while (v / ts + 1) * ts <= want {
+            blanks.push('\t');
+            v = (v / ts + 1) * ts;
+        }
+        blanks.push_str(&" ".repeat(want - v));
+        if !line[start..].iter().copied().eq(blanks.chars()) {
+            let ls = b.line_start(cur.line);
+            b.replace(ls + start..ls + cur.col, &blanks);
+            b.cursor.col = start + blanks.chars().count();
+        }
     }
 
     fn insert_backspace(&mut self) {
-        let sw = self.set.shiftwidth.max(1);
-        let et = self.set.expandtab;
+        let (ts, sw, sts) = (self.set.tabstop.max(1), self.set.shiftwidth.max(1), self.set.softtabstop);
+        let ind = self.set.smarttab && self.in_indent();
+        let typed_space = self.typed_space;
         let replace = self.mode == Mode::Replace;
         let b = &mut self.bufs[self.cur];
         let cur = b.cursor;
@@ -2106,19 +2149,34 @@ impl Editor {
         }
         if cur.col > 0 {
             let idx = b.pos_to_idx(cur);
-            let all_spaces = b.line_slice(cur.line).chars().take(cur.col).all(|c| c == ' ');
-            let n = if et && all_spaces {
-                let r = cur.col % sw;
-                if r == 0 {
-                    sw.min(cur.col)
-                } else {
-                    r
+            let prev = b.text.char(idx - 1);
+            // As Vim's `ins_bs`: over blanks, back to the stop before, in
+            // units of 'shiftwidth' in the indent ('smarttab') and of
+            // 'softtabstop' elsewhere, but not over a space just typed.
+            if ind || (sts != 0 && (prev == '\t' || (prev == ' ' && !typed_space))) {
+                self.typed_space = false;
+                let unit = if ind { sw } else { sts };
+                let mut vcol = b.display_col(cur.line, cur.col, ts);
+                let want = (vcol - 1) / unit * unit;
+                while vcol > want && b.cursor.col > 0 {
+                    let i = b.pos_to_idx(b.cursor);
+                    if !matches!(b.text.char(i - 1), ' ' | '\t') {
+                        break;
+                    }
+                    b.remove(i - 1..i);
+                    b.cursor.col -= 1;
+                    vcol = b.display_col(b.cursor.line, b.cursor.col, ts);
+                }
+                // A tab reached back too far: fill up to the stop.
+                if vcol < want {
+                    let i = b.pos_to_idx(b.cursor);
+                    b.insert(i, &" ".repeat(want - vcol));
+                    b.cursor.col += want - vcol;
                 }
             } else {
-                1
-            };
-            b.remove(idx - n..idx);
-            b.cursor.col -= n;
+                b.remove(idx - 1..idx);
+                b.cursor.col -= 1;
+            }
         } else if cur.line > 0 {
             let plen = b.line_len(cur.line - 1);
             let idx = b.pos_to_idx(cur);

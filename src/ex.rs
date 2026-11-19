@@ -457,8 +457,15 @@ impl Editor {
             }
             self.switch_buffer(n - 1);
         } else if is("set", 2) {
-            if let Some(s) = self.set.apply(&arg)? {
-                self.info(s);
+            self.ex_set(&arg)?;
+        } else if is("colorscheme", 4) || is("filetype", 5) {
+            // Accepted for a kirirc shared with Neovim: the colours are
+            // fixed, and the file type always comes from the file name.
+        } else if is("syntax", 2) {
+            match arg.as_str() {
+                "on" | "enable" => self.set.syntax = true,
+                "off" => self.set.syntax = false,
+                _ => return Err(format!("E410: Invalid :syntax subcommand: {arg}")),
             }
         } else if is("nohlsearch", 3) {
             self.hl_off = true;
@@ -644,7 +651,7 @@ impl Editor {
         b.crlf = nb.crlf;
         b.set_rope(nb.text);
         b.empty = nb.empty;
-        b.saved_version = b.version;
+        b.mark_saved();
         self.info(msg);
         Ok(())
     }
@@ -785,6 +792,35 @@ impl Editor {
         if targets.len() > 2 {
             self.info(format!("{} fewer lines", targets.len()));
         }
+    }
+
+    /// `:set`: the options of `Settings`, and the ones that live elsewhere
+    /// ('fileformat' is the buffer's line ending).
+    fn ex_set(&mut self, arg: &str) -> Result<(), String> {
+        let mut shown = Vec::new();
+        let mut rest = Vec::new();
+        for a in arg.split_whitespace() {
+            let (k, v) = a.split_once('=').map_or((a, None), |(k, v)| (k, Some(v)));
+            if !matches!(k.trim_end_matches('?'), "fileformat" | "ff") {
+                rest.push(a);
+                continue;
+            }
+            match v {
+                Some("unix") => self.bufm().crlf = false,
+                Some("dos") => self.bufm().crlf = true,
+                Some(_) => return Err(format!("E474: Invalid argument: {a}")),
+                None => shown.push(format!("  fileformat={}", if self.buf().crlf { "dos" } else { "unix" })),
+            }
+        }
+        // (`:set` alone lists the options; not when 'fileformat' was all.)
+        if !rest.is_empty() || arg.trim().is_empty() {
+            shown.extend(self.set.apply(&rest.join(" "))?);
+        }
+        self.regs.unnamed_clip = self.set.clipboard.split(',').any(|v| v == "unnamed" || v == "unnamedplus");
+        if !shown.is_empty() {
+            self.info(shown.join("  "));
+        }
+        Ok(())
     }
 
     /// `:let mapleader = "…"`: the only variables there are.
@@ -1076,6 +1112,53 @@ mod tests {
         let mut e = ed(TEXT);
         e.run_ex(".,+1y a");
         assert_eq!(e.regs.get('a').unwrap().text, "l1\nl2\n");
+    }
+
+    #[test]
+    fn options_outside_settings() {
+        let dir = std::env::temp_dir().join(format!("kiri-ff-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.txt");
+        std::fs::write(&p, "one\r\ntwo\r\n").unwrap();
+        let mut e = ed("");
+        e.open(&p).unwrap();
+        let shown = |e: &mut Editor, cmd: &str| {
+            e.msg = None;
+            e.exec_ex(cmd).unwrap();
+            e.msg.clone().map(|m| m.0).unwrap_or_default()
+        };
+        // 'fileformat' is the buffer's line ending; changing it makes the
+        // buffer modified until it is written.
+        assert_eq!(shown(&mut e, "set ff?"), "  fileformat=dos");
+        assert_eq!(shown(&mut e, "set ts=4 fileformat=unix sw=2"), "");
+        assert_eq!((e.set.tabstop, e.set.shiftwidth), (4, 2));
+        assert_eq!(shown(&mut e, "set ff ts?"), "  fileformat=unix    tabstop=4");
+        assert!(e.buf().modified());
+        e.exec_ex("w").unwrap();
+        assert!(!e.buf().modified());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "one\ntwo\n");
+        e.exec_ex("set ff=dos").unwrap();
+        e.exec_ex("set ff=unix").unwrap();
+        assert!(!e.buf().modified());
+        assert_eq!(err(&mut e, "set ff=mac"), "E474: Invalid argument: ff=mac");
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // 'clipboard': yanks without a register go to `+` too.
+        e.exec_ex("set clipboard=unnamedplus").unwrap();
+        e.feed_str("yiw");
+        assert_eq!(e.regs.get('+').unwrap().text, "one");
+        e.exec_ex("set clipboard=").unwrap();
+        e.feed_str("jyiw");
+        assert_eq!(e.regs.get('+').unwrap().text, "one");
+        assert_eq!(e.regs.get('"').unwrap().text, "two");
+
+        // Lines of a vimrc that mean nothing here load without an error.
+        for cmd in ["colorscheme desert", "filetype plugin indent on", "syntax on", "set belloff=all mouse="] {
+            e.exec_ex(cmd).unwrap();
+        }
+        e.exec_ex("syntax off").unwrap();
+        assert!(!e.set.syntax);
+        assert!(err(&mut e, "syntax sync fromstart").starts_with("E410"));
     }
 
     #[test]

@@ -28,6 +28,60 @@ pub struct Settings {
     /// Wait this long (ms) for the rest of a mapping; without `timeout`, forever.
     pub timeout: bool,
     pub timeoutlen: usize,
+    /// `<Tab>` and `<BS>` in Insert mode count in units of this (0: off).
+    pub softtabstop: usize,
+    /// In the indent, `<Tab>` and `<BS>` go by 'shiftwidth'.
+    pub smarttab: bool,
+    /// Show tabs, trailing blanks and line ends as 'listchars' says.
+    pub list: bool,
+    pub listchars: String,
+    /// `unnamed` / `unnamedplus`: yank and put without a register use the
+    /// system clipboard.
+    pub clipboard: String,
+    /// Accepted so that a kirirc shared with Neovim loads; kiri never rings
+    /// the bell and never takes the mouse.
+    pub belloff: String,
+    pub mouse: String,
+}
+
+/// 'listchars', parsed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ListChars {
+    pub eol: Option<char>,
+    /// First cell, the cells after it, and (three characters given) the last.
+    pub tab: Option<(char, char, Option<char>)>,
+    pub space: Option<char>,
+    pub lead: Option<char>,
+    pub trail: Option<char>,
+    pub nbsp: Option<char>,
+}
+
+impl ListChars {
+    pub fn parse(s: &str) -> Result<ListChars, String> {
+        let mut l = ListChars::default();
+        let bad = || format!("E474: Invalid argument: listchars={s}");
+        for item in s.split(',').filter(|i| !i.is_empty()) {
+            let (k, v) = item.split_once(':').ok_or_else(bad)?;
+            let c: Vec<char> = v.chars().collect();
+            let one = || if c.len() == 1 { Ok(Some(c[0])) } else { Err(bad()) };
+            match k {
+                "eol" => l.eol = one()?,
+                "space" => l.space = one()?,
+                "lead" => l.lead = one()?,
+                "trail" => l.trail = one()?,
+                "nbsp" => l.nbsp = one()?,
+                "tab" => match c[..] {
+                    [a, b] => l.tab = Some((a, b, None)),
+                    [a, b, z] => l.tab = Some((a, b, Some(z))),
+                    _ => return Err(bad()),
+                },
+                // Known to Vim, not drawn here.
+                "extends" | "precedes" | "conceal" | "multispace" | "leadmultispace" => {}
+                _ => return Err(bad()),
+            }
+        }
+        Ok(l)
+    }
 }
 
 impl Default for Settings {
@@ -57,6 +111,13 @@ impl Default for Settings {
             undodir: crate::undo::default_dir().to_string_lossy().into_owned(),
             timeout: true,
             timeoutlen: 1000,
+            softtabstop: 0,
+            smarttab: true,
+            list: false,
+            listchars: "tab:> ,trail:-,nbsp:+".into(),
+            clipboard: String::new(),
+            belloff: "all".into(),
+            mouse: String::new(),
         }
     }
 }
@@ -94,6 +155,13 @@ impl Settings {
             "undodir" | "udir" => ("undodir", Opt::Str(&mut self.undodir)),
             "timeout" | "to" => ("timeout", Opt::Bool(&mut self.timeout)),
             "timeoutlen" | "tm" => ("timeoutlen", Opt::Num(&mut self.timeoutlen)),
+            "softtabstop" | "sts" => ("softtabstop", Opt::Num(&mut self.softtabstop)),
+            "smarttab" | "sta" => ("smarttab", Opt::Bool(&mut self.smarttab)),
+            "list" => ("list", Opt::Bool(&mut self.list)),
+            "listchars" | "lcs" => ("listchars", Opt::Str(&mut self.listchars)),
+            "clipboard" | "cb" => ("clipboard", Opt::Str(&mut self.clipboard)),
+            "belloff" | "bo" => ("belloff", Opt::Str(&mut self.belloff)),
+            "mouse" => ("mouse", Opt::Str(&mut self.mouse)),
             _ => return None,
         })
     }
@@ -102,7 +170,7 @@ impl Settings {
     pub fn apply(&mut self, args: &str) -> Result<Option<String>, String> {
         let mut shown = Vec::new();
         if args.trim().is_empty() || args.trim() == "all" {
-            for n in ["number", "relativenumber", "tabstop", "shiftwidth", "expandtab", "autoindent", "smartindent", "ignorecase", "smartcase", "hlsearch", "incsearch", "wrapscan", "scrolloff", "syntax", "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir", "timeout", "timeoutlen"] {
+            for n in ["number", "relativenumber", "tabstop", "shiftwidth", "expandtab", "autoindent", "smartindent", "ignorecase", "smartcase", "hlsearch", "incsearch", "wrapscan", "scrolloff", "syntax", "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir", "timeout", "timeoutlen", "softtabstop", "smarttab", "list", "listchars", "clipboard", "belloff", "mouse"] {
                 shown.push(self.show(n).unwrap());
             }
             return Ok(Some(shown.join("  ")));
@@ -115,7 +183,15 @@ impl Settings {
                 let (_, o) = self.opt(k).ok_or_else(|| format!("E518: Unknown option: {k}"))?;
                 match o {
                     Opt::Num(n) => *n = v.parse().map_err(|_| format!("E521: Number required after =: {a}"))?,
-                    Opt::Str(s) => *s = v.to_string(),
+                    Opt::Str(s) => {
+                        // Checked before it is taken: a bad value changes nothing.
+                        match k {
+                            "listchars" | "lcs" => drop(ListChars::parse(v)?),
+                            "clipboard" | "cb" if v.split(',').any(|x| !matches!(x, "" | "unnamed" | "unnamedplus")) => return Err(format!("E474: Invalid argument: {a}")),
+                            _ => {}
+                        }
+                        *s = v.to_string();
+                    }
                     Opt::Bool(_) => return Err(format!("E474: Invalid argument: {a}")),
                 }
                 continue;
@@ -179,6 +255,15 @@ mod tests {
         assert!(s.undofile);
         assert_eq!(s.apply("udir?").unwrap().unwrap().trim(), "undodir=~/.cache/undo");
         assert!(s.apply("noundodir").is_err());
+        s.apply("sts=4 nosta list lcs=eol:$,tab:>.,trail:_ cb=unnamedplus mouse= belloff=all").unwrap();
+        assert!(s.softtabstop == 4 && !s.smarttab && s.list && s.mouse.is_empty());
+        let l = ListChars::parse(&s.listchars).unwrap();
+        assert_eq!((l.eol, l.tab, l.trail, l.space), (Some('$'), Some(('>', '.', None)), Some('_'), None));
+        assert_eq!(ListChars::parse("tab:<->,lead:.,extends:>").unwrap().tab, Some(('<', '-', Some('>'))));
+        for bad in ["lcs=tab:x", "lcs=eol:ab", "lcs=bogus:x", "lcs=eol", "cb=nosuch"] {
+            assert!(s.apply(bad).is_err(), "{bad}");
+        }
+        assert_eq!(s.listchars, "eol:$,tab:>.,trail:_");
         s.apply("tm=300 noto \" a comment").unwrap();
         assert!(s.timeoutlen == 300 && !s.timeout);
     }

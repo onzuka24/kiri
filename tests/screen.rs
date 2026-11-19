@@ -87,6 +87,38 @@ fn basic() {
     assert_eq!(styles(&f, 5), "mmmmmmmmrrrrrrrrrrrrrrrr");
 }
 
+/// 'list': tabs, leading and trailing blanks and line ends as 'listchars'
+/// says, wrapped and not; the cursor on a tab is on its first cell.
+#[test]
+fn list() {
+    let text = "a\tb  \n  \tc\n\n   \nzzzzzzzzzzzzzzzzzzzzzzzz\td";
+    let set = ":set nonu list lcs=eol:$,tab:>.,trail:_,lead:~<CR>";
+    let e = ed(text, 24, 9, &format!("{set}jfc0ll"));
+    let f = check(
+        &e,
+        &[
+            "a>......b__$",
+            "~~>.....c$",
+            "$",
+            "___$",
+            "zzzzzzzzzzzzzzzzzzzzzzzz",
+            ">.......d$",
+            "~",
+            " NORMAL  [No Name]",
+            "",
+        ],
+        (2, 1),
+    );
+    assert_eq!(styles(&f, 0), ".ccccccc.ccc............");
+    assert_eq!(styles(&f, 1), "cccccccc.c..............");
+    // Three characters for a tab: the last one closes it. Not wrapped, and
+    // without `tab:` a tab is blank as ever.
+    let e = ed(text, 24, 9, ":set nonu nowrap list lcs=tab:<->,space:.<CR>");
+    check(&e, &["a<----->b..", "..<---->c", "", "...", "zzzzzzzzzzzzzzzzzzzzzzzz", "~", "~", " NORMAL  [No Name]", ""], (0, 0));
+    let e = ed(text, 24, 9, ":set nonu nowrap list lcs=trail:-<CR>jl");
+    check(&e, &["a       b--", "        c", "", "---", "zzzzzzzzzzzzzzzzzzzzzzzz", "~", "~", " NORMAL  [No Name]", ""], (1, 1));
+}
+
 /// Wrapped: a tab runs on into the next row, and a double-width character
 /// that does not fit in the last cell goes to the next row, leaving `>`.
 #[test]

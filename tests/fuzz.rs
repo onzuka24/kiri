@@ -158,6 +158,9 @@ fn command(r: &mut Rng) -> String {
                 "nnoremap dd <Nop>", "nnoremap gq :noh", "cnoremap a b", "noremap l <Cmd>normal l<CR>", "nmap u u.", "nmap . .j", "nmap @ @a",
                 "nunmap J", "nmapclear", "mapclear", "imapclear", "cmapclear", "nmap", "silent! nunmap zz", "let mapleader = ','", "nnoremap <Leader>x x",
                 "normal! Jx", "normal vj", "2,3normal dd",
+                // Insert-mode <Tab> / <BS>, 'list', 'fileformat'.
+                "set sts=4", "set sts=0", "set sts=3 sw=2", "set noet", "set et", "set nosta", "set sta", "set ts=4", "set ts=8", "set list",
+                "set nolist", "set lcs=eol:$,tab:>.,trail:_,lead:~", "set lcs=tab:<->,space:.,nbsp:+", "set ff=dos", "set ff=unix", "set ff?",
             ])
         ),
         13 => r
@@ -344,8 +347,11 @@ fn random_commands() {
     std::fs::create_dir_all(&dir).unwrap();
     std::env::set_current_dir(&dir).unwrap();
     // Panics are caught and reported per case; keep the default hook quiet.
+    // (With one seed, to reproduce, the panic and its backtrace are shown.)
     let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|_| {}));
+    if seeds.len() > 1 {
+        std::panic::set_hook(Box::new(|_| {}));
+    }
     // Cases run on worker threads, one per core: each case has its own
     // editor, so they do not disturb each other. A case that hangs is
     // reported (by seed) instead of stalling the test run.
