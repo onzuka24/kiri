@@ -2,6 +2,7 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
@@ -16,6 +17,7 @@ const USAGE: &str = "usage: kiri [options] [+N] [file ...]
   -c <cmd>          run an Ex command after loading files (repeatable)
   --keys <keys>     feed keys in Vim notation after loading (e.g. 'ggdG<Esc>')
   --clean           do not load ~/.config/kiri/kirirc
+  -u <file>         load this file instead of the kirirc (-u NONE: nothing)
   --headless        no UI: run -c/--keys then exit (messages go to stderr)
   --embed           no UI: JSON-lines RPC on stdin/stdout
   --listen <sock>   interactive UI plus JSON-lines RPC on a Unix socket
@@ -28,6 +30,9 @@ struct Args {
     cmds: Vec<String>,
     keys: Vec<String>,
     clean: bool,
+    /// `-u {file}`: read instead of the kirirc (also with `--headless` and
+    /// `--embed`, which do not read the kirirc).
+    rc: Option<PathBuf>,
     headless: bool,
     embed: bool,
     listen: Option<PathBuf>,
@@ -53,10 +58,11 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Cli, String> {
             "-V" | "--version" => return Ok(Cli::Print(format!("kiri {}", env!("CARGO_PKG_VERSION")))),
             "-c" => a.cmds.push(it.next().ok_or("-c needs an argument")?),
             "--keys" => a.keys.push(it.next().ok_or("--keys needs an argument")?),
-            "--clean" | "-u" => {
-                if s == "-u" {
-                    it.next();
-                }
+            "-u" => match it.next().ok_or("-u needs an argument")? {
+                f if f == "NONE" || f == "NORC" => a.clean = true,
+                f => a.rc = Some(f.into()),
+            },
+            "--clean" => {
                 a.clean = true;
             }
             "--headless" => a.headless = true,
@@ -78,24 +84,34 @@ fn load_config(ed: &mut Editor) {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
     let Some(path) = dir.map(|d| d.join("kiri").join("kirirc")) else { return };
-    let Ok(text) = std::fs::read_to_string(&path) else { return };
-    for (i, line) in text.lines().enumerate() {
-        if let Err(e) = ed.exec_ex(line) {
-            ed.error(format!("{}:{}: {e}", path.display(), i + 1));
-            break;
-        }
+    if path.exists() {
+        source(ed, &path);
+    }
+}
+
+fn source(ed: &mut Editor, path: &std::path::Path) {
+    if let Err(e) = ed.source(path) {
+        ed.error(e);
     }
 }
 
 fn setup(a: &Args, ed: &mut Editor) {
-    if !a.clean && !a.headless && !a.embed {
+    if let Some(rc) = &a.rc {
+        source(ed, rc);
+    } else if !a.clean && !a.headless && !a.embed {
         load_config(ed);
     }
+    // An error in the kirirc stays on screen: the "file read" messages
+    // below must not hide it.
+    let rc_error = ed.msg.clone().filter(|(_, is_error)| *is_error);
     // In order, so buffer i is file i (the first one reuses the empty buffer).
     for f in &a.files {
         if let Err(e) = ed.open(f) {
             ed.error(e);
         }
+    }
+    if rc_error.is_some() {
+        ed.msg = rc_error;
     }
     let n = a.files.len();
     if let (Some(vertical), true) = (a.split, n > 1) {
@@ -201,7 +217,22 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
             if ed.quit {
                 return Ok(());
             }
-            let Ok(first) = rx.recv() else { return Ok(()) };
+            // Keys that may become a longer mapping wait 'timeoutlen' for
+            // the rest, then run as they are.
+            let first = if ed.keys_waiting() && ed.set.timeout {
+                match rx.recv_timeout(Duration::from_millis(ed.set.timeoutlen as u64)) {
+                    Ok(m) => m,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        ed.flush_keys();
+                        hub.notify(&ed);
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                }
+            } else {
+                let Ok(m) = rx.recv() else { return Ok(()) };
+                m
+            };
             let mut batch = vec![first];
             batch.extend(rx.try_iter());
             for m in batch {
@@ -319,10 +350,11 @@ mod tests {
         assert_eq!(a.line, Some(3));
         assert_eq!(a.split, Some(true));
         assert_eq!(a.files, [PathBuf::from("a.txt"), PathBuf::from("b.txt")]);
-        // `+` alone means the last line; `-u FILE` (Vim's vimrc) is skipped.
+        // `+` alone means the last line; `-u NONE` reads no kirirc.
         assert_eq!(run(&["+"]).line, Some(usize::MAX));
         let a = run(&["-u", "NONE", "-o", "--headless", "--", "-x", "+1"]);
-        assert!(a.clean && a.headless);
+        assert!(a.clean && a.headless && a.rc.is_none());
+        assert_eq!(run(&["--clean", "-u", "my.rc"]).rc, Some(PathBuf::from("my.rc")));
         assert_eq!(a.split, Some(false));
         assert_eq!(a.files, [PathBuf::from("-x"), PathBuf::from("+1")]);
         assert_eq!(run(&["--listen", "/tmp/s", "--embed"]).listen, Some(PathBuf::from("/tmp/s")));

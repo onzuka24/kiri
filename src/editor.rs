@@ -3,14 +3,16 @@
 //! can be driven by tests, the headless runner or RPC clients.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
 
 use crate::buffer::{first_diff_line, Buffer, Pos, Snapshot};
 use crate::key::Key;
+use crate::map::{Item, Lookup, MapMode, Maps};
 use crate::motion::{self, class, is_keyword_char, Class};
-use crate::parser::{parse_normal, parse_visual, Act, Cmd, InsertAt, Motion, Op, Parsed, Scroll, Target, TextObj, VAct, VForce, VMode};
+use crate::parser::{parse_normal, parse_visual, waits_for, Wait, Act, Cmd, InsertAt, Motion, Op, Parsed, Scroll, Target, TextObj, VAct, VForce, VMode};
 use crate::vblock::BlockInsert;
 use crate::register::{Reg, Registers};
 use crate::search;
@@ -140,6 +142,23 @@ pub struct Editor {
     pub recording: Option<(char, Vec<Key>)>,
     last_macro: Option<char>,
     macro_depth: usize,
+    pub maps: Maps,
+    /// Keys not run yet: typed ones that may still become a mapping, and
+    /// what mappings and macros put in front of them.
+    typeahead: VecDeque<Ahead>,
+    /// The last key failed (Vim's beep): what is left of a mapping or a
+    /// macro is dropped.
+    pub(crate) beeped: bool,
+}
+
+/// A key (or `<Cmd>`) waiting in the typeahead.
+struct Ahead {
+    item: Item,
+    /// From a `:noremap`: mappings do not apply to it.
+    noremap: bool,
+    /// Not typed (from a mapping, a macro or `:normal`): dropped when a
+    /// command fails.
+    mapped: bool,
 }
 
 impl Default for Editor {
@@ -230,6 +249,9 @@ impl Editor {
             recording: None,
             last_macro: None,
             macro_depth: 0,
+            maps: Maps::default(),
+            typeahead: VecDeque::new(),
+            beeped: false,
         }
     }
 
@@ -249,14 +271,18 @@ impl Editor {
 
     pub fn error(&mut self, s: impl Into<String>) {
         self.msg = Some((s.into(), true));
+        self.beeped = true;
     }
 
     pub fn gutter_width(&self) -> usize {
         window::gutter_width(self.buf(), &self.set)
     }
 
+    /// The keys of a command typed so far, and the ones still waiting to
+    /// see whether they become a mapping.
     pub fn pending_display(&self) -> String {
-        self.pending.iter().map(|k| k.to_string()).collect()
+        let ahead = self.typeahead.iter().filter_map(|a| if let Item::Key(k) = a.item { Some(k) } else { None });
+        self.pending.iter().copied().chain(ahead).map(|k| k.to_string()).collect()
     }
 
     pub(crate) fn indent_unit(&self) -> String {
@@ -322,6 +348,8 @@ impl Editor {
 
     // ---- key dispatch -----------------------------------------------------
 
+    /// Type `keys`, and do not wait for more: keys that could still become
+    /// a longer mapping run as they are (as after 'timeoutlen').
     pub fn feed(&mut self, keys: &[Key]) {
         for &k in keys {
             self.handle_key(k);
@@ -329,18 +357,151 @@ impl Editor {
                 break;
             }
         }
+        self.flush_keys();
     }
 
     pub fn feed_str(&mut self, notation: &str) {
         self.feed(&Key::parse_seq(notation));
     }
 
+    /// A typed key. Mappings apply, so it may wait for the keys after it
+    /// (`keys_waiting`).
     pub fn handle_key(&mut self, key: Key) {
-        if self.macro_depth == 0 && !self.replaying {
+        if !self.replaying {
             if let Some((_, keys)) = &mut self.recording {
                 keys.push(key);
             }
         }
+        self.typeahead.push_back(Ahead { item: Item::Key(key), noremap: false, mapped: false });
+        self.run_typeahead(false);
+    }
+
+    /// Typed keys are waiting for more keys that would complete a mapping.
+    pub fn keys_waiting(&self) -> bool {
+        !self.typeahead.is_empty()
+    }
+
+    /// Stop waiting ('timeoutlen' passed, or no more keys can come).
+    pub fn flush_keys(&mut self) {
+        self.run_typeahead(true);
+    }
+
+    /// Run `keys` to the end as if typed, apart from the keys already
+    /// waiting (`:normal`, a macro). False if a command failed, which drops
+    /// the keys after it.
+    pub(crate) fn run_keys(&mut self, keys: &[Key], remap: bool) -> bool {
+        let outer = std::mem::take(&mut self.typeahead);
+        self.typeahead.extend(keys.iter().map(|&k| Ahead { item: Item::Key(k), noremap: !remap, mapped: true }));
+        self.beeped = false;
+        self.run_typeahead(true);
+        self.typeahead = outer;
+        !self.beeped
+    }
+
+    /// The mappings that apply to the next key (`None`: it is an argument,
+    /// such as the character of `f`).
+    fn map_mode(&self) -> Option<MapMode> {
+        if self.msg.as_ref().is_some_and(|(m, _)| m.contains('\n')) {
+            return None; // any key dismisses the message
+        }
+        match self.mode {
+            Mode::Normal => match waits_for(&self.pending, false) {
+                Wait::Command => Some(MapMode::Normal),
+                Wait::Operator => Some(MapMode::OpPending),
+                Wait::Char => None,
+            },
+            Mode::Visual | Mode::VisualLine | Mode::VisualBlock => (waits_for(&self.pending, true) == Wait::Command).then_some(MapMode::Visual),
+            Mode::Insert | Mode::Replace => (!self.insert_ctrl_r).then_some(MapMode::Insert),
+            Mode::Command => (!self.cmd_ctrl_r).then_some(MapMode::Cmdline),
+        }
+    }
+
+    /// Run the typeahead: replace what a mapping matches by its right-hand
+    /// side, run everything else. Unless `timedout`, stop while the keys
+    /// left could still become a longer mapping.
+    fn run_typeahead(&mut self, timedout: bool) {
+        // Mappings expanded since a key last ran ('maxmapdepth'), and in
+        // all: a mapping that calls itself must not hang the editor.
+        let (mut depth, mut total) = (0, 0);
+        while let Some(front) = self.typeahead.front() {
+            if self.quit {
+                self.typeahead.clear();
+                break;
+            }
+            let key = match front.item {
+                Item::Key(k) => k,
+                Item::Cmd(_) => {
+                    let Some(Ahead { item: Item::Cmd(cmd), .. }) = self.typeahead.pop_front() else { unreachable!() };
+                    self.beeped = false;
+                    self.run_ex(&cmd);
+                    self.finish_key();
+                    self.drop_mapped_if_beeped();
+                    continue;
+                }
+            };
+            // `<Plug>` is mapped wherever it comes from.
+            let plug = key == Key::Plug;
+            let mode = self.map_mode().filter(|_| plug || !front.noremap);
+            if let Some(mode) = mode.filter(|m| !self.maps.is_empty(*m)) {
+                let longest = self.maps.longest(mode);
+                let run: Vec<Key> = self.typeahead.iter().take(longest).map_while(|a| match a.item {
+                    Item::Key(k) if plug || !a.noremap => Some(k),
+                    _ => None,
+                }).collect();
+                let more = !timedout && run.len() == self.typeahead.len();
+                match self.maps.lookup(mode, &run, more) {
+                    Lookup::Partial => return,
+                    Lookup::Full(m) => {
+                        let (n, remap, rhs) = (m.lhs.len(), m.remap, m.rhs.clone());
+                        // A right-hand side that starts with its left-hand
+                        // side: that part is not mapped again (`:h recursive_mapping`).
+                        let keep = if remap && rhs.len() >= n && rhs[..n].iter().zip(&m.lhs).all(|(i, k)| *i == Item::Key(*k)) { n } else { 0 };
+                        depth += 1;
+                        total += 1;
+                        if depth > 1000 || total > 100_000 {
+                            self.typeahead.clear();
+                            self.error("E223: Recursive mapping");
+                            return;
+                        }
+                        self.typeahead.drain(..n);
+                        for (i, item) in rhs.into_iter().enumerate().rev() {
+                            self.typeahead.push_front(Ahead { item, noremap: !remap || i < keep, mapped: true });
+                        }
+                        continue;
+                    }
+                    Lookup::None => {}
+                }
+            }
+            self.typeahead.pop_front();
+            depth = 0;
+            self.beeped = false;
+            if plug {
+                // No such `<Plug>` name: skip it rather than run its letters.
+                while let Some(a) = self.typeahead.pop_front() {
+                    if a.item == Item::Key(Key::Char(')')) {
+                        break;
+                    }
+                }
+                self.beeped = true;
+            } else {
+                self.exec_key(key);
+            }
+            self.drop_mapped_if_beeped();
+        }
+    }
+
+    /// After a failed command, the rest of the mapping or macro it came
+    /// from is not run (typed keys stay), as in Vim.
+    fn drop_mapped_if_beeped(&mut self) {
+        if self.beeped {
+            while self.typeahead.front().is_some_and(|a| a.mapped) {
+                self.typeahead.pop_front();
+            }
+        }
+    }
+
+    /// Run one key, after mappings.
+    pub(crate) fn exec_key(&mut self, key: Key) {
         if self.msg.as_ref().is_some_and(|(m, _)| m.contains('\n')) {
             self.msg = None;
             if matches!(key, Key::Enter | Key::Char(' ') | Key::Esc) {
@@ -481,6 +642,7 @@ impl Editor {
             Parsed::Incomplete => return,
             Parsed::Invalid => {
                 self.pending.clear();
+                self.beeped = true;
                 return;
             }
             Parsed::Done(c) => c,
@@ -543,8 +705,13 @@ impl Editor {
                     self.enter_cmdline(CmdKind::Search(fwd), String::new());
                     return;
                 }
-                if let Some(r) = self.op_range(op, target, count) {
-                    self.apply_op(op, r, cmd.reg, 1);
+                match self.op_range(op, target, count) {
+                    Some(r) => self.apply_op(op, r, cmd.reg, 1),
+                    // Like Vim, `x` on an empty line, `X` in the first
+                    // column and `diw` on an empty line do nothing, but
+                    // they are not failures: a macro goes on. Neither is
+                    // `%` (Neovim maps it to matchit, which never fails).
+                    None => self.beeped = !matches!(target, Target::Motion(Motion::Left | Motion::Right | Motion::MatchPair) | Target::Object(TextObj::Word(_), _)),
                 }
             }
             Act::Insert(at) => self.start_insert(at, n),
@@ -591,6 +758,8 @@ impl Editor {
                     }
                     self.mode = m;
                     self.vanchor = a;
+                } else {
+                    self.beeped = true;
                 }
             }
             Act::CmdLine => self.enter_cmdline(CmdKind::Ex, String::new()),
@@ -656,6 +825,7 @@ impl Editor {
             done += 1;
         }
         let Some(last) = last else {
+            self.beeped = true;
             self.info(if older { "Already at oldest change" } else { "Already at newest change" });
             return false;
         };
@@ -692,6 +862,7 @@ impl Editor {
         match self.buf().undo.path_to(seq) {
             Some(steps) => self.undo_run(&steps, older),
             None => {
+                self.beeped = true;
                 self.info(if older { "Already at oldest change" } else { "Already at newest change" });
                 false
             }
@@ -701,13 +872,7 @@ impl Editor {
     fn stop_recording(&mut self) {
         if let Some((r, mut keys)) = self.recording.take() {
             keys.pop(); // the `q` that stopped recording
-            let text: String = keys.iter().map(|k| k.to_notation()).collect();
-            let reg = Reg { text, linewise: false, block: None };
-            if r.is_ascii_uppercase() {
-                self.regs.yank(Some(r), reg);
-            } else {
-                self.regs.yank(Some(r.to_ascii_lowercase()), reg);
-            }
+            self.regs.record(r, Key::to_register(&keys));
         }
     }
 
@@ -732,21 +897,22 @@ impl Editor {
             self.last_macro = Some(r);
             return;
         }
-        let Some(reg) = self.regs.get(r) else { return };
+        let Some(reg) = self.regs.get(r).filter(|reg| !reg.text.is_empty()) else {
+            self.beeped = true;
+            return;
+        };
         if self.macro_depth > 100 {
             self.error("E169: Command too recursive");
             return;
         }
         self.last_macro = Some(r);
-        let keys = Key::parse_seq(&reg.text);
+        let keys = Key::parse_register(&reg.text);
         self.macro_depth += 1;
-        'outer: for _ in 0..n {
-            for &k in &keys {
-                self.handle_key(k);
-                if self.quit || self.msg.as_ref().is_some_and(|(_, err)| *err) {
-                    // Like Vim, an error aborts the rest of the macro.
-                    break 'outer;
-                }
+        for _ in 0..n {
+            // Like Vim, a command that fails aborts the rest of the macro
+            // (and, through `beeped`, of the macro or mapping that ran it).
+            if !self.run_keys(&keys, true) || self.quit {
+                break;
             }
         }
         self.macro_depth -= 1;
@@ -761,7 +927,10 @@ impl Editor {
             return;
         }
         let before = self.buf().cursor;
-        let Some((p, _)) = self.eval_motion(m, count, false) else { return };
+        let Some((p, _)) = self.eval_motion(m, count, false) else {
+            self.beeped = m != Motion::MatchPair;
+            return;
+        };
         let keeps_col = !self.set.startofline && m.honours_sol();
         if keeps_col {
             // The column came from the desired column; keep it (and fix it
@@ -1394,7 +1563,7 @@ impl Editor {
 
     fn put(&mut self, reg: Option<char>, after: bool, n: usize) {
         let name = reg.unwrap_or('"');
-        let Some(r) = self.regs.get(name) else {
+        let Some(r) = self.regs.get_text(name) else {
             self.error(format!("E353: Nothing in register {name}"));
             return;
         };
@@ -1462,6 +1631,7 @@ impl Editor {
         let b = self.bufm();
         let cur = b.cursor;
         if cur.col + n > b.line_len(cur.line) {
+            self.beeped = true;
             return;
         }
         let idx = b.pos_to_idx(cur);
@@ -1480,6 +1650,7 @@ impl Editor {
         let cur = b.cursor;
         let len = b.line_len(cur.line);
         if len == 0 {
+            self.beeped = true;
             return;
         }
         let end = (cur.col + n).min(len);
@@ -1509,6 +1680,8 @@ impl Editor {
             }
         }
         if i >= len {
+            // No number on the line fails; an empty line does not (Vim).
+            self.beeped = len > 0;
             return;
         }
         let mut s = i;
@@ -1540,6 +1713,7 @@ impl Editor {
         // `.` inside what `.` replays (e.g. typed text that a failed command
         // left to Normal mode) would replay itself for ever.
         if keys.is_empty() || self.replaying {
+            self.beeped = keys.is_empty();
             return;
         }
         if let Some(c) = count {
@@ -1550,12 +1724,13 @@ impl Editor {
             }
             keys.splice(i..j, c.to_string().chars().map(Key::Char));
         }
+        // What `.` repeats is the command after mappings: run it as it is.
         self.replaying = true;
         for k in keys {
-            self.handle_key(k);
+            self.exec_key(k);
         }
         if matches!(self.mode, Mode::Insert | Mode::Replace) {
-            self.handle_key(Key::Esc);
+            self.exec_key(Key::Esc);
         }
         self.replaying = false;
     }
@@ -1748,7 +1923,7 @@ impl Editor {
         if self.insert_ctrl_r {
             self.insert_ctrl_r = false;
             if let Key::Char(c) = key {
-                if let Some(r) = self.regs.get(c) {
+                if let Some(r) = self.regs.get_text(c) {
                     self.insert_text(&r.text);
                 }
             }
@@ -2098,6 +2273,7 @@ impl Editor {
             Parsed::Invalid => {
                 self.want = Want::Keep;
                 self.pending.clear();
+                self.beeped = true;
                 return;
             }
             Parsed::Done(c) => c,
@@ -2143,6 +2319,9 @@ impl Editor {
                             self.bufm().cursor = Pos::new(z, 0);
                         }
                     }
+                } else {
+                    // Not for `iw` on an empty line (see the operators).
+                    self.beeped = !matches!(o, TextObj::Word(_));
                 }
             }
             VAct::Reselect => {
@@ -2222,7 +2401,7 @@ impl Editor {
             }
             VAct::Put(keep_regs) => {
                 let name = cmd.reg.unwrap_or('"');
-                let Some(rg) = self.regs.get(name) else {
+                let Some(rg) = self.regs.get_text(name) else {
                     self.error(format!("E353: Nothing in register {name}"));
                     return;
                 };
@@ -2818,6 +2997,81 @@ mod tests {
         e.feed_str(":wq<CR>");
         assert!(e.quit);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "ello\r\nworld\r\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn mappings_wait_for_more_keys() {
+        let mut e = ed("one two\nthree\nfour");
+        let text = |e: &Editor| e.buf().text.to_string();
+        for c in ["nnoremap ,d dd", "nnoremap ,dd x", "inoremap jk <Esc>", "vnoremap K <Cmd>set nonu<CR>", "nmap ga gb", "nmap gb ga"] {
+            e.run_ex(c);
+            assert_eq!(e.msg, None, "{c}");
+        }
+        let typed = |e: &mut Editor, s: &str| Key::parse_seq(s).into_iter().for_each(|k| e.handle_key(k));
+        // `,` may start a mapping: it does not run yet. `,d` is a mapping,
+        // but `,dd` may still follow.
+        typed(&mut e, ",");
+        assert!(e.keys_waiting());
+        assert_eq!(e.pending_display(), ",");
+        typed(&mut e, "d");
+        assert!(e.keys_waiting());
+        assert_eq!(text(&e), "one two\nthree\nfour");
+        // 'timeoutlen' passes: the shorter mapping runs.
+        e.flush_keys();
+        assert!(!e.keys_waiting());
+        assert_eq!(text(&e), "three\nfour");
+        // The third key completes the longer one at once.
+        typed(&mut e, ",dd");
+        assert!(!e.keys_waiting());
+        assert_eq!(text(&e), "hree\nfour");
+        // Not a mapping after all: the keys run as typed.
+        typed(&mut e, ",x");
+        assert_eq!(text(&e), "ree\nfour");
+        // Insert mode: `j` waits, then is typed, or ends the insert with `k`.
+        typed(&mut e, "ij");
+        assert!(e.keys_waiting());
+        assert_eq!(text(&e), "ree\nfour");
+        typed(&mut e, "x");
+        assert_eq!(text(&e), "jxree\nfour");
+        typed(&mut e, "jk");
+        assert_eq!(e.mode, Mode::Normal);
+        // What is recorded is what was typed; `@a` maps it again.
+        typed(&mut e, "qa,ddq");
+        assert_eq!(e.regs.get('a').unwrap().text, ",dd");
+        assert_eq!(text(&e), "jree\nfour");
+        e.feed_str("@a");
+        assert_eq!(text(&e), "jee\nfour");
+        // `<Cmd>` runs without leaving Visual mode.
+        e.feed_str("vK");
+        assert_eq!(e.mode, Mode::Visual);
+        assert!(!e.set.number);
+        e.feed_str("<Esc>");
+        // Mappings that call each other end with an error, not a hang.
+        e.feed_str("ga");
+        assert_eq!(e.msg, Some(("E223: Recursive mapping".into(), true)));
+        assert!(!e.keys_waiting());
+        e.run_ex("nmap ,");
+        let list = e.msg.clone().unwrap().0;
+        assert!(list.contains("n  ,d           * dd") && list.contains(",dd"), "{list}");
+        e.feed_str("<CR>:nunmap ,dd<CR>,d");
+        assert_eq!(text(&e), "four");
+    }
+
+    #[test]
+    fn sources_a_kirirc() {
+        let dir = std::env::temp_dir().join(format!("kiri-rc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rc = dir.join("kirirc");
+        std::fs::write(&rc, "\" comment\n\nset ts=4 \" trailing comment\nlet mapleader = \"\\<Space>\"\nnnoremap <leader>d\n      \\ dd\nbogus command\nsilent! set nosuchoption\nset sw=2\nsecond error\n").unwrap();
+        let mut e = ed("a\nb");
+        let err = e.source(&rc).unwrap_err();
+        // The first error is reported; the lines after it still ran.
+        assert!(err.ends_with("kirirc:7: E492: Not an editor command: bogus command"), "{err}");
+        assert_eq!((e.set.tabstop, e.set.shiftwidth), (4, 2));
+        e.feed_str(" d");
+        assert_eq!(e.buf().text.to_string(), "b");
+        assert!(e.source(&dir.join("none")).unwrap_err().starts_with("E484"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

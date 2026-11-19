@@ -378,6 +378,43 @@ fn scroll_key(k: Key) -> Option<Scroll> {
     })
 }
 
+/// What the keys typed so far wait for: this decides which mappings apply
+/// to the next key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wait {
+    /// A command (a count or a register may have been typed).
+    Command,
+    /// The motion or text object of an operator.
+    Operator,
+    /// The rest of a command or an argument (`f{char}`, `g…`, `"x`): never
+    /// mapped.
+    Char,
+}
+
+pub fn waits_for(keys: &[Key], visual: bool) -> Wait {
+    use Key::*;
+    let mut i = 0;
+    if !matches!(prefix(keys, &mut i), P::Ok(_)) {
+        return Wait::Char;
+    }
+    let Some(&k) = keys.get(i) else { return Wait::Command };
+    if visual {
+        return Wait::Char;
+    }
+    let oplen = match (k, keys.get(i + 1)) {
+        (Char('d' | 'c' | 'y' | '>' | '<'), _) => 1,
+        (Char('g'), Some(Char('u' | 'U' | '~' | 'q' | 'w'))) => 2,
+        _ => return Wait::Char,
+    };
+    let mut j = i + oplen;
+    count_at(keys, &mut j);
+    if j == keys.len() {
+        Wait::Operator
+    } else {
+        Wait::Char
+    }
+}
+
 pub fn parse_normal(keys: &[Key]) -> Parsed<Cmd> {
     use Key::*;
     let mut i = 0;
@@ -682,6 +719,19 @@ mod tests {
         assert_eq!(done("2qa").act, Act::Record('a'));
         assert_eq!(done("\"bqc").act, Act::Record('c'));
         assert_eq!(done("ZZ").act, Act::WriteQuit);
+        let w = |s: &str, visual| waits_for(&Key::parse_seq(s), visual);
+        for s in ["", "3", "\"a", "\"a2", "2\"a3"] {
+            assert_eq!(w(s, false), Wait::Command, "{s}");
+            assert_eq!(w(s, true), Wait::Command, "{s}");
+        }
+        for s in ["d", "2d3", "\"ay", "gu", "gq2", ">"] {
+            assert_eq!(w(s, false), Wait::Operator, "{s}");
+        }
+        for s in ["\"", "g", "f", "df", "di", "dg", "z", "r", "q", "@", "m", "<C-w>", "<C-w>2", "'", "2g"] {
+            assert_eq!(w(s, false), Wait::Char, "{s}");
+        }
+        assert_eq!(w("d", true), Wait::Char);
+        assert_eq!(w("i", true), Wait::Char);
         assert_eq!(done("@@").act, Act::PlayMacro('@'));
     }
 

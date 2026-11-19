@@ -129,7 +129,7 @@ fn command(r: &mut Rng) -> String {
         8 => format!(
             "{}{c}{}",
             reg(r),
-            r.pick(&["x", "X", "D", "Y", "p", "P", "J", "gJ", "rx", "r<CR>", "~", "u", "<C-r>", ".", "<C-a>", "<C-x>", "ma", "gv<Esc>", "g-", "g+", "u", "g-"])
+            r.pick(&["x", "X", "D", "Y", "p", "P", "J", "gJ", "rx", "r<CR>", "~", "u", "<C-r>", ".", "<C-a>", "<C-x>", "ma", "gv<Esc>", "g-", "g+", "u", "g-", " d", ",x", "Q", "gz", "K"])
         ),
         9 | 10 => {
             let mode = r.pick(&["v", "V", "<C-v>", "<C-v>"]);
@@ -150,6 +150,13 @@ fn command(r: &mut Rng) -> String {
                 "s/a/b/g", "%s/x/yy/", "s/\\(a\\)/\\1\\1/", "&", "g/a/d", "v/b/d", "g/x/s/x/z/", "2,3m0", "t.", "sort", "sort!",
                 "3", "$", ".,+1d", "%j", "j!", ">", "<lt>", "normal Ax", "%normal x", "undo", "redo", "y a", "d b", "noh",
                 "set sol", "set nosol", "set rnu", "set nonu", "set nowrap", "set wrap", "set tw=12", "set tw=0", "undo 0", "undo 2", "undo 99", "earlier 3", "later 2", "earlier 1f", "later 10s", "earlier 5s", "earlier 9223372036854775807d", "later 9223372036854775807", "later 9223372036854775807f", "2;+1d", "/a/", "?b?", "registers",
+                // Mappings, also ones that call themselves (they end when a command fails, or with E223).
+                // The one that leaves the command line open must not start a command that takes a file name.
+                "nnoremap J 2j", "nmap Q jQ", "nmap x xl", "nmap w wx", "nnoremap <Space>d dd", "inoremap jk <Esc>", "inoremap a <C-r>", "vnoremap H ^",
+                "onoremap W $", "nnoremap K <Cmd>s/a/b/<CR>", "vnoremap K <Cmd>normal! o<CR>", "nmap gz <Plug>(none)x", "nmap a b", "nmap b a",
+                "nnoremap dd <Nop>", "nnoremap gq :noh", "cnoremap a b", "noremap l <Cmd>normal l<CR>", "nmap u u.", "nmap . .j", "nmap @ @a",
+                "nunmap J", "nmapclear", "mapclear", "imapclear", "cmapclear", "nmap", "silent! nunmap zz", "let mapleader = ','", "nnoremap <Leader>x x",
+                "normal! Jx", "normal vj", "2,3normal dd",
             ])
         ),
         13 => r
@@ -260,6 +267,12 @@ fn run_case(seed: u64) -> Result<(), String> {
             if std::env::var_os("KIRI_FUZZ_VERBOSE").is_some() {
                 eprintln!("{keys:?}");
             }
+            // A mapping may leave the command line open (`:nnoremap gq :noh`).
+            // Close it, or the next keys could spell a command that writes
+            // a file (`x` then `?x<CR>` is `:x?x`).
+            if e.mode == Mode::Command {
+                e.feed_str("<C-c>");
+            }
             e.feed_str(&keys);
             if e.quit {
                 return;
@@ -268,7 +281,10 @@ fn run_case(seed: u64) -> Result<(), String> {
         }
         e.feed_str("<Esc><Esc>");
         check(&e, "<Esc><Esc>");
-        // Undo everything, then redo everything: back to the same text.
+        // Undo everything, then redo everything: back to the same text
+        // (with the keys meaning what they say: no mappings).
+        e.run_ex("mapclear");
+        e.run_ex("mapclear!");
         let text = e.buf().text.to_string();
         let n = e.buf().undo.depth();
         e.feed_str(&"u".repeat(n));

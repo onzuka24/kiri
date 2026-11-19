@@ -137,6 +137,56 @@ CASES = [
   *[(TALL, ":set nonu so=0<CR>" + k) for k in ["Lx", "Mx", "Hx", "GHx", "GMx", "20jztHx", "20jzbLx", "20jzzHx", "20jzzLx",
                                                 "20jzzMx", "<C-e>Hx", "3<C-e>Lx", "G<C-y>Lx", "20Gzt<C-y>Hx"]],
 ]
+# Mappings: the same kirirc is read by Neovim (`nvim --clean -u`) and kiri.
+MAPRC = """\" a comment
+let mapleader = " "
+nnoremap U <C-r>
+nnoremap H ^
+vnoremap H ^
+nnoremap J 10j
+vnoremap J 10j
+nnoremap K 10k
+nnoremap L $
+vnoremap L $
+nnoremap <leader>d dd
+nnoremap <Leader>D <Cmd>2d<CR>
+nnoremap <silent> <leader>s :s/line/LINE/<CR>
+nmap <leader>x <leader>dp
+nnoremap <leader>dd ix<Esc>
+nmap Q jQ
+nmap gz <Plug>(del-word)w
+nnoremap <Plug>(del-word) dw
+noremap <Plug>(up) k
+nnoremap gk <Plug>(up)x
+onoremap W $
+inoremap jk <Esc>
+inoremap <C-b> <Left>
+cnoremap <C-a> 3
+nnoremap <leader>c :4
+nnoremap dj jdd
+nnoremap z1 <Nop>
+nnoremap <leader>j <Cmd>normal! 2j<CR>x
+nnoremap <leader>n <Cmd>normal J<CR>x
+vnoremap <leader>u <Cmd>normal! o<CR>d
+"""
+CASES += [(NUMBERED, k, "txt", MAPRC) for k in [
+    "xxU", "wHx", "vHd", "Jx", "3Jx", "JKx", "Lx", "vLd", "dLx", "dHx", " dx", "j dx", "j Dx", " sx", "2j xx", " ddx",
+    " dix", "j x", "Qx", "13GQx", "gzx", "jgkx", "dWx", "yWP", "vWd", "iajkx", "iaj<Esc>x", "ijjkx", "iabc<C-b>X<Esc>",
+    ":<C-a>d<CR>x", " c<CR>x", "djx", "15Gdjx", "fedjx", "qqjxq@qx", "qajxq@ax", "z1x", "dz1x", " jx", " nx", "jv u",
+    "\"a ddp", "2 dx", "d dx", "f x", "r x", "g x", "ma'aJx", "Y", "jwYP", "v$Yp", ":nunmap Y<CR>wYP", ":unmap H<CR>jwHx",
+    ":nmap H L<CR>Hx", ":nnoremap x dd<CR>jx.", ":nmapclear<CR>3Jx", ":nnoremap a b<CR>:nunmap a<CR>wax<Esc>",
+    ":s/1/&&/<CR>j&", "qajddq3@a", "qaGjxq:1<CR>@aix<Esc>", ":normal Jx<CR>", ":normal! Jx<CR>", ":2,3normal  dp<CR>",
+    ":normal Gjdd<CR>", ":%normal jdd<CR>", ":%normal dd<CR>", ":%normal yyp<CR>", ":2,4normal ox<CR>", ":%normal Lx<CR>", ":2,3normal dj<CR>",
+    ":nmap j jj<CR>jx", ":nmap w wx<CR>w", ":nmap a b<CR>:nmap b a<CR>ax", ":nmap l lx<CR>3Gl", ":nmap u u.<CR>xxu",
+    ":nmap dd ddk<CR>3Gdd", ":nmap <lt>C-a> <lt>C-a>j<CR>:1<CR>$<C-a>",
+    ":normal vj<CR>d", ":normal ix<CR>x", ":normal d<CR>w", "qqxq", "qQjxq@qx", "qqxqqQxq", "v:normal! o<CR>", ":let mapleader = ','<CR>:nnoremap <lt>leader>d x<CR>,d dx",
+    ":silent! nunmap nosuch<CR>x", ":silent! bogus<CR>x", ":nnoremap <lt>C-n> dd<CR><C-n>j<C-n>",
+]]
+# A command that fails ends a macro; `x` on an empty line and `X` in the
+# first column do nothing but do not fail.
+CASES += [(PROSE, k) for k in ["qaxjq5@a", "qaXjq5@a", "jqaxjq5@a", "qalxjq5@a", "qahxjq5@a", "qa2xjq5@a", "qadljq5@a", "qaylpjq5@a",
+                               "qawxq20@a", "qafoxq9@a", "qa/zzz<CR>xq@a", "qa:s/q/Q/<CR>xq2@ax", "qarZjq9@a", "qa~jq9@a", "qaJq9@a",
+                               "qaddq9@a", "qa>>jq9@a", "qa<C-a>jq5@a", "qaguiwjq5@a", "qaYpjjq5@a", "qadiwjq5@a", "qatqxq5@a"]]
 # Differences from Neovim that are accepted, with the reason (none at the
 # moment; #21 fixed the last ones).
 KNOWN = {}
@@ -160,10 +210,10 @@ def run(args, path, text):
     with open(path, newline="") as f:
         return f.read()
 
-def run_nvim(text, keys, opts, path):
+def run_nvim(text, keys, opts, path, rc=None):
     with open(path, "w", newline="") as f:
         f.write(text)
-    nv = Nvim([opts.nvim, "--embed", "--headless", "--clean", "-n", path])
+    nv = Nvim([opts.nvim, "--embed", "--headless", "--clean", *(["-u", rc] if rc else []), "-n", path])
     try:
         nv.request("nvim_command", SETTINGS)
         # One call: Nvim answers requests only when idle, not while waiting
@@ -177,6 +227,9 @@ def run_nvim(text, keys, opts, path):
             t = nv.request("nvim_call_function", "getreg", [r])
             if t:
                 kind = nv.request("nvim_call_function", "getregtype", [r])
+                # A recorded macro can hold a K_IGNORE (bytes 80 fd 35) that
+                # Nvim puts after a character argument: not a key.
+                t = t.replace("\ufffd\ufffd5", "")
                 regs[r] = (t, "line" if kind == "V" else "block" if kind.startswith("\x16") else "char")
         try:
             nv.request("nvim_command", "w")
@@ -189,13 +242,13 @@ def run_nvim(text, keys, opts, path):
     with open(path, newline="") as f:
         return f.read(), {"cursor": (line - 1, col - 1), "regs": regs}
 
-def run_kiri(text, keys, opts, path):
+def run_kiri(text, keys, opts, path, rc=None):
     with open(path, "w", newline="") as f:
         f.write(text)
     calls = [("keys", {"keys": keys + "<Esc><Esc>"}), ("state", {}), ("registers", {}), ("ex", {"cmd": "w"})]
     inp = "".join(json.dumps({"id": i, "method": m, "params": p}) + "\n" for i, (m, p) in enumerate(calls))
     try:
-        out = subprocess.run([opts.kiri, "--embed", "--clean", "-c", "set nosi", path], input=inp,
+        out = subprocess.run([opts.kiri, "--embed", "--clean", *(["-u", rc] if rc else []), "-c", "set nosi", path], input=inp,
                              capture_output=True, text=True, timeout=20).stdout
     except subprocess.TimeoutExpired:
         return "<timeout>", None
@@ -211,18 +264,23 @@ def run_kiri(text, keys, opts, path):
     return text, {"cursor": (st["cursor"]["line"], st["cursor"]["col"]),
                   "regs": {r: (v["text"], "line" if v["linewise"] else "block" if v.get("blockwise") else "char") for r, v in regs.items()}}
 
-def run_vim(text, keys, opts, path):
+def run_vim(text, keys, opts, path, rc=None):
     norm = 'exe "norm ' + vim_keys(keys) + '"'
     # `wq` only closes a window when there are several; `qa!` then exits.
-    args = [opts.vim, "-u", "NONE", "-i", "NONE", "-N", "-n", "-es", "-c", SETTINGS,
+    args = [opts.vim, "-u", rc or "NONE", "-i", "NONE", "-N", "-n", "-es", "-c", SETTINGS,
             "-c", "1", "-c", norm, "-c", "wq", "-c", "qa!"]
     return run(args, path, text)
 
-def run_case(i, text, keys, opts, work, ext="txt"):
+def run_case(i, text, keys, opts, work, ext="txt", rc=None):
     # The extension sets the file type, which can matter (e.g. 'comments').
-    n = run_nvim(text, keys, opts, os.path.join(work, f"{i}-n.{ext}"))
-    k = run_kiri(text, keys, opts, os.path.join(work, f"{i}-k.{ext}"))
-    v = run_vim(text, keys, opts, os.path.join(work, f"{i}-v.{ext}"))
+    # `rc` is the text of a kirirc that all three read (`-u`): mappings.
+    if rc:
+        with open(os.path.join(work, f"{i}.rc"), "w") as f:
+            f.write(rc)
+        rc = f.name
+    n = run_nvim(text, keys, opts, os.path.join(work, f"{i}-n.{ext}"), rc)
+    k = run_kiri(text, keys, opts, os.path.join(work, f"{i}-k.{ext}"), rc)
+    v = run_vim(text, keys, opts, os.path.join(work, f"{i}-v.{ext}"), rc)
     return n, k, v
 
 def version(exe):
@@ -248,14 +306,14 @@ def main():
     shutil.rmtree(work, ignore_errors=True)
 
     unexpected, fixed, known, vim_diff = [], [], [], []
-    for (text, keys, *_), ((nf, ns), (kf, ks), vf) in zip(CASES, results):
-        case = (text, keys)
+    for (text, keys, *more), ((nf, ns), (kf, ks), vf) in zip(CASES, results):
+        case = (text, keys, *more) if len(more) > 1 else (text, keys)
         what = [w for w, a, b in (("file", nf, kf), ("cursor", ns and ns["cursor"], ks and ks["cursor"]),
                                   ("registers", ns and ns["regs"], ks and ks["regs"])) if a != b]
         if vf != nf:
             vim_diff.append((keys, text, vf, nf))
         if what and case not in KNOWN:
-            unexpected.append((keys, text, what, (nf, ns), (kf, ks)))
+            unexpected.append((keys + (f" rc={more[1]!r}" if len(more) > 1 else ""), text, what, (nf, ns), (kf, ks)))
         elif not what and case in KNOWN:
             fixed.append(keys)
         elif what:
