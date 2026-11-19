@@ -40,7 +40,7 @@ import argparse, json, os, pty, select, shutil, subprocess, sys, textwrap, threa
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BRIDGE = os.path.join(HERE, "kiri_mcp.py")
-KIRI_TOOLS = ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_search", "kiri_save", "kiri_commit", "kiri_wait_changes"]
+KIRI_TOOLS = ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_write", "kiri_search", "kiri_save", "kiri_commit", "kiri_wait_changes"]
 DONE = "The task is done when the file on disk holds the change. Do not run anything. Reply with one short sentence when you are done."
 
 # ---- the tasks ---------------------------------------------------------

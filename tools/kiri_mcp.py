@@ -27,6 +27,7 @@ The tools (lines are numbered from 1, as editors show them):
     kiri_substitute     replace every match of a regular expression
     kiri_edit           replace a range of lines, saying what they held
     kiri_insert         insert lines before a line
+    kiri_write          write a whole file (one only you are editing, or a new one)
     kiri_search         find a regular expression in a file
     kiri_save           write a file to disk
     kiri_commit         commit to git the changes this agent made, and only those
@@ -185,6 +186,26 @@ TOOLS = [
         },
     },
     {
+        "name": "kiri_write",
+        "description": (
+            "Write the whole content of a file in the shared kiri editor session: for a new file, or to rewrite a file that only you "
+            "are editing. Read the whole file with kiri_read first (not needed for a new or empty file). The write is refused if "
+            "anyone changed the file after you last read it, so it never wipes out someone else's work: then read it again, or change "
+            "only your part with kiri_replace. Lines you leave as they were do not count as your changes for kiri_commit. For a few "
+            "changes in a large file, kiri_replace or kiri_substitute is faster (you write less)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Path of the file."},
+                "content": {"type": "string", "description": "The whole new content of the file."},
+                "save": {"type": "boolean", "description": "Also write the file to disk after the change. Default: false."},
+            },
+            "required": ["path", "content"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "kiri_save",
         "description": "Write a file of the shared kiri editor session to disk. Until then edits are only in the editor (tests and other programs read the disk).",
         "inputSchema": {
@@ -320,6 +341,7 @@ class Bridge:
         self.watch = None       # a second connection, subscribed to changes
         self.seen = {}          # path -> version when last reported
         self.mine = {}          # path -> the hunks this agent made and has not committed
+        self.known = {}         # path -> version of the file whose whole content this agent has seen
 
     @staticmethod
     def path(args):
@@ -347,6 +369,9 @@ class Bridge:
         if args.get("end_line") is not None:
             params["end"] = int(args["end_line"])
         r = self.kiri.call("get_lines", **params)
+        end = args.get("end_line")
+        if start == 1 and (end is None or len(r["lines"]) < int(end)):
+            self.known[path] = r["version"]   # the whole file: kiri_write may replace it
         if not r["lines"]:
             return f"{path}: no lines in that range (version {r['version']})"
         return f"{numbered(r['lines'], r['start'] + 1)}\n\n({path}, lines {r['start'] + 1}-{r['start'] + len(r['lines'])}, version {r['version']})"
@@ -364,7 +389,7 @@ class Bridge:
         line = text.count("\n", 0, index)
         return {"line": line, "col": index - (text.rfind("\n", 0, index) + 1)}
 
-    def _apply(self, path, text, spans):
+    def _apply(self, path, text, spans, seen=None):
         """Replace `spans` ((start, end, new) by string index into `text`,
         the file as just read) in one step: all of them, or none."""
         edits = [{"start": self._pos(text, a), "end": self._pos(text, z), "text": new, "expect": text[a:z]} for a, z, new in spans]
@@ -378,6 +403,7 @@ class Bridge:
         for a, z, new in sorted(spans, reverse=True):
             after = after[:a] + new + after[z:]
         self._remember(path, text, after)
+        self._edited(path, seen, r["version"])
         return r
 
     # ---- what this agent changed, for kiri_commit -------------------------
@@ -385,6 +411,12 @@ class Bridge:
     @staticmethod
     def _lines(text):
         return [] if text == "" else text.split("\n")
+
+    def _edited(self, path, seen, now):
+        """This agent changed `path` from version `seen` (read just before)
+        to `now`. If it knew the whole file at `seen`, it knows it at `now`."""
+        if self.known.get(path) == seen:
+            self.known[path] = now
 
     def _remember(self, path, before, after):
         """Note the change from `before` to `after` (the file around this
@@ -524,7 +556,8 @@ class Bridge:
             pairs = [{"old_text": args["old_text"], "new_text": args["new_text"]}]
         if not pairs:
             raise ToolError("edits is empty")
-        text = self.kiri.call("get_text", path=path)["text"]
+        got = self.kiri.call("get_text", path=path)
+        text, seen = got["text"], got["version"]
         spans, problems = [], []
         for k, p in enumerate(pairs, 1):
             old = p["old_text"]
@@ -543,7 +576,7 @@ class Bridge:
             problems.append("two edits overlap: merge them into one")
         if problems:
             raise ToolError("Nothing was changed.\n" + "\n".join(problems))
-        r = self._apply(path, text, spans)
+        r = self._apply(path, text, spans, seen)
         lines = ", ".join(str(text.count("\n", 0, a) + 1) for a, _, _ in ordered[:30])
         return self._saved(args, path, f"replaced {len(spans)} piece(s) of {path} at line(s) {lines} (now {r['line_count']} lines, version {r['version']})")
 
@@ -553,7 +586,8 @@ class Bridge:
             rx = re.compile(args["pattern"], re.MULTILINE)
         except re.error as e:
             raise ToolError(f"bad regular expression: {e}")
-        text = self.kiri.call("get_text", path=path)["text"]
+        got = self.kiri.call("get_text", path=path)
+        text, seen = got["text"], got["version"]
         matches = list(rx.finditer(text))
         lines = [text.count("\n", 0, m.start()) + 1 for m in matches]
         shown = ", ".join(map(str, lines[:40])) + (" ..." if len(lines) > 40 else "")
@@ -566,7 +600,7 @@ class Bridge:
             spans = [(m.start(), m.end(), m.expand(args["replacement"])) for m in matches]
         except (re.error, IndexError) as e:
             raise ToolError(f"bad replacement: {e}")
-        r = self._apply(path, text, spans)
+        r = self._apply(path, text, spans, seen)
         return self._saved(args, path, f"replaced {len(spans)} match(es) in {path} at line(s) {shown} (now {r['line_count']} lines, version {r['version']})")
 
     def kiri_edit(self, args):
@@ -576,7 +610,8 @@ class Bridge:
             raise ToolError("need 1 <= start_line <= end_line (use kiri_insert to add lines without replacing any)")
         new = args["new_text"]
         lines = [] if new == "" else new.split("\n")
-        before = self._lines(self.kiri.call("get_text", path=path)["text"])
+        got = self.kiri.call("get_text", path=path)
+        before, seen = self._lines(got["text"]), got["version"]
         try:
             r = self.kiri.call("set_lines", path=path, start=start - 1, end=end, lines=lines, expect=args["expect"])
         except ToolError as e:
@@ -589,12 +624,14 @@ class Bridge:
                 f"(the file has {d.get('line_count')} lines, version {d.get('version')}). If your text moved, find it with kiri_read or use kiri_replace."
             )
         self._remember(path, "\n".join(before), "\n".join(before[:start - 1] + lines + before[end:]))
+        self._edited(path, seen, r["version"])
         return self._saved(args, path, f"replaced lines {start}-{end} of {path} with {len(lines)} line(s) (now {r['line_count']} lines, version {r['version']})")
 
     def kiri_insert(self, args):
         path, line = self.path(args), int(args["line"])
         lines = args["text"].split("\n")
-        text = self.kiri.call("get_text", path=path)["text"]
+        got = self.kiri.call("get_text", path=path)
+        text, seen = got["text"], got["version"]
         count = 0 if text == "" else text.count("\n") + 1
         if line < 1 or line > count + 1:
             raise ToolError(f"line {line} is out of range: the file has {count} lines (use {count + 1} to append)")
@@ -605,7 +642,30 @@ class Bridge:
             r = self.kiri.call("set_lines", path=path, start=line - 1, end=line - 1, lines=lines)
         before = self._lines(text)
         self._remember(path, text, "\n".join(before[:line - 1] + lines + before[line - 1:]))
+        self._edited(path, seen, r["version"])
         return self._saved(args, path, f"inserted {len(lines)} line(s) before line {line} of {path} (now {r['line_count']} lines, version {r['version']})")
+
+    def kiri_write(self, args):
+        path, content = self.path(args), args["content"]
+        got = self.kiri.call("get_text", path=path)
+        text, version = got["text"], got["version"]
+        if text != "" and self.known.get(path) != version:
+            if path in self.known:
+                raise ToolError("Nothing was written: the file changed after you last read it (someone else edited it). Read it again "
+                                "and write again, or change only your part with kiri_replace.")
+            raise ToolError("Nothing was written: read the whole file with kiri_read first (a write replaces everything in it).")
+        new = content[:-1] if content.endswith("\n") else content   # the editor holds no final newline
+        lines = self._lines(new)
+        count = 0 if text == "" else text.count("\n") + 1
+        try:
+            r = self.kiri.call("set_lines", path=path, start=0, end=max(count, 1), lines=lines, if_version=version)
+        except ToolError as e:
+            if getattr(e, "code", None) == 409:
+                raise ToolError("Nothing was written: the file changed while the write was on its way (someone else edited it). Read it again.")
+            raise
+        self._remember(path, text, new)
+        self.known[path] = r["version"]
+        return self._saved(args, path, f"wrote {len(lines)} line(s) to {path} (version {r['version']})")
 
     def kiri_search(self, args):
         path = self.path(args)
@@ -671,7 +731,7 @@ class Bridge:
                     "These tools read and edit files through a kiri editor session that other agents and a person may be using at the "
                     "same time. Read with kiri_read. Change with kiri_replace (several changes in one call with `edits`) or "
                     "kiri_substitute (every match of a regular expression: renames, the same change in many places); kiri_edit and "
-                    "kiri_insert work by line number. Each call takes time, so make all the changes of a file with as few calls as you "
+                    "kiri_insert work by line number; kiri_write writes a whole file (a new one, or one only you are editing). Each call takes time, so make all the changes of a file with as few calls as you "
                     "can, and pass `save: true` with the last one when the file on disk should change. An edit is refused when the "
                     "text it replaces has changed."
                 ),

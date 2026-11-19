@@ -135,6 +135,7 @@ claude mcp add kiri -- python3 /path/to/kiri/tools/kiri_mcp.py --embed /path/to/
 | `kiri_substitute` | 正規表現に一致した所をすべて置き換える。期待する件数（`count`）と違えば、何も変えずに一致した行を返す |
 | `kiri_edit` | 行の範囲を、前に読んだ中身（`expect`）を添えて置き換える |
 | `kiri_insert` | 指定した行の前に行を入れる |
+| `kiri_write` | ファイル全体を書き込む（新しいファイルか、自分しか触っていないファイル）。前もって全体を読み、その後にほかの誰も変えていないときだけ通る |
 | `kiri_search` | 正規表現で探す |
 | `kiri_save` | ディスクに書く（それまで編集は kiri の中だけにある）。編集の道具に `save: true` を付けると、同じ呼び出しで保存できる |
 | `kiri_commit` | **自分が行った変更だけ**を git にコミットする。ほかのエージェントや人の変更は、コミットされずに作業ツリーに残る |
