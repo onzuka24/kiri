@@ -27,6 +27,7 @@ The tools (lines are numbered from 1, as editors show them):
     kiri_substitute     replace every match of a regular expression
     kiri_edit           replace a range of lines, saying what they held
     kiri_insert         insert lines before a line
+    kiri_write          write a whole file (one only you are editing, or a new one)
     kiri_search         find a regular expression in a file
     kiri_save           write a file to disk
     kiri_commit         commit to git the changes this agent made, and only those
@@ -185,6 +186,26 @@ TOOLS = [
         },
     },
     {
+        "name": "kiri_write",
+        "description": (
+            "Write the whole content of a file in the shared kiri editor session: for a new file, or to rewrite a file that only you "
+            "are editing. Read the whole file with kiri_read first (not needed for a new or empty file). The write is refused if "
+            "anyone changed the file after you last read it, so it never wipes out someone else's work: then read it again, or change "
+            "only your part with kiri_replace. Lines you leave as they were do not count as your changes for kiri_commit. For a few "
+            "changes in a large file, kiri_replace or kiri_substitute is faster (you write less)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Path of the file."},
+                "content": {"type": "string", "description": "The whole new content of the file."},
+                "save": {"type": "boolean", "description": "Also write the file to disk after the change. Default: false."},
+            },
+            "required": ["path", "content"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "kiri_save",
         "description": "Write a file of the shared kiri editor session to disk. Until then edits are only in the editor (tests and other programs read the disk).",
         "inputSchema": {
@@ -200,7 +221,7 @@ TOOLS = [
             "Commit to git the changes YOU made with these tools since your last commit, and only those: changes that other agents or "
             "the user made to the same files stay uncommitted, for them to commit. Also writes the files to disk. If one of your "
             "changes was made on top of someone else's change that is not committed yet (you edited a line they had added or changed), "
-            "nothing is committed and the answer says where: commit again after they have committed. Do not use `git` yourself for "
+            "nothing is committed and the answer says where: call again with `wait_seconds` to wait for their commit. Do not use `git` yourself for "
             "this: `git commit` would take everyone's changes."
         ),
         "inputSchema": {
@@ -208,6 +229,7 @@ TOOLS = [
             "properties": {
                 "message": {"type": "string", "description": "The commit message."},
                 "paths": {"type": "array", "items": {"type": "string"}, "description": "Commit only your changes to these files. Default: all files you changed."},
+                "wait_seconds": {"type": "number", "description": "If your changes sit on someone else's uncommitted change, wait up to this long for their commit instead of refusing at once. Default: 0."},
             },
             "required": ["message"],
             "additionalProperties": False,
@@ -319,6 +341,7 @@ class Bridge:
         self.watch = None       # a second connection, subscribed to changes
         self.seen = {}          # path -> version when last reported
         self.mine = {}          # path -> the hunks this agent made and has not committed
+        self.known = {}         # path -> version of the file whose whole content this agent has seen
 
     @staticmethod
     def path(args):
@@ -346,6 +369,9 @@ class Bridge:
         if args.get("end_line") is not None:
             params["end"] = int(args["end_line"])
         r = self.kiri.call("get_lines", **params)
+        end = args.get("end_line")
+        if start == 1 and (end is None or len(r["lines"]) < int(end)):
+            self.known[path] = r["version"]   # the whole file: kiri_write may replace it
         if not r["lines"]:
             return f"{path}: no lines in that range (version {r['version']})"
         return f"{numbered(r['lines'], r['start'] + 1)}\n\n({path}, lines {r['start'] + 1}-{r['start'] + len(r['lines'])}, version {r['version']})"
@@ -363,7 +389,7 @@ class Bridge:
         line = text.count("\n", 0, index)
         return {"line": line, "col": index - (text.rfind("\n", 0, index) + 1)}
 
-    def _apply(self, path, text, spans):
+    def _apply(self, path, text, spans, seen=None):
         """Replace `spans` ((start, end, new) by string index into `text`,
         the file as just read) in one step: all of them, or none."""
         edits = [{"start": self._pos(text, a), "end": self._pos(text, z), "text": new, "expect": text[a:z]} for a, z, new in spans]
@@ -377,6 +403,7 @@ class Bridge:
         for a, z, new in sorted(spans, reverse=True):
             after = after[:a] + new + after[z:]
         self._remember(path, text, after)
+        self._edited(path, seen, r["version"])
         return r
 
     # ---- what this agent changed, for kiri_commit -------------------------
@@ -384,6 +411,12 @@ class Bridge:
     @staticmethod
     def _lines(text):
         return [] if text == "" else text.split("\n")
+
+    def _edited(self, path, seen, now):
+        """This agent changed `path` from version `seen` (read just before)
+        to `now`. If it knew the whole file at `seen`, it knows it at `now`."""
+        if self.known.get(path) == seen:
+            self.known[path] = now
 
     def _remember(self, path, before, after):
         """Note the change from `before` to `after` (the file around this
@@ -438,7 +471,11 @@ class Bridge:
             if rel.startswith(".."):
                 raise ToolError(f"{p} is outside the repository {root}: commit it separately with `paths`")
             rels[p] = rel
-        for _ in range(5):
+        # A change of mine that sits on someone else's uncommitted change has
+        # to wait for their commit: keep trying for `wait_seconds`.
+        deadline = time.time() + float(args.get("wait_seconds") or 0)
+        races = 0
+        while True:
             head = self._git(root, "rev-parse", "HEAD").stdout.decode().strip()
             files, problems = {}, []
             for p, hunks in mine.items():
@@ -464,9 +501,14 @@ class Bridge:
                 eol = "\r\n" if crlf else "\n"
                 files[rel] = (mode, (eol.join(lines) + (eol if lines and (not existed or base.endswith("\n") or base == "") else "")).encode())
             if problems:
+                if time.time() < deadline:
+                    time.sleep(0.5)
+                    continue
+                waited = f" (waited {float(args.get('wait_seconds')):g} seconds)" if args.get("wait_seconds") else ""
                 raise ToolError(
-                    "Nothing was committed.\n" + "\n".join(problems) + "\nThat text is someone else's change (another agent's or the user's). "
-                    "Your changes cannot be committed on their own until it is committed: call kiri_commit again after that."
+                    f"Nothing was committed{waited}.\n" + "\n".join(problems) + "\nThat text is someone else's change (another agent's or the "
+                    "user's). Your changes cannot be committed on their own until it is committed: call kiri_commit again with "
+                    "`wait_seconds` (60, say) to wait for their commit."
                 )
             # A private index, so that agents committing at the same time do
             # not take each other's files; HEAD moves only if nobody else
@@ -484,7 +526,10 @@ class Bridge:
                 return "nothing to commit: your changes are in HEAD already"
             commit = self._git(root, "commit-tree", tree, "-p", head, "-m", message).stdout.decode().strip()
             if self._git(root, "update-ref", "HEAD", commit, head, check=False).returncode:
-                continue  # someone committed in between: do it again on their commit
+                races += 1  # someone committed in between: do it again on their commit
+                if races > 20:
+                    raise ToolError("could not commit: HEAD kept moving (others are committing). Try again")
+                continue
             for rel, (mode, _) in files.items():   # the real index follows (best effort: it may be locked)
                 for _ in range(20):
                     if self._git(root, "update-index", "--add", "--cacheinfo", f"{mode},{blobs[rel]},{rel}", check=False).returncode == 0:
@@ -497,7 +542,6 @@ class Bridge:
                 except ToolError:
                     pass
             return f"committed {commit[:9]} ({message.splitlines()[0]}): your changes to {', '.join(sorted(files))}. Changes by others stay uncommitted."
-        raise ToolError("could not commit: HEAD kept moving (others are committing). Try again")
 
     def _forget(self, mine):
         for p in mine:
@@ -512,7 +556,8 @@ class Bridge:
             pairs = [{"old_text": args["old_text"], "new_text": args["new_text"]}]
         if not pairs:
             raise ToolError("edits is empty")
-        text = self.kiri.call("get_text", path=path)["text"]
+        got = self.kiri.call("get_text", path=path)
+        text, seen = got["text"], got["version"]
         spans, problems = [], []
         for k, p in enumerate(pairs, 1):
             old = p["old_text"]
@@ -531,7 +576,7 @@ class Bridge:
             problems.append("two edits overlap: merge them into one")
         if problems:
             raise ToolError("Nothing was changed.\n" + "\n".join(problems))
-        r = self._apply(path, text, spans)
+        r = self._apply(path, text, spans, seen)
         lines = ", ".join(str(text.count("\n", 0, a) + 1) for a, _, _ in ordered[:30])
         return self._saved(args, path, f"replaced {len(spans)} piece(s) of {path} at line(s) {lines} (now {r['line_count']} lines, version {r['version']})")
 
@@ -541,7 +586,8 @@ class Bridge:
             rx = re.compile(args["pattern"], re.MULTILINE)
         except re.error as e:
             raise ToolError(f"bad regular expression: {e}")
-        text = self.kiri.call("get_text", path=path)["text"]
+        got = self.kiri.call("get_text", path=path)
+        text, seen = got["text"], got["version"]
         matches = list(rx.finditer(text))
         lines = [text.count("\n", 0, m.start()) + 1 for m in matches]
         shown = ", ".join(map(str, lines[:40])) + (" ..." if len(lines) > 40 else "")
@@ -554,7 +600,7 @@ class Bridge:
             spans = [(m.start(), m.end(), m.expand(args["replacement"])) for m in matches]
         except (re.error, IndexError) as e:
             raise ToolError(f"bad replacement: {e}")
-        r = self._apply(path, text, spans)
+        r = self._apply(path, text, spans, seen)
         return self._saved(args, path, f"replaced {len(spans)} match(es) in {path} at line(s) {shown} (now {r['line_count']} lines, version {r['version']})")
 
     def kiri_edit(self, args):
@@ -564,7 +610,8 @@ class Bridge:
             raise ToolError("need 1 <= start_line <= end_line (use kiri_insert to add lines without replacing any)")
         new = args["new_text"]
         lines = [] if new == "" else new.split("\n")
-        before = self._lines(self.kiri.call("get_text", path=path)["text"])
+        got = self.kiri.call("get_text", path=path)
+        before, seen = self._lines(got["text"]), got["version"]
         try:
             r = self.kiri.call("set_lines", path=path, start=start - 1, end=end, lines=lines, expect=args["expect"])
         except ToolError as e:
@@ -577,12 +624,14 @@ class Bridge:
                 f"(the file has {d.get('line_count')} lines, version {d.get('version')}). If your text moved, find it with kiri_read or use kiri_replace."
             )
         self._remember(path, "\n".join(before), "\n".join(before[:start - 1] + lines + before[end:]))
+        self._edited(path, seen, r["version"])
         return self._saved(args, path, f"replaced lines {start}-{end} of {path} with {len(lines)} line(s) (now {r['line_count']} lines, version {r['version']})")
 
     def kiri_insert(self, args):
         path, line = self.path(args), int(args["line"])
         lines = args["text"].split("\n")
-        text = self.kiri.call("get_text", path=path)["text"]
+        got = self.kiri.call("get_text", path=path)
+        text, seen = got["text"], got["version"]
         count = 0 if text == "" else text.count("\n") + 1
         if line < 1 or line > count + 1:
             raise ToolError(f"line {line} is out of range: the file has {count} lines (use {count + 1} to append)")
@@ -593,7 +642,30 @@ class Bridge:
             r = self.kiri.call("set_lines", path=path, start=line - 1, end=line - 1, lines=lines)
         before = self._lines(text)
         self._remember(path, text, "\n".join(before[:line - 1] + lines + before[line - 1:]))
+        self._edited(path, seen, r["version"])
         return self._saved(args, path, f"inserted {len(lines)} line(s) before line {line} of {path} (now {r['line_count']} lines, version {r['version']})")
+
+    def kiri_write(self, args):
+        path, content = self.path(args), args["content"]
+        got = self.kiri.call("get_text", path=path)
+        text, version = got["text"], got["version"]
+        if text != "" and self.known.get(path) != version:
+            if path in self.known:
+                raise ToolError("Nothing was written: the file changed after you last read it (someone else edited it). Read it again "
+                                "and write again, or change only your part with kiri_replace.")
+            raise ToolError("Nothing was written: read the whole file with kiri_read first (a write replaces everything in it).")
+        new = content[:-1] if content.endswith("\n") else content   # the editor holds no final newline
+        lines = self._lines(new)
+        count = 0 if text == "" else text.count("\n") + 1
+        try:
+            r = self.kiri.call("set_lines", path=path, start=0, end=max(count, 1), lines=lines, if_version=version)
+        except ToolError as e:
+            if getattr(e, "code", None) == 409:
+                raise ToolError("Nothing was written: the file changed while the write was on its way (someone else edited it). Read it again.")
+            raise
+        self._remember(path, text, new)
+        self.known[path] = r["version"]
+        return self._saved(args, path, f"wrote {len(lines)} line(s) to {path} (version {r['version']})")
 
     def kiri_search(self, args):
         path = self.path(args)
@@ -659,7 +731,7 @@ class Bridge:
                     "These tools read and edit files through a kiri editor session that other agents and a person may be using at the "
                     "same time. Read with kiri_read. Change with kiri_replace (several changes in one call with `edits`) or "
                     "kiri_substitute (every match of a regular expression: renames, the same change in many places); kiri_edit and "
-                    "kiri_insert work by line number. Each call takes time, so make all the changes of a file with as few calls as you "
+                    "kiri_insert work by line number; kiri_write writes a whole file (a new one, or one only you are editing). Each call takes time, so make all the changes of a file with as few calls as you "
                     "can, and pass `save: true` with the last one when the file on disk should change. An edit is refused when the "
                     "text it replaces has changed."
                 ),
@@ -683,7 +755,10 @@ class Bridge:
                 text, failed = f"bad arguments for {name}: {e!r}", True
             if self.log:
                 with open(self.log, "a") as f:
-                    kind = "conflict" if failed and ("conflict" in text or "again" in text) else "error" if failed else "ok"
+                    # "conflict": refused because of what someone else did (text
+                    # that changed under the caller, or is not committed yet).
+                    stale = ("conflict", "again", "not in the file", "not committed yet")
+                    kind = "conflict" if failed and any(w in text for w in stale) else "error" if failed else "ok"
                     f.write(json.dumps({"t": round(t, 3), "ms": round((time.time() - t) * 1000, 1), "tool": name, "result": kind}) + "\n")
             return ok({"content": [{"type": "text", "text": text}], "isError": failed})
         return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"method not found: {method}"}}

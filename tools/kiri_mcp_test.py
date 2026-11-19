@@ -44,7 +44,7 @@ check("initialize", (r["result"]["protocolVersion"], r["result"]["serverInfo"]["
 check("initialized is a notification", c.send("notifications/initialized", notify=True), None)
 check("ping", c.send("ping")["result"], {})
 tools = c.send("tools/list")["result"]["tools"]
-check("tools/list", [t["name"] for t in tools], ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_search", "kiri_save", "kiri_commit", "kiri_wait_changes"])
+check("tools/list", [t["name"] for t in tools], ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_search", "kiri_write", "kiri_save", "kiri_commit", "kiri_wait_changes"])
 check("every tool has a schema", all(t["inputSchema"]["type"] == "object" and t["description"] for t in tools), True)
 check("unknown method", c.send("nope")["error"]["code"], -32601)
 check("unknown tool", c.send("tools/call", {"name": "rm", "arguments": {}})["error"]["code"], -32602)
@@ -103,7 +103,17 @@ check("substitute: bad regex", "bad regular expression" in c.tool("kiri_substitu
 check("substitute: bad group", "bad replacement" in c.tool("kiri_substitute", path="m.py", pattern="x", replacement="\\9")[0], True)
 check("one undo step for a whole call", c.tool("kiri_read", path="m.py", start_line=1, end_line=2)[0].splitlines()[:2], ["     1\tdef fn_1(x):", "     2\t    assert x >= 0"])
 check("insert and save at once", (c.tool("kiri_insert", path="m.py", line=1, text="# m", save=True)[0].endswith(", saved"), open("m.py").read().startswith("# m\ndef fn_1")), (True, True))
-check("edit and save at once", (c.tool("kiri_edit", path="m.py", start_line=1, end_line=1, new_text="# M", expect="# m", save=True)[1], open("m.py").read().startswith("# M\n")), (False, True))
+# Writing a whole file: only one whose whole content the caller has seen.
+check("write a new file", (c.tool("kiri_write", path="w.txt", content="one\ntwo\n", save=True)[1], open("w.txt").read()), (False, "one\ntwo\n"))
+text, err = c.tool("kiri_write", path="m.py", content="x\n")
+check("write without reading first", ("read the whole file with kiri_read first" in text, err), (True, True))
+c.tool("kiri_read", path="m.py", start_line=1, end_line=2)
+check("a partial read is not enough", c.tool("kiri_write", path="m.py", content="x\n")[1], True)
+c.tool("kiri_read", path="m.py")
+c.tool("kiri_replace", path="m.py", old_text="return x * 3", new_text="return x * 33")
+check("own edits keep the right to write", c.tool("kiri_write", path="m.py", content="# all new\n", save=True)[1], False)
+check("written", open("m.py").read(), "# all new\n")
+check("edit and save at once", (c.tool("kiri_edit", path="m.py", start_line=1, end_line=1, new_text="# M", expect="# all new", save=True)[1], open("m.py").read()), (False, "# M\n"))
 listing = c.tool("kiri_list_buffers")[0]
 check("list buffers", (os.path.realpath("a.py") in listing, "b.txt\tversion" in listing and "(unsaved changes)" in listing), (True, True))
 check("wait needs a shared session", c.tool("kiri_wait_changes", timeout_seconds=0.1)[1], True)
@@ -142,6 +152,10 @@ check("B's edit of line 2 is refused", ("     2\tbeta = 20" in text, err), (True
 check("B retries on what is there", b.tool("kiri_edit", path="s.py", start_line=2, end_line=2, new_text="beta = 200", expect="beta = 20")[1], False)
 # A file that is not on screen; the screen stays where it was.
 check("A makes another file", a.tool("kiri_insert", path="other.txt", line=1, text="hello")[1], False)
+a.tool("kiri_read", path="s.py"); b.tool("kiri_replace", path="s.py", old_text="gamma = 30", new_text="gamma = 31")
+text, err = a.tool("kiri_write", path="s.py", content="wiped\n")
+check("a write after someone else's change is refused", ("changed after you last read it" in text, err), (True, True))
+b.tool("kiri_replace", path="s.py", old_text="gamma = 31", new_text="gamma = 30")
 check("the screen still shows s.py", a.tool("kiri_list_buffers")[0].splitlines()[-1], f"on screen: {os.path.realpath('s.py')}")
 a.tool("kiri_save", path="s.py"); a.tool("kiri_save", path="other.txt")
 check("the session's file", open("s.py").read(), "alpha = 10\nbeta = 200\ngamma = 30\n")
@@ -194,10 +208,23 @@ b.tool("kiri_replace", path="f.py", old_text="return 4", new_text="return 40")
 text, err = b.tool("kiri_commit", message="B: four")
 check("B's change on top of A's is refused", ("Nothing was committed" in text and "not committed yet" in text, err), (True, True))
 check("HEAD did not move", git("log", "--format=%s", "-1").strip(), "B: three")
+check("waiting does not help while A has not committed", "waited 0.6 seconds" in b.tool("kiri_commit", message="B: four", wait_seconds=0.6)[0], True)
+# B waits for A's commit, and its own then goes in.
+got = {}
+t = threading.Thread(target=lambda: got.update(b=b.tool("kiri_commit", message="B: four", wait_seconds=10)))
+t.start(); time.sleep(0.4)
 check("A commits first", a.tool("kiri_commit", message="A: four")[1], False)
-check("then B's goes in", b.tool("kiri_commit", message="B: four")[1], False)
+t.join(timeout=12)
+check("then B's goes in", got.get("b", ("", True))[1], False)
 check("HEAD is the editor again", (git("show", "HEAD:f.py").endswith("def four():\n    return 40\n"), git("status", "--porcelain", "--untracked-files=no")), (True, ""))
 check("only B's line in B's commit", [l for l in git("show", "--format=", "HEAD").splitlines() if l[:1] in "+-" and l[:3] not in ("+++", "---")], ["-    return 4", "+    return 40"])
+# A whole-file write by B: only the lines B changed go into B's commit.
+b.tool("kiri_read", path="f.py")
+whole = b.tool("kiri_read", path="f.py")[0]
+body = "\n".join(l.split("\t", 1)[1] for l in whole.split("\n\n(")[0].splitlines())
+check("B rewrites the whole file", b.tool("kiri_write", path="f.py", content=body.replace("return 30", "return 31") + "\n")[1], False)
+check("B commits", b.tool("kiri_commit", message="B: 31")[1], False)
+check("only the changed line", [l for l in git("show", "--format=", "HEAD").splitlines() if l[:1] in "+-" and l[:3] not in ("+++", "---")], ["-    return 30", "+    return 31"])
 # Only some files; a file outside any repository.
 a.tool("kiri_insert", path="notes.txt", line=2, text="more"); a.tool("kiri_replace", path="f.py", old_text="return 10", new_text="return 11")
 check("commit one file of two", a.tool("kiri_commit", message="A: notes", paths=["notes.txt"])[1], False)
