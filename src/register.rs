@@ -20,6 +20,9 @@ pub struct Registers {
     /// Disable system clipboard (tests / headless).
     pub no_clipboard: bool,
     clip_fallback: Option<Reg>,
+    /// 'clipboard' has `unnamed` or `unnamedplus`: yanks, deletes and puts
+    /// that name no register use the system clipboard.
+    pub unnamed_clip: bool,
 }
 
 pub fn valid_name(c: char) -> bool {
@@ -29,7 +32,8 @@ pub fn valid_name(c: char) -> bool {
 impl Registers {
     pub fn get(&self, name: char) -> Option<Reg> {
         match name {
-            '+' | '*' => self.clip_get().or_else(|| self.clip_fallback.clone()),
+            '+' | '*' => self.clip_reg(),
+            '"' if self.unnamed_clip => self.clip_reg().or_else(|| self.map.get(&'"').cloned()),
             '_' => None,
             c => self.map.get(&c.to_ascii_lowercase()).cloned(),
         }
@@ -95,9 +99,29 @@ impl Registers {
                 self.put_named(n, reg);
             }
             _ => {
+                self.copy_out(&reg);
                 self.map.insert('0', reg.clone());
                 self.map.insert('"', reg);
             }
+        }
+    }
+
+    /// With 'clipboard' set, what goes to the unnamed register goes to the
+    /// system clipboard too.
+    fn copy_out(&mut self, reg: &Reg) {
+        if self.unnamed_clip {
+            self.clip_set(reg);
+            self.clip_fallback = Some(reg.clone());
+        }
+    }
+
+    /// The system clipboard as a register. If it still holds what we put
+    /// there, with the type it had (the clipboard itself is only text).
+    fn clip_reg(&self) -> Option<Reg> {
+        match (self.clip_get(), &self.clip_fallback) {
+            (Some(c), Some(f)) if c.text == f.text => Some(f.clone()),
+            (Some(c), _) => Some(c),
+            (None, f) => f.clone(),
         }
     }
 
@@ -119,6 +143,7 @@ impl Registers {
                 } else {
                     self.map.insert('-', reg.clone());
                 }
+                self.copy_out(&reg);
                 self.map.insert('"', reg);
             }
         }
@@ -180,6 +205,16 @@ mod tests {
         assert_eq!(r.get('2').unwrap().text, "a\n");
         r.delete(None, Reg { text: "x".into(), linewise: false, block: None });
         assert_eq!(r.get('-').unwrap().text, "x");
+        // 'clipboard' unnamed: the unnamed register is the clipboard (kept
+        // in memory here, with its type).
+        r.unnamed_clip = true;
+        r.yank(None, Reg { text: "col".into(), linewise: false, block: Some(3) });
+        assert_eq!(r.get('+').unwrap().block, Some(3));
+        r.delete(None, Reg { text: "d\n".into(), linewise: true, block: None });
+        assert_eq!(r.get('"').unwrap().text, "d\n");
+        assert_eq!(r.get('+').unwrap().text, "d\n");
+        assert_eq!(r.get('0').unwrap().text, "col");
+        r.unnamed_clip = false;
         r.yank(Some('q'), Reg { text: "1".into(), linewise: false, block: None });
         r.yank(Some('Q'), Reg { text: "2".into(), linewise: false, block: None });
         assert_eq!(r.get('q').unwrap().text, "12");

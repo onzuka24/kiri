@@ -187,6 +187,11 @@ CASES += [(NUMBERED, k, "txt", MAPRC) for k in [
 CASES += [(PROSE, k) for k in ["qaxjq5@a", "qaXjq5@a", "jqaxjq5@a", "qalxjq5@a", "qahxjq5@a", "qa2xjq5@a", "qadljq5@a", "qaylpjq5@a",
                                "qawxq20@a", "qafoxq9@a", "qa/zzz<CR>xq@a", "qa:s/q/Q/<CR>xq2@ax", "qarZjq9@a", "qa~jq9@a", "qaJq9@a",
                                "qaddq9@a", "qa>>jq9@a", "qa<C-a>jq5@a", "qaguiwjq5@a", "qaYpjjq5@a", "qadiwjq5@a", "qatqxq5@a"]]
+# <Tab> and <BS> in Insert mode under 'softtabstop', 'smarttab', 'expandtab'.
+TABS = "abc\n\tx\n    y\n"
+CASES += [(TABS, s + k) for s in ["", ":set sts=0<CR>", ":set noet<CR>", ":set noet sts=0<CR>", ":set nosta sts=0<CR>", ":set ts=4 sts=6 noet<CR>"]
+          for k in ["A<Tab>x<Esc>", "A<Tab><Tab><BS>x<Esc>", "I<Tab><Tab><BS>x<Esc>", "A    <BS><BS>x<Esc>", "A  b<BS><BS>x<Esc>", "jA<Tab>x<Esc>",
+                    "jI<BS>x<Esc>", "jjA<Tab><BS><BS>x<Esc>", "jjI<Tab>x<Esc>", "A<Tab> <BS><BS>x<Esc>", "A  <Esc>a<BS>x<Esc>", "jI <Tab>x<Esc>"]]
 # Differences from Neovim that are accepted, with the reason (none at the
 # moment; #21 fixed the last ones).
 KNOWN = {}
@@ -248,7 +253,7 @@ def run_kiri(text, keys, opts, path, rc=None):
     calls = [("keys", {"keys": keys + "<Esc><Esc>"}), ("state", {}), ("registers", {}), ("ex", {"cmd": "w"})]
     inp = "".join(json.dumps({"id": i, "method": m, "params": p}) + "\n" for i, (m, p) in enumerate(calls))
     try:
-        out = subprocess.run([opts.kiri, "--embed", "--clean", *(["-u", rc] if rc else []), "-c", "set nosi", path], input=inp,
+        out = subprocess.run([opts.kiri, "--embed", "--clean", *(["-u", rc] if rc else []), "-c", "set nosi sts=4", path], input=inp,
                              capture_output=True, text=True, timeout=20).stdout
     except subprocess.TimeoutExpired:
         return "<timeout>", None

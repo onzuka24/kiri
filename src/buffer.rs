@@ -91,6 +91,9 @@ pub struct Buffer {
     pub empty: bool,
     pub path: Option<PathBuf>,
     pub crlf: bool,
+    /// 'fileformat' of the file as read or last written: changing it makes
+    /// the buffer modified.
+    pub saved_crlf: bool,
     pub version: u64,
     pub saved_version: u64,
     pub cursor: Pos,
@@ -200,6 +203,7 @@ impl Buffer {
             text,
             path: None,
             crlf,
+            saved_crlf: crlf,
             version: v,
             saved_version: v,
             cursor: Pos::default(),
@@ -324,7 +328,13 @@ impl Buffer {
     }
 
     pub fn modified(&self) -> bool {
-        self.version != self.saved_version
+        self.version != self.saved_version || self.crlf != self.saved_crlf
+    }
+
+    /// The buffer is what its file holds (just read or written).
+    pub fn mark_saved(&mut self) {
+        self.saved_version = self.version;
+        self.saved_crlf = self.crlf;
     }
 
     // ---- geometry -------------------------------------------------------
@@ -752,6 +762,11 @@ mod tests {
         assert_eq!(b.display_col(0, 3, 8), 12);
         assert_eq!(b.col_for_display(0, 9, 8), 1);
         assert_eq!(b.col_for_display(0, 10, 8), 2);
+        // Block elements take one cell (the Neovim setup this replaces
+        // needed `setcellwidths()` for that).
+        for c in '\u{2588}'..='\u{258f}' {
+            assert_eq!(char_width(c, 0, 8), 1, "{c}");
+        }
     }
 
     #[test]
