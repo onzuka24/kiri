@@ -15,7 +15,7 @@ Vim / Neovim を置き換えることを目標にした、Rust 製のモーダ�
 cd kiri
 cargo build --release          # target/release/kiri（約 2MB、依存は crossterm / ropey / regex / unicode-width / serde_json）
 ./target/release/kiri file.rs  # 通常の起動
-cargo test                     # 単体テスト 130 件（画面のスナップショット、ランダムな入力を含む）
+cargo test                     # 単体テスト 131 件（画面のスナップショット、ランダムな入力を含む）
 ```
 
 | オプション | 内容 |
@@ -93,6 +93,7 @@ $ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | k
 | `get_lines` / `get_text` | `start`, `end`, `path`? | 行の配列 / 全文（どちらも `version` 付き） |
 | `set_lines` | `start`, `end`, `lines`, `path`?, `expect`?, `if_version`? | 行 `[start, end)` を置き換える（`start == end` で挿入、`lines: []` で削除、`start == line_count` で末尾に追加） |
 | `edit` / `insert` | `start`+`end` / `at`, `text`, `path`?, `expect`?（`edit` だけ）, `if_version`? | 文字の範囲を置き換える / 挿入する |
+| `edits` | `edits`（`{start, end, text, expect?}` の配列）, `path`?, `if_version`? | 複数の `edit` をまとめて行う。位置はどれも適用前のもの。全部が通るか、1 つも通らないかのどちらかで、Undo は 1 手順になる |
 | `keys` | `keys`, `remap`? | Vim の表記でキーを送る（`"ggdd"`, `"ihello<Esc>"`）。kirirc のマッピングは通さず、`kiri --clean` と同じ意味で実行する（組み込みの `Y` や `gc` は効く）。`remap: true` を付けると、利用者のマッピングを通す |
 | `ex` | `cmd` | Ex コマンドを実行する（エラーは RPC のエラーとして返る） |
 | `search` | `pattern`, `limit`?, `path`? | 一致した箇所の一覧 |
@@ -130,14 +131,17 @@ claude mcp add kiri -- python3 /path/to/kiri/tools/kiri_mcp.py --embed /path/to/
 |---|---|
 | `kiri_list_buffers` | 開いているファイルと、それぞれの版 |
 | `kiri_read` | ファイルを行番号付きで読む（保存していない変更も見える） |
-| `kiri_replace` | ファイルの中に 1 か所だけある文字列を置き換える |
+| `kiri_replace` | ファイルの中に 1 か所だけある文字列を置き換える。`edits` で複数をまとめて送れる（全部通るか、1 つも通らないか） |
+| `kiri_substitute` | 正規表現に一致した所をすべて置き換える。期待する件数（`count`）と違えば、何も変えずに一致した行を返す |
 | `kiri_edit` | 行の範囲を、前に読んだ中身（`expect`）を添えて置き換える |
 | `kiri_insert` | 指定した行の前に行を入れる |
 | `kiri_search` | 正規表現で探す |
-| `kiri_save` | ディスクに書く（それまで編集は kiri の中だけにある） |
+| `kiri_save` | ディスクに書く（それまで編集は kiri の中だけにある）。編集の道具に `save: true` を付けると、同じ呼び出しで保存できる |
 | `kiri_wait_changes` | 誰かが変えるまで待つ（`--socket` のときだけ） |
 
-`kiri_replace` と `kiri_edit` は、置き換える文字列が読んだときのままのときだけ通ります。ほかのエージェントが先に変えていたら断られ、今の中身が返るので、エージェントはそれを見て考え直します。行番号は、エディタの表示と同じく 1 から数えます。
+`kiri_replace` と `kiri_edit` は、置き換える文字列が読んだときのままのときだけ通ります。ほかのエージェントが先に変えていたら断られ、今の中身が返るので、エージェントはそれを見て考え直します。行番号は、エディタの表示と同じく 1 から数えます。正規表現は Python の書き方です。
+
+エージェントの編集にかかる時間は、エディタの速さではなく、道具を呼ぶ回数でほぼ決まります。そのため、1 回の呼び出しで多くの変更を済ませられる道具（`kiri_substitute`、`kiri_replace` の `edits`、`save`）を用意しています。実際の Claude Code（Sonnet）で測ると、1440 行のファイルの 20 か所を直す課題は、Claude Code の標準の道具（Read / Edit）で 35 秒・22 往復、kiri の道具で 10 秒・3 往復でした。修正が 1 か所だけの課題では差がありません。測り方は [tools/agent_compare.py](tools/agent_compare.py) にあります。
 
 Elixir（BEAM）で協働用のハブを作る場合は、このプロトコルの上に、セッション管理や変更の配信、エージェントの監視（supervision）を載せる想定です。
 
