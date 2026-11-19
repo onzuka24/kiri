@@ -134,7 +134,7 @@ impl Editor {
     pub fn block(&self) -> Block {
         let (s, e) = self.visual_bounds();
         let b = self.buf();
-        let ts = self.set.tabstop;
+        let ts = self.buf().opt.tabstop;
         let span = |p: Pos| {
             let v = b.display_col(p.line, p.col, ts);
             (v, v + b.char_at(p).map_or(1, |c| char_width(c, v, ts).max(1)))
@@ -147,7 +147,7 @@ impl Editor {
 
     /// Chars of `line` that block `blk` covers, as `(start, end)` indices.
     pub fn block_chars(&self, blk: &Block, line: usize) -> (usize, usize) {
-        let p = part(self.buf(), line, blk.left, blk.right, self.set.tabstop);
+        let p = part(self.buf(), line, blk.left, blk.right, self.buf().opt.tabstop);
         (p.start, p.end)
     }
 
@@ -164,7 +164,7 @@ impl Editor {
 
     pub(crate) fn block_reg(&self, blk: &Block) -> Reg {
         let b = self.buf();
-        let ts = self.set.tabstop;
+        let ts = self.buf().opt.tabstop;
         let parts: Vec<Part> = (blk.top..=blk.bot).map(|l| part(b, l, blk.left, blk.right, ts)).collect();
         let longest = parts.iter().map(|p| p.width).max().unwrap_or(0);
         let width = blk.right.map_or(longest.saturating_sub(blk.left), |r| r - blk.left);
@@ -183,7 +183,7 @@ impl Editor {
 
     /// Put the cursor on the block's top left.
     fn cursor_to_block_start(&mut self, blk: &Block) {
-        let ts = self.set.tabstop;
+        let ts = self.buf().opt.tabstop;
         let b = self.bufm();
         let col = b.col_for_display(blk.top, blk.left, ts);
         b.cursor = Pos::new(blk.top, col);
@@ -196,7 +196,7 @@ impl Editor {
             blk.right = None;
         }
         self.exit_visual();
-        let ts = self.set.tabstop;
+        let ts = self.buf().opt.tabstop;
         match op {
             Op::Yank => {
                 let r = self.block_reg(&blk);
@@ -223,7 +223,7 @@ impl Editor {
                 }
             }
             Op::Indent | Op::Dedent => {
-                let amount = self.set.shiftwidth.max(1) * n;
+                let amount = self.buf().opt.shiftwidth.max(1) * n;
                 for l in blk.top..=blk.bot {
                     let p = part(self.buf(), l, blk.left, blk.right, ts);
                     if p.short {
@@ -278,7 +278,7 @@ impl Editor {
     /// add whitespace there, or take some from the whitespace starting
     /// there.
     fn block_shift(&mut self, l: usize, at: usize, left: usize, amount: usize, right: bool) {
-        let (ts, et) = (self.set.tabstop, self.set.expandtab);
+        let (ts, et) = (self.buf().opt.tabstop, self.buf().opt.expandtab);
         let b = self.bufm();
         let chars: Vec<char> = b.line_slice(l).chars().collect();
         let v0 = b.display_col(l, at, ts);
@@ -308,7 +308,7 @@ impl Editor {
     pub(crate) fn block_replace(&mut self, c: char) {
         let blk = self.block();
         self.exit_visual();
-        let ts = self.set.tabstop;
+        let ts = self.buf().opt.tabstop;
         for l in blk.top..=blk.bot {
             let p = part(self.buf(), l, blk.left, blk.right, ts);
             if p.short {
@@ -327,7 +327,7 @@ impl Editor {
     pub(crate) fn block_insert(&mut self, append: bool) {
         let blk = self.block();
         self.exit_visual();
-        let ts = self.set.tabstop;
+        let ts = self.buf().opt.tabstop;
         let (vcol, pad) = match (append, blk.right) {
             (false, _) => (Some(blk.left), false),
             (true, Some(r)) => (Some(r), true),
@@ -356,7 +356,7 @@ impl Editor {
     /// where the cursor goes: the block's top left.
     pub(crate) fn finish_block_insert(&mut self) -> Option<Pos> {
         let bi = self.block_insert.take()?;
-        let ts = self.set.tabstop;
+        let ts = self.buf().opt.tabstop;
         let b = self.buf();
         let home = Pos::new(bi.top, b.col_for_display(bi.top, bi.left, ts));
         let cur = b.cursor;
@@ -393,7 +393,7 @@ impl Editor {
     /// at the cursor's column (after the cursor char for `p`), adding lines
     /// at the end and padding short lines with spaces.
     pub(crate) fn put_block(&mut self, r: &Reg, after: bool, n: usize) {
-        let ts = self.set.tabstop;
+        let ts = self.buf().opt.tabstop;
         let parts: Vec<&str> = r.text.split('\n').collect();
         let width = r.block.unwrap_or_else(|| parts.iter().map(|t| t.chars().fold(0, |v, c| v + char_width(c, v, ts))).max().unwrap_or(0));
         let b = self.bufm();
@@ -426,7 +426,7 @@ impl Editor {
 
     /// `O` in a block: to the other corner on the same line.
     pub(crate) fn block_swap_corner(&mut self) {
-        let ts = self.set.tabstop;
+        let ts = self.buf().opt.tabstop;
         let a = self.vanchor_in_buffer();
         let b = self.bufm();
         let c = b.cursor;

@@ -625,7 +625,7 @@ impl Editor {
     /// window's text size and keep every window's cursor in view.
     pub(crate) fn sync_layout(&mut self) {
         self.sync_other_views();
-        let (so, ts) = (self.set.scrolloff, self.set.tabstop);
+        let so = self.set.scrolloff;
         for (id, r) in self.layout.rects() {
             if id == self.win {
                 self.text_height = r.text_h().max(1);
@@ -636,7 +636,7 @@ impl Editor {
             let b = &self.bufs[self.wins[i].buf];
             let mut v = self.wins[i].view;
             v.clamp(b);
-            v.scroll_into_view(b, r.text_h(), r.text_w().saturating_sub(gutter_width(b, &self.set)), so, ts, self.set.wrap);
+            v.scroll_into_view(b, r.text_h(), r.text_w().saturating_sub(gutter_width(b, &self.set)), so, b.opt.tabstop, self.set.wrap);
             self.wins[i].view = v;
         }
         self.scroll_to_cursor();
@@ -741,7 +741,7 @@ impl Editor {
         self.save_view();
         self.bufs.remove(i);
         if self.bufs.is_empty() {
-            self.bufs.push(Buffer::empty());
+            self.bufs.push(self.empty_buffer());
         }
         let n = self.bufs.len();
         for w in &mut self.wins {
@@ -775,7 +775,7 @@ impl Editor {
         let b = self.buf();
         let gw = gutter_width(b, &self.set);
         let row = b.cursor.line.saturating_sub(b.top).min(r.text_h().saturating_sub(1));
-        let col = (gw + b.display_col(b.cursor.line, b.cursor.col, self.set.tabstop)).saturating_sub(b.left);
+        let col = (gw + b.display_col(b.cursor.line, b.cursor.col, b.opt.tabstop)).saturating_sub(b.left);
         (r.x + col.min(r.text_w().saturating_sub(1)), r.y + row)
     }
 
@@ -820,7 +820,7 @@ impl Editor {
             's' | 'S' => self.split_window(false, None, count)?,
             'v' => self.split_window(true, None, count)?,
             'n' => {
-                self.bufs.push(Buffer::empty());
+                self.bufs.push(self.empty_buffer());
                 let i = self.bufs.len() - 1;
                 if let Err(e) = self.split_window(false, Some(i), count) {
                     self.bufs.pop();

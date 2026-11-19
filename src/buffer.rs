@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use ropey::{Rope, RopeBuilder, RopeSlice};
 use unicode_width::UnicodeWidthChar;
 
+use crate::settings::BufOpts;
 use crate::syntax::{self, Lang};
 use crate::undo::{self, Step, UndoTree};
 
@@ -110,6 +111,8 @@ pub struct Buffer {
     pub undo: UndoTree,
     pub marks: HashMap<char, Pos>,
     pub lang: Option<&'static Lang>,
+    /// This buffer's values of the buffer-local options.
+    pub opt: BufOpts,
     /// Edits since the editor last looked, recorded only while another
     /// window shows this buffer. `None` entries mean the whole text was
     /// replaced (undo, `:s`, ...), which cannot be mapped.
@@ -215,6 +218,7 @@ impl Buffer {
             undo: UndoTree::default(),
             marks: HashMap::new(),
             lang: None,
+            opt: BufOpts::default(),
             changes: None,
         }
     }
@@ -284,7 +288,7 @@ impl Buffer {
             if b.crlf {
                 msg.push_str(" [dos]");
             }
-            b.lang = syntax::detect(path);
+            b.set_filetype(syntax::filetype(path).unwrap_or(""));
             b.path = Some(path.to_path_buf());
             return Ok((b, msg));
         }
@@ -310,7 +314,7 @@ impl Buffer {
             }
             Err(e) => return Err(e),
         };
-        buf.lang = syntax::detect(path);
+        buf.set_filetype(syntax::filetype(path).unwrap_or(""));
         buf.path = Some(path.to_path_buf());
         Ok((buf, msg))
     }
@@ -323,8 +327,16 @@ impl Buffer {
     }
 
     pub fn set_path(&mut self, p: PathBuf) {
-        self.lang = syntax::detect(&p);
+        self.set_filetype(syntax::filetype(&p).unwrap_or(""));
         self.path = Some(p);
+    }
+
+    /// Set 'filetype', and what follows from it: the language for the
+    /// colours and 'commentstring'.
+    pub fn set_filetype(&mut self, ft: &str) {
+        self.opt.filetype = ft.to_string();
+        self.opt.commentstring = syntax::commentstring(ft);
+        self.lang = syntax::for_filetype(ft);
     }
 
     pub fn modified(&self) -> bool {

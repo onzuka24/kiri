@@ -7,7 +7,9 @@ use std::process::{Command, Stdio};
 use crate::buffer::{Buffer, Pos};
 use crate::editor::{same_file, Editor, Mode, Range};
 use crate::key::Key;
+use crate::autocmd::Event;
 use crate::map::Kind;
+use crate::settings::{self, BufOpts, Options};
 use crate::search;
 use crate::undo::Step;
 
@@ -34,6 +36,32 @@ pub fn expand_tilde(s: &str) -> String {
 
 fn expand_path(s: &str) -> PathBuf {
     PathBuf::from(expand_tilde(s))
+}
+
+/// Which values `:set`, `:setlocal` and `:setglobal` change.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Both,
+    Local,
+    Global,
+}
+
+/// The arguments of `:set`: split at blanks, with `\ ` for a blank in a
+/// value (`commentstring=--\ %s`). A `"` starts a comment.
+fn set_args(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur: Option<String> = None;
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        match c {
+            ' ' | '\t' => out.extend(cur.take()),
+            '"' if cur.is_none() => break,
+            '\\' => cur.get_or_insert_with(String::new).push(it.next().unwrap_or('\\')),
+            c => cur.get_or_insert_with(String::new).push(c),
+        }
+    }
+    out.extend(cur);
+    out
 }
 
 /// The value of a Vim string literal, as key notation: `"…"` (with `\\`,
@@ -319,7 +347,7 @@ impl Editor {
 
         if name.is_empty() {
             if let Some((_, z)) = range {
-                let want = self.buf().want(self.set.tabstop);
+                let want = self.buf().want(self.buf().opt.tabstop);
                 let b = self.bufm();
                 b.marks.insert('\'', b.cursor);
                 self.begin_line_sol(z, want);
@@ -384,7 +412,7 @@ impl Editor {
                 self.open(&expand_path(&arg))?;
             }
         } else if is("new", 3) || is("vnew", 3) {
-            self.bufs.push(Buffer::empty());
+            self.bufs.push(self.empty_buffer());
             let i = self.bufs.len() - 1;
             if let Err(e) = self.split_window(self.ex_vertical || name.starts_with('v'), Some(i), None) {
                 self.bufs.pop();
@@ -418,7 +446,7 @@ impl Editor {
             }
             self.wincmd(c, None)?;
         } else if is("enew", 3) {
-            self.bufs.push(Buffer::empty());
+            self.bufs.push(self.empty_buffer());
             self.switch_buffer(self.bufs.len() - 1);
         } else if is("edit", 1) {
             self.edit(&arg, bang)?;
@@ -457,7 +485,17 @@ impl Editor {
             }
             self.switch_buffer(n - 1);
         } else if is("set", 2) {
-            self.ex_set(&arg)?;
+            self.ex_set(&raw, Scope::Both)?;
+        } else if is("setlocal", 4) {
+            self.ex_set(&raw, Scope::Local)?;
+        } else if is("setglobal", 4) {
+            self.ex_set(&raw, Scope::Global)?;
+        } else if is("autocmd", 2) {
+            if let Some(list) = self.autocmds.define(raw.trim_start(), bang)? {
+                self.info(list);
+            }
+        } else if is("augroup", 3) {
+            self.autocmds.augroup(&arg, bang);
         } else if is("colorscheme", 4) || is("filetype", 5) {
             // Accepted for a kirirc shared with Neovim: the colours are
             // fixed, and the file type always comes from the file name.
@@ -653,6 +691,7 @@ impl Editor {
         b.empty = nb.empty;
         b.mark_saved();
         self.info(msg);
+        self.buf_read_events(true);
         Ok(())
     }
 
@@ -796,25 +835,46 @@ impl Editor {
 
     /// `:set`: the options of `Settings`, and the ones that live elsewhere
     /// ('fileformat' is the buffer's line ending).
-    fn ex_set(&mut self, arg: &str) -> Result<(), String> {
+    fn ex_set(&mut self, arg: &str, scope: Scope) -> Result<(), String> {
+        let args = set_args(arg);
+        let cur = self.cur;
         let mut shown = Vec::new();
-        let mut rest = Vec::new();
-        for a in arg.split_whitespace() {
-            let (k, v) = a.split_once('=').map_or((a, None), |(k, v)| (k, Some(v)));
-            if !matches!(k.trim_end_matches('?'), "fileformat" | "ff") {
-                rest.push(a);
-                continue;
-            }
-            match v {
-                Some("unix") => self.bufm().crlf = false,
-                Some("dos") => self.bufm().crlf = true,
-                Some(_) => return Err(format!("E474: Invalid argument: {a}")),
-                None => shown.push(format!("  fileformat={}", if self.buf().crlf { "dos" } else { "unix" })),
+        if args.is_empty() || args == ["all"] {
+            // Everything, with this buffer's values of the local options.
+            for name in settings::ALL {
+                let local = BufOpts::is_local(name) && scope != Scope::Global;
+                shown.extend(if local { self.bufs[cur].opt.show(name) } else { self.set.show(name) });
             }
         }
-        // (`:set` alone lists the options; not when 'fileformat' was all.)
-        if !rest.is_empty() || arg.trim().is_empty() {
-            shown.extend(self.set.apply(&rest.join(" "))?);
+        for a in args.iter().filter(|a| *a != "all") {
+            let name = settings::arg_name(a);
+            if matches!(name, "fileformat" | "ff") {
+                match a.split_once('=').map(|(_, v)| v) {
+                    Some("unix") => self.bufm().crlf = false,
+                    Some("dos") => self.bufm().crlf = true,
+                    Some(_) => return Err(format!("E474: Invalid argument: {a}")),
+                    None => shown.push(format!("  fileformat={}", if self.buf().crlf { "dos" } else { "unix" })),
+                }
+            } else if !BufOpts::is_local(name) {
+                // (Options that Vim keeps per window are global here.)
+                shown.extend(self.set.set_arg(a)?);
+            } else if scope == Scope::Global {
+                shown.extend(self.set.buf.set_arg(a)?);
+            } else {
+                let out = self.bufs[cur].opt.set_arg(a)?;
+                let changed = out.is_none();
+                shown.extend(out);
+                if changed && scope == Scope::Both {
+                    settings::copy_opt(&mut self.bufs[cur].opt, &mut self.set.buf, name);
+                }
+                if changed && matches!(name, "filetype" | "ft") {
+                    // What follows from the type, then the autocommands
+                    // (later arguments may still override them).
+                    let ft = self.buf().opt.filetype.clone();
+                    self.bufm().set_filetype(&ft);
+                    self.fire(Event::FileType, &ft);
+                }
+            }
         }
         self.regs.unnamed_clip = self.set.clipboard.split(',').any(|v| v == "unnamed" || v == "unnamedplus");
         if !shown.is_empty() {
@@ -983,7 +1043,7 @@ impl Editor {
     }
 
     fn copy_move(&mut self, (a, z): (usize, usize), arg: &str, mv: bool) -> Result<(), String> {
-        let want = self.buf().want(self.set.tabstop);
+        let want = self.buf().want(self.buf().opt.tabstop);
         let arg = arg.trim();
         let dest: Option<usize> = if arg == "0" {
             None
@@ -1131,7 +1191,8 @@ mod tests {
         // buffer modified until it is written.
         assert_eq!(shown(&mut e, "set ff?"), "  fileformat=dos");
         assert_eq!(shown(&mut e, "set ts=4 fileformat=unix sw=2"), "");
-        assert_eq!((e.set.tabstop, e.set.shiftwidth), (4, 2));
+        assert_eq!((e.buf().opt.tabstop, e.buf().opt.shiftwidth), (4, 2));
+        assert_eq!((e.set.buf.tabstop, e.set.buf.shiftwidth), (4, 2));
         assert_eq!(shown(&mut e, "set ff ts?"), "  fileformat=unix    tabstop=4");
         assert!(e.buf().modified());
         e.exec_ex("w").unwrap();
