@@ -15,7 +15,7 @@ Vim / Neovim を置き換えることを目標にした、Rust 製のモーダ�
 cd kiri
 cargo build --release          # target/release/kiri（約 2MB、依存は crossterm / ropey / regex / unicode-width / serde_json）
 ./target/release/kiri file.rs  # 通常の起動
-cargo test                     # 単体テスト 127 件（画面のスナップショット、ランダムな入力を含む）
+cargo test                     # 単体テスト 129 件（画面のスナップショット、ランダムな入力を含む）
 ```
 
 | オプション | 内容 |
@@ -90,23 +90,28 @@ $ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | k
 | メソッド | 引数 | 内容 |
 |---|---|---|
 | `state` | | モード、ファイル、カーソル、`version`、変更の有無、ファイルタイプ（`filetype`）、Undo ツリーの状態の番号（`undo.seq` が今、`undo.last` が最新。`:undo N` の N）、行数、メッセージ、バッファの一覧、タブページ（`tab` は今の番号、`tabs` は数）、今のタブページのウィンドウの一覧（`window` は今のウィンドウの id、`windows` は各ウィンドウのバッファ・カーソル・表示位置・画面上の位置と大きさ） |
-| `get_lines` / `get_text` | `start`, `end` | 行の配列 / 全文（どちらも `version` 付き） |
-| `set_lines` | `start`, `end`, `lines`, `if_version`? | 行 `[start, end)` を置き換える（`start == end` で挿入、`lines: []` で削除、`start == line_count` で末尾に追加） |
-| `edit` / `insert` | `start`+`end` / `at`, `text`, `if_version`? | 文字の範囲を置き換える / 挿入する |
+| `get_lines` / `get_text` | `start`, `end`, `path`? | 行の配列 / 全文（どちらも `version` 付き） |
+| `set_lines` | `start`, `end`, `lines`, `path`?, `expect`?, `if_version`? | 行 `[start, end)` を置き換える（`start == end` で挿入、`lines: []` で削除、`start == line_count` で末尾に追加） |
+| `edit` / `insert` | `start`+`end` / `at`, `text`, `path`?, `expect`?（`edit` だけ）, `if_version`? | 文字の範囲を置き換える / 挿入する |
 | `keys` | `keys` | Vim の表記でキーを送る（`"ggdd"`, `"ihello<Esc>"`） |
 | `ex` | `cmd` | Ex コマンドを実行する（エラーは RPC のエラーとして返る） |
-| `search` | `pattern`, `limit`? | 一致した箇所の一覧 |
-| `open` / `save` / `set_cursor` / `quit` | | ファイルを開く / 保存 / カーソルを動かす / 終了（`force`） |
+| `search` | `pattern`, `limit`?, `path`? | 一致した箇所の一覧 |
+| `open` | `path`, `background`? | ファイルを開く。`background: true` なら、画面を切り替えずにバッファの一覧に加えるだけ |
+| `save` | `path`?, `as`? | 保存する。`path` はそのファイルのバッファを保存し、`as` は今のバッファを別の名前で書く |
+| `set_cursor` / `quit` | | カーソルを動かす / 終了（`force`） |
 | `registers` | | 中身のあるレジスタ（`"` `0`〜`9` `-` `a`〜`z`）の `{text, linewise, blockwise}` |
 | `subscribe` | | 今の状態を返し、以後、変更のたびに `{"method":"changed","params":<state>}` が届く（通知は `--listen` のときだけ） |
 
-**複数のエージェントで同じバッファを編集する前提の作り**です。
+**複数のエージェントが、画面の前の人と並んで 1 つのセッションで編集する前提の作り**です。
 
-- 書き込みのメソッドに `if_version` を付けると、その version から変わっていた場合はエラー 409 で拒否します（楽観的排他制御）。拒否されたら、読み直してからやり直します。
+- **`path` でファイルを指定します。** 読むメソッドにも書くメソッドにも付けられます。まだ開いていないファイルは、**人が見ている画面を切り替えずに**裏で開きます（バッファの一覧には加わります）。`path` を省くと、画面に出ているバッファが対象です。`path` を付けた書き込みの応答は、そのバッファの `path` `version` `modified` `line_count` だけです（画面の状態は返しません）。
+- **`expect` で、書き換える範囲だけの競合を確かめます。** `set_lines` と `edit` に、その範囲について前に読んだ中身を渡します（行の配列か文字列）。範囲の今の中身が違うときだけエラー 409 になり、ほかの場所が変わっていても通ります。409 の応答の `error.data` に、範囲の今の中身（`lines`）と `version` が入るので、読み直さずにやり直せます。
+- 書き込みのメソッドに `if_version` を付けると、バッファのどこかがその version から変わっていた場合にエラー 409 で拒否します（バッファ全体で確かめたいとき用）。
+- 変更の通知（`subscribe`）は、画面に出ていないバッファが変わったときにも届きます。どれが変わったかは、`buffers` の各 `version` で分かります。
 - 範囲外の位置を指定するとエラー 400 になります。黙って丸めることはしません。
 - RPC による編集は、1 回の呼び出しで 1 つの Undo ステップになります。画面で編集している人のカーソル位置は、その編集に合わせてずらします。同じバッファを表示しているほかのウィンドウも、同じ文の上に留まります。
 
-[tools/agents_demo.py](tools/agents_demo.py) では、画面で人が入力している同じバッファに 2 つのエージェントがソケットから書き込み、version の衝突・再試行・変更通知が起きる流れを再現しています。macOS では Unix ソケットのパスは 104 バイトまでなので、短いパスを指定してください。
+[tools/agents_demo.py](tools/agents_demo.py) では、画面で人が入力している同じバッファに 2 つのエージェントがソケットから書き込み、version の衝突・再試行・変更通知、画面に出ていないファイルの編集（`path`）、同じ行を取り合ったときの `expect` の 409 とやり直しが起きる流れを再現しています。macOS では Unix ソケットのパスは 104 バイトまでなので、短いパスを指定してください。
 
 Elixir（BEAM）で協働用のハブを作る場合は、このプロトコルの上に、セッション管理や変更の配信、エージェントの監視（supervision）を載せる想定です。
 

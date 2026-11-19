@@ -364,6 +364,33 @@ impl Editor {
         Ok(())
     }
 
+    /// Open `path` without showing it: the buffer joins the list, the
+    /// windows stay as they are (for agents working beside the person at
+    /// the screen). Returns its index; a file that is open already is used
+    /// as it is.
+    pub fn open_background(&mut self, path: &Path) -> Result<usize, String> {
+        if let Some(i) = self.bufs.iter().position(|b| b.path.as_deref().is_some_and(|p| same_file(p, path))) {
+            return Ok(i);
+        }
+        let existed = path.exists();
+        let (b, _) = Buffer::open(path).map_err(|e| format!("\"{}\": {e}", path.display()))?;
+        let mut b = self.adopt(b);
+        self.read_undo(&mut b);
+        self.bufs.push(b);
+        let i = self.bufs.len() - 1;
+        // The autocommands of the file act on "the current buffer": let it
+        // be that for a moment, without the window following.
+        self.save_view();
+        let (shown, msg) = (self.cur, self.msg.take());
+        self.cur = i;
+        self.buf_read_events(existed);
+        let w = self.wins.iter().position(|w| w.id == self.win).expect("the active window exists");
+        self.wins[w].buf = shown;
+        self.cur = shown;
+        self.msg = msg;
+        Ok(i)
+    }
+
     /// A buffer that is about to be shown starts from the global values of
     /// the buffer-local options. Its file type is its own.
     pub(crate) fn adopt(&self, mut b: Buffer) -> Buffer {
@@ -2315,15 +2342,33 @@ impl Editor {
     /// Apply a change coming from outside the key pipeline (RPC) as one undo
     /// step. While the user is mid-insert it joins their insert's undo group.
     pub fn external_edit(&mut self, f: impl FnOnce(&mut Buffer)) {
-        let snap = self.buf().snapshot();
-        let bid = self.buf().id;
-        f(self.bufm());
-        if !matches!(self.mode, Mode::Insert | Mode::Replace) {
+        self.external_edit_in(self.cur, f);
+    }
+
+    /// An edit from outside to buffer `i`, which need not be the current
+    /// one: one undo step of that buffer. Windows that show it keep their
+    /// place in the text (`Buffer::changes`).
+    pub fn external_edit_in(&mut self, i: usize, f: impl FnOnce(&mut Buffer)) {
+        let current = i == self.cur;
+        let snap = self.bufs[i].snapshot();
+        let bid = self.bufs[i].id;
+        f(&mut self.bufs[i]);
+        // (Typing into the current buffer has its own undo step open.)
+        if !current || !matches!(self.mode, Mode::Insert | Mode::Replace) {
             self.commit_undo(bid, snap);
         }
-        self.clamp_cursor();
+        if current {
+            self.clamp_cursor();
+        } else {
+            // Where its cursor is when it is next shown.
+            let b = &mut self.bufs[i];
+            let line = b.cursor.line.min(b.last_line());
+            b.cursor = Pos::new(line, b.cursor.col.min(b.line_len(line).saturating_sub(1)));
+        }
         self.sync_other_views();
-        self.scroll_to_cursor();
+        if current {
+            self.scroll_to_cursor();
+        }
     }
 
     /// Bracketed paste from the terminal (or RPC): inserted literally.

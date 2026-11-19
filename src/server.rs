@@ -66,8 +66,10 @@ pub fn spawn_listener<T: Send + 'static>(
 #[derive(Default)]
 pub struct Hub {
     subscribers: Vec<Sender<String>>,
-    /// (buffer id, version) last reported.
-    last_seen: Option<(usize, u64)>,
+    /// What was last reported: the current buffer and its version, and a
+    /// sum over all buffers (an agent may have changed one that is not on
+    /// screen).
+    last_seen: Option<(usize, u64, u64)>,
 }
 
 impl Hub {
@@ -83,9 +85,10 @@ impl Hub {
     }
 
     /// Call after a batch of events: sends `changed` if the current buffer
-    /// or its version changed since the last call.
+    /// or the version of any buffer changed since the last call.
     pub fn notify(&mut self, ed: &Editor) {
-        let seen = (ed.buf().id, ed.buf().version);
+        let all = ed.bufs.iter().fold(0u64, |acc, b| acc.wrapping_add((b.id as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ b.version));
+        let seen = (ed.buf().id, ed.buf().version, all);
         if self.last_seen != Some(seen) && !self.subscribers.is_empty() {
             let n = rpc::notification(ed);
             self.subscribers.retain(|s| s.send(n.clone()).is_ok());
