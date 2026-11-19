@@ -194,8 +194,14 @@ b.tool("kiri_replace", path="f.py", old_text="return 4", new_text="return 40")
 text, err = b.tool("kiri_commit", message="B: four")
 check("B's change on top of A's is refused", ("Nothing was committed" in text and "not committed yet" in text, err), (True, True))
 check("HEAD did not move", git("log", "--format=%s", "-1").strip(), "B: three")
+check("waiting does not help while A has not committed", "waited 0.6 seconds" in b.tool("kiri_commit", message="B: four", wait_seconds=0.6)[0], True)
+# B waits for A's commit, and its own then goes in.
+got = {}
+t = threading.Thread(target=lambda: got.update(b=b.tool("kiri_commit", message="B: four", wait_seconds=10)))
+t.start(); time.sleep(0.4)
 check("A commits first", a.tool("kiri_commit", message="A: four")[1], False)
-check("then B's goes in", b.tool("kiri_commit", message="B: four")[1], False)
+t.join(timeout=12)
+check("then B's goes in", got.get("b", ("", True))[1], False)
 check("HEAD is the editor again", (git("show", "HEAD:f.py").endswith("def four():\n    return 40\n"), git("status", "--porcelain", "--untracked-files=no")), (True, ""))
 check("only B's line in B's commit", [l for l in git("show", "--format=", "HEAD").splitlines() if l[:1] in "+-" and l[:3] not in ("+++", "---")], ["-    return 4", "+    return 40"])
 # Only some files; a file outside any repository.

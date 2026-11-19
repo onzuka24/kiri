@@ -200,7 +200,7 @@ TOOLS = [
             "Commit to git the changes YOU made with these tools since your last commit, and only those: changes that other agents or "
             "the user made to the same files stay uncommitted, for them to commit. Also writes the files to disk. If one of your "
             "changes was made on top of someone else's change that is not committed yet (you edited a line they had added or changed), "
-            "nothing is committed and the answer says where: commit again after they have committed. Do not use `git` yourself for "
+            "nothing is committed and the answer says where: call again with `wait_seconds` to wait for their commit. Do not use `git` yourself for "
             "this: `git commit` would take everyone's changes."
         ),
         "inputSchema": {
@@ -208,6 +208,7 @@ TOOLS = [
             "properties": {
                 "message": {"type": "string", "description": "The commit message."},
                 "paths": {"type": "array", "items": {"type": "string"}, "description": "Commit only your changes to these files. Default: all files you changed."},
+                "wait_seconds": {"type": "number", "description": "If your changes sit on someone else's uncommitted change, wait up to this long for their commit instead of refusing at once. Default: 0."},
             },
             "required": ["message"],
             "additionalProperties": False,
@@ -438,7 +439,11 @@ class Bridge:
             if rel.startswith(".."):
                 raise ToolError(f"{p} is outside the repository {root}: commit it separately with `paths`")
             rels[p] = rel
-        for _ in range(5):
+        # A change of mine that sits on someone else's uncommitted change has
+        # to wait for their commit: keep trying for `wait_seconds`.
+        deadline = time.time() + float(args.get("wait_seconds") or 0)
+        races = 0
+        while True:
             head = self._git(root, "rev-parse", "HEAD").stdout.decode().strip()
             files, problems = {}, []
             for p, hunks in mine.items():
@@ -464,9 +469,14 @@ class Bridge:
                 eol = "\r\n" if crlf else "\n"
                 files[rel] = (mode, (eol.join(lines) + (eol if lines and (not existed or base.endswith("\n") or base == "") else "")).encode())
             if problems:
+                if time.time() < deadline:
+                    time.sleep(0.5)
+                    continue
+                waited = f" (waited {float(args.get('wait_seconds')):g} seconds)" if args.get("wait_seconds") else ""
                 raise ToolError(
-                    "Nothing was committed.\n" + "\n".join(problems) + "\nThat text is someone else's change (another agent's or the user's). "
-                    "Your changes cannot be committed on their own until it is committed: call kiri_commit again after that."
+                    f"Nothing was committed{waited}.\n" + "\n".join(problems) + "\nThat text is someone else's change (another agent's or the "
+                    "user's). Your changes cannot be committed on their own until it is committed: call kiri_commit again with "
+                    "`wait_seconds` (60, say) to wait for their commit."
                 )
             # A private index, so that agents committing at the same time do
             # not take each other's files; HEAD moves only if nobody else
@@ -484,7 +494,10 @@ class Bridge:
                 return "nothing to commit: your changes are in HEAD already"
             commit = self._git(root, "commit-tree", tree, "-p", head, "-m", message).stdout.decode().strip()
             if self._git(root, "update-ref", "HEAD", commit, head, check=False).returncode:
-                continue  # someone committed in between: do it again on their commit
+                races += 1  # someone committed in between: do it again on their commit
+                if races > 20:
+                    raise ToolError("could not commit: HEAD kept moving (others are committing). Try again")
+                continue
             for rel, (mode, _) in files.items():   # the real index follows (best effort: it may be locked)
                 for _ in range(20):
                     if self._git(root, "update-index", "--add", "--cacheinfo", f"{mode},{blobs[rel]},{rel}", check=False).returncode == 0:
@@ -497,7 +510,6 @@ class Bridge:
                 except ToolError:
                     pass
             return f"committed {commit[:9]} ({message.splitlines()[0]}): your changes to {', '.join(sorted(files))}. Changes by others stay uncommitted."
-        raise ToolError("could not commit: HEAD kept moving (others are committing). Try again")
 
     def _forget(self, mine):
         for p in mine:
@@ -683,7 +695,10 @@ class Bridge:
                 text, failed = f"bad arguments for {name}: {e!r}", True
             if self.log:
                 with open(self.log, "a") as f:
-                    kind = "conflict" if failed and ("conflict" in text or "again" in text) else "error" if failed else "ok"
+                    # "conflict": refused because of what someone else did (text
+                    # that changed under the caller, or is not committed yet).
+                    stale = ("conflict", "again", "not in the file", "not committed yet")
+                    kind = "conflict" if failed and any(w in text for w in stale) else "error" if failed else "ok"
                     f.write(json.dumps({"t": round(t, 3), "ms": round((time.time() - t) * 1000, 1), "tool": name, "result": kind}) + "\n")
             return ok({"content": [{"type": "text", "text": text}], "isError": failed})
         return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"method not found: {method}"}}
