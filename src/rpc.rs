@@ -31,7 +31,7 @@ use crate::key::Key;
 use crate::search;
 
 pub const METHODS: &[&str] = &[
-    "state", "keys", "ex", "get_lines", "get_text", "set_lines", "edit", "insert", "search", "open", "save", "set_cursor", "registers", "subscribe", "quit",
+    "state", "keys", "ex", "get_lines", "get_text", "set_lines", "edit", "edits", "insert", "search", "open", "save", "set_cursor", "registers", "subscribe", "quit",
 ];
 
 /// Code, message, and for a conflict what the caller needs to go on.
@@ -169,22 +169,32 @@ fn conflict(ed: &Editor, i: usize, s: usize, e: usize) -> RpcError {
 /// human typing elsewhere is not disturbed (other windows on the buffer
 /// follow through `Buffer::changes`).
 fn apply_edit(ed: &mut Editor, i: usize, s: usize, e: usize, text: &str, all_lines_deleted: bool) {
-    let text = text.replace("\r\n", "\n");
+    apply_edits(ed, i, vec![(s, e, text.to_string())], all_lines_deleted);
+}
+
+/// Several replacements of chars `[s, e)`, which do not overlap, as one
+/// undo step. They are made from the last to the first, so that the
+/// positions of the ones still to come stay right.
+fn apply_edits(ed: &mut Editor, i: usize, mut edits: Vec<(usize, usize, String)>, all_lines_deleted: bool) {
+    edits.sort_by_key(|e| std::cmp::Reverse(e.0));
     ed.external_edit_in(i, |b| {
-        let cur = b.pos_to_idx(b.cursor);
-        b.replace(s..e, &text);
+        for (s, e, text) in edits {
+            let text = text.replace("\r\n", "\n");
+            let cur = b.pos_to_idx(b.cursor);
+            b.replace(s..e, &text);
+            let added = text.chars().count();
+            let new_cur = if cur >= e {
+                cur - (e - s) + added
+            } else if cur > s {
+                s
+            } else {
+                cur
+            };
+            b.cursor = b.idx_to_pos(new_cur);
+        }
         if all_lines_deleted {
             b.empty = true;
         }
-        let added = text.chars().count();
-        let new_cur = if cur >= e {
-            cur - (e - s) + added
-        } else if cur > s {
-            s
-        } else {
-            cur
-        };
-        b.cursor = b.idx_to_pos(new_cur);
     });
 }
 
@@ -274,6 +284,50 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
             };
             let all = s == 0 && e == n && lines.is_empty();
             apply_edit(ed, i, cs, ce, &text, all);
+            Ok(done(ed, i, p))
+        }
+        "edits" => {
+            // Several `edit`s at once: all of them go in, as one undo step,
+            // or (a position out of range, an `expect` that does not hold,
+            // two that overlap) none does.
+            let i = target(ed, p)?;
+            check_version(ed, i, p)?;
+            let b = &ed.bufs[i];
+            let list = p.get("edits").and_then(Value::as_array).ok_or("missing edits array")?;
+            let mut spans = Vec::with_capacity(list.len());
+            for (k, e) in list.iter().enumerate() {
+                let (start, end) = (pos(e, "start")?, pos(e, "end")?);
+                let expect = expected(e)?;
+                let fail = |mut err: RpcError| {
+                    err.1 = format!("edit {k}: {}", err.1);
+                    if let Some(Value::Object(d)) = &mut err.2 {
+                        d.insert("index".into(), json!(k));
+                    }
+                    err
+                };
+                if [start, end].iter().any(|q| q.line > b.last_line() || q.col > b.line_len(q.line)) {
+                    return Err(fail(match expect {
+                        Some(_) => conflict(ed, i, start.line, end.line + 1),
+                        None => RpcError::new(400, format!("position out of range (line_count {})", b.line_count())),
+                    }));
+                }
+                let (s, en) = (b.pos_to_idx(start), b.pos_to_idx(end));
+                if en < s {
+                    return Err(fail("end before start".into()));
+                }
+                if expect.is_some_and(|x| b.text.slice(s..en) != x.as_str()) {
+                    return Err(fail(conflict(ed, i, start.line, end.line + 1)));
+                }
+                spans.push((s, en, str_param(e, "text")?.to_string()));
+            }
+            let mut order: Vec<(usize, usize)> = spans.iter().map(|x| (x.0, x.1)).collect();
+            order.sort_unstable();
+            if order.windows(2).any(|w| w[0].1 > w[1].0) {
+                return Err("edits overlap".into());
+            }
+            if !spans.is_empty() {
+                apply_edits(ed, i, spans, false);
+            }
             Ok(done(ed, i, p))
         }
         "edit" | "insert" => {
@@ -484,6 +538,31 @@ mod tests {
         let r = call(&mut ed, &q("get_text", json!({"path": path(&dir.join("no/such/dir/x"))})));
         assert!(r.get("result").is_some(), "a file that does not exist yet is an empty buffer: {r}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn edits_all_or_none() {
+        let mut ed = Editor::new();
+        ed.bufs[0] = Buffer::from_text("one two\nthree four\nfive");
+        let q = |edits: Value| json!({"id": 1, "method": "edits", "params": {"edits": edits}}).to_string();
+        let e = |l: usize, a: usize, z: usize, text: &str, expect: &str| json!({"start": {"line": l, "col": a}, "end": {"line": l, "col": z}, "text": text, "expect": expect});
+        // In any order; positions are those before any of them is made.
+        let r = call(&mut ed, &q(json!([e(0, 0, 3, "ONE!", "one"), e(2, 0, 4, "5", "five"), e(0, 4, 7, "2", "two"), e(1, 6, 6, "and ", "")])));
+        assert!(r.get("result").is_some(), "{r}");
+        assert_eq!(ed.buf().contents(), "ONE! 2\nthree and four\n5\n");
+        // One undo step for all of them.
+        ed.feed_str("u");
+        assert_eq!(ed.buf().contents(), "one two\nthree four\nfive\n");
+        // One that does not hold: none is made, and the answer says which.
+        let r = call(&mut ed, &q(json!([e(0, 0, 3, "ONE", "one"), e(1, 0, 5, "x", "THREE")])));
+        assert_eq!((r["error"]["code"].as_i64(), r["error"]["data"]["index"].as_u64(), &r["error"]["data"]["lines"]), (Some(409), Some(1), &json!(["three four"])));
+        assert_eq!(ed.buf().contents(), "one two\nthree four\nfive\n");
+        let r = call(&mut ed, &q(json!([e(0, 0, 5, "a", "one t"), e(0, 4, 7, "b", "two")])));
+        assert_eq!(r["error"]["message"], "edits overlap");
+        let r = call(&mut ed, &q(json!([e(9, 0, 1, "a", "x")])));
+        assert_eq!(r["error"]["code"], 409);
+        assert!(call(&mut ed, &q(json!([]))).get("result").is_some());
+        assert_eq!(ed.buf().contents(), "one two\nthree four\nfive\n");
     }
 
     #[test]

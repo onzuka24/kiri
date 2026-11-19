@@ -44,7 +44,7 @@ check("initialize", (r["result"]["protocolVersion"], r["result"]["serverInfo"]["
 check("initialized is a notification", c.send("notifications/initialized", notify=True), None)
 check("ping", c.send("ping")["result"], {})
 tools = c.send("tools/list")["result"]["tools"]
-check("tools/list", [t["name"] for t in tools], ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_edit", "kiri_insert", "kiri_search", "kiri_save", "kiri_wait_changes"])
+check("tools/list", [t["name"] for t in tools], ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_search", "kiri_save", "kiri_commit", "kiri_wait_changes"])
 check("every tool has a schema", all(t["inputSchema"]["type"] == "object" and t["description"] for t in tools), True)
 check("unknown method", c.send("nope")["error"]["code"], -32601)
 check("unknown tool", c.send("tools/call", {"name": "rm", "arguments": {}})["error"]["code"], -32602)
@@ -56,10 +56,10 @@ check("read a range", c.tool("kiri_read", path="a.py", start_line=4, end_line=4)
 check("read past the end", c.tool("kiri_read", path="a.py", start_line=9)[0].startswith(os.path.realpath("a.py") + ": no lines"), True)
 
 text, err = c.tool("kiri_replace", path="a.py", old_text="return a + b", new_text="return a + b  # sum")
-check("replace", (text.startswith("replaced at line 2"), err), (True, False))
+check("replace", (text.startswith("replaced 1 piece(s)") and "at line(s) 2 " in text, err), (True, False))
 check("replace: gone", c.tool("kiri_replace", path="a.py", old_text="return a - b", new_text="x")[1], True)
 text, err = c.tool("kiri_replace", path="a.py", old_text="add", new_text="x")
-check("replace: not unique", ("occurs 2 times (at lines 1, 4)" in text, err), (True, True))
+check("replace: not unique", ("occurs 2 times (at lines 1, 4)" in text and text.startswith("Nothing was changed."), err), (True, True))
 check("replace over lines", c.tool("kiri_replace", path="a.py", old_text="b  # sum\n\nprint", new_text="b\n\n\nprint")[1], False)
 
 text, err = c.tool("kiri_edit", path="a.py", start_line=1, end_line=1, new_text="def add(a: int, b: int) -> int:", expect="def add(a, b):")
@@ -80,6 +80,30 @@ check("bad arguments", c.tool("kiri_read")[1], True)
 check("not on disk before save", open("a.py").read().startswith("def add(a, b):"), True)
 check("save", c.tool("kiri_save", path="a.py")[1], False)
 check("on disk after save", open("a.py").read(), '"""math"""\n\ndef add(a: int, b: int) -> int:\n    return a + b\nprint(add(1, 2))\nprint(add(3, 4))\n')
+
+# Many changes with one call: several pieces of text, or every match of a
+# regular expression; all of them or none; saved in the same call.
+open("m.py", "w").write("def f1(x):\n    return x + 1\n\ndef f2(x):\n    return x + 2\n\ndef f3(x):\n    return x + 3\n\nprint(f1(1), f2(2), f3(3))\n")
+text, err = c.tool("kiri_replace", path="m.py", edits=[{"old_text": "x + 3", "new_text": "x * 3"}, {"old_text": "x + 1", "new_text": "x * 1"}])
+check("replace: several", ("replaced 2 piece(s)" in text and "at line(s) 2, 8 " in text, err), (True, False))
+text, err = c.tool("kiri_replace", path="m.py", edits=[{"old_text": "x + 2", "new_text": "x * 2"}, {"old_text": "x + 9", "new_text": "y"}, {"old_text": "def", "new_text": "d"}])
+check("replace: one bad, none made", ("edit 2: old_text is not in the file" in text and "edit 3: old_text occurs 3 times" in text, err), (True, True))
+check("replace: overlap", "overlap" in c.tool("kiri_replace", path="m.py", edits=[{"old_text": "x + 2", "new_text": "a"}, {"old_text": "+ 2\n", "new_text": "b"}])[0], True)
+check("replace: nothing given", c.tool("kiri_replace", path="m.py")[1], True)
+check("still unsaved and unchanged", (open("m.py").read().count("+"), c.tool("kiri_read", path="m.py", start_line=5, end_line=5)[0].splitlines()[0]), (3, "     5\t    return x + 2"))
+text, err = c.tool("kiri_substitute", path="m.py", pattern=r"\bf(\d)\b", replacement=r"fn_\1", count=5)
+check("substitute: count differs, none made", ("6 matches, not 5" in text and "lines 1, 4, 7, 10, 10, 10" in text, err), (True, True))
+text, err = c.tool("kiri_substitute", path="m.py", pattern=r"\bf(\d)\b", replacement=r"fn_\1", count=6, save=True)
+check("substitute", ("replaced 6 match(es)" in text and text.endswith(", saved"), err), (True, False))
+check("substitute: on disk", open("m.py").read(), "def fn_1(x):\n    return x * 1\n\ndef fn_2(x):\n    return x + 2\n\ndef fn_3(x):\n    return x * 3\n\nprint(fn_1(1), fn_2(2), fn_3(3))\n")
+text, err = c.tool("kiri_substitute", path="m.py", pattern=r"^(def fn_\d\(x\):)$", replacement="\\1\n    assert x >= 0", save=True)
+check("substitute: adding a line after each match", (err, open("m.py").read().count("    assert x >= 0\n    return")), (False, 3))
+check("substitute: no match", c.tool("kiri_substitute", path="m.py", pattern="zzz", replacement="y")[1], True)
+check("substitute: bad regex", "bad regular expression" in c.tool("kiri_substitute", path="m.py", pattern="(", replacement="y")[0], True)
+check("substitute: bad group", "bad replacement" in c.tool("kiri_substitute", path="m.py", pattern="x", replacement="\\9")[0], True)
+check("one undo step for a whole call", c.tool("kiri_read", path="m.py", start_line=1, end_line=2)[0].splitlines()[:2], ["     1\tdef fn_1(x):", "     2\t    assert x >= 0"])
+check("insert and save at once", (c.tool("kiri_insert", path="m.py", line=1, text="# m", save=True)[0].endswith(", saved"), open("m.py").read().startswith("# m\ndef fn_1")), (True, True))
+check("edit and save at once", (c.tool("kiri_edit", path="m.py", start_line=1, end_line=1, new_text="# M", expect="# m", save=True)[1], open("m.py").read().startswith("# M\n")), (False, True))
 listing = c.tool("kiri_list_buffers")[0]
 check("list buffers", (os.path.realpath("a.py") in listing, "b.txt\tversion" in listing and "(unsaved changes)" in listing), (True, True))
 check("wait needs a shared session", c.tool("kiri_wait_changes", timeout_seconds=0.1)[1], True)
@@ -129,6 +153,67 @@ for _ in range(50):
     time.sleep(0.05)
 else:
     os.kill(pid, 9); failures.append("kiri did not quit")
+
+# ---- 3. each agent commits its own changes, and only those ----------------
+os.environ.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
+def git(*args):
+    return subprocess.run(["git", *args], capture_output=True, text=True).stdout
+os.mkdir("repo"); os.chdir("repo")
+SRC = "def one():\n    return 1\n\n\ndef two():\n    x = 2\n    return x\n\n\ndef three():\n    return 3\n"
+open("f.py", "w").write(SRC)
+git("init", "-q"); git("add", "f.py"); git("commit", "-q", "-m", "start")
+pid, fd = pty.fork()
+if pid == 0:
+    os.environ["TERM"] = "xterm"; os.execv(KIRI, [KIRI, "--clean", "--listen", "k.sock", "f.py"])
+threading.Thread(target=reader, daemon=True).start()
+for _ in range(50):
+    if os.path.exists("k.sock"): break
+    time.sleep(0.05)
+a, b = Client("--socket", "k.sock"), Client("--socket", "k.sock")
+check("nothing to commit yet", a.tool("kiri_commit", message="x")[1], True)
+a.tool("kiri_replace", path="f.py", old_text="return 1", new_text="return 10")
+b.tool("kiri_replace", path="f.py", old_text="return 3", new_text="return 30")
+a.tool("kiri_insert", path="notes.txt", line=1, text="by A")
+# B adds a line right under one that A changes and has not committed.
+a.tool("kiri_replace", path="f.py", old_text="x = 2", new_text="x = 20")
+b.tool("kiri_insert", path="f.py", line=7, text="    x += 1")
+text, err = a.tool("kiri_commit", message="A: one and two")
+check("A commits", (text.startswith("committed ") and "f.py, notes.txt" in text, err), (True, False))
+check("A's commit has A's changes only", git("show", "HEAD:f.py"), SRC.replace("return 1", "return 10").replace("x = 2", "x = 20"))
+check("A's commit has the new file", git("show", "HEAD:notes.txt"), "by A\n")
+diff = git("diff", "HEAD", "--", "f.py")
+check("what is left in the work tree is B's", ("+    return 30" in diff and "+    x += 1" in diff, "return 10" in diff), (True, False))
+check("B commits", b.tool("kiri_commit", message="B: three")[1], False)
+both = SRC.replace("return 1", "return 10").replace("x = 2", "x = 20\n    x += 1").replace("return 3", "return 30")
+check("HEAD is what the editor holds", (git("show", "HEAD:f.py"), open("f.py").read(), git("status", "--porcelain", "--untracked-files=no")), (both, both, ""))
+check("two commits, one each", git("log", "--format=%s").split(), ["B:", "three", "A:", "one", "and", "two", "start"])
+check("nothing left for A", a.tool("kiri_commit", message="again")[1], True)
+# B changes what A has just added: B cannot commit that before A does.
+a.tool("kiri_insert", path="f.py", line=13, text="\n\ndef four():\n    return 4")
+b.tool("kiri_replace", path="f.py", old_text="return 4", new_text="return 40")
+text, err = b.tool("kiri_commit", message="B: four")
+check("B's change on top of A's is refused", ("Nothing was committed" in text and "not committed yet" in text, err), (True, True))
+check("HEAD did not move", git("log", "--format=%s", "-1").strip(), "B: three")
+check("A commits first", a.tool("kiri_commit", message="A: four")[1], False)
+check("then B's goes in", b.tool("kiri_commit", message="B: four")[1], False)
+check("HEAD is the editor again", (git("show", "HEAD:f.py").endswith("def four():\n    return 40\n"), git("status", "--porcelain", "--untracked-files=no")), (True, ""))
+check("only B's line in B's commit", [l for l in git("show", "--format=", "HEAD").splitlines() if l[:1] in "+-" and l[:3] not in ("+++", "---")], ["-    return 4", "+    return 40"])
+# Only some files; a file outside any repository.
+a.tool("kiri_insert", path="notes.txt", line=2, text="more"); a.tool("kiri_replace", path="f.py", old_text="return 10", new_text="return 11")
+check("commit one file of two", a.tool("kiri_commit", message="A: notes", paths=["notes.txt"])[1], False)
+check("the other is still to commit", (git("show", "--format=", "--name-only", "HEAD").split(), a.tool("kiri_commit", message="A: eleven")[1]), (["notes.txt"], False))
+a.close(); b.close()
+os.write(fd, b":qa!\r")
+for _ in range(50):
+    if os.waitpid(pid, os.WNOHANG)[0]: break
+    time.sleep(0.05)
+else:
+    os.kill(pid, 9); failures.append("kiri did not quit (commits)")
+os.chdir(work)
+c = Client("--embed", KIRI)
+c.tool("kiri_insert", path="loose.txt", line=1, text="x")
+check("not in a repository", "not in a git repository" in c.tool("kiri_commit", message="x")[0], True)
+c.close()
 
 os.chdir("/"); shutil.rmtree(work, ignore_errors=True)
 print(f"{'FAILED: ' + ', '.join(failures) if failures else 'ok: all MCP checks passed'}")
