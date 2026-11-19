@@ -64,6 +64,8 @@ pub fn state(ed: &Editor) -> Value {
         "mode": ed.mode.name(),
         "buffer": ed.cur,
         "path": b.path.as_ref().map(|p| p.display().to_string()),
+        // What relative paths (here and in `buffers`) are relative to.
+        "cwd": std::env::current_dir().ok().map(|p| p.display().to_string()),
         "version": b.version,
         "modified": b.modified(),
         "filetype": b.opt.filetype,
@@ -192,7 +194,15 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
         // The subscription itself is made by the socket server (`server.rs`).
         "subscribe" => Ok(state(ed)),
         "keys" => {
-            ed.feed(&Key::parse_seq(str_param(p, "keys")?));
+            // Without `remap` the keys mean what they mean in an editor
+            // with no kirirc: the user's mappings must not change what an
+            // agent's `J` does.
+            let keys = Key::parse_seq(str_param(p, "keys")?);
+            if p.get("remap").and_then(Value::as_bool).unwrap_or(false) {
+                ed.feed(&keys);
+            } else {
+                ed.feed_clean(&keys);
+            }
             Ok(state(ed))
         }
         "ex" => {
@@ -474,6 +484,29 @@ mod tests {
         let r = call(&mut ed, &q("get_text", json!({"path": path(&dir.join("no/such/dir/x"))})));
         assert!(r.get("result").is_some(), "a file that does not exist yet is an empty buffer: {r}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn keys_ignore_the_users_mappings() {
+        let mut ed = Editor::new();
+        ed.regs.no_clipboard = true;
+        ed.bufs[0] = Buffer::from_text("one two\nthree\nfour");
+        ed.run_ex("nnoremap J dd");
+        ed.run_ex("nnoremap Y x");
+        ed.run_ex("nunmap gcc");
+        ed.bufs[0].set_filetype("rust");
+        let q = |keys: &str, remap: bool| json!({"id": 1, "method": "keys", "params": {"keys": keys, "remap": remap}}).to_string();
+        // An agent's `J` joins, `Y` yanks to the end of the line and `gcc`
+        // comments, as in an editor without a kirirc.
+        call(&mut ed, &json!({"id": 1, "method": "keys", "params": {"keys": "JwYgcc"}}).to_string());
+        assert_eq!((ed.buf().contents(), ed.regs.get('"').unwrap().text), ("// one two three\nfour\n".into(), "three".into()));
+        // With `remap` they are the user's keys.
+        call(&mut ed, &q("jJ", true));
+        assert_eq!(ed.buf().contents(), "// one two three\n");
+        // The user's own typing is not affected by what agents send: `Y`
+        // is still their `x`.
+        ed.feed_str("0Y");
+        assert_eq!(ed.buf().contents(), "/ one two three\n");
     }
 
     #[test]

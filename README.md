@@ -15,7 +15,7 @@ Vim / Neovim を置き換えることを目標にした、Rust 製のモーダ�
 cd kiri
 cargo build --release          # target/release/kiri（約 2MB、依存は crossterm / ropey / regex / unicode-width / serde_json）
 ./target/release/kiri file.rs  # 通常の起動
-cargo test                     # 単体テスト 129 件（画面のスナップショット、ランダムな入力を含む）
+cargo test                     # 単体テスト 130 件（画面のスナップショット、ランダムな入力を含む）
 ```
 
 | オプション | 内容 |
@@ -93,7 +93,7 @@ $ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | k
 | `get_lines` / `get_text` | `start`, `end`, `path`? | 行の配列 / 全文（どちらも `version` 付き） |
 | `set_lines` | `start`, `end`, `lines`, `path`?, `expect`?, `if_version`? | 行 `[start, end)` を置き換える（`start == end` で挿入、`lines: []` で削除、`start == line_count` で末尾に追加） |
 | `edit` / `insert` | `start`+`end` / `at`, `text`, `path`?, `expect`?（`edit` だけ）, `if_version`? | 文字の範囲を置き換える / 挿入する |
-| `keys` | `keys` | Vim の表記でキーを送る（`"ggdd"`, `"ihello<Esc>"`） |
+| `keys` | `keys`, `remap`? | Vim の表記でキーを送る（`"ggdd"`, `"ihello<Esc>"`）。kirirc のマッピングは通さず、`kiri --clean` と同じ意味で実行する（組み込みの `Y` や `gc` は効く）。`remap: true` を付けると、利用者のマッピングを通す |
 | `ex` | `cmd` | Ex コマンドを実行する（エラーは RPC のエラーとして返る） |
 | `search` | `pattern`, `limit`?, `path`? | 一致した箇所の一覧 |
 | `open` | `path`, `background`? | ファイルを開く。`background: true` なら、画面を切り替えずにバッファの一覧に加えるだけ |
@@ -112,6 +112,32 @@ $ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | k
 - RPC による編集は、1 回の呼び出しで 1 つの Undo ステップになります。画面で編集している人のカーソル位置は、その編集に合わせてずらします。同じバッファを表示しているほかのウィンドウも、同じ文の上に留まります。
 
 [tools/agents_demo.py](tools/agents_demo.py) では、画面で人が入力している同じバッファに 2 つのエージェントがソケットから書き込み、version の衝突・再試行・変更通知、画面に出ていないファイルの編集（`path`）、同じ行を取り合ったときの `expect` の 409 とやり直しが起きる流れを再現しています。macOS では Unix ソケットのパスは 104 バイトまでなので、短いパスを指定してください。
+
+### AI のエージェントから使う（MCP）
+
+Claude Code などのエージェントは、外部の道具を MCP（Model Context Protocol）で呼びます。[tools/kiri_mcp.py](tools/kiri_mcp.py) は、その呼び出しを kiri の RPC に変えるブリッジです（Python の標準ライブラリだけで動きます）。
+
+```sh
+# 人が見ている kiri に、エージェントをつなぐ（何人でもつなげる）
+kiri --listen /tmp/k.sock main.py
+claude mcp add kiri -- python3 /path/to/kiri/tools/kiri_mcp.py --socket /tmp/k.sock
+
+# 画面なしで、エージェント 1 つが自分用の kiri を使う
+claude mcp add kiri -- python3 /path/to/kiri/tools/kiri_mcp.py --embed /path/to/kiri
+```
+
+| 道具 | 内容 |
+|---|---|
+| `kiri_list_buffers` | 開いているファイルと、それぞれの版 |
+| `kiri_read` | ファイルを行番号付きで読む（保存していない変更も見える） |
+| `kiri_replace` | ファイルの中に 1 か所だけある文字列を置き換える |
+| `kiri_edit` | 行の範囲を、前に読んだ中身（`expect`）を添えて置き換える |
+| `kiri_insert` | 指定した行の前に行を入れる |
+| `kiri_search` | 正規表現で探す |
+| `kiri_save` | ディスクに書く（それまで編集は kiri の中だけにある） |
+| `kiri_wait_changes` | 誰かが変えるまで待つ（`--socket` のときだけ） |
+
+`kiri_replace` と `kiri_edit` は、置き換える文字列が読んだときのままのときだけ通ります。ほかのエージェントが先に変えていたら断られ、今の中身が返るので、エージェントはそれを見て考え直します。行番号は、エディタの表示と同じく 1 から数えます。
 
 Elixir（BEAM）で協働用のハブを作る場合は、このプロトコルの上に、セッション管理や変更の配信、エージェントの監視（supervision）を載せる想定です。
 

@@ -290,7 +290,9 @@ def run_nvim(text, keys, opts, path, rc=None):
 def run_kiri(text, keys, opts, path, rc=None):
     with open(path, "w", newline="") as f:
         f.write(text)
-    calls = [("keys", {"keys": keys + "<Esc><Esc>"}), ("state", {}), ("registers", {}), ("ex", {"cmd": "w"})]
+    # `remap`: the keys go through the mappings of the kirirc, as typed keys
+    # do in Neovim (without it an RPC caller gets the built-in ones only).
+    calls = [("keys", {"keys": keys + "<Esc><Esc>", "remap": True}), ("state", {}), ("registers", {}), ("ex", {"cmd": "w"})]
     inp = "".join(json.dumps({"id": i, "method": m, "params": p}) + "\n" for i, (m, p) in enumerate(calls))
     try:
         out = subprocess.run([opts.kiri, "--embed", "--clean", *(["-u", rc] if rc else []), "-c", "set nosi sts=4", path], input=inp,
