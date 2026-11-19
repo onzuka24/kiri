@@ -18,6 +18,9 @@ Comparison 2: one job in three parts, in one file
     one-agent       one agent does all three parts (standard tools)
     three-kiri      three agents at once in one kiri session (--listen)
     three-standard  three agents at once with the standard tools
+    three-kiri-commit  as three-kiri, in a git repository: each agent also
+                    commits its own functions (kiri_commit). Checked: three
+                    commits, each touching only that agent's functions
 
 Each run is checked by a test the agents do not see. What is recorded: wall
 time, turns, cost, tokens, tool calls and failed tool calls (for kiri, the
@@ -27,7 +30,7 @@ import argparse, json, os, pty, select, shutil, subprocess, sys, textwrap, threa
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BRIDGE = os.path.join(HERE, "kiri_mcp.py")
-KIRI_TOOLS = ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_search", "kiri_save", "kiri_wait_changes"]
+KIRI_TOOLS = ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_search", "kiri_save", "kiri_commit", "kiri_wait_changes"]
 DONE = "The task is done when the file on disk holds the change. Do not run anything. Reply with one short sentence when you are done."
 
 # ---- the tasks ---------------------------------------------------------
@@ -254,8 +257,12 @@ def task_inventory(d):
         ''').replace("import inventory as inv\n", "import inventory as inv\ndef _eq(a, b):\n    assert a == b, (a, b)\n")
     return check
 
-def inventory_prompt(groups):
+def inventory_prompt(groups, commit=False):
     names = ", ".join(n for g in groups for n in GROUPS[g])
+    if commit:
+        return inventory_prompt(groups).replace(DONE, "") + (
+            f"When your functions are written, commit your own changes with kiri_commit and the message "
+            f"\"Implement the {groups[0]} functions\". Do not run anything. Reply with one short sentence when you are done.")
     alone = "" if len(groups) == 3 else (
         " Other agents are writing the other functions of this same file at the same time: change only your own functions, "
         "and expect the rest of the file to change while you work.")
@@ -358,16 +365,20 @@ def single(opts, task, arm, rep, d):
 
 def multi(opts, arm, rep, d):
     check = task_inventory(d)
+    commit = arm == "three-kiri-commit"
+    if commit:
+        for c in (["init", "-q"], ["add", "inventory.py"], ["commit", "-q", "-m", "Add the inventory skeleton"]):
+            subprocess.run(["git", *c], cwd=d, check=True, capture_output=True)
     if arm == "one-agent":
         agents = [(["parsing", "computing", "formatting"], "standard", None)]
     elif arm == "three-standard":
         agents = [([g], "standard", None) for g in GROUPS]
     else:
         agents = [([g], "kiri", mcp_config(d, f"mcp-{g}.json", ["--socket", "k.sock", "--log", os.path.join(d, f"bridge-{g}.log")])) for g in GROUPS]
-    session = Session(opts.kiri, d, "inventory.py") if arm == "three-kiri" else None
+    session = Session(opts.kiri, d, "inventory.py") if arm.startswith("three-kiri") else None
     out = [None] * len(agents)
     def go(i, groups, tools, mcp):
-        out[i] = run_agent(inventory_prompt(groups), d, tools, os.path.join(d, f"transcript-{'-'.join(groups)}.jsonl"), opts.model, mcp)
+        out[i] = run_agent(inventory_prompt(groups, commit), d, tools, os.path.join(d, f"transcript-{'-'.join(groups)}.jsonl"), opts.model, mcp)
     t = time.time()
     threads = [threading.Thread(target=go, args=(i, *a)) for i, a in enumerate(agents)]
     for th in threads: th.start()
@@ -380,12 +391,37 @@ def multi(opts, arm, rep, d):
     for line in detail.splitlines():
         if line.startswith("FUNCTIONS "):
             fn_ok = json.loads(line[10:])
+    extra = commits_report(d) if commit else {}
     return {
-        "wall_s": round(wall, 1), "agents": out, "correct": correct, "functions_ok": sum(fn_ok.values()), "check": detail,
+        **extra,
+        "wall_s": round(wall, 1), "agents": out, "correct": correct and extra.get("commits_ok", True), "functions_ok": sum(fn_ok.values()), "check": detail,
         "cost_usd": round(sum(a["cost_usd"] or 0 for a in out), 4), "turns": sum(a["turns"] or 0 for a in out),
         "output_tokens": sum(a["output_tokens"] or 0 for a in out), "tool_errors": sum(a["tool_errors"] for a in out),
         "conflicts": sum(conflicts(os.path.join(d, f"bridge-{g}.log")) for g in GROUPS),
     }
+
+def commits_report(d):
+    """For the commits the agents made: which functions each one changed,
+    and whether that is exactly the group its message names. Also whether
+    HEAD ends up as the file on disk."""
+    import ast
+    def git(*a):
+        return subprocess.run(["git", *a], cwd=d, capture_output=True, text=True).stdout
+    def functions(rev):
+        tree = ast.parse(git("show", f"{rev}:inventory.py"))
+        return {n.name: ast.dump(n) for n in tree.body if isinstance(n, ast.FunctionDef)}
+    revs = git("rev-list", "--reverse", "HEAD").split()
+    commits, ok = [], len(revs) == 4
+    for parent, rev in zip(revs, revs[1:]):
+        subject = git("log", "-1", "--format=%s", rev).strip()
+        before, after = functions(parent), functions(rev)
+        changed = sorted(n for n in after if before.get(n) != after[n])
+        group = next((g for g in GROUPS if g in subject), None)
+        mine = group is not None and sorted(GROUPS[group]) == changed
+        ok = ok and mine
+        commits.append({"subject": subject, "changed": changed, "only_its_own": mine})
+    clean = git("show", "HEAD:inventory.py") == open(os.path.join(d, "inventory.py")).read()
+    return {"commits": commits, "commits_ok": ok and clean, "head_is_disk": clean}
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -404,7 +440,7 @@ def main():
         for task in ["small", "rename", "many"]:
             for arm in ["standard", "kiri"]:
                 plan.append((f"single/{task}/{arm}/{rep}", lambda d, task=task, arm=arm, rep=rep: single(opts, task, arm, rep, d)))
-        for arm in ["one-agent", "three-kiri", "three-standard"]:
+        for arm in ["one-agent", "three-kiri", "three-standard", "three-kiri-commit"]:
             plan.append((f"multi/{arm}/{rep}", lambda d, arm=arm, rep=rep: multi(opts, arm, rep, d)))
     for name, fn in plan:
         if name in done or (opts.only and opts.only not in name):

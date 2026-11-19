@@ -44,7 +44,7 @@ check("initialize", (r["result"]["protocolVersion"], r["result"]["serverInfo"]["
 check("initialized is a notification", c.send("notifications/initialized", notify=True), None)
 check("ping", c.send("ping")["result"], {})
 tools = c.send("tools/list")["result"]["tools"]
-check("tools/list", [t["name"] for t in tools], ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_search", "kiri_save", "kiri_wait_changes"])
+check("tools/list", [t["name"] for t in tools], ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_search", "kiri_save", "kiri_commit", "kiri_wait_changes"])
 check("every tool has a schema", all(t["inputSchema"]["type"] == "object" and t["description"] for t in tools), True)
 check("unknown method", c.send("nope")["error"]["code"], -32601)
 check("unknown tool", c.send("tools/call", {"name": "rm", "arguments": {}})["error"]["code"], -32602)
@@ -153,6 +153,67 @@ for _ in range(50):
     time.sleep(0.05)
 else:
     os.kill(pid, 9); failures.append("kiri did not quit")
+
+# ---- 3. each agent commits its own changes, and only those ----------------
+os.environ.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
+def git(*args):
+    return subprocess.run(["git", *args], capture_output=True, text=True).stdout
+os.mkdir("repo"); os.chdir("repo")
+SRC = "def one():\n    return 1\n\n\ndef two():\n    x = 2\n    return x\n\n\ndef three():\n    return 3\n"
+open("f.py", "w").write(SRC)
+git("init", "-q"); git("add", "f.py"); git("commit", "-q", "-m", "start")
+pid, fd = pty.fork()
+if pid == 0:
+    os.environ["TERM"] = "xterm"; os.execv(KIRI, [KIRI, "--clean", "--listen", "k.sock", "f.py"])
+threading.Thread(target=reader, daemon=True).start()
+for _ in range(50):
+    if os.path.exists("k.sock"): break
+    time.sleep(0.05)
+a, b = Client("--socket", "k.sock"), Client("--socket", "k.sock")
+check("nothing to commit yet", a.tool("kiri_commit", message="x")[1], True)
+a.tool("kiri_replace", path="f.py", old_text="return 1", new_text="return 10")
+b.tool("kiri_replace", path="f.py", old_text="return 3", new_text="return 30")
+a.tool("kiri_insert", path="notes.txt", line=1, text="by A")
+# B adds a line right under one that A changes and has not committed.
+a.tool("kiri_replace", path="f.py", old_text="x = 2", new_text="x = 20")
+b.tool("kiri_insert", path="f.py", line=7, text="    x += 1")
+text, err = a.tool("kiri_commit", message="A: one and two")
+check("A commits", (text.startswith("committed ") and "f.py, notes.txt" in text, err), (True, False))
+check("A's commit has A's changes only", git("show", "HEAD:f.py"), SRC.replace("return 1", "return 10").replace("x = 2", "x = 20"))
+check("A's commit has the new file", git("show", "HEAD:notes.txt"), "by A\n")
+diff = git("diff", "HEAD", "--", "f.py")
+check("what is left in the work tree is B's", ("+    return 30" in diff and "+    x += 1" in diff, "return 10" in diff), (True, False))
+check("B commits", b.tool("kiri_commit", message="B: three")[1], False)
+both = SRC.replace("return 1", "return 10").replace("x = 2", "x = 20\n    x += 1").replace("return 3", "return 30")
+check("HEAD is what the editor holds", (git("show", "HEAD:f.py"), open("f.py").read(), git("status", "--porcelain", "--untracked-files=no")), (both, both, ""))
+check("two commits, one each", git("log", "--format=%s").split(), ["B:", "three", "A:", "one", "and", "two", "start"])
+check("nothing left for A", a.tool("kiri_commit", message="again")[1], True)
+# B changes what A has just added: B cannot commit that before A does.
+a.tool("kiri_insert", path="f.py", line=13, text="\n\ndef four():\n    return 4")
+b.tool("kiri_replace", path="f.py", old_text="return 4", new_text="return 40")
+text, err = b.tool("kiri_commit", message="B: four")
+check("B's change on top of A's is refused", ("Nothing was committed" in text and "not committed yet" in text, err), (True, True))
+check("HEAD did not move", git("log", "--format=%s", "-1").strip(), "B: three")
+check("A commits first", a.tool("kiri_commit", message="A: four")[1], False)
+check("then B's goes in", b.tool("kiri_commit", message="B: four")[1], False)
+check("HEAD is the editor again", (git("show", "HEAD:f.py").endswith("def four():\n    return 40\n"), git("status", "--porcelain", "--untracked-files=no")), (True, ""))
+check("only B's line in B's commit", [l for l in git("show", "--format=", "HEAD").splitlines() if l[:1] in "+-" and l[:3] not in ("+++", "---")], ["-    return 4", "+    return 40"])
+# Only some files; a file outside any repository.
+a.tool("kiri_insert", path="notes.txt", line=2, text="more"); a.tool("kiri_replace", path="f.py", old_text="return 10", new_text="return 11")
+check("commit one file of two", a.tool("kiri_commit", message="A: notes", paths=["notes.txt"])[1], False)
+check("the other is still to commit", (git("show", "--format=", "--name-only", "HEAD").split(), a.tool("kiri_commit", message="A: eleven")[1]), (["notes.txt"], False))
+a.close(); b.close()
+os.write(fd, b":qa!\r")
+for _ in range(50):
+    if os.waitpid(pid, os.WNOHANG)[0]: break
+    time.sleep(0.05)
+else:
+    os.kill(pid, 9); failures.append("kiri did not quit (commits)")
+os.chdir(work)
+c = Client("--embed", KIRI)
+c.tool("kiri_insert", path="loose.txt", line=1, text="x")
+check("not in a repository", "not in a git repository" in c.tool("kiri_commit", message="x")[0], True)
+c.close()
 
 os.chdir("/"); shutil.rmtree(work, ignore_errors=True)
 print(f"{'FAILED: ' + ', '.join(failures) if failures else 'ok: all MCP checks passed'}")
