@@ -22,6 +22,32 @@ pub enum Key {
     PageDown,
     /// `<Plug>`: starts a name only a mapping can produce.
     Plug,
+    /// `<Plug>(kiri-…)`: a built-in feature, by name.
+    Builtin(Builtin),
+}
+
+/// The features that are reached through a `<Plug>(kiri-…)` name. Their
+/// default keys are mappings (`map.rs`), so they can be moved or removed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Builtin {
+    /// `gc`: the operator that toggles comments.
+    Comment,
+    /// `gcc`: the same on the cursor line (or `count` lines).
+    CommentLine,
+    /// `gc` after an operator: the comment lines around the cursor.
+    CommentObject,
+}
+
+impl Builtin {
+    const ALL: [(Builtin, &'static str); 3] = [(Builtin::Comment, "kiri-comment"), (Builtin::CommentLine, "kiri-comment-line"), (Builtin::CommentObject, "kiri-comment-object")];
+
+    pub fn name(self) -> &'static str {
+        Builtin::ALL.iter().find(|(b, _)| *b == self).map_or("", |(_, n)| n)
+    }
+
+    pub fn from_name(name: &str) -> Option<Builtin> {
+        Builtin::ALL.iter().find(|(_, n)| *n == name).map(|(b, _)| *b)
+    }
 }
 
 impl Key {
@@ -180,6 +206,7 @@ impl fmt::Display for Key {
             Key::PageUp => f.write_str("<PageUp>"),
             Key::PageDown => f.write_str("<PageDown>"),
             Key::Plug => f.write_str("<Plug>"),
+            Key::Builtin(b) => write!(f, "<Plug>({})", b.name()),
         }
     }
 }

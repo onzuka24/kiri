@@ -5,6 +5,7 @@
 
 pub mod autocmd;
 pub mod buffer;
+pub mod builtin;
 pub mod editor;
 pub mod format;
 pub mod ex;

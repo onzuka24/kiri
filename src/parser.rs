@@ -1,7 +1,7 @@
 //! Incremental parser for Normal / Visual mode key sequences:
 //! `["x][count]operator[count](motion|textobject|operator)` and simple commands.
 
-use crate::key::Key;
+use crate::key::{self, Key};
 use crate::register;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +74,8 @@ pub enum Op {
     Format,
     /// `gw`: format, cursor stays on its text.
     FormatKeep,
+    /// `<Plug>(kiri-comment)` (`gc`): toggle comments, always by lines.
+    Comment,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +84,8 @@ pub enum TextObj {
     Quote(char),
     Bracket(char, char),
     Para,
+    /// `<Plug>(kiri-comment-object)`: the comment lines around the cursor.
+    Comment,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -402,7 +406,7 @@ pub fn waits_for(keys: &[Key], visual: bool) -> Wait {
         return Wait::Char;
     }
     let oplen = match (k, keys.get(i + 1)) {
-        (Char('d' | 'c' | 'y' | '>' | '<'), _) => 1,
+        (Char('d' | 'c' | 'y' | '>' | '<') | Key::Builtin(key::Builtin::Comment), _) => 1,
         (Char('g'), Some(Char('u' | 'U' | '~' | 'q' | 'w'))) => 2,
         _ => return Wait::Char,
     };
@@ -434,6 +438,8 @@ pub fn parse_normal(keys: &[Key]) -> Parsed<Cmd> {
         Char('y') => Some((Op::Yank, 1)),
         Char('>') => Some((Op::Indent, 1)),
         Char('<') => Some((Op::Dedent, 1)),
+        Key::Builtin(key::Builtin::Comment) => Some((Op::Comment, 1)),
+        Key::Builtin(key::Builtin::CommentLine) => return op_target(Op::Comment, Target::Line),
         Char('g') => match keys.get(i + 1) {
             None => return Parsed::Incomplete,
             Some(Char('u')) => Some((Op::Lower, 2)),
@@ -459,6 +465,9 @@ pub fn parse_normal(keys: &[Key]) -> Parsed<Cmd> {
                 Some(k3) if *k3 == keys[i + 1] => return line,
                 _ => {}
             }
+        }
+        if k2 == Key::Builtin(key::Builtin::CommentObject) {
+            return Parsed::Done(Cmd { count, reg, act: Act::Op { op, count2, target: Target::Object(TextObj::Comment, false) } });
         }
         if let Char('i' | 'a') = k2 {
             return match parse_textobj(keys, j) {
@@ -610,6 +619,7 @@ pub fn parse_visual(keys: &[Key]) -> Parsed<VCmd> {
         Char('~') => VAct::Op(Op::Toggle, VForce::No),
         Char('u') => VAct::Op(Op::Lower, VForce::No),
         Char('U') => VAct::Op(Op::Upper, VForce::No),
+        Key::Builtin(key::Builtin::Comment) => VAct::Op(Op::Comment, VForce::No),
         Char('J') => VAct::Join(true),
         Char('o') => VAct::Swap,
         Char('O') => VAct::SwapCorner,
