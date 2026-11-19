@@ -36,8 +36,30 @@ impl Registers {
     }
 
     /// Set a read-only/special register (`/`, `:`, `.`).
+    /// A register as text for a buffer (`p`, `CTRL-R`). A recorded macro
+    /// holds `<CR>` as `\r`, which a buffer never does: it becomes a line
+    /// break (Vim would put a literal `^M`).
+    pub fn get_text(&self, name: char) -> Option<Reg> {
+        let mut r = self.get(name)?;
+        if r.text.contains('\r') {
+            r.text = r.text.replace('\r', "\n");
+        }
+        Some(r)
+    }
+
     pub fn set_special(&mut self, name: char, text: String) {
         self.map.insert(name, Reg { text, linewise: false, block: None });
+    }
+
+    /// Store a recorded macro (`q{name}`; upper case appends). Unlike a
+    /// yank, this leaves the unnamed register alone.
+    pub fn record(&mut self, name: char, text: String) {
+        if name.is_ascii_uppercase() {
+            let e = self.map.entry(name.to_ascii_lowercase()).or_insert(Reg { text: String::new(), linewise: false, block: None });
+            e.text.push_str(&text);
+        } else {
+            self.set_special(name, text);
+        }
     }
 
     fn put_named(&mut self, name: char, reg: Reg) -> bool {

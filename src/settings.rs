@@ -25,6 +25,9 @@ pub struct Settings {
     pub undofile: bool,
     /// Directory for the undo files (one directory, not a list).
     pub undodir: String,
+    /// Wait this long (ms) for the rest of a mapping; without `timeout`, forever.
+    pub timeout: bool,
+    pub timeoutlen: usize,
 }
 
 impl Default for Settings {
@@ -52,6 +55,8 @@ impl Default for Settings {
             textwidth: 0,
             undofile: false,
             undodir: crate::undo::default_dir().to_string_lossy().into_owned(),
+            timeout: true,
+            timeoutlen: 1000,
         }
     }
 }
@@ -87,6 +92,8 @@ impl Settings {
             "textwidth" | "tw" => ("textwidth", Opt::Num(&mut self.textwidth)),
             "undofile" | "udf" => ("undofile", Opt::Bool(&mut self.undofile)),
             "undodir" | "udir" => ("undodir", Opt::Str(&mut self.undodir)),
+            "timeout" | "to" => ("timeout", Opt::Bool(&mut self.timeout)),
+            "timeoutlen" | "tm" => ("timeoutlen", Opt::Num(&mut self.timeoutlen)),
             _ => return None,
         })
     }
@@ -95,12 +102,15 @@ impl Settings {
     pub fn apply(&mut self, args: &str) -> Result<Option<String>, String> {
         let mut shown = Vec::new();
         if args.trim().is_empty() || args.trim() == "all" {
-            for n in ["number", "relativenumber", "tabstop", "shiftwidth", "expandtab", "autoindent", "smartindent", "ignorecase", "smartcase", "hlsearch", "incsearch", "wrapscan", "scrolloff", "syntax", "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir"] {
+            for n in ["number", "relativenumber", "tabstop", "shiftwidth", "expandtab", "autoindent", "smartindent", "ignorecase", "smartcase", "hlsearch", "incsearch", "wrapscan", "scrolloff", "syntax", "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir", "timeout", "timeoutlen"] {
                 shown.push(self.show(n).unwrap());
             }
             return Ok(Some(shown.join("  ")));
         }
         for a in args.split_whitespace() {
+            if a.starts_with('"') {
+                break; // the rest of the line is a comment
+            }
             if let Some((k, v)) = a.split_once('=') {
                 let (_, o) = self.opt(k).ok_or_else(|| format!("E518: Unknown option: {k}"))?;
                 match o {
@@ -169,5 +179,7 @@ mod tests {
         assert!(s.undofile);
         assert_eq!(s.apply("udir?").unwrap().unwrap().trim(), "undodir=~/.cache/undo");
         assert!(s.apply("noundodir").is_err());
+        s.apply("tm=300 noto \" a comment").unwrap();
+        assert!(s.timeoutlen == 300 && !s.timeout);
     }
 }

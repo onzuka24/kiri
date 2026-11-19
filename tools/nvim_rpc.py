@@ -43,7 +43,7 @@ class Reader:
         r = self.read
         if t <= 0x7f: return t
         if t >= 0xe0: return t - 0x100
-        if 0xa0 <= t <= 0xbf: return r(t & 0x1f).decode()
+        if 0xa0 <= t <= 0xbf: return r(t & 0x1f).decode("utf-8", "replace")
         if 0x90 <= t <= 0x9f: return [self.obj() for _ in range(t & 0x0f)]
         if 0x80 <= t <= 0x8f: return {self.obj(): self.obj() for _ in range(t & 0x0f)}
         fixed = {0xcc: ">B", 0xcd: ">H", 0xce: ">I", 0xcf: ">Q", 0xd0: ">b", 0xd1: ">h", 0xd2: ">i", 0xd3: ">q", 0xca: ">f", 0xcb: ">d"}

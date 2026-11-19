@@ -831,6 +831,8 @@ impl Editor {
             'q' => self.quit_window(false)?,
             'o' => self.only_window(),
             'w' | 'W' => {
+                // With one window there is nowhere to go: a failure (Vim).
+                self.beeped |= order.len() == 1 && count.is_none();
                 let target = match count {
                     Some(k) => order[(k - 1).min(order.len() - 1)],
                     None if c == 'w' => order[(pos + 1) % order.len()],

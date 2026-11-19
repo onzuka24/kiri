@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use crate::buffer::{Buffer, Pos};
 use crate::editor::{same_file, Editor, Mode, Range};
 use crate::key::Key;
+use crate::map::Kind;
 use crate::search;
 use crate::undo::Step;
 
@@ -33,6 +34,50 @@ pub fn expand_tilde(s: &str) -> String {
 
 fn expand_path(s: &str) -> PathBuf {
     PathBuf::from(expand_tilde(s))
+}
+
+/// The value of a Vim string literal, as key notation: `"…"` (with `\\`,
+/// `\"` and `\<Name>`) or `'…'` (with `''`).
+fn string_literal(s: &str) -> Option<String> {
+    let lt = |c: char| if c == '<' { "<lt>".to_string() } else { c.to_string() };
+    let mut out = String::new();
+    let mut it = s.chars().peekable();
+    match it.next()? {
+        '\'' => loop {
+            match it.next()? {
+                '\'' if it.peek() == Some(&'\'') => {
+                    it.next();
+                    out.push('\'');
+                }
+                '\'' => break,
+                c => out.push_str(&lt(c)),
+            }
+        },
+        '"' => loop {
+            match it.next()? {
+                '"' => break,
+                '\\' => match it.next()? {
+                    '<' => {
+                        // `\<Space>`: keep the key notation.
+                        out.push('<');
+                        loop {
+                            let c = it.next()?;
+                            out.push(c);
+                            if c == '>' {
+                                break;
+                            }
+                        }
+                    }
+                    c => out.push_str(&lt(c)),
+                },
+                c => out.push_str(&lt(c)),
+            }
+        },
+        _ => return None,
+    }
+    // Only a comment may follow.
+    let rest: String = it.collect();
+    (rest.trim().is_empty() || rest.trim_start().starts_with('"')).then_some(out)
 }
 
 pub fn run_shell(cmd: &str, input: Option<String>) -> Result<String, String> {
@@ -230,6 +275,48 @@ impl Editor {
         let cur_line = self.buf().cursor.line;
         let lines = range.unwrap_or((cur_line, cur_line));
 
+        if let Some((modes, kind)) = crate::map::command(&name, bang) {
+            if range.is_some() {
+                return Err("E481: No range allowed".into());
+            }
+            // The right-hand side is taken as written (trailing blanks too).
+            let args = raw.trim_start();
+            match kind {
+                // With no right-hand side, list the mappings.
+                Kind::Map { .. } if !args.trim_end().contains([' ', '\t']) => {
+                    let list = self.maps.list(&modes, args);
+                    self.info(list);
+                }
+                Kind::Map { remap } => self.maps.map(&modes, args, remap)?,
+                Kind::Unmap => self.maps.unmap(&modes, args)?,
+                Kind::Clear => self.maps.clear(&modes),
+            }
+            return Ok(());
+        }
+        if is("silent", 3) {
+            // `:silent! {cmd}`: no message, and no error either (what the
+            // kirirc uses for options only one of kiri and Neovim knows).
+            let saved = self.msg.clone();
+            let res = self.exec_ex(&raw);
+            if bang || (res.is_ok() && !matches!(self.msg, Some((_, true)))) {
+                self.msg = saved;
+            }
+            if bang {
+                self.beeped = false;
+                return Ok(());
+            }
+            return res;
+        }
+        if name == "let" {
+            return self.ex_let(&arg);
+        }
+        if is("source", 2) {
+            if arg.is_empty() {
+                return Err("E471: Argument required".into());
+            }
+            return self.source(&expand_path(&arg));
+        }
+
         if name.is_empty() {
             if let Some((_, z)) = range {
                 let want = self.buf().want(self.set.tabstop);
@@ -403,8 +490,10 @@ impl Editor {
             let b = self.bufm();
             b.cursor = Pos::new(lines.1, b.first_non_blank(lines.1));
         } else if is("normal", 4) {
-            let keys = raw.strip_prefix(' ').unwrap_or(&raw).to_string();
-            self.ex_normal(range, &keys);
+            // `:normal!` runs the keys without mappings.
+            // Blanks before the keys are not part of them (`:h :normal`).
+            let keys = raw.trim_start().to_string();
+            self.ex_normal(range, &keys, !bang);
         } else if is("sort", 3) {
             let r = range.unwrap_or((0, self.buf().last_line()));
             self.sort(r, bang, &arg);
@@ -618,7 +707,9 @@ impl Editor {
         let b = self.buf();
         let targets: Vec<usize> = (a..=z.min(b.last_line())).filter(|&l| re.is_match(&b.line_cow(l)) != invert).collect();
         if targets.is_empty() {
-            return Err(format!("E486: Pattern not found: {pat}"));
+            // A message, not an error (a macro goes on), as in Vim.
+            self.info(if invert { format!("Pattern found in every line: {pat}") } else { format!("Pattern not found: {pat}") });
+            return Ok(());
         }
         let cmd = cmd.trim();
         if cmd.is_empty() || cmd == "p" || cmd == "print" {
@@ -696,37 +787,80 @@ impl Editor {
         }
     }
 
-    fn ex_normal(&mut self, range: Option<(usize, usize)>, keys: &str) {
+    /// `:let mapleader = "…"`: the only variables there are.
+    fn ex_let(&mut self, arg: &str) -> Result<(), String> {
+        let (name, value) = arg.split_once('=').ok_or_else(|| format!("E15: Invalid expression: {arg}"))?;
+        let value = string_literal(value.trim()).ok_or_else(|| format!("E15: Invalid expression: {}", value.trim()))?;
+        match name.trim().trim_start_matches("g:") {
+            "mapleader" => self.maps.leader = value,
+            "maplocalleader" => self.maps.local_leader = value,
+            other => return Err(format!("E121: Undefined variable: {other} (only mapleader and maplocalleader can be set)")),
+        }
+        Ok(())
+    }
+
+    /// Run the Ex commands of a file (`:source`, the kirirc). An error does
+    /// not stop the rest; the first one is reported.
+    pub fn source(&mut self, path: &std::path::Path) -> Result<(), String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("E484: Can't open file {}: {e}", path.display()))?;
+        // A line that starts with `\` continues the one before.
+        let mut cmds: Vec<(usize, String)> = Vec::new();
+        for (i, line) in text.lines().enumerate() {
+            match (line.trim_start().strip_prefix('\\'), cmds.last_mut()) {
+                (Some(rest), Some((_, cmd))) => cmd.push_str(rest),
+                _ => cmds.push((i + 1, line.to_string())),
+            }
+        }
+        let mut first = None;
+        for (n, cmd) in cmds {
+            let before = self.msg.clone();
+            let err = match self.exec_ex(&cmd) {
+                Err(e) => Some(e),
+                Ok(()) => match &self.msg {
+                    Some((m, true)) if self.msg != before => Some(m.clone()),
+                    _ => None,
+                },
+            };
+            if let Some(e) = err {
+                first.get_or_insert(format!("{}:{n}: {e}", path.display()));
+            }
+            if self.quit {
+                break;
+            }
+        }
+        self.beeped = false;
+        first.map_or(Ok(()), Err)
+    }
+
+    fn ex_normal(&mut self, range: Option<(usize, usize)>, keys: &str, remap: bool) {
         let keys = Key::parse_seq(keys);
         let cur = self.buf().cursor.line;
         let (a, z) = range.unwrap_or((cur, cur));
         self.undo_suspend += 1;
-        let mut l = a;
-        for _ in a..=z {
-            if l > self.buf().last_line() {
-                break;
-            }
+        // Like Vim, go by line number: lines the keys add or remove are
+        // not followed, and a number past the end means the last line.
+        for l in a..=z {
             if range.is_some() {
+                let l = l.min(self.buf().last_line());
                 self.bufm().cursor = Pos::new(l, 0);
             }
-            let before = self.buf().line_count() as isize;
-            self.mode = Mode::Normal;
             self.pending.clear();
-            for &k in &keys {
-                self.handle_key(k);
-                if self.quit {
-                    break;
-                }
+            // A command that fails ends the keys for this line only.
+            self.run_keys(&keys, remap);
+            self.beeped = false;
+            if self.quit {
+                break;
             }
-            if self.mode != Mode::Normal {
-                self.handle_key(Key::Esc);
-            }
+            // An unfinished command is given up, as if `<Esc>` was typed;
+            // Visual mode stays (`:normal vj`, or the keys of a `<Cmd>`
+            // mapping used in Visual mode).
             if self.mode == Mode::Command {
-                self.handle_key(Key::Esc);
+                self.exec_key(Key::Esc);
+            }
+            if matches!(self.mode, Mode::Insert | Mode::Replace) {
+                self.exec_key(Key::Esc);
             }
             self.pending.clear();
-            let after = self.buf().line_count() as isize;
-            l = (l as isize + 1 + after - before).max(0) as usize;
         }
         self.undo_suspend -= 1;
     }

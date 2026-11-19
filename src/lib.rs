@@ -8,6 +8,7 @@ pub mod editor;
 pub mod format;
 pub mod ex;
 pub mod key;
+pub mod map;
 pub mod motion;
 pub mod parser;
 pub mod register;
