@@ -146,3 +146,19 @@ Elixir（BEAM）で協働用のハブを作る場合は、このプロトコル�
 - 自分自身を呼ぶマクロは 100 段まで、自分自身を呼び続けるマッピングは 10 万回の展開で `E223` にして止める（Vim は `Ctrl-C` を押すまで続ける）
 - 置換の `~`、`:g` の中で後ろの行に及ぶ変更（行番号の追跡は、変更が現在の行かそれより前にある前提）
 - Windows（Unix ソケットとシェルの呼び出しが Unix 前提）
+
+## ライセンス
+
+[MIT](LICENSE) です。
+
+kiri は独自に書いた実装で、Vim / Neovim のソースコード、ヘルプの文章、テストのファイルは使っていません。Vim / Neovim との互換は、実物を外から動かして結果を比べる差分テストで確かめています。
+
+直接使っている crate のライセンスは次のとおりです。間接的に使うものも含めて 52 の crate があり、どれも MIT として使えます（2026-11-19 に `cargo metadata` で確かめた）。
+
+| crate | ライセンス |
+|---|---|
+| crossterm | MIT |
+| ropey | MIT |
+| regex | MIT OR Apache-2.0 |
+| unicode-width | MIT OR Apache-2.0 |
+| serde_json | MIT OR Apache-2.0 |
