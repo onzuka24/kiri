@@ -1,7 +1,8 @@
 //! Random input: random text and random commands, checking after every
 //! command that nothing panics and the invariants in CLAUDE.md hold.
 //!
-//! CI runs seeds 1-25 (about 1 s in a debug build). For a longer run:
+//! CI runs seeds 1-25 (under 1 s in a debug build). Cases run on all cores.
+//! For a longer run (100000 cases take about 45 s on 8 cores):
 //!
 //!     KIRI_FUZZ_CASES=20000 cargo test --release --test fuzz -- --nocapture
 //!     KIRI_FUZZ_SEED=1234 cargo test --test fuzz   # one case, e.g. to reproduce
@@ -320,7 +321,9 @@ fn run_case(seed: u64) -> Result<(), String> {
     for f in &written {
         let _ = std::fs::remove_file(f);
     }
-    let result = result.and_then(|()| if written.is_empty() { Ok(()) } else { Err(Box::new(format!("wrote files {written:?}"))) });
+    // (Cases run side by side in this directory: the file may be from one
+    // that ran at the same time. Run the seed alone to see.)
+    let result = result.and_then(|()| if written.is_empty() { Ok(()) } else { Err(Box::new(format!("wrote files {written:?} (this case, or one running at the same time)"))) });
     result.map_err(|p| {
         let msg = p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
         format!("seed {seed}: {msg}\n  text: {start:?}\n  keys: {:?}", steps.concat())
@@ -343,30 +346,45 @@ fn random_commands() {
     // Panics are caught and reported per case; keep the default hook quiet.
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
-    // Cases run on a worker thread so that one that hangs is reported (by
-    // seed) instead of stalling the test run.
-    let (tx, rx) = std::sync::mpsc::channel::<(u64, Option<String>)>();
-    let list = seeds.clone();
-    std::thread::spawn(move || {
-        for s in list {
-            if std::env::var_os("KIRI_FUZZ_VERBOSE").is_some() {
-                eprintln!("seed {s}");
+    // Cases run on worker threads, one per core: each case has its own
+    // editor, so they do not disturb each other. A case that hangs is
+    // reported (by seed) instead of stalling the test run.
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(seeds.len()).max(1);
+    let next = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let list = std::sync::Arc::new(seeds.clone());
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, u64, Option<Option<String>>)>();
+    for w in 0..workers {
+        let (tx, next, list) = (tx.clone(), next.clone(), list.clone());
+        std::thread::spawn(move || {
+            while let Some(&s) = list.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                if std::env::var_os("KIRI_FUZZ_VERBOSE").is_some() {
+                    eprintln!("seed {s}");
+                }
+                let _ = tx.send((w, s, None));
+                // `run_case` catches the panics of a case itself; one from
+                // anywhere else must not end the worker without a word.
+                let res = catch_unwind(|| run_case(s)).unwrap_or_else(|_| Err(format!("seed {s}: panicked outside the case")));
+                let _ = tx.send((w, s, Some(res.err())));
             }
-            let _ = tx.send((s, None));
-            let _ = tx.send((s, run_case(s).err()));
-        }
-    });
+        });
+    }
+    drop(tx);
     let mut failures = Vec::new();
-    let mut current = None;
+    // The case each worker is on, and since when.
+    let mut running: Vec<Option<(u64, std::time::Instant)>> = vec![None; workers];
     loop {
-        match rx.recv_timeout(std::time::Duration::from_secs(10)) {
-            Ok((s, None)) => current = Some(s),
-            Ok((_, Some(f))) => failures.push(f),
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                failures.push(format!("seed {}: still running after 10 s (hangs?)", current.unwrap_or(0)));
-                break;
+        match rx.recv_timeout(std::time::Duration::from_secs(1)) {
+            Ok((w, s, None)) => running[w] = Some((s, std::time::Instant::now())),
+            Ok((w, _, Some(res))) => {
+                running[w] = None;
+                failures.extend(res);
             }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if let Some((s, _)) = running.iter().flatten().find(|(_, t)| t.elapsed().as_secs() >= 10) {
+            failures.push(format!("seed {s}: still running after 10 s (hangs?)"));
+            break;
         }
     }
     std::panic::set_hook(hook);
