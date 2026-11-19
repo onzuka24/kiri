@@ -34,6 +34,10 @@ pub struct Settings {
     /// the bell and never takes the mouse.
     pub belloff: String,
     pub mouse: String,
+    /// Show full-width spaces (U+3000), which otherwise look like nothing
+    /// or like two spaces. Only kiri has this: `silent! set …` in a kirirc
+    /// that Neovim reads too.
+    pub ideographicspace: bool,
     /// The global values of the options each buffer has its own copy of:
     /// what a new buffer starts with.
     pub buf: BufOpts,
@@ -159,6 +163,7 @@ impl Default for Settings {
             clipboard: String::new(),
             belloff: "all".into(),
             mouse: String::new(),
+            ideographicspace: true,
             buf: BufOpts::default(),
         }
     }
@@ -171,10 +176,10 @@ pub enum Opt<'a> {
 }
 
 /// The names shown by `:set` without arguments, in this order.
-pub const ALL: [&str; 33] = [
+pub const ALL: [&str; 34] = [
     "number", "relativenumber", "tabstop", "shiftwidth", "expandtab", "autoindent", "smartindent", "ignorecase", "smartcase", "hlsearch", "incsearch", "wrapscan", "scrolloff", "syntax",
     "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir", "timeout", "timeoutlen", "softtabstop", "smarttab", "list", "listchars", "clipboard",
-    "belloff", "mouse", "filetype", "commentstring",
+    "belloff", "mouse", "filetype", "commentstring", "ideographicspace",
 ];
 
 /// A set of options that `:set` arguments can be applied to.
@@ -292,6 +297,7 @@ impl Options for Settings {
             "clipboard" | "cb" => ("clipboard", Opt::Str(&mut self.clipboard)),
             "belloff" | "bo" => ("belloff", Opt::Str(&mut self.belloff)),
             "mouse" => ("mouse", Opt::Str(&mut self.mouse)),
+            "ideographicspace" | "ids" => ("ideographicspace", Opt::Bool(&mut self.ideographicspace)),
             _ => return None,
         })
     }

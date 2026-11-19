@@ -24,7 +24,8 @@ fn text(f: &Frame) -> String {
 
 /// One char per cell: `.` plain, `r` reversed (selection, status line),
 /// `s` search match, `i` incremental match, `m` mode badge, `e` error,
-/// `c` other colours (syntax, line numbers), `n` inactive status line.
+/// `c` other colours (syntax, line numbers), `n` inactive status line,
+/// `z` a full-width space.
 fn styles(f: &Frame, y: usize) -> String {
     f.cells[y * f.w..(y + 1) * f.w]
         .iter()
@@ -41,6 +42,7 @@ fn style_char(s: &Style) -> char {
         (Some(Color::AnsiValue(238)), _) => 'n',
         (_, Some(Color::Red)) if s.bold => 'e',
         _ if s.reverse => 'r',
+        (Some(Color::DarkGreen), _) => 'z',
         (_, Some(_)) | (Some(_), _) => 'c',
         _ => '.',
     }
@@ -117,6 +119,29 @@ fn list() {
     check(&e, &["a<----->b..", "..<---->c", "", "...", "zzzzzzzzzzzzzzzzzzzzzzzz", "~", "~", " NORMAL  [No Name]", ""], (0, 0));
     let e = ed(text, 24, 9, ":set nonu nowrap list lcs=trail:-<CR>jl");
     check(&e, &["a       b--", "        c", "", "---", "zzzzzzzzzzzzzzzzzzzzzzzz", "~", "~", " NORMAL  [No Name]", ""], (1, 1));
+}
+
+/// Full-width spaces are shown ('ideographicspace', on by default), also
+/// in a wrapped line; a selection over one is still a selection.
+#[test]
+fn ideographic_space() {
+    let text = "a\u{3000}b\u{3000}\nあ\u{3000}\u{3000}い";
+    let mut e = ed(text, 12, 5, ":set nonu<CR>");
+    let f = check(&e, &["a　b", "あ　　い", "~", " NORMAL  <e]", ""], (0, 0));
+    assert_eq!(styles(&f, 0), ".z.z......");
+    assert_eq!(styles(&f, 1), ".zz.....");
+    e.feed_str("lv");
+    let f = build(&e, 12, 5);
+    assert_eq!(styles(&f, 0), ".r.z......");
+    e.feed_str("<Esc>:set noideographicspace nowrap<CR>");
+    let f = build(&e, 12, 5);
+    assert_eq!((styles(&f, 0), styles(&f, 1)), ("..........".to_string(), "........".to_string()));
+    // Wrapped at 5 cells: the space that does not fit moves to the next row.
+    e.feed_str(":set ids wrap<CR>");
+    e.resize(5, 6);
+    let f = build(&e, 5, 6);
+    assert_eq!((f.row_text(0), styles(&f, 0), styles(&f, 1)), ("a\u{3000}b>".to_string(), ".z.c".to_string(), "z...".to_string()));
+    assert_eq!((f.row_text(2), styles(&f, 2)), ("あ\u{3000}>".to_string(), ".zc".to_string()));
 }
 
 /// Tab pages: the tab line appears with the second one, and the windows

@@ -330,6 +330,13 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
                 }
             }
         }
+        // Full-width spaces stand out ('ideographicspace'); a search match
+        // or a selection on top of one still shows as such.
+        if ed.set.ideographicspace {
+            for (i, _) in chars.iter().enumerate().filter(|(_, c)| **c == '\u{3000}') {
+                styles[i].bg = Some(Color::DarkGreen);
+            }
+        }
         let mut mark = |s: usize, e: usize, st: Style| {
             for x in styles.iter_mut().take(e.min(len + 1)).skip(s) {
                 *x = st;
