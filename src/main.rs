@@ -14,6 +14,7 @@ use kiri::{render, rpc, server};
 
 const USAGE: &str = "usage: kiri [options] [+N] [file ...]
   -o / -O           open one window per file, stacked / side by side
+  -p                open one tab page per file
   -c <cmd>          run an Ex command after loading files (repeatable)
   --keys <keys>     feed keys in Vim notation after loading (e.g. 'ggdG<Esc>')
   --clean           do not load ~/.config/kiri/kirirc
@@ -39,6 +40,8 @@ struct Args {
     line: Option<usize>,
     /// `-o` / `-O`: one window per file, stacked (false) or side by side (true).
     split: Option<bool>,
+    /// `-p`: one tab page per file.
+    tabs: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -68,6 +71,7 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Cli, String> {
             "--headless" => a.headless = true,
             "-o" => a.split = Some(false),
             "-O" => a.split = Some(true),
+            "-p" => a.tabs = true,
             "--embed" => a.embed = true,
             "--listen" => a.listen = Some(it.next().ok_or("--listen needs a socket path")?.into()),
             "--" => a.files.extend(it.by_ref().map(PathBuf::from)),
@@ -125,6 +129,12 @@ fn setup(a: &Args, ed: &mut Editor) {
         }
     } else if n > 1 {
         ed.switch_buffer(0);
+        if a.tabs {
+            for i in 1..n {
+                ed.tab_for_buffer(i);
+            }
+            ed.goto_tab(0);
+        }
     }
     if let Some(l) = a.line {
         ed.run_ex(&format!("{}", l.min(ed.buf().line_count())));
@@ -409,7 +419,7 @@ mod tests {
             let shown: Vec<usize> = ed.layout.ids().into_iter().map(|id| ed.win_state(id).0).collect();
             assert_eq!(shown, [0, 1, 2]);
             assert_eq!(ed.win, ed.layout.ids()[0]);
-            let rects = ed.layout.rects();
+            let rects = ed.rects();
             assert_eq!(rects[1].1.x > 0, vertical);
         }
     }

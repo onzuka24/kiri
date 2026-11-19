@@ -151,6 +151,9 @@ pub enum Act {
     /// `g-` / `g+`: to the text state before / after, in time.
     Earlier,
     Later,
+    /// `gt` / `gT`: the next tab page (or number `count`) / `count` back.
+    TabNext,
+    TabPrev,
     /// `CTRL-W {c}`: window command (`CTRL-W CTRL-x` and arrows normalised to `x`).
     Window(char),
 }
@@ -575,6 +578,8 @@ pub fn parse_normal(keys: &[Key]) -> Parsed<Cmd> {
             Some(Char('v')) => Act::Reselect,
             Some(Char('-')) => Act::Earlier,
             Some(Char('+')) => Act::Later,
+            Some(Char('t')) => Act::TabNext,
+            Some(Char('T')) => Act::TabPrev,
             _ => match parse_motion(keys, i) {
                 P::Inc => return Parsed::Incomplete,
                 P::Bad => return Parsed::Invalid,

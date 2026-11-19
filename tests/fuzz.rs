@@ -174,6 +174,10 @@ fn command(r: &mut Rng) -> String {
                 "<C-w>s", "<C-w>v", "<C-w>w", "<C-w>W", "<C-w>h", "<C-w>j", "<C-w>k", "<C-w>l", "<C-w>p", "<C-w>c", "<C-w>o",
                 "<C-w>+", "<C-w>-", "<C-w><lt>", "<C-w>>", "<C-w>=", "<C-w>_", "<C-w>|", ":sp<CR>", ":vs<CR>", ":new<CR>",
                 ":close<CR>", ":only<CR>", ":bn<CR>", ":enew<CR>", ":bd!<CR>", ":resize 3<CR>", ":q<CR>",
+                // Tab pages.
+                ":tabnew<CR>", ":tabnew<CR>", ":-tabnew<CR>", ":0tabnew<CR>", ":tab split<CR>", "gt", "gt", "gT", "2gt", "9gt", "3gT", "<C-w>T", ":tabclose<CR>",
+                ":tabonly<CR>", ":tabmove<CR>", ":tabmove 0<CR>", ":tabm -1<CR>", ":tabfirst<CR>", ":tablast<CR>", ":2tabnext<CR>", ":tabp 2<CR>", ":tabs<CR>",
+                ":tabclose 1<CR>", ":$tabclose<CR>", ":tab new<CR>",
             ])
             .to_string(),
         14 => {
@@ -241,6 +245,28 @@ fn check(e: &Editor, step: &str) {
             assert!(n.snap.text == b.text, "{step}: the undo tree's current text differs");
         }
     }
+    // Tab pages: the current one has its windows in the editor, the others
+    // keep theirs; no window is in two places, and all show a buffer.
+    assert!(e.tab < e.tabs.len() && e.tabs[e.tab].wins.is_empty(), "{step}: the current tab page is not the empty entry");
+    let mut all: Vec<usize> = e.wins.iter().map(|w| w.id).collect();
+    for (i, t) in e.tabs.iter().enumerate().filter(|(i, _)| *i != e.tab) {
+        let mut ids = t.layout.ids();
+        ids.sort_unstable();
+        let mut wins: Vec<usize> = t.wins.iter().map(|w| w.id).collect();
+        wins.sort_unstable();
+        assert_eq!(ids, wins, "{step}: layout and windows of tab page {i} differ");
+        assert!(wins.contains(&t.win), "{step}: tab page {i} has no active window");
+        for w in &t.wins {
+            assert!(w.buf < e.bufs.len(), "{step}: a window of tab page {i} shows buffer {} of {}", w.buf, e.bufs.len());
+            let b = &e.bufs[w.buf];
+            assert!(w.view.cursor.line <= b.last_line(), "{step}: cursor of a window in tab page {i} is past the end");
+        }
+        all.extend(wins);
+    }
+    let n = all.len();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), n, "{step}: a window is in two tab pages");
     // Windows: the layout and the window list agree, every view fits.
     let mut ids = e.layout.ids();
     ids.sort_unstable();

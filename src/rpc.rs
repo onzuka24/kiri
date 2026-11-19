@@ -59,7 +59,11 @@ pub fn state(ed: &Editor) -> Value {
             "version": b.version,
         })).collect::<Vec<_>>(),
         "window": ed.win,
-        "windows": ed.layout.rects().into_iter().map(|(id, r)| {
+        // The tab page shown (from 1) and how many there are; `windows` are
+        // the ones of this tab page.
+        "tab": ed.tab + 1,
+        "tabs": ed.tabs.len(),
+        "windows": ed.rects().into_iter().map(|(id, r)| {
             let (bi, v) = ed.win_state(id);
             json!({
                 "id": id,

@@ -219,6 +219,16 @@ CASES += [(COMM, k, "rs") for k in GC]
 CASES += [(COMM.replace("//", "#"), k, "py") for k in GC[:24]]
 CASES += [(COMM.replace("// top", "<!-- top -->").replace("//no space", "<!--no space-->  "), k, "md") for k in ["gcc", "jgcj", "9Ggcc", "10Ggcc", "9Ggcgc", "jgccgcc", "Vjgc", "gcGgcG"]]
 CASES += [(COMM, k, "txt") for k in ["gcc", "jgcj", "11Ggcc", "4Ggcgc", "gcG"]]
+# Tab pages. The keys end in a window on the file that is compared; an
+# edit made in one tab page moves the cursors of the others.
+CASES += [(NUMBERED, k) for k in [
+    ":tabnew<CR>gTx", ":tabnew<CR>gtjx", ":tabnew<CR>:q<CR>jx", ":tabnew<CR>:tabclose<CR>x", ":tabnew<CR>:tabnew<CR>1gtjx", ":tabnew<CR>:tabnew<CR>:tabfirst<CR>x",
+    ":tabnew<CR>:-tabnew<CR>:tablast<CR>:tabp 2<CR>x", ":tabnew<CR>:0tabnew<CR>3gtgTgTx", ":tabnew<CR>:tabnew<CR>2gT2gTgTjx", ":tabnew<CR>99gtgtx",
+    "3G:tab split<CR>ggddgTx", "3G:tab split<CR>Gdd1gtx", "5G:tab split<CR>ggOnew<Esc>gtx", "3G:tab split<CR>:q<CR>x", "3G:tab split<CR>jdd:tabclose<CR>x",
+    ":tab split<CR>:tabmove 0<CR>jddgtx", ":tabnew<CR>:tabmove 0<CR>gtjx", ":tabnew<CR>:tabm -1<CR>:tabnext 2<CR>x", "3G<C-w>sgg<C-w>Tddgtx", "3G<C-w>s<C-w>Tgtx",
+    "<C-w>T", ":sp<CR>:tab split<CR>:tabclose<CR>jx", ":tabnew<CR>:tabnew<CR>:tabonly<CR>:tabclose<CR>", ":tab split<CR>:tab split<CR>:tabclose 1<CR>jx",
+    "3G:tabnew<CR>:tabnext<CR>:tabclose $<CR>x", ":tabnew<CR>:$tabnext<CR>:tabN<CR>jx", ":tabedit<CR>:tabr<CR>:tabl<CR>:tabfir<CR>x", "qagTxq:tabnew<CR>@a", ":tabnew<CR>:close<CR>jx", "3G:tab split<CR><C-w>cx", ":tabnew<CR><C-w>qjx", ":close<CR>x",
+]]
 # Differences from Neovim that are accepted, with the reason.
 KNOWN = {
     (COMM, "jwgc}"): "Neovim's `gc` does nothing when an exclusive motion ends in column 0 and the cursor is in the indent but not in "
