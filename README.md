@@ -113,6 +113,32 @@ $ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | k
 
 [tools/agents_demo.py](tools/agents_demo.py) では、画面で人が入力している同じバッファに 2 つのエージェントがソケットから書き込み、version の衝突・再試行・変更通知、画面に出ていないファイルの編集（`path`）、同じ行を取り合ったときの `expect` の 409 とやり直しが起きる流れを再現しています。macOS では Unix ソケットのパスは 104 バイトまでなので、短いパスを指定してください。
 
+### AI のエージェントから使う（MCP）
+
+Claude Code などのエージェントは、外部の道具を MCP（Model Context Protocol）で呼びます。[tools/kiri_mcp.py](tools/kiri_mcp.py) は、その呼び出しを kiri の RPC に変えるブリッジです（Python の標準ライブラリだけで動きます）。
+
+```sh
+# 人が見ている kiri に、エージェントをつなぐ（何人でもつなげる）
+kiri --listen /tmp/k.sock main.py
+claude mcp add kiri -- python3 /path/to/kiri/tools/kiri_mcp.py --socket /tmp/k.sock
+
+# 画面なしで、エージェント 1 つが自分用の kiri を使う
+claude mcp add kiri -- python3 /path/to/kiri/tools/kiri_mcp.py --embed /path/to/kiri
+```
+
+| 道具 | 内容 |
+|---|---|
+| `kiri_list_buffers` | 開いているファイルと、それぞれの版 |
+| `kiri_read` | ファイルを行番号付きで読む（保存していない変更も見える） |
+| `kiri_replace` | ファイルの中に 1 か所だけある文字列を置き換える |
+| `kiri_edit` | 行の範囲を、前に読んだ中身（`expect`）を添えて置き換える |
+| `kiri_insert` | 指定した行の前に行を入れる |
+| `kiri_search` | 正規表現で探す |
+| `kiri_save` | ディスクに書く（それまで編集は kiri の中だけにある） |
+| `kiri_wait_changes` | 誰かが変えるまで待つ（`--socket` のときだけ） |
+
+`kiri_replace` と `kiri_edit` は、置き換える文字列が読んだときのままのときだけ通ります。ほかのエージェントが先に変えていたら断られ、今の中身が返るので、エージェントはそれを見て考え直します。行番号は、エディタの表示と同じく 1 から数えます。
+
 Elixir（BEAM）で協働用のハブを作る場合は、このプロトコルの上に、セッション管理や変更の配信、エージェントの監視（supervision）を載せる想定です。
 
 ## 性能: 言語の置き換えで何が変わったか

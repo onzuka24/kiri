@@ -64,6 +64,8 @@ pub fn state(ed: &Editor) -> Value {
         "mode": ed.mode.name(),
         "buffer": ed.cur,
         "path": b.path.as_ref().map(|p| p.display().to_string()),
+        // What relative paths (here and in `buffers`) are relative to.
+        "cwd": std::env::current_dir().ok().map(|p| p.display().to_string()),
         "version": b.version,
         "modified": b.modified(),
         "filetype": b.opt.filetype,

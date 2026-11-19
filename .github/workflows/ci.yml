@@ -65,3 +65,5 @@ jobs:
       - run: cargo build --release
       - name: Compare with Vim and Neovim
         run: python3 tools/vim_compat.py --vim "$HOME/vim/bin/vim" --nvim "$HOME/nvim-linux-x86_64/bin/nvim" target/release/kiri
+      - name: MCP bridge (tools/kiri_mcp.py)
+        run: python3 tools/kiri_mcp_test.py target/release/kiri

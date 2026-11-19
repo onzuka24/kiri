@@ -88,6 +88,7 @@ Vim / Neovim を置き換える Rust 製エディタ。2026-11-18 に初版を�
 - **検索の入力待ち（`search_pending`）は、どの終わり方でも片づける**（確定、取り消し、見つからない、パターンがない）。オペレータの後の `/` は `undo_snap` と `dot_rec` を預けているので、残すと、後のコマンドがそれを自分のものとして使ってしまう（パターンなしの `/<CR>` で残っていて、別のバッファの変更が Undo に記録されないバグになっていた。`tests/fuzz.rs` で見つかった）。
 - RPC は範囲外の位置を**黙って丸めない**（400 を返す）。古い情報で動いているエージェントに気づかせるため。
 - **AI から使う経路の決まり**（#52）。RPC の `keys` は、利用者のマッピングを通さない（`feed_clean`。`kiri --clean` と同じ意味で実行し、組み込みの既定のマッピングだけが効く）。`--listen` は kirirc を読むので、通すと AI の送った `J` が利用者の割り当てで別の動きになる。通したいときだけ `remap: true` を付ける（差分テストは付けている）。人のための自動の機能（#10 の種類 2）は、`--embed` と `--headless` では動かさない。RPC で返すメッセージは、いつも普通の言い回しにする
+- **MCP のブリッジ**（#50、`tools/kiri_mcp.py`）は kiri 本体の外にある Python のプログラムで、本体には何も足していない。MCP は標準入出力で、1 行に 1 つの JSON-RPC のメッセージをやり取りする。道具の行番号は 1 から（エディタの表示に合わせた。RPC は 0 から）。`kiri_replace` は、ブリッジが全文を読んで文字列の位置を探し、`edit` に `expect` を付けて送る。位置ではなく中身で場所を決めるので、ほかのエージェントが上に行を足していても通る（行番号で指定する `kiri_edit` は、そのとき 409 になる）。`kiri_search` は `\v` を付けて送るので、パターンは Vim ではなく Rust の正規表現。kiri が返すパスは起動時に渡されたまま（相対のことがある）なので、`state` の `cwd` と合わせて絶対パスにする。実際の Claude Code から呼べることは、`claude -p … --mcp-config <設定> --strict-mcp-config --allowedTools "mcp__kiri__kiri_read,…"` で確かめた（道具の名前は `mcp__kiri__` が頭に付く）
 - **RPC の `path`**（#49）: 読み書きのメソッドは `target` で対象のバッファを決める。開いていなければ `Editor::open_background` が裏で開く。ウィンドウには出さず、今のバッファもカーソルも変えない。ファイルの自動コマンド（`BufRead`、`FileType`）は「今のバッファ」に効くので、その間だけ `cur` を差し替えて走らせ、終わったら戻す。今のバッファ以外への編集は `external_edit_in` で、そのバッファの Undo の 1 手順になる（人の `u` は、今のバッファの手順しか戻さない）。そのバッファを映しているウィンドウのカーソルは、`Buffer::changes` の仕組みでずれる
 - **RPC の `expect`**: 書き換える範囲の今の中身が、呼び出し側が前に読んだ中身と同じかだけを見る（ほかの場所の変更では断らない）。違えば 409 で、`error.data` に範囲の今の中身を入れる。位置のずれ（ほかのエージェントが上に行を足した場合）は追わない。そのときは中身が合わずに 409 になり、返った中身を見てやり直すことになる。誰が変えたかは記録しない（2026-11-19 にユーザーと決めた）
 - **画面つきの kiri を外から動かすテストやデモでは、端末（pty）の出力を読み続ける**。読まないと出力がたまり、kiri が書き込み待ちで止まって、RPC の応答も返らなくなる（`tools/agents_demo.py` で起きた。本物の端末は常に読むので、実際の利用では起きない）
@@ -103,10 +104,10 @@ Vim / Neovim を置き換える Rust 製エディタ。2026-11-18 に初版を�
 4. 性能: `python3 tools/bench.py target/release/kiri <作業ディレクトリ>`。TUI の起動時間は、Vim / Neovim が端末への問い合わせの応答を待つ時間を含むので、比較には使わない。
    - 軽さの基準（#10）: 既定のビルドの release バイナリは 3MB まで（2026-11-18 の時点で 2.2MB）。`kiri --clean` の起動時間と最大 RSS は、README の表の値（起動して終了で 15ms / 2MB）から 10% まで。超えたら理由を書く
    - AI から使う経路（#52）: `python3 tools/bench.py target/release/kiri <作業ディレクトリ> --ai` で、`kiri --embed` の数字だけを数秒で測れる。2026-11-19 の時点（Apple M3）で、起動して終了が中央値 8ms、RPC の 1 往復が中央値 20µs（読むだけの呼び出しは 13µs、編集は 21µs）、1000 行のバッファに 1000 回編集した後の最大メモリが 5.7MB。ここから 10% までに収める。メモリの大半は Undo の履歴（編集 1 回で約 2.4KB）。#52 に最初に書いた値（1 往復 14µs、2.6MB）は、測定スクリプトの `edit` の引数が誤っていて編集が毎回エラーになっていたときのもので、編集を含まない。2026-11-18 の版と並べて測り直して、差がないことを確かめた
-5. RPC: `python3 tools/agents_demo.py target/release/kiri <短いパス>`
+5. RPC: `python3 tools/agents_demo.py target/release/kiri <短いパス>`。MCP のブリッジ: `python3 tools/kiri_mcp_test.py target/release/kiri`（数秒。`initialize` / `tools/list` / `tools/call` の往復と、すべての道具を、画面なしの kiri と、画面つきの kiri に 2 つつないだ場合の両方で確かめる）
 6. 依存のライセンス（crate を足したり上げたりしたとき）: `cargo metadata --format-version 1 --locked` の `packages[].license` で、すべての crate が MIT として使えることを確かめる（kiri は MIT。[LICENSE](LICENSE)）。2026-11-19 の時点で、間接的なものを含めて 52 の crate がすべて MIT を選べる。`unicode-ident` には Unicode-3.0 の条件も付くが、コンパイルのときだけ動くマクロから使われ、バイナリには入らない。Windows 用の crate も含めて調べるので、手元にないものを取りに行けるように `--offline` は付けない。README の「ライセンス」の表も合わせて直す
 
-CI（`.github/workflows/ci.yml`）は 1 と 2 を回す。Rust は `mise.toml` に書いた版（今は 1.99.1）を使う。CI もこのファイルから版を読むので、Rust の版を上げるときは `mise.toml` だけを書き換える。Vim 9.1.1752（タグからビルドしてキャッシュ）と Neovim 0.12.6 は `ci.yml` に書いて固定している。手元の Vim / Neovim の版を上げたら、`ci.yml` も合わせる。
+CI（`.github/workflows/ci.yml`）は 1 と 2、それに MCP のブリッジのテストを回す。Rust は `mise.toml` に書いた版（今は 1.99.1）を使う。CI もこのファイルから版を読むので、Rust の版を上げるときは `mise.toml` だけを書き換える。Vim 9.1.1752（タグからビルドしてキャッシュ）と Neovim 0.12.6 は `ci.yml` に書いて固定している。手元の Vim / Neovim の版を上げたら、`ci.yml` も合わせる。
 
 プロファイルは macOS の `sample` で取った。`CARGO_PROFILE_RELEASE_DEBUG=true CARGO_PROFILE_RELEASE_STRIP=false cargo build --release --target-dir <作業用>` でシンボル付きのバイナリを作り、`--headless` で重い処理を走らせて `sample <pid> 2` する。`:%norm` が遅かった原因は、`line_len` が毎回 `RopeSlice` を作っていたことと、キーごとに `want_col` を計算するために行全体を走査していたことだった。
 
