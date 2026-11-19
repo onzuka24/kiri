@@ -248,7 +248,7 @@ fn list_style(st: Style) -> Style {
 }
 
 fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, active: bool) {
-    let ts = ed.set.tabstop;
+    let ts = b.opt.tabstop;
     let list = ed.set.list.then(|| ListChars::parse(&ed.set.listchars).unwrap_or_default());
     let (ox, oy) = (r.x, r.y);
     let text_h = r.text_h();
@@ -590,7 +590,7 @@ fn draw_wrapped(f: &mut Frame, b: &Buffer, l: usize, styles: &[Style], a: WrapAr
 pub fn cursor_cell(ed: &Editor) -> Pos {
     let r = ed.win_rect(ed.win);
     let b = ed.buf();
-    let ts = ed.set.tabstop;
+    let ts = b.opt.tabstop;
     let gw = ed.gutter_width().min(r.text_w());
     let cur = b.cursor;
     let mut dcol = b.display_col(cur.line, cur.col, ts);

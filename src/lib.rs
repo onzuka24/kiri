@@ -3,6 +3,7 @@
 //! The core (`editor`, `buffer`, `motion`, `parser`, `ex`, `search`) has no
 //! terminal dependency; `render` draws it and `rpc` exposes it to programs.
 
+pub mod autocmd;
 pub mod buffer;
 pub mod editor;
 pub mod format;

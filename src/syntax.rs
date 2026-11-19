@@ -187,6 +187,47 @@ pub fn detect(path: &Path) -> Option<&'static Lang> {
     LANGS.iter().find(|l| l.exts.contains(&ext.as_str()))
 }
 
+/// Neovim's name for the file type of `path`. Finer than `Lang`: C and
+/// C++, or JavaScript and TypeScript, share their colours but not the name
+/// that `:autocmd FileType` sees.
+pub fn filetype(path: &Path) -> Option<&'static str> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" => "cpp",
+        "m" => "objc",
+        "mm" => "objcpp",
+        "jsx" => "javascriptreact",
+        "ts" | "mts" => "typescript",
+        "tsx" => "typescriptreact",
+        "zsh" => "zsh",
+        "ini" => "dosini",
+        "cfg" => "cfg",
+        "txt" => "text",
+        _ => return detect(path).map(|l| l.name),
+    })
+}
+
+/// The language whose colours a file type gets.
+pub fn for_filetype(ft: &str) -> Option<&'static Lang> {
+    by_name(match ft {
+        "cpp" | "objc" | "objcpp" => "c",
+        "javascriptreact" | "typescript" | "typescriptreact" => "javascript",
+        "zsh" | "bash" => "sh",
+        "dosini" | "cfg" => "toml",
+        "jsonc" => "json",
+        ft => ft,
+    })
+}
+
+/// 'commentstring' of a file type, as Neovim's ftplugins set it.
+pub fn commentstring(ft: &str) -> String {
+    match ft {
+        "markdown" => "<!-- %s -->".into(),
+        "dosini" => "; %s".into(),
+        _ => for_filetype(ft).and_then(|l| l.line_comment.first()).map(|c| format!("{c} %s")).unwrap_or_default(),
+    }
+}
+
 pub fn by_name(name: &str) -> Option<&'static Lang> {
     LANGS.iter().find(|l| l.name == name)
 }

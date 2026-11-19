@@ -270,8 +270,8 @@ impl Editor {
     /// 'textwidth', or with 0 what Vim uses for formatting: the window
     /// width less one (and less 8 with line numbers), at most 79.
     fn format_width(&self) -> usize {
-        if self.set.textwidth > 0 {
-            return self.set.textwidth;
+        if self.buf().opt.textwidth > 0 {
+            return self.buf().opt.textwidth;
         }
         let numbers = if self.set.number || self.set.relativenumber { 8 } else { 0 };
         self.width.saturating_sub(1 + numbers).clamp(1, 79)
@@ -280,7 +280,7 @@ impl Editor {
     /// `gq` / `gw` on lines `a..=z`.
     pub(crate) fn format_lines(&mut self, a: usize, z: usize, keep_cursor: bool) {
         let tw = self.format_width();
-        let (ts, ai) = (self.set.tabstop, self.set.autoindent);
+        let (ts, ai) = (self.buf().opt.tabstop, self.buf().opt.autoindent);
         let b = self.buf();
         let lines: Vec<String> = (a..=z).map(|l| b.line_string(l)).collect();
         let cur = b.cursor;

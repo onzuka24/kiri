@@ -192,6 +192,19 @@ TABS = "abc\n\tx\n    y\n"
 CASES += [(TABS, s + k) for s in ["", ":set sts=0<CR>", ":set noet<CR>", ":set noet sts=0<CR>", ":set nosta sts=0<CR>", ":set ts=4 sts=6 noet<CR>"]
           for k in ["A<Tab>x<Esc>", "A<Tab><Tab><BS>x<Esc>", "I<Tab><Tab><BS>x<Esc>", "A    <BS><BS>x<Esc>", "A  b<BS><BS>x<Esc>", "jA<Tab>x<Esc>",
                     "jI<BS>x<Esc>", "jjA<Tab><BS><BS>x<Esc>", "jjI<Tab>x<Esc>", "A<Tab> <BS><BS>x<Esc>", "A  <Esc>a<BS>x<Esc>", "jI <Tab>x<Esc>"]]
+# Options of the buffer set by autocommands. The settings both editors get
+# after the file is read would hide them, so the keys read it again (`:e!`).
+# The extensions are ones Neovim has no file type plugin for.
+AURC = """autocmd BufNewFile,BufRead *.foo setlocal ts=2 sts=2 sw=2 noet
+autocmd BufRead *.bar set filetype=mytype
+augroup mine
+  autocmd!
+  autocmd FileType mytype setlocal sw=3 sts=3
+augroup END
+"""
+CASES += [("abc\n  def\n\tghi\n", ":e!<CR>" + k, ext, AURC) for ext in ["foo", "bar"] for k in [
+    "I<Tab>x<Esc>>>", "jA<Tab><Tab>y<Esc>", "jjI<BS>z<Esc>", ":setlocal sw=6<CR>>>", ":set sw=5<CR>:new<CR>I<Tab>q<Esc>:q!<CR>>>",
+    ":new<CR>:q<CR>A<Tab>y<Esc>", ":setglobal sw=7<CR>>>", ":set ft=mytype<CR>>>", ":setlocal ft=other et<CR>I<Tab>x<Esc>>>"]]
 # Differences from Neovim that are accepted, with the reason (none at the
 # moment; #21 fixed the last ones).
 KNOWN = {}

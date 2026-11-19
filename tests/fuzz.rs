@@ -161,6 +161,9 @@ fn command(r: &mut Rng) -> String {
                 // Insert-mode <Tab> / <BS>, 'list', 'fileformat'.
                 "set sts=4", "set sts=0", "set sts=3 sw=2", "set noet", "set et", "set nosta", "set sta", "set ts=4", "set ts=8", "set list",
                 "set nolist", "set lcs=eol:$,tab:>.,trail:_,lead:~", "set lcs=tab:<->,space:.,nbsp:+", "set ff=dos", "set ff=unix", "set ff?",
+                // Options of the buffer, file types, autocommands.
+                "setlocal ts=2 sw=2 sts=2", "setlocal ts=8 noet", "setglobal ts=4 et", "setlocal tw=20", "set ft=rust", "setlocal ft=yaml", "set ft=",
+                "autocmd FileType * setlocal sw=3", "autocmd FileType rust ++once set ft=python", "autocmd FileType yaml set ft=yaml", "autocmd!", "set",
             ])
         ),
         13 => r
@@ -220,7 +223,7 @@ fn check(e: &Editor, step: &str) {
         if e.set.wrap {
             // The cursor's screen row is in the window ('wrap' counts rows).
             let tw = e.width.saturating_sub(e.gutter_width()).max(2);
-            let ts = e.set.tabstop;
+            let ts = e.buf().opt.tabstop;
             let above: usize = (b.top..c.line).map(|l| wrap::rows(b, l, tw, ts)).sum();
             let row = (above + wrap::place(b, c.line, c.col, tw, ts).0).checked_sub(b.skip);
             assert!(row.is_some_and(|r| r < e.text_height), "{step}: cursor row {row:?} outside {} rows (top {}, skip {})", e.text_height, b.top, b.skip);

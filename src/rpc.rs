@@ -46,6 +46,7 @@ pub fn state(ed: &Editor) -> Value {
         "path": b.path.as_ref().map(|p| p.display().to_string()),
         "version": b.version,
         "modified": b.modified(),
+        "filetype": b.opt.filetype,
         // The state in the undo tree (`:undo N` goes to one) and the newest.
         "undo": {"seq": seq, "last": last},
         "line_count": b.line_count(),

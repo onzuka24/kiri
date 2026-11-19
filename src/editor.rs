@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use regex::Regex;
 
+use crate::autocmd::{AutoCmds, Event};
 use crate::buffer::{first_diff_line, Buffer, Pos, Snapshot};
 use crate::key::Key;
 use crate::map::{Item, Lookup, MapMode, Maps};
@@ -146,6 +147,11 @@ pub struct Editor {
     last_macro: Option<char>,
     macro_depth: usize,
     pub maps: Maps,
+    pub(crate) autocmds: AutoCmds,
+    /// Autocommands being run, one inside the other.
+    autocmd_depth: usize,
+    /// Counts the `FileType` events, to see whether an autocommand set one.
+    filetype_events: u64,
     /// Keys not run yet: typed ones that may still become a mapping, and
     /// what mappings and macros put in front of them.
     typeahead: VecDeque<Ahead>,
@@ -254,6 +260,9 @@ impl Editor {
             last_macro: None,
             macro_depth: 0,
             maps: Maps::default(),
+            autocmds: AutoCmds::default(),
+            autocmd_depth: 0,
+            filetype_events: 0,
             typeahead: VecDeque::new(),
             beeped: false,
         }
@@ -290,8 +299,8 @@ impl Editor {
     }
 
     pub(crate) fn indent_unit(&self) -> String {
-        if self.set.expandtab {
-            " ".repeat(self.set.shiftwidth.max(1))
+        if self.buf().opt.expandtab {
+            " ".repeat(self.buf().opt.shiftwidth.max(1))
         } else {
             "\t".to_string()
         }
@@ -329,7 +338,9 @@ impl Editor {
             self.switch_buffer(i);
             return Ok(());
         }
-        let (mut b, msg) = Buffer::open(path).map_err(|e| format!("\"{}\": {e}", path.display()))?;
+        let existed = path.exists();
+        let (b, msg) = Buffer::open(path).map_err(|e| format!("\"{}\": {e}", path.display()))?;
+        let mut b = self.adopt(b);
         self.read_undo(&mut b);
         let c = self.buf();
         if c.path.is_none() && !c.modified() && c.text.len_chars() == 0 && !self.shown_elsewhere(self.cur) {
@@ -339,7 +350,54 @@ impl Editor {
             self.cur = self.bufs.len() - 1;
         }
         self.info(msg);
+        self.buf_read_events(existed);
         Ok(())
+    }
+
+    /// A buffer that is about to be shown starts from the global values of
+    /// the buffer-local options. Its file type is its own.
+    pub(crate) fn adopt(&self, mut b: Buffer) -> Buffer {
+        let ft = std::mem::take(&mut b.opt.filetype);
+        b.opt = self.set.buf.clone();
+        b.set_filetype(&ft);
+        b
+    }
+
+    pub(crate) fn empty_buffer(&self) -> Buffer {
+        self.adopt(Buffer::empty())
+    }
+
+    /// Run the autocommands of `event` for `name` (a path, or a file type).
+    /// As in Vim they do not nest, except `FileType`, so that a `BufRead`
+    /// one can set the file type.
+    pub(crate) fn fire(&mut self, event: Event, name: &str) {
+        self.filetype_events += u64::from(event == Event::FileType);
+        if self.autocmds.is_empty() || self.autocmd_depth > if event == Event::FileType { 3 } else { 0 } {
+            return;
+        }
+        let cmds = self.autocmds.matching(event, name);
+        self.autocmd_depth += 1;
+        for c in cmds {
+            if let Err(e) = self.exec_ex(&c) {
+                self.error(e);
+            }
+        }
+        self.autocmd_depth -= 1;
+    }
+
+    /// The current buffer's file was read (or is new): `BufRead` or
+    /// `BufNewFile`, then `FileType` for the type found from the name,
+    /// unless an autocommand set one (the order Neovim has when the
+    /// autocommands come from the user's init file).
+    pub(crate) fn buf_read_events(&mut self, existed: bool) {
+        let Some(path) = self.buf().path.clone() else { return };
+        let full = std::path::absolute(&path).unwrap_or(path);
+        let before = self.filetype_events;
+        self.fire(if existed { Event::BufRead } else { Event::BufNewFile }, &full.to_string_lossy());
+        let ft = self.buf().opt.filetype.clone();
+        if self.filetype_events == before && !ft.is_empty() {
+            self.fire(Event::FileType, &ft);
+        }
     }
 
     pub fn switch_buffer(&mut self, i: usize) {
@@ -540,7 +598,7 @@ impl Editor {
             return;
         }
         if self.mode != Mode::Command {
-            let ts = self.set.tabstop;
+            let ts = self.buf().opt.tabstop;
             let want = self.want;
             let b = self.bufm();
             match want {
@@ -571,7 +629,7 @@ impl Editor {
 
     pub fn scroll_to_cursor(&mut self) {
         let tw = self.width.saturating_sub(self.gutter_width());
-        let (h, so, ts) = (self.text_height, self.set.scrolloff, self.set.tabstop);
+        let (h, so, ts) = (self.text_height, self.set.scrolloff, self.buf().opt.tabstop);
         let b = &mut self.bufs[self.cur];
         let mut v = View::of(b);
         v.scroll_into_view(b, h, tw, so, ts, self.set.wrap);
@@ -798,7 +856,7 @@ impl Editor {
     /// that changed: to where it was before the change if that was on this
     /// line, otherwise as `begin_line_sol` puts it.
     pub(crate) fn undo_do(&mut self, step: Step) -> bool {
-        let want = self.buf().want(self.set.tabstop);
+        let want = self.buf().want(self.buf().opt.tabstop);
         let before = self.buf().text.clone();
         let b = self.bufm();
         if !b.undo_step(step) {
@@ -996,7 +1054,7 @@ impl Editor {
     /// Fix the desired column from the cursor *before* a vertical move, so a
     /// lazily-tracked column (batch mode) is not recomputed mid-sequence.
     fn materialize_want(&mut self) {
-        let ts = self.set.tabstop;
+        let ts = self.buf().opt.tabstop;
         let b = self.bufm();
         if b.want_dirty {
             b.want_col = b.want(ts);
@@ -1009,7 +1067,7 @@ impl Editor {
     /// default) in the desired column `want`, which is kept. `want` must be
     /// taken before the command changes the text or moves the cursor.
     pub(crate) fn begin_line_sol(&mut self, l: usize, want: usize) {
-        let (sol, ts) = (self.set.startofline, self.set.tabstop);
+        let (sol, ts) = (self.set.startofline, self.buf().opt.tabstop);
         let b = self.bufm();
         let l = l.min(b.last_line());
         if sol {
@@ -1097,7 +1155,7 @@ impl Editor {
         }
         let h = self.text_height.max(1);
         let so = self.set.scrolloff.min((h - 1) / 2);
-        let ts = self.set.tabstop;
+        let ts = self.buf().opt.tabstop;
         // Text width of the window, for screen-row motions.
         let tw = self.width.saturating_sub(self.gutter_width()).max(2);
         let wrap = self.set.wrap;
@@ -1291,7 +1349,7 @@ impl Editor {
             return (bottom, (top + bottom) / 2);
         }
         let tw = self.width.saturating_sub(self.gutter_width()).max(2);
-        let rows = |l: usize| wrap::rows(b, l, tw, self.set.tabstop);
+        let rows = |l: usize| wrap::rows(b, l, tw, self.buf().opt.tabstop);
         let (mut bottom, mut used) = (top, rows(top).saturating_sub(skip));
         while bottom < last && used + rows(bottom + 1) <= h {
             bottom += 1;
@@ -1461,7 +1519,7 @@ impl Editor {
 
     pub(crate) fn apply_op(&mut self, op: Op, r: Range, reg: Option<char>, times: usize) {
         // Desired column before anything changes, for `begin_line_sol`.
-        let want = if matches!(op, Op::Delete | Op::Indent | Op::Dedent) { self.buf().want(self.set.tabstop) } else { 0 };
+        let want = if matches!(op, Op::Delete | Op::Indent | Op::Dedent) { self.buf().want(self.buf().opt.tabstop) } else { 0 };
         let excl_linewise = self.excl_linewise.replace(false);
         match op {
             Op::Yank => {
@@ -1507,7 +1565,7 @@ impl Editor {
                 }
                 match r {
                     Range::Lines(a, z) => {
-                        let indent = if self.set.autoindent { self.buf().leading_ws(a) } else { String::new() };
+                        let indent = if self.buf().opt.autoindent { self.buf().leading_ws(a) } else { String::new() };
                         let b = self.bufm();
                         let (s, e) = (b.line_start(a), b.line_end(z));
                         b.replace(s..e, &indent);
@@ -1550,9 +1608,9 @@ impl Editor {
     }
 
     pub(crate) fn shift_lines(&mut self, a: usize, z: usize, right: bool, times: usize) {
-        let sw = self.set.shiftwidth.max(1);
-        let ts = self.set.tabstop.max(1);
-        let et = self.set.expandtab;
+        let sw = self.buf().opt.shiftwidth.max(1);
+        let ts = self.buf().opt.tabstop.max(1);
+        let et = self.buf().opt.expandtab;
         let b = self.bufm();
         for l in a..=z.min(b.last_line()) {
             if b.line_len(l) == 0 {
@@ -1750,7 +1808,7 @@ impl Editor {
         self.materialize_want();
         let h = self.text_height.max(1);
         let so = self.set.scrolloff.min((h - 1) / 2);
-        let ts = self.set.tabstop;
+        let ts = self.buf().opt.tabstop;
         self.want = Want::Keep;
         if self.set.wrap && s == Scroll::LineUp {
             // As below, but the last line in view comes from the screen rows.
@@ -1835,7 +1893,7 @@ impl Editor {
     /// window less the cursor line and `scrolloff` rows.
     fn wrapped_top(&self, s: Scroll, h: usize, tw: usize, so: usize) -> usize {
         let b = self.buf();
-        let rows = |l: usize| wrap::rows(b, l, tw, self.set.tabstop);
+        let rows = |l: usize| wrap::rows(b, l, tw, self.buf().opt.tabstop);
         let cl = b.cursor.line;
         let room = match s {
             Scroll::Center => h.saturating_sub(rows(cl)) / 2,
@@ -1857,8 +1915,8 @@ impl Editor {
 
     fn start_insert(&mut self, at: InsertAt, n: usize) {
         let unit = self.indent_unit();
-        let smart = self.set.smartindent;
-        let ai = self.set.autoindent;
+        let smart = self.buf().opt.smartindent;
+        let ai = self.buf().opt.autoindent;
         let b = self.bufm();
         let py = b.lang.is_some_and(|l| l.name == "python");
         let line = b.cursor.line;
@@ -1939,7 +1997,7 @@ impl Editor {
             }
             return;
         }
-        let ts = self.set.tabstop;
+        let ts = self.buf().opt.tabstop;
         match key {
             Key::Char(c) => self.type_char(c),
             Key::Enter | Key::Ctrl('j') | Key::Ctrl('m') => self.insert_newline(),
@@ -2045,7 +2103,7 @@ impl Editor {
             self.bufm().cursor.col += 1;
             return;
         }
-        if self.set.smartindent && matches!(c, '}' | ']' | ')') {
+        if self.buf().opt.smartindent && matches!(c, '}' | ']' | ')') {
             // Dedent a closing bracket typed on an indentation-only line.
             let unit = self.indent_unit();
             let b = self.bufm();
@@ -2064,8 +2122,8 @@ impl Editor {
 
     fn insert_newline(&mut self) {
         let unit = self.indent_unit();
-        let ai = self.set.autoindent;
-        let smart = self.set.smartindent;
+        let ai = self.buf().opt.autoindent;
+        let smart = self.buf().opt.smartindent;
         let b = self.bufm();
         let py = b.lang.is_some_and(|l| l.name == "python");
         let cur = b.cursor;
@@ -2096,7 +2154,7 @@ impl Editor {
     /// 'shiftwidth' in the indent ('smarttab'), else of 'softtabstop', else
     /// of 'tabstop'; spaces with 'expandtab', else as many tabs as fit.
     fn insert_tab(&mut self) {
-        let (ts, sw, sts, et) = (self.set.tabstop.max(1), self.set.shiftwidth.max(1), self.set.softtabstop, self.set.expandtab);
+        let (ts, sw, sts, et) = (self.buf().opt.tabstop.max(1), self.buf().opt.shiftwidth.max(1), self.buf().opt.softtabstop, self.buf().opt.expandtab);
         let ind = self.set.smarttab && self.in_indent();
         if !et && !(ind && ts != sw) && sts == 0 {
             self.insert_text("\t");
@@ -2129,7 +2187,7 @@ impl Editor {
     }
 
     fn insert_backspace(&mut self) {
-        let (ts, sw, sts) = (self.set.tabstop.max(1), self.set.shiftwidth.max(1), self.set.softtabstop);
+        let (ts, sw, sts) = (self.buf().opt.tabstop.max(1), self.buf().opt.shiftwidth.max(1), self.buf().opt.softtabstop);
         let ind = self.set.smarttab && self.in_indent();
         let typed_space = self.typed_space;
         let replace = self.mode == Mode::Replace;
@@ -2200,7 +2258,7 @@ impl Editor {
             }
         }
         self.insert_count = 1;
-        let ai = self.set.autoindent;
+        let ai = self.buf().opt.autoindent;
         let b = self.bufm();
         let l = b.cursor.line;
         // Drop indentation left behind on a line where nothing was typed.
@@ -2299,7 +2357,7 @@ impl Editor {
         let (s, e) = self.visual_bounds();
         let mode = self.mode;
         let cur = self.buf().cursor;
-        let dollar = self.buf().want(self.set.tabstop) == usize::MAX;
+        let dollar = self.buf().want(self.buf().opt.tabstop) == usize::MAX;
         let b = self.bufm();
         b.marks.insert('<', s);
         b.marks.insert('>', e);
@@ -2386,7 +2444,7 @@ impl Editor {
                 // Swap the current area with the previous one (Vim).
                 if let Some((m, a, c, dollar)) = self.last_visual {
                     let cur = self.buf().cursor;
-                    let dollar_now = self.buf().want(self.set.tabstop) == usize::MAX;
+                    let dollar_now = self.buf().want(self.buf().opt.tabstop) == usize::MAX;
                     self.last_visual = Some((self.mode, self.vanchor, cur, dollar_now));
                     let b = self.bufm();
                     let fit = |p: Pos| {
@@ -3126,10 +3184,88 @@ mod tests {
         let err = e.source(&rc).unwrap_err();
         // The first error is reported; the lines after it still ran.
         assert!(err.ends_with("kirirc:7: E492: Not an editor command: bogus command"), "{err}");
-        assert_eq!((e.set.tabstop, e.set.shiftwidth), (4, 2));
+        assert_eq!((e.buf().opt.tabstop, e.buf().opt.shiftwidth), (4, 2));
+        assert_eq!((e.set.buf.tabstop, e.set.buf.shiftwidth), (4, 2));
         e.feed_str(" d");
         assert_eq!(e.buf().text.to_string(), "b");
         assert!(e.source(&dir.join("none")).unwrap_err().starts_with("E484"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn buffer_local_options_and_autocmds() {
+        let dir = std::env::temp_dir().join(format!("kiri-au-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, text) in [("a.yaml", "a: 1\n"), ("b.rs", "fn x() {}\n"), ("c.tf", "x\n"), ("d.sql", "select 1;\n"), ("e.ts", "let x;\n")] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let rc = dir.join("kirirc");
+        std::fs::write(
+            &rc,
+            "set ts=4 sts=4 sw=4 et\n\
+             autocmd BufNewFile,BufRead *.yaml,*.yml,*.sh,*.ts,*.js setlocal ts=2 sts=2 sw=2\n\
+             autocmd BufNewFile,BufRead *.tf set filetype=terraform\n\
+             autocmd BufNewFile,BufRead *.sql setlocal filetype=sql commentstring=--\\ %s\n\
+             augroup mine\n  autocmd!\n  autocmd FileType rust,terraform setlocal noexpandtab\n  autocmd FileType yaml setlocal tw=70\naugroup END\n",
+        )
+        .unwrap();
+        let mut e = Editor::new();
+        e.regs.no_clipboard = true;
+        e.source(&rc).unwrap();
+        let o = |e: &Editor| {
+            let o = &e.buf().opt;
+            (o.tabstop, o.softtabstop, o.shiftwidth, o.expandtab, o.textwidth, o.filetype.clone(), o.commentstring.clone())
+        };
+        let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+        let pack = |v: (usize, usize, usize, bool, usize), (ft, cms): (String, String)| (v.0, v.1, v.2, v.3, v.4, ft, cms);
+        // The file's own options: from the name (`BufRead`), then from the
+        // type (`FileType`), on top of the global values.
+        e.open(&dir.join("a.yaml")).unwrap();
+        assert_eq!(e.msg.as_ref().map(|m| m.1), Some(false), "{:?}", e.msg);
+        assert_eq!(o(&e), pack((2, 2, 2, true, 70), s("yaml", "# %s")));
+        e.open(&dir.join("b.rs")).unwrap();
+        assert_eq!(o(&e), pack((4, 4, 4, false, 0), s("rust", "// %s")));
+        // A `BufRead` autocommand sets the type: `FileType` runs for it.
+        e.open(&dir.join("c.tf")).unwrap();
+        assert_eq!(o(&e), pack((4, 4, 4, false, 0), s("terraform", "")));
+        assert!(e.buf().lang.is_none());
+        // `\ ` is a blank in a value; a later argument wins over the
+        // default that came with the type.
+        e.open(&dir.join("d.sql")).unwrap();
+        assert_eq!(o(&e), pack((4, 4, 4, true, 0), s("sql", "-- %s")));
+        // TypeScript has JavaScript's colours under its own name.
+        e.open(&dir.join("e.ts")).unwrap();
+        assert_eq!(o(&e), pack((2, 2, 2, true, 0), s("typescript", "// %s")));
+        assert_eq!(e.buf().lang.map(|l| l.name), Some("javascript"));
+        // A file that does not exist yet: `BufNewFile`.
+        e.open(&dir.join("new.yml")).unwrap();
+        assert_eq!(o(&e), pack((2, 2, 2, true, 70), s("yaml", "# %s")));
+
+        // `:set` changes this buffer and the global value, `:setlocal` this
+        // buffer, `:setglobal` what the next new buffer gets.
+        e.run_ex("set ts=3 noet");
+        e.run_ex("setlocal sw=5");
+        e.run_ex("setglobal sts=6");
+        assert_eq!(o(&e), pack((3, 2, 5, false, 70), s("yaml", "# %s")));
+        e.open(&dir.join("a.yaml")).unwrap(); // already open: as it was
+        assert_eq!(o(&e), pack((2, 2, 2, true, 70), s("yaml", "# %s")));
+        e.run_ex("enew");
+        assert_eq!(o(&e), pack((3, 6, 4, false, 0), s("", "")));
+        e.run_ex("set et!");
+        assert!(e.buf().opt.expandtab && e.set.buf.expandtab);
+        // Setting the type fires `FileType` again, also for the same value.
+        e.run_ex("setlocal et ft=rust");
+        assert_eq!(o(&e), pack((3, 6, 4, false, 0), s("rust", "// %s")));
+        e.run_ex("set ft? ts? cms");
+        assert_eq!(e.msg.clone().unwrap().0, "  filetype=rust    tabstop=3    commentstring=// %s");
+        // `autocmd!` in a group empties it.
+        e.run_ex("augroup mine");
+        e.run_ex("autocmd!");
+        e.run_ex("augroup END");
+        e.run_ex("setlocal et ft=rust");
+        assert!(e.buf().opt.expandtab);
+        e.run_ex("autocmd BufRead");
+        assert!(e.msg.clone().unwrap().0.contains("BufRead    *.tf         set filetype=terraform"), "{:?}", e.msg);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
