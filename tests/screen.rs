@@ -119,6 +119,24 @@ fn list() {
     check(&e, &["a       b--", "        c", "", "---", "zzzzzzzzzzzzzzzzzzzzzzzz", "~", "~", " NORMAL  [No Name]", ""], (1, 1));
 }
 
+/// Tab pages: the tab line appears with the second one, and the windows
+/// move down a row. The label has the number of windows, `+` for a modified
+/// buffer, and the name with its directories cut short.
+#[test]
+fn tabline() {
+    let mut e = ed("one\ntwo", 34, 7, "");
+    e.bufs[0].set_path("src/a.rs".into());
+    e.feed_str(":vsplit<CR>:tabnew<CR>ix<Esc>");
+    let f = check(&e, &[" 2 s/a.rs  + [No Name]", "  1 x", "~", "~", "~", " NORMAL  [No Name] [+]", ""], (4, 1));
+    // The current tab page stands out from the bar.
+    assert_eq!(styles(&f, 0), format!("{}{}{}", "n".repeat(10), ".".repeat(13), "n".repeat(11)));
+    // Back in the first one: its two windows, one row shorter than before.
+    e.feed_str("gT");
+    check(&e, &[" 2 s/a.rs  + [No Name]", "  1 one          │  1 one", "  2 two          │  2 two", "~                │~", "~                │~", " NORMAL  src/a.rs│ src/a.rs", ""], (4, 1));
+    e.feed_str(":tabonly<CR>:only<CR>");
+    check(&e, &["  1 one", "  2 two", "~", "~", "~", " NORMAL  src/a.rs", ""], (4, 0));
+}
+
 /// Wrapped: a tab runs on into the next row, and a double-width character
 /// that does not fit in the last cell goes to the next row, leaving `>`.
 #[test]

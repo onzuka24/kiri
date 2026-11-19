@@ -564,7 +564,7 @@ impl Editor {
     }
 
     pub fn win_rect(&self, id: usize) -> Rect {
-        self.layout.rects().into_iter().find(|&(i, _)| i == id).map(|(_, r)| r).unwrap_or_default()
+        self.rects().into_iter().find(|&(i, _)| i == id).map(|(_, r)| r).unwrap_or_default()
     }
 
     /// Buffer index and view of window `id`.
@@ -587,7 +587,9 @@ impl Editor {
                 continue;
             }
             let b = &self.bufs[bi];
-            for w in self.wins.iter_mut().filter(|w| w.id != active && w.buf == bi) {
+            // (The windows of the other tab pages too.)
+            let others = self.wins.iter_mut().filter(|w| w.id != active).chain(self.tabs.iter_mut().flat_map(|t| t.wins.iter_mut()));
+            for w in others.filter(|w| w.buf == bi) {
                 // `None` (whole text replaced) cannot be mapped: just clamp.
                 for c in log.iter().flatten() {
                     w.view.cursor = c.shift(w.view.cursor);
@@ -596,7 +598,7 @@ impl Editor {
                 w.view.clamp(b);
             }
         }
-        for w in self.wins.iter().filter(|w| w.id != active) {
+        for w in self.wins.iter().filter(|w| w.id != active).chain(self.tabs.iter().flat_map(|t| t.wins.iter())) {
             self.bufs[w.buf].changes.get_or_insert_with(Vec::new);
         }
     }
@@ -613,7 +615,7 @@ impl Editor {
     }
 
     /// Make `self.win`'s buffer current and move its view into the buffer.
-    fn load_view(&mut self) {
+    pub(crate) fn load_view(&mut self) {
         let w = &self.wins[self.win_idx(self.win)];
         let (bi, mut v) = (w.buf, w.view);
         v.clamp(&self.bufs[bi]);
@@ -645,8 +647,7 @@ impl Editor {
     /// The terminal size changed (or was first known).
     pub fn resize(&mut self, width: usize, height: usize) {
         self.screen = (width.max(1), height.max(2));
-        self.layout.resize(self.screen.0, self.screen.1 - 1);
-        self.sync_layout();
+        self.relayout();
     }
 
     pub fn goto_win(&mut self, id: usize) {
@@ -689,6 +690,10 @@ impl Editor {
     /// exists, otherwise to the window that was before it in order.
     pub fn close_window(&mut self, id: usize) -> Result<(), String> {
         if self.wins.len() == 1 {
+            // The last window of a tab page takes the tab page with it.
+            if self.tabs.len() > 1 && id == self.win {
+                return self.tab_close(self.tab);
+            }
             return Err("E444: Cannot close last window".into());
         }
         self.save_view();
@@ -715,7 +720,8 @@ impl Editor {
         let id = self.win;
         self.wins.retain(|w| w.id == id);
         self.prev_win = None;
-        self.layout = Layout::new(id, self.screen.0, self.screen.1 - 1);
+        let (w, h) = self.layout_size();
+        self.layout = Layout::new(id, w, h);
         self.sync_layout();
     }
 
@@ -723,6 +729,9 @@ impl Editor {
     pub(crate) fn quit_window(&mut self, bang: bool) -> Result<(), String> {
         if self.wins.len() > 1 {
             self.close_window(self.win)
+        } else if self.tabs.len() > 1 {
+            // The last window of a tab page closes the tab page.
+            self.tab_close(self.tab)
         } else {
             self.check_quit(bang)
         }
@@ -744,6 +753,17 @@ impl Editor {
             self.bufs.push(self.empty_buffer());
         }
         let n = self.bufs.len();
+        // In the other tab pages its windows stay, on a neighbouring buffer
+        // (Vim closes them).
+        let views: Vec<View> = self.bufs.iter().map(View::of).collect();
+        for w in self.tabs.iter_mut().flat_map(|t| t.wins.iter_mut()) {
+            if w.buf == i {
+                w.buf = i.min(n - 1);
+                w.view = views[w.buf];
+            } else if w.buf > i {
+                w.buf -= 1;
+            }
+        }
         for w in &mut self.wins {
             if w.buf == i {
                 w.buf = i.min(n - 1);
@@ -758,7 +778,7 @@ impl Editor {
 
     /// Whether buffer `i` is shown in a window other than the active one.
     pub(crate) fn shown_elsewhere(&self, i: usize) -> bool {
-        self.wins.iter().any(|w| w.id != self.win && w.buf == i)
+        self.other_wins().any(|w| w.buf == i)
     }
 
     /// Set the active window's height (or width) in text cells.
@@ -842,6 +862,7 @@ impl Editor {
             }
             't' => self.goto_win(order[0]),
             'b' => self.goto_win(order[order.len() - 1]),
+            'T' => self.window_to_tab()?,
             'p' => {
                 // Without a previous window Vim just beeps.
                 if let Some(p) = self.prev_win {

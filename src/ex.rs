@@ -271,6 +271,15 @@ impl Editor {
         if s.is_empty() || s.starts_with('"') {
             return Ok(());
         }
+        // The commands for tab pages take a tab page number where others
+        // take a line range (`:-tabnew`, `:$tabnext`).
+        let (count, rest) = s.split_at(s.find(|c: char| !"+-$.0123456789".contains(c)).unwrap_or(s.len()));
+        let (word, after) = rest.split_at(rest.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(rest.len()));
+        if word.starts_with("tab") {
+            if let Some(res) = self.ex_tab(count, word, after.trim_start_matches('!').trim()) {
+                return res;
+            }
+        }
         let c: Vec<char> = s.chars().collect();
         let mut i = 0;
         let range = self.parse_range(&c, &mut i)?;

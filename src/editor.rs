@@ -136,6 +136,10 @@ pub struct Editor {
     pub(crate) prev_win: Option<usize>,
     pub layout: Layout,
     pub(crate) next_win: usize,
+    /// The tab pages. The entry of the current one (`tab`) is empty: its
+    /// windows are `wins`, `win` and `layout` above (see `tabpage`).
+    pub tabs: Vec<crate::tabpage::Tab>,
+    pub tab: usize,
     /// `:vertical` modifier is in effect for the Ex command being run.
     pub(crate) ex_vertical: bool,
     /// The last operator range was an exclusive motion made linewise
@@ -256,6 +260,8 @@ impl Editor {
             prev_win: None,
             layout: Layout::new(1, 80, 23),
             next_win: 2,
+            tabs: vec![crate::tabpage::Tab::current()],
+            tab: 0,
             ex_vertical: false,
             excl_linewise: Cell::new(false),
             op_start: Cell::new(None),
@@ -810,6 +816,8 @@ impl Editor {
                 let seq = self.buf().undo.seq_by_count(if older { -(n as i64) } else { n as i64 });
                 self.undo_goto(seq, older);
             }
+            Act::TabNext => self.tab_next(cmd.count),
+            Act::TabPrev => self.tab_prev(cmd.count),
             Act::Repeat => self.repeat(cmd.count),
             Act::Visual => self.enter_visual(Mode::Visual),
             Act::VisualLine => self.enter_visual(Mode::VisualLine),
@@ -2751,6 +2759,18 @@ impl Editor {
                 Some(p) => p.clone(),
                 None => {
                     self.error("E35: No previous regular expression");
+                    // As when nothing is found: the operator is given up,
+                    // Visual mode goes on. (Left set, a later command line
+                    // took the stale state for its own; found by
+                    // `tests/fuzz.rs` as a change missing from the undo tree.)
+                    match self.search_pending.take() {
+                        Some(SearchPending::Op { .. }) => {
+                            self.dot_rec = None;
+                            self.undo_snap = None;
+                        }
+                        Some(SearchPending::Visual(m)) => self.mode = m,
+                        None => {}
+                    }
                     return;
                 }
             }
@@ -3137,6 +3157,22 @@ mod tests {
         assert!(e.quit);
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "ello\r\nworld\r\n");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn search_without_a_pattern_leaves_nothing_behind() {
+        // `/<CR>` with no previous pattern, in Visual mode and after an
+        // operator: an error, and the state before it.
+        let mut e = ed("one\ntwo");
+        e.feed_str("V/<CR>");
+        assert_eq!((e.mode, e.msg.clone().unwrap().0), (Mode::VisualLine, "E35: No previous regular expression".into()));
+        e.feed_str("<Esc>d/<CR>");
+        assert_eq!(e.mode, Mode::Normal);
+        // A change in another buffer afterwards is still recorded for undo.
+        e.feed_str(":enew<CR>ix<Esc>:bp<CR>x:bn<CR>u");
+        assert_eq!(e.buf().text.to_string(), "");
+        e.feed_str(":bp<CR>u");
+        assert_eq!(e.buf().text.to_string(), "one\ntwo");
     }
 
     #[test]

@@ -123,7 +123,20 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
     if w < 4 || h < 3 {
         return f;
     }
-    for (id, r) in ed.layout.rects() {
+    // The tab line: a label per tab page, the current one plain and the
+    // others on the bar, as in Vim.
+    if ed.tabline_rows() > 0 {
+        let bar = Style { fg: Some(Color::Grey), bg: Some(Color::AnsiValue(238)), ..Default::default() };
+        for x in 0..w {
+            f.put(x, 0, " ", bar);
+        }
+        let mut x = 0;
+        for i in 0..ed.tabs.len() {
+            let st = if i == ed.tab { Style { bold: true, ..Default::default() } } else { bar };
+            x = f.text_until(x, 0, &format!(" {} ", ed.tab_label(i)), st, w);
+        }
+    }
+    for (id, r) in ed.rects() {
         if r.text_w() == 0 || r.h == 0 {
             continue;
         }
