@@ -139,6 +139,8 @@ CASES = [
   # A count on the last line fails for doubled operators (#46); elsewhere it stops at the end.
   *[("one two\nthree four\nfive six\n", k) for k in ["G3>>", "G2>>", "G3dd", "G3gUU", "G2yyp", "G3ccx<Esc>", "G2<<", "G3g~~",
                                                      "j3>>", "j3dd", "j5dd", "Gdd", "G3dd.", "G3ddx", "G1dd"]],
+  # ge fails on the first character of the buffer (#46).
+  *[("one two\nthree four\nfive six\n", k) for k in ["dge", "dgex", "wdge", "lldge", "gex", "wd2ge", "wd3ge", "w3gex", "jdge", "dgE", "w3gEx"]],
 ]
 # Mappings: the same kirirc is read by Neovim (`nvim --clean -u`) and kiri.
 MAPRC = """\" a comment

@@ -1308,6 +1308,10 @@ impl Editor {
                 (b.idx_to_pos(i), Inclusive)
             }
             Motion::WordEndBack(big) => {
+                // Fails on the first character of the buffer; a count stops there.
+                if idx == 0 {
+                    return None;
+                }
                 let mut i = idx;
                 for _ in 0..n {
                     i = motion::prev_word_end(r, i, big);
