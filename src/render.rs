@@ -256,6 +256,9 @@ fn list_cell((first, fill, last): ListSym, k: usize, width: usize) -> char {
     }
 }
 
+/// The colour of the marks 'showmarks' shows.
+const MARK: Color = Color::Cyan;
+
 /// The colour of text in the deep fog: grey, still readable.
 const FOG: Color = Color::AnsiValue(244);
 
@@ -274,6 +277,16 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
     let nlines = b.line_count();
     let hl = ed.highlight_regex();
     let lang = b.lang.filter(|_| ed.set.syntax);
+    // 'showmarks': the lines with marks, the first mark of each in order
+    // (`a`-`z`, then the file marks of this buffer).
+    let marks: Vec<(usize, char)> = if ed.set.showmarks {
+        let mut v: Vec<(usize, char)> = b.marks.iter().filter(|(c, _)| c.is_ascii_lowercase()).map(|(&c, p)| (p.line, c)).collect();
+        v.extend(ed.file_marks.iter().filter(|(_, m)| m.buf == b.id).map(|(&c, m)| (m.pos.line, c)));
+        v.sort_by_key(|&(l, c)| (l, c.is_ascii_uppercase(), c));
+        v
+    } else {
+        Vec::new()
+    };
     // Deep fog: the line ranges changed from outside (few: one per edit).
     let fog: Vec<(usize, usize)> = if ed.set.deepfog { b.fog_spans() } else { Vec::new() };
     let visual = (active && matches!(ed.mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock)).then(|| ed.visual_bounds());
@@ -319,11 +332,16 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
                 }
             }
         }
-        if gw > 0 && skip == 0 {
+        let mw = if ed.set.showmarks { 2 } else { 0 };
+        if gw > mw && skip == 0 {
             let num = if ed.set.relativenumber && !is_cur { l.abs_diff(cursor.line) } else { l + 1 };
-            let s = format!("{:>width$} ", num, width = gw - 1);
+            let s = format!("{:>width$} ", num, width = gw - mw - 1);
             let st = if is_cur { Style { fg: Some(Color::Yellow), bg: line_bg, ..Default::default() } } else { Style::fg(Color::DarkGrey) };
-            f.text_until(ox, y, &s, st, ox + gw);
+            f.text_until(ox + mw, y, &s, st, ox + gw);
+        }
+        if mw > 0 && gw >= mw && skip == 0 {
+            let m = marks.iter().find(|(ml, _)| *ml == l).map_or(' ', |&(_, c)| c);
+            f.text_until(ox, y, &format!("{m} "), Style { fg: Some(MARK), bg: line_bg, ..Default::default() }, ox + mw);
         }
         let len = b.line_len(l);
         let chars: Vec<char> = b.line_slice(l).chars().collect();

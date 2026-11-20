@@ -177,6 +177,26 @@ CASES = [
       "ixx<Esc>jxu<C-r>", "ixx<Esc>jxu<C-r>u", "ixx<Esc>jxuix<Esc>u", "ixx<Esc>jxg-", "ixx<Esc>jxg-g-", "ixx<Esc>jxg-g+g+",
       "ixx<Esc>jx:undo 1<CR>", "ixx<Esc>jx:earlier 1<CR>", "ixx<Esc>jxix<Esc>g-g-", "ixx<Esc>jxix<Esc>:earlier 2<CR>",
       "ixx<Esc>jxix<Esc>uu", "ixx<Esc>jxix<Esc>uuu", "ixx<Esc>jxix<Esc>:undo 2<CR>u", "ixx<Esc>jxix<Esc>uu:later 1<CR>"]],
+  # The jump list (CTRL-O / CTRL-I), what counts as a jump, and marks that follow the edits (#28).
+  *[(NUMBERED, k) for k in [
+      "5GG3G<C-o>x", "5GG3G<C-o><C-o>x", "5GG3G<C-o><C-o><Tab>x", "5GG3G3<C-o>x", "5GG3G<C-o>9<Tab>x", "<C-o>x", "<Tab>x",
+      "5Gll10G2<C-o>x", "5GG3G<C-o>''x", "5GG5G3G<C-o>x", "5GG3G<C-o><C-o>7G<C-o>x", "5GG3G<C-o><C-o>7G<C-o><C-o>x",
+      "3G:5<CR>''x", "3G:5<CR>``x", "3Gm'5G''x", "3Gm`5G<C-o>x", "5GG:clearjumps<CR><C-o>x", "5G10G<C-o>dd<C-o>x",
+      "/line 9<CR>nn<C-o><C-o>x", "*<C-o>x", "5Gllgg:4,6d<CR><C-o>x", "5Gllgg:4,6d<CR>``x", "5Gll3Gj:4,6d<CR>''x",
+      "3G:%s/line 8/x/<CR>''x", "3G:5s/zzz/x/<CR>''x", "3G:g/line [79]/s/l/L/<CR>''x", "3G:g/line [79]/d<CR>''x",
+      "3G:g/line [79]/normal G<CR><C-o>x", "3G:5><CR>''x", "3G:5m8<CR>''x", "3G:5t8<CR>''x", "5GddG<C-o>x",
+      "5Gmagg2dd'ax", "5Gmagg:2d<CR>'ax", "5Gllmagg:2,3d<CR>`ax", "5Gmadd'ax", "5Gmadd`ax", "5GmAdd'Ax", "5GmA:5d<CR>`Ax",
+      "5Gmagg2O<Esc>'ax", "5Glllmakdd`ax", "5GllmajkJ`ax", "5Gllmau`ax", "5Gmaddu'ax", "5Gmaggdd:5d<CR>uu'ax",
+      "5Gmaddu<C-r>'ax", "5GmaGo<Esc>u'ax", "5Gma3Gi<CR><Esc>'ax", "5Glllma0i<CR><Esc>`ax", "5Gllmai<CR><Esc>`ax",
+      "5GmA10Gmagg:4,6d<CR>'Ax'ax", "3GmAjjmB'A'Bx", "3GmA:delm!<CR>'Ax", "3GmA:delm A<CR>'Ax",
+      "5GmaO<Esc>'ax", "5Gmao<Esc>'ax", "5GmayyP'ax", "5Gmayyp'ax", "5GllmakJ`ax", "jj''x", "jj``x", "5GggdG''x"]],
+  # Into other files: the case ends in the file it began with.
+  *[(NUMBERED, k) for k in [
+      "3G:e b.txt<CR><C-o>x", "3G:e b.txt<CR><C-o><Tab><C-o>x", "3G:e b.txt<CR>:e #<CR>x", "3G:e b.txt<CR>:bp<CR>x",
+      "3G:e b.txt<CR>:e #<CR><C-o><C-o>x", "3GmA:e b.txt<CR>'Ax", "3GllmA:e b.txt<CR>`Ax", "3GmA:e b.txt<CR>'A<C-o><C-o>x",
+      "4G:e b.txt<CR>:bd<CR><C-o>x", "5G:enew<CR><C-o>x", "3GmA:e b.txt<CR>d'A:e #<CR>x",
+      "5G10G<C-w>s<C-o><C-w>w<C-o><C-o>x", "5G10G<C-w>v<C-o><C-o><C-w>wx",
+      "3G:e b.txt<CR><C-^>x", "3G:e b.txt<CR>:b#<CR>x", "<C-^>x", ":e #<CR>x", "3G:e b.txt<CR><C-^><C-^><C-^>x"]],
   # `:delmarks`: a deleted mark fails as a motion, so the keys after it still run (#28).
   *[("one\ntwo\nthree\nfour\nfive\n", k) for k in [
       "jmajjmb:delmarks a<CR>'ax'bx", "jmajmbjmc:delm a-b<CR>'ax'cx'bx", "jmajmbjmc:delm a c<CR>'ax'bx'cx",
@@ -287,6 +307,8 @@ CASES += [(NUMBERED, k) for k in [
 ]]
 # Differences from Neovim that are accepted, with the reason.
 KNOWN = {
+    (NUMBERED, "3GmA:e b.txt<CR>d'A:e #<CR>x"): "An operator to a file mark in another file: Vim fails (E20), and so does kiri; "
+                                               "Neovim goes into that file and applies the operator from the same line there",
     (COMM, "jwgc}"): "Neovim's `gc` does nothing when an exclusive motion ends in column 0 and the cursor is in the indent but not in "
                      "column 0 (its `g@` function sees the start mark after the end mark); kiri comments the lines",
 }
@@ -295,17 +317,20 @@ assert set(KNOWN) <= {c if len(c) > 3 else c[:2] for c in CASES}, "KNOWN lists a
 SETTINGS = "set ai et sw=4 sts=4 ts=8 ic scs nosi ws nojs bs=indent,eol,start"
 REGS = '"0123456789-abcdefghijklmnopqrstuvwxyz'
 # One key per item: `<CR>`-style names stay whole, everything else is a char.
-KEY = re.compile(r"<(?:Esc|CR|BS|Tab|lt|C-[a-z\"])>|.", re.S)
+KEY = re.compile(r"<(?:Esc|CR|BS|Tab|lt|C-[a-z\"^])>|.", re.S)
 
 def vim_keys(k):
     s = k.replace("\\", "\\\\").replace('"', '\\"')
-    return re.sub(r"<(Esc|CR|BS|Tab|lt|C-[a-z\"])>", lambda m: "\\<" + m.group(1) + ">", s)
+    return re.sub(r"<(Esc|CR|BS|Tab|lt|C-[a-z\"^])>", lambda m: "\\<" + m.group(1) + ">", s)
 
 def run(args, path, text):
     with open(path, "w", newline="") as f:
         f.write(text)
     try:
-        subprocess.run(args + [path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+        # In the case's directory: a case that edits another file (`:e b.txt`)
+        # must not leave it in the repository.
+        subprocess.run(args + [path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
+                       cwd=os.path.dirname(path))
     except subprocess.TimeoutExpired:
         return "<timeout>"
     with open(path, newline="") as f:
@@ -314,7 +339,7 @@ def run(args, path, text):
 def run_nvim(text, keys, opts, path, rc=None):
     with open(path, "w", newline="") as f:
         f.write(text)
-    nv = Nvim([opts.nvim, "--embed", "--headless", "--clean", *(["-u", rc] if rc else []), "-n", path])
+    nv = Nvim([opts.nvim, "--embed", "--headless", "--clean", *(["-u", rc] if rc else []), "-n", path], cwd=os.path.dirname(path))
     try:
         nv.request("nvim_command", SETTINGS)
         # One call: Nvim answers requests only when idle, not while waiting
@@ -352,7 +377,7 @@ def run_kiri(text, keys, opts, path, rc=None):
     inp = "".join(json.dumps({"id": i, "method": m, "params": p}) + "\n" for i, (m, p) in enumerate(calls))
     try:
         out = subprocess.run([opts.kiri, "--embed", "--clean", *(["-u", rc] if rc else []), "-c", "set nosi sts=4", path], input=inp,
-                             capture_output=True, text=True, timeout=20).stdout
+                             capture_output=True, text=True, timeout=20, cwd=os.path.dirname(path)).stdout
     except subprocess.TimeoutExpired:
         return "<timeout>", None
     res = {}

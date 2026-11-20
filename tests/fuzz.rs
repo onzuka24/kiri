@@ -130,7 +130,9 @@ fn command(r: &mut Rng) -> String {
         8 => format!(
             "{}{c}{}",
             reg(r),
-            r.pick(&["x", "X", "D", "Y", "p", "P", "J", "gJ", "rx", "r<CR>", "~", "u", "<C-r>", ".", "<C-a>", "<C-x>", "ma", "gv<Esc>", "g-", "g+", "u", "g-", " d", ",x", "Q", "gz", "K", "gcc", "gcj", "gcip", "gcgc", "dgc", "gcG", "gck", "gcc."])
+            r.pick(&["x", "X", "D", "Y", "p", "P", "J", "gJ", "rx", "r<CR>", "~", "u", "<C-r>", ".", "<C-a>", "<C-x>", "ma", "gv<Esc>", "g-", "g+", "u", "g-", " d", ",x", "Q", "gz", "K", "gcc", "gcj", "gcip", "gcgc", "dgc", "gcG", "gck", "gcc.",
+                // Marks and the jump list (#28).
+                "mb", "'a", "`b", "mA", "'A", "`A", "m'", "''", "<C-o>", "<C-o>", "<Tab>", "<C-^>", "d'a", "y`A"])
         ),
         9 | 10 => {
             let mode = r.pick(&["v", "V", "<C-v>", "<C-v>"]);
@@ -164,6 +166,7 @@ fn command(r: &mut Rng) -> String {
                 // Options of the buffer, file types, autocommands.
                 "setlocal ts=2 sw=2 sts=2", "setlocal ts=8 noet", "setglobal ts=4 et", "setlocal tw=20", "set ft=rust", "setlocal ft=yaml", "set ft=",
                 "autocmd FileType * setlocal sw=3", "autocmd FileType rust ++once set ft=python", "autocmd FileType yaml set ft=yaml", "autocmd!", "set", "set noids", "set ids", "set deepfog", "set nodeepfog", "set deepfog",
+                "jumps", "clearjumps", "marks", "delm a", "delm!", "delm A-Z", "e #", "b#", "silent! set showmarks", "set noshowmarks",
                 // Comments: marks on one side, on both, none, not valid.
                 "set cms=//\\ %s", "set cms=#%s", "setlocal cms=<!--\\ %s\\ -->", "set cms=/*%s*/", "set cms=", "set cms=x", "nunmap gcc", "ounmap gc",
                 "nnoremap ,x <Plug>(kiri-comment-line)", "nmap gz <Plug>(kiri-comment)ip",
@@ -272,6 +275,10 @@ fn check(e: &Editor, step: &str) {
         assert!(b.fog.iter().all(|m| m.start <= m.end && m.end <= b.text.len_chars()), "{step}: a fog mark of buffer {i} is outside the text");
         assert!(b.fog.is_empty() || b.fog_base.is_some(), "{step}: fog marks in buffer {i} with no fog");
         assert_eq!(b.fog_base.is_some() && e.set.deepfog, b.fog_base.is_some(), "{step}: buffer {i} keeps a fog base after the fog cleared");
+    }
+    // Jump lists: the place is in the list or at its end.
+    for w in e.wins.iter().chain(e.tabs.iter().flat_map(|t| t.wins.iter())) {
+        assert!(w.jumps.idx <= w.jumps.list.len() && w.jumps.list.len() <= 100, "{step}: window {} has a jump list out of order", w.id);
     }
     // Windows: the layout and the window list agree, every view fits.
     let mut ids = e.layout.ids();

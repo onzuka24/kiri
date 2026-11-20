@@ -147,6 +147,10 @@ pub struct Editor {
     /// There is a screen (the terminal UI): what the deep fog shows when
     /// it clears goes there. False for `--embed` and `--headless`.
     pub has_screen: bool,
+    /// The file marks `A`-`Z` (`jumps.rs`).
+    pub file_marks: std::collections::HashMap<char, crate::jumps::FileMark>,
+    /// Jumps are not recorded (inside `:g`, which records one for all).
+    pub(crate) jumps_off: usize,
     /// `:vertical` modifier is in effect for the Ex command being run.
     pub(crate) ex_vertical: bool,
     /// The last operator range was an exclusive motion made linewise
@@ -270,7 +274,7 @@ impl Editor {
             text_height: 22,
             width: 80,
             screen: (80, 24),
-            wins: vec![Window { id: 1, buf: 0, view: View::default() }],
+            wins: vec![Window { id: 1, buf: 0, view: View::default(), jumps: Default::default(), alt: None }],
             win: 1,
             prev_win: None,
             layout: Layout::new(1, 80, 23),
@@ -278,6 +282,8 @@ impl Editor {
             tabs: vec![crate::tabpage::Tab::current()],
             tab: 0,
             has_screen: false,
+            file_marks: std::collections::HashMap::new(),
+            jumps_off: 0,
             ex_vertical: false,
             excl_linewise: Cell::new(false),
             op_empty: Cell::new(false),
@@ -371,11 +377,14 @@ impl Editor {
         let (b, msg) = Buffer::open(path).map_err(|e| format!("\"{}\": {e}", path.display()))?;
         let mut b = self.adopt(b);
         self.read_undo(&mut b);
+        self.set_pcmark();
         let c = self.buf();
         if c.path.is_none() && !c.modified() && c.text.len_chars() == 0 && !self.shown_elsewhere(self.cur) {
             self.bufs[self.cur] = b;
         } else {
             self.bufs.push(b);
+            let w = self.win_idx(self.win);
+            self.wins[w].alt = Some(self.buf().id);
             self.cur = self.bufs.len() - 1;
         }
         self.info(msg);
@@ -461,8 +470,23 @@ impl Editor {
         }
     }
 
+    /// Show buffer `i` in the active window: a jump (`:b`, `:e #`, ...).
     pub fn switch_buffer(&mut self, i: usize) {
+        if i < self.bufs.len() && i != self.cur {
+            self.set_pcmark();
+        }
+        self.show_buffer(i);
+    }
+
+    /// Show buffer `i` in the active window, as `CTRL-O` does: no jump.
+    pub(crate) fn show_buffer(&mut self, i: usize) {
         if i < self.bufs.len() {
+            if i != self.cur {
+                // The buffer left is the window's alternate file (`#`).
+                let id = self.buf().id;
+                let w = self.win_idx(self.win);
+                self.wins[w].alt = Some(id);
+            }
             self.cur = i;
             self.mode = Mode::Normal;
             self.pending.clear();
@@ -939,10 +963,29 @@ impl Editor {
                     self.error(e);
                 }
             }
-            Act::SetMark(c) => {
-                let c = if c == '`' { '\'' } else { c };
-                let b = self.bufm();
-                b.marks.insert(c, b.cursor);
+            Act::SetMark(c) => match c {
+                // `m'` is a jump from here (Vim's `setpcmark`).
+                '`' | '\'' => self.set_pcmark(),
+                'A'..='Z' => self.set_file_mark(c),
+                _ => {
+                    let b = self.bufm();
+                    b.changes.get_or_insert_with(Vec::new);
+                    b.marks.insert(c, b.cursor);
+                }
+            },
+            Act::AltFile => match self.alt_buffer() {
+                Ok(i) => self.switch_buffer(i),
+                Err(e) => self.error(e),
+            },
+            Act::JumpOlder | Act::JumpNewer => {
+                let n = n as isize;
+                let ok = !matches!(self.mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock)
+                    && self.jump_along(if cmd.act == Act::JumpOlder { -n } else { n });
+                if ok {
+                    self.want = Want::Update;
+                } else {
+                    self.beeped = true;
+                }
             }
             Act::Increment(d) => {
                 // Vim makes the undo step before it looks for a number.
@@ -1099,6 +1142,16 @@ impl Editor {
             self.enter_cmdline(CmdKind::Search(fwd), String::new());
             return;
         }
+        // A file mark in another file: into that file.
+        if let Motion::Mark(c @ 'A'..='Z', lw) = m {
+            if self.file_mark_elsewhere(c) {
+                if let Err(e) = self.goto_file_mark(c, lw) {
+                    self.error(e);
+                }
+                self.want = Want::Update;
+                return;
+            }
+        }
         let before = self.buf().cursor;
         let Some((p, _)) = self.eval_motion(m, count, false) else {
             self.beeped = m != Motion::MatchPair;
@@ -1110,10 +1163,10 @@ impl Editor {
             // now if it is tracked lazily, before the cursor moves).
             self.materialize_want();
         }
-        let b = self.bufm();
         if m.is_jump() {
-            b.marks.insert('\'', before);
+            self.set_pcmark_at(before);
         }
+        let b = self.bufm();
         b.cursor = p;
         self.want = match m {
             _ if keeps_col => Want::Keep,
@@ -1128,7 +1181,9 @@ impl Editor {
         let c = if c == '`' { '\'' } else { c };
         let p = match b.marks.get(&c) {
             Some(p) => *p,
-            None if c == '\'' => Pos::default(),
+            // A file mark, when it is in this file (`file_mark_elsewhere`
+            // handles the others; an operator cannot use them: E20).
+            None if c.is_ascii_uppercase() => self.file_mark_here(c)?,
             // With one end of the selection deleted (`:delmarks <`), both
             // marks are the other end (Neovim).
             None if c == '<' => *b.marks.get(&'>')?,
@@ -2290,7 +2345,9 @@ impl Editor {
         } else {
             b.pos_to_idx(cur)
         };
+        b.breaking = true;
         b.insert(idx, &format!("\n{indent}"));
+        b.breaking = false;
         b.cursor = Pos::new(cur.line + 1, indent.chars().count());
         self.ai_line = Some(cur.line + 1);
     }
@@ -2995,9 +3052,8 @@ impl Editor {
                 self.bufm().cursor = p;
             }
             (Some(p), None) => {
-                let b = self.bufm();
-                b.marks.insert('\'', from);
-                b.cursor = p;
+                self.set_pcmark_at(from);
+                self.bufm().cursor = p;
             }
             (None, pending) => {
                 let b = self.bufm();

@@ -16,10 +16,17 @@ pub struct Change {
 
 /// Past this many differing lines the middle is taken as one change: the
 /// search would cost too much, and a person reads such a diff as "all new".
-const MAX_D: usize = 4000;
+const MAX_D: usize = 1000;
 
 /// The changes that turn `a` into `b`, in order.
 pub fn diff<S: AsRef<str>>(a: &[S], b: &[S]) -> Vec<Change> {
+    diff_limited(a, b, MAX_D)
+}
+
+/// As `diff`, giving up after `max_d` differing lines: the lines between
+/// the alike ends are then one change. The search costs about `max_d`
+/// times the lines between those ends, and `max_d²` memory.
+pub fn diff_limited<S: AsRef<str>>(a: &[S], b: &[S], max_d: usize) -> Vec<Change> {
     // Lines alike at both ends are not part of the search.
     let mut pre = 0;
     while pre < a.len() && pre < b.len() && a[pre].as_ref() == b[pre].as_ref() {
@@ -36,14 +43,14 @@ pub fn diff<S: AsRef<str>>(a: &[S], b: &[S]) -> Vec<Change> {
     };
     let (ha, hb): (Vec<u64>, Vec<u64>) = (a[pre..a.len() - suf].iter().map(|s| hash(s.as_ref())).collect(), b[pre..b.len() - suf].iter().map(|s| hash(s.as_ref())).collect());
     let mut out = Vec::new();
-    for c in myers(&ha, &hb) {
+    for c in myers(&ha, &hb, max_d) {
         out.push(Change { a0: c.a0 + pre, a1: c.a1 + pre, b0: c.b0 + pre, b1: c.b1 + pre });
     }
     out
 }
 
 /// Myers' O(ND) search over hashed lines.
-fn myers(a: &[u64], b: &[u64]) -> Vec<Change> {
+fn myers(a: &[u64], b: &[u64], max_d: usize) -> Vec<Change> {
     let (n, m) = (a.len(), b.len());
     if n == 0 && m == 0 {
         return Vec::new();
@@ -51,13 +58,15 @@ fn myers(a: &[u64], b: &[u64]) -> Vec<Change> {
     if n == 0 || m == 0 {
         return vec![Change { a0: 0, a1: n, b0: 0, b1: m }];
     }
-    let max = (n + m).min(MAX_D);
+    let max = (n + m).min(max_d);
     let off = max as isize + 1;
     let mut v = vec![0isize; 2 * max + 3];
+    // The diagonals `-d..=d` of `v` before step `d` (only those are read
+    // on the way back).
     let mut trace: Vec<Vec<isize>> = Vec::new();
     let mut found = None;
     'search: for d in 0..=max as isize {
-        trace.push(v.clone());
+        trace.push(v[(off - d) as usize..=(off + d) as usize].to_vec());
         let mut k = -d;
         while k <= d {
             let i = (k + off) as usize;
@@ -83,12 +92,12 @@ fn myers(a: &[u64], b: &[u64]) -> Vec<Change> {
     let (mut x, mut y) = (n as isize, m as isize);
     let mut steps: Vec<(bool, usize, usize)> = Vec::new(); // (is a delete, a index, b index)
     for d in (1..=dmax).rev() {
-        let v = &trace[d as usize];
+        let t = &trace[d as usize];
+        let at = |k: isize| t[(k + d) as usize];
         let k = x - y;
-        let i = (k + off) as usize;
-        let down = k == -d || (k != d && v[i - 1] < v[i + 1]);
+        let down = k == -d || (k != d && at(k - 1) < at(k + 1));
         let pk = if down { k + 1 } else { k - 1 };
-        let px = v[(pk + off) as usize];
+        let px = at(pk);
         let py = px - pk;
         // The snake from (px, py) after the step goes to (x, y).
         let (sx, sy) = if down { (px, py + 1) } else { (px + 1, py) };
@@ -238,5 +247,17 @@ mod tests {
         assert_eq!(unified("a", "b", &a, &c, 3).matches("@@ -").count(), 1);
         assert_eq!(unified("a", "b", &a, &a, 3), "");
         assert_eq!(unified("a", "b", &Vec::<String>::new(), &["x".to_string()], 3), "--- a\n+++ b\n@@ -0,0 +1 @@\n+x\n");
+    }
+
+    #[test]
+    fn limited() {
+        // Past the limit, the lines between the alike ends are one change.
+        let a: Vec<String> = (0..50).map(|i| format!("{i}")).collect();
+        let mut b = a.clone();
+        for i in (5..45).step_by(4) {
+            b[i] = "x".into();
+        }
+        assert_eq!(diff_limited(&a, &b, 4), vec![Change { a0: 5, a1: 42, b0: 5, b1: 42 }]);
+        assert_eq!(diff_limited(&a, &b, 100).len(), 10);
     }
 }

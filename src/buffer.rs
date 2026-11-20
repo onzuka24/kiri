@@ -48,6 +48,9 @@ pub struct Change {
     /// Old lines `[gone, gone + ngone)` were removed entirely.
     pub gone: usize,
     pub ngone: usize,
+    /// A line broken in two (`<CR>` in Insert mode): its marks stay on
+    /// it, even when it was broken before its first character.
+    pub split: bool,
 }
 
 impl Change {
@@ -72,6 +75,41 @@ impl Change {
             Pos::new(p.line - self.end.line + self.new_end.line, p.col)
         }
     }
+
+    /// Where a mark at `p` goes, by Vim's `mark_adjust`: only lines added
+    /// or removed move marks (an edit inside a line leaves them where they
+    /// are). A mark on a removed line is deleted (`None`) if `deletes`
+    /// (the lowercase marks and `''`), otherwise it goes to the line that
+    /// is now where the removed lines began (file marks, the jump list),
+    /// in the same column.
+    /// Text inserted in the middle of a line (a line broken with `<CR>`)
+    /// leaves that line's marks where they are; whole lines inserted at the
+    /// start of a line (`O`, `P`) move them down. A join moves the marks of
+    /// the joined line along with its text.
+    pub fn shift_mark(&self, p: Pos, deletes: bool) -> Option<Pos> {
+        let in_line = self.start.line == self.end.line && self.end.line == self.new_end.line;
+        if in_line || p < self.start {
+            return Some(p);
+        }
+        if p >= self.end {
+            if self.start.line != self.end.line {
+                // A join, or lines removed above: as the text moves.
+                return Some(self.shift(p));
+            }
+            let whole_lines = !self.split && self.start == self.end && self.start.col == 0 && self.new_end.col == 0;
+            return Some(if p.line == self.start.line && !whole_lines { p } else { Pos::new(p.line + self.new_end.line - self.end.line, p.col) });
+        }
+        // In the text taken away.
+        if p.line >= self.gone && p.line < self.gone + self.ngone {
+            return (!deletes).then_some(Pos::new(self.gone, p.col));
+        }
+        Some(if p.line == self.start.line { p } else { Pos::new(self.new_end.line, self.new_end.col) })
+    }
+}
+
+/// A mark that `Change::shift_mark` deletes when its line goes.
+pub fn mark_deletes(c: char) -> bool {
+    c.is_ascii_lowercase() || c == '\''
 }
 
 /// A point-in-time copy of the buffer. Cloning a rope is O(1) (shared nodes),
@@ -85,6 +123,10 @@ pub struct Snapshot {
     /// The deep fog marks (`Buffer::fog`): they go back with the text on
     /// undo. Empty, and so free, outside the fog.
     pub fog: Vec<Range<usize>>,
+    /// In an undo node: the lowercase marks set when the change began.
+    /// Undoing it puts them back (as Vim's `uh_namedm`), and keeps the
+    /// marks as they were for the redo. Elsewhere unused.
+    pub marks: Vec<(char, Pos)>,
 }
 
 pub struct Buffer {
@@ -120,6 +162,8 @@ pub struct Buffer {
     /// window shows this buffer. `None` entries mean the whole text was
     /// replaced (undo, `:s`, ...), which cannot be mapped.
     pub changes: Option<Vec<Option<Change>>>,
+    /// The next insert breaks a line (see `Change::split`).
+    pub(crate) breaking: bool,
     /// Deep fog (#75): the text when the fog came, to diff against when it
     /// clears (a Rope copy shares what has not changed since).
     pub fog_base: Option<(Rope, bool)>,
@@ -228,10 +272,13 @@ impl Buffer {
             left: 0,
             skip: 0,
             undo: UndoTree::default(),
-            marks: HashMap::new(),
+            // `''` starts on the first line (Vim); it goes when its line is
+            // deleted, and is set by every jump.
+            marks: HashMap::from([('\'', Pos::default())]),
             lang: None,
             opt: BufOpts::default(),
             changes: None,
+            breaking: false,
             fog_base: None,
             fog: Vec::new(),
             scratch_name: None,
@@ -506,9 +553,10 @@ impl Buffer {
         }
     }
 
-    /// Record replacing chars `r` with `s` (call before changing the text).
+    /// Record replacing chars `r` with `s` (call before changing the text),
+    /// and move the marks with it.
     fn log_change(&mut self, r: &Range<usize>, s: &str) {
-        if self.changes.is_none() {
+        if self.changes.is_none() && self.marks.is_empty() {
             return;
         }
         let start = self.idx_to_pos(r.start);
@@ -525,14 +573,38 @@ impl Buffer {
         let ngone = end.line - start.line;
         let first_survives = start.col > 0 || (end.col > 0 && end.col == self.line_len(end.line));
         let gone = if first_survives { start.line + 1 } else { start.line };
+        let split = std::mem::take(&mut self.breaking);
+        self.log(Change { start, end, new_end, gone, ngone, split });
+    }
+
+    fn log(&mut self, c: Change) {
+        self.marks.retain(|&m, p| match c.shift_mark(*p, mark_deletes(m)) {
+            Some(q) => {
+                *p = q;
+                true
+            }
+            None => false,
+        });
         if let Some(log) = &mut self.changes {
-            log.push(Some(Change { start, end, new_end, gone, ngone }));
+            log.push(Some(c));
         }
     }
 
-    fn log_reset(&mut self) {
-        if let Some(log) = &mut self.changes {
-            log.push(None);
+    /// Record replacing the whole text with `new` (undo, `:s`, `:e!`), as
+    /// the lines that differ: lines changed in place keep their marks, as
+    /// in Vim, and runs of lines that grew or shrank are taken as removed
+    /// and added. A large difference is one run.
+    fn log_whole(&mut self, new: &Rope) {
+        if self.changes.is_none() && self.marks.is_empty() {
+            return;
+        }
+        for (a0, a1, b0, b1) in line_changes(&self.text, new, 200) {
+            if a1 - a0 == b1 - b0 {
+                continue;
+            }
+            // In the text as it is by now (the runs before are applied).
+            let (s, e) = (Pos::new(b0, 0), Pos::new(b0 + a1 - a0, 0));
+            self.log(Change { start: s, end: e, new_end: Pos::new(b1, 0), gone: b0, ngone: a1 - a0, split: false });
         }
     }
 
@@ -621,14 +693,15 @@ impl Buffer {
         let s = s.replace("\r\n", "\n");
         let s = s.strip_suffix('\n').unwrap_or(&s);
         self.empty = s.is_empty();
-        self.text = Rope::from_str(s);
-        self.log_reset();
+        let r = Rope::from_str(s);
+        self.log_whole(&r);
+        self.text = r;
         self.bump();
     }
 
     pub fn set_rope(&mut self, r: Rope) {
+        self.log_whole(&r);
         self.text = r;
-        self.log_reset();
         self.bump();
     }
 
@@ -641,6 +714,7 @@ impl Buffer {
             version: self.version,
             empty: self.empty,
             fog: self.fog.clone(),
+            marks: self.marks.iter().filter(|(c, _)| c.is_ascii_lowercase()).map(|(&c, &p)| (c, p)).collect(),
         }
     }
 
@@ -663,8 +737,9 @@ impl Buffer {
     pub fn undo_step(&mut self, step: Step) -> bool {
         // A change nothing recorded yet is a state of its own.
         let now = self.snapshot();
+        let marks = now.marks.clone();
         self.undo.sync(now);
-        match self.undo.step(step) {
+        match self.undo.step(step, marks) {
             Some(s) => {
                 self.restore(s);
                 true
@@ -717,7 +792,11 @@ impl Buffer {
     }
 
     fn restore(&mut self, s: Snapshot) {
-        self.log_reset();
+        self.log_whole(&s.text);
+        // The marks the undone (or redone) change began with come back.
+        for (c, p) in s.marks {
+            self.marks.insert(c, p);
+        }
         self.text = s.text;
         self.version = s.version;
         self.cursor = s.cursor;
@@ -796,6 +875,43 @@ impl Buffer {
         let _ = self.write_contents(&mut v);
         String::from_utf8(v).unwrap_or_default()
     }
+}
+
+/// Past this many lines between the alike ends, `line_changes` gives one run.
+const MAX_LINE_DIFF: usize = 20_000;
+
+/// The runs of lines that differ between two texts, as `(a0, a1, b0,
+/// b1)`: `a`'s lines `a0..a1` became `b`'s lines `b0..b1`. The alike lines
+/// at both ends are compared in the ropes; only the middle is copied out.
+pub fn line_changes(a: &Rope, b: &Rope, max_d: usize) -> Vec<(usize, usize, usize, usize)> {
+    let (n, m) = (a.len_lines(), b.len_lines());
+    fn line(r: &Rope, i: usize) -> ropey::RopeSlice<'_> {
+        let l = r.line(i);
+        let k = l.len_chars();
+        if k > 0 && l.char(k - 1) == '\n' {
+            l.slice(..k - 1)
+        } else {
+            l
+        }
+    }
+    let mut pre = 0;
+    while pre < n && pre < m && line(a, pre) == line(b, pre) {
+        pre += 1;
+    }
+    let mut suf = 0;
+    while suf < n - pre && suf < m - pre && line(a, n - 1 - suf) == line(b, m - 1 - suf) {
+        suf += 1;
+    }
+    if pre == n && pre == m {
+        return Vec::new();
+    }
+    // Many lines between the alike ends (`:%s` over a large file): one run,
+    // without copying them out to compare.
+    if n - pre - suf > MAX_LINE_DIFF || m - pre - suf > MAX_LINE_DIFF {
+        return vec![(pre, n - suf, pre, m - suf)];
+    }
+    let mid = |r: &Rope, len: usize| (pre..len - suf).map(|i| line(r, i).to_string()).collect::<Vec<_>>();
+    crate::diff::diff_limited(&mid(a, n), &mid(b, m), max_d).into_iter().map(|c| (c.a0 + pre, c.a1 + pre, c.b0 + pre, c.b1 + pre)).collect()
 }
 
 #[cfg(test)]

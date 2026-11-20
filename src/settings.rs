@@ -41,6 +41,9 @@ pub struct Settings {
     /// Deep fog (#75): edits from outside are not minded on the way, and
     /// looked at as one diff when it clears. kiri only (`silent! set …`).
     pub deepfog: bool,
+    /// Show the marks (`a`-`z`, `A`-`Z`) beside the line numbers, in two
+    /// more columns of the gutter. kiri only (`silent! set …`); off.
+    pub showmarks: bool,
     /// The global values of the options each buffer has its own copy of:
     /// what a new buffer starts with.
     pub buf: BufOpts,
@@ -168,6 +171,7 @@ impl Default for Settings {
             mouse: String::new(),
             ideographicspace: true,
             deepfog: false,
+            showmarks: false,
             buf: BufOpts::default(),
         }
     }
@@ -180,10 +184,10 @@ pub enum Opt<'a> {
 }
 
 /// The names shown by `:set` without arguments, in this order.
-pub const ALL: [&str; 35] = [
+pub const ALL: [&str; 36] = [
     "number", "relativenumber", "tabstop", "shiftwidth", "expandtab", "autoindent", "smartindent", "ignorecase", "smartcase", "hlsearch", "incsearch", "wrapscan", "scrolloff", "syntax",
     "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir", "timeout", "timeoutlen", "softtabstop", "smarttab", "list", "listchars", "clipboard",
-    "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog",
+    "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks",
 ];
 
 /// A set of options that `:set` arguments can be applied to.
@@ -303,6 +307,7 @@ impl Options for Settings {
             "mouse" => ("mouse", Opt::Str(&mut self.mouse)),
             "ideographicspace" | "ids" => ("ideographicspace", Opt::Bool(&mut self.ideographicspace)),
             "deepfog" => ("deepfog", Opt::Bool(&mut self.deepfog)),
+            "showmarks" => ("showmarks", Opt::Bool(&mut self.showmarks)),
             _ => return None,
         })
     }
