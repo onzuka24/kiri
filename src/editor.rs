@@ -1308,6 +1308,10 @@ impl Editor {
                 (b.idx_to_pos(i), Inclusive)
             }
             Motion::WordEndBack(big) => {
+                // Fails on the first character of the buffer; a count stops there.
+                if idx == 0 {
+                    return None;
+                }
                 let mut i = idx;
                 for _ in 0..n {
                     i = motion::prev_word_end(r, i, big);
@@ -1444,6 +1448,11 @@ impl Editor {
                 let b = self.buf();
                 self.op_start.set(Some(b.cursor));
                 let l = b.cursor.line;
+                // Like Vim, a count runs up to the last line, but `3dd` on
+                // the last line itself fails.
+                if n > 1 && l == b.last_line() {
+                    return None;
+                }
                 Some(Range::Lines(l, (l + n - 1).min(b.last_line())))
             }
             Target::Object(TextObj::Comment, _) => self.comment_object().map(|(a, z)| Range::Lines(a, z)),
@@ -2504,7 +2513,19 @@ impl Editor {
         };
         let keys = std::mem::take(&mut self.pending);
         let n = cmd.count.unwrap_or(1).max(1);
-        let snap = self.buf().snapshot();
+        let mut snap = self.buf().snapshot();
+        // Vim saves the undo state with the cursor at the start of the
+        // operated text, where `u` brings it back. With `V` that keeps the
+        // cursor's column when the cursor is on the first line and the
+        // anchor below it, and is column 0 otherwise (Neovim).
+        if matches!(cmd.act, VAct::Op(op, _) if op != Op::Yank) || matches!(cmd.act, VAct::ReplaceChar(_) | VAct::Join(_) | VAct::Put(_)) {
+            let (s, _) = self.visual_bounds();
+            match self.mode {
+                Mode::Visual => snap.cursor = s,
+                Mode::VisualLine if self.buf().cursor.line >= self.vanchor.line => snap.cursor = Pos::new(s.line, 0),
+                _ => {}
+            }
+        }
         let bid = self.buf().id;
         // Changes are repeated by `.` on as much text as now (`:h visual-repeat`).
         let repeatable = match cmd.act {
@@ -2628,48 +2649,68 @@ impl Editor {
             }
             VAct::Put(keep_regs) => {
                 let name = cmd.reg.unwrap_or('"');
-                let Some(rg) = self.regs.get_text(name) else {
-                    self.error(format!("E353: Nothing in register {name}"));
-                    return;
-                };
-                if self.mode == Mode::VisualBlock {
-                    // Delete the block, then put the register where it was.
-                    let blk = self.block();
-                    let old = self.block_reg(&blk);
-                    self.block_op(Op::Delete, VForce::No, Some('_'), 1);
-                    self.put_reg(rg, false, n);
-                    if !keep_regs {
-                        self.regs.delete(None, old);
-                    }
-                } else {
-                let r = self.visual_range(false);
-                let old = self.range_reg(r);
-                self.exit_visual();
-                let b = self.bufm();
-                match r {
-                    Range::Lines(a, z) => {
-                        let text = rg.text.strip_suffix('\n').unwrap_or(&rg.text);
-                        let (s, e) = (b.line_start(a), b.line_end(z));
-                        b.replace(s..e, text);
-                        b.cursor = Pos::new(a, b.first_non_blank(a));
-                    }
-                    Range::Chars(s, e) => {
-                        let text = if rg.linewise { format!("\n{}\n", rg.text.trim_end_matches('\n')) } else { rg.text.clone() };
-                        b.replace(s..e, &text);
-                        // Like `p`: on the last char of the put text, or on
-                        // the first put line when it was linewise.
-                        b.cursor = if rg.linewise {
-                            let l = b.idx_to_pos(s).line + 1;
-                            Pos::new(l, b.first_non_blank(l))
+                match self.regs.get_text(name) {
+                    None => {
+                        // Neovim still deletes the selection, into the registers
+                        // like `d` (`P` into none), before it finds nothing to put.
+                        // `.` then repeats that delete.
+                        let reg = keep_regs.then_some('_');
+                        if !self.replaying {
+                            let mut rec = self.visual_dot_keys();
+                            rec.extend(Key::parse_seq(if keep_regs { "\"_d" } else { "d" }));
+                            self.dot = rec;
+                        }
+                        if self.mode == Mode::VisualBlock {
+                            self.block_op(Op::Delete, VForce::No, reg, 1);
                         } else {
-                            b.idx_to_pos(s + text.chars().count().saturating_sub(1))
-                        };
+                            let r = self.visual_range(false);
+                            let (s, _) = self.visual_bounds();
+                            self.exit_visual();
+                            self.bufm().cursor = s;
+                            self.apply_op(Op::Delete, r, reg, 1);
+                        }
+                        self.error(format!("E353: Nothing in register {name}"));
                     }
-                }
-                // Vim 9 / Neovim: `P` leaves the registers alone.
-                if !keep_regs {
-                    self.regs.delete(None, old);
-                }
+                    Some(rg) if self.mode == Mode::VisualBlock => {
+                        // Delete the block, then put the register where it was.
+                        let blk = self.block();
+                        let old = self.block_reg(&blk);
+                        self.block_op(Op::Delete, VForce::No, Some('_'), 1);
+                        self.put_reg(rg, false, n);
+                        if !keep_regs {
+                            self.regs.delete(None, old);
+                        }
+                    }
+                    Some(rg) => {
+                        let r = self.visual_range(false);
+                        let old = self.range_reg(r);
+                        self.exit_visual();
+                        let b = self.bufm();
+                        match r {
+                            Range::Lines(a, z) => {
+                                let text = rg.text.strip_suffix('\n').unwrap_or(&rg.text);
+                                let (s, e) = (b.line_start(a), b.line_end(z));
+                                b.replace(s..e, text);
+                                b.cursor = Pos::new(a, b.first_non_blank(a));
+                            }
+                            Range::Chars(s, e) => {
+                                let text = if rg.linewise { format!("\n{}\n", rg.text.trim_end_matches('\n')) } else { rg.text.clone() };
+                                b.replace(s..e, &text);
+                                // Like `p`: on the last char of the put text, or on
+                                // the first put line when it was linewise.
+                                b.cursor = if rg.linewise {
+                                    let l = b.idx_to_pos(s).line + 1;
+                                    Pos::new(l, b.first_non_blank(l))
+                                } else {
+                                    b.idx_to_pos(s + text.chars().count().saturating_sub(1))
+                                };
+                            }
+                        }
+                        // Vim 9 / Neovim: `P` leaves the registers alone.
+                        if !keep_regs {
+                            self.regs.delete(None, old);
+                        }
+                    }
                 }
             }
             VAct::CmdLine => {
