@@ -20,6 +20,8 @@
 //!   buffer do not matter.
 //! - `if_version` is the stricter check: 409 if anything in the buffer
 //!   changed since the caller last looked.
+//! - `fog` is the deep fog (#75): `{"enter": true}` brings it, `{}` says
+//!   what changed since, `{"clear": true}` clears it and returns the diff.
 
 use std::path::Path;
 
@@ -31,7 +33,7 @@ use crate::key::Key;
 use crate::search;
 
 pub const METHODS: &[&str] = &[
-    "state", "keys", "ex", "get_lines", "get_text", "set_lines", "edit", "edits", "insert", "search", "open", "save", "set_cursor", "registers", "subscribe", "quit",
+    "state", "keys", "ex", "get_lines", "get_text", "set_lines", "edit", "edits", "insert", "search", "fog", "open", "save", "set_cursor", "registers", "subscribe", "quit",
 ];
 
 /// Code, message, and for a conflict what the caller needs to go on.
@@ -69,6 +71,7 @@ pub fn state(ed: &Editor) -> Value {
         "version": b.version,
         "modified": b.modified(),
         "filetype": b.opt.filetype,
+        "deepfog": ed.set.deepfog,
         // The state in the undo tree (`:undo N` goes to one) and the newest.
         "undo": {"seq": seq, "last": last},
         "line_count": b.line_count(),
@@ -138,7 +141,7 @@ fn done(ed: &Editor, i: usize, p: &Value) -> Value {
         return state(ed);
     }
     let b = &ed.bufs[i];
-    json!({"path": b.path.as_ref().map(|p| p.display().to_string()), "buffer": i, "version": b.version, "modified": b.modified(), "line_count": b.line_count()})
+    json!({"path": b.path.as_ref().map(|p| p.display().to_string()), "buffer": i, "version": b.version, "modified": b.modified(), "line_count": b.line_count(), "deepfog": ed.set.deepfog})
 }
 
 /// `expect` as text: a string, or lines as `get_lines` gives them.
@@ -183,6 +186,7 @@ fn apply_edits(ed: &mut Editor, i: usize, mut edits: Vec<(usize, usize, String)>
             let cur = b.pos_to_idx(b.cursor);
             b.replace(s..e, &text);
             let added = text.chars().count();
+            b.fog_mark(s..s + added);
             let new_cur = if cur >= e {
                 cur - (e - s) + added
             } else if cur > s {
@@ -359,6 +363,33 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
             let text = str_param(p, "text")?.to_string();
             apply_edit(ed, i, s, e, &text, false);
             Ok(done(ed, i, p))
+        }
+        "fog" => {
+            // The deep fog: bring it, look at it, clear it. The diff of every
+            // file is in the answer when it clears, unless it is large: then
+            // ask for one file with `path` (and no `clear`).
+            if p.get("enter").and_then(Value::as_bool).unwrap_or(false) && !ed.set.deepfog {
+                ed.set.deepfog = true;
+                ed.fog_enter();
+            }
+            let files = ed.fog_files();
+            let list: Vec<Value> = files.iter().map(|f| json!({"path": f.name, "added": f.added, "removed": f.removed})).collect();
+            let mut out = json!({"deepfog": ed.set.deepfog, "files": list});
+            if p.get("path").is_some() {
+                let i = target(ed, p)?;
+                out["diff"] = json!(ed.fog_diff(i));
+            }
+            if p.get("clear").and_then(Value::as_bool).unwrap_or(false) && ed.set.deepfog {
+                ed.set.deepfog = false;
+                let (_, text) = ed.fog_clear();
+                out["deepfog"] = json!(false);
+                if text.len() <= 256 * 1024 {
+                    out["diff"] = json!(text);
+                } else {
+                    out["diff_omitted"] = json!(format!("{} bytes: ask for one file at a time with `path` before clearing", text.len()));
+                }
+            }
+            Ok(out)
         }
         "search" => {
             let pat = str_param(p, "pattern")?;
@@ -537,6 +568,77 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("copy.txt")).unwrap(), "one\ntwo\nthree\n");
         let r = call(&mut ed, &q("get_text", json!({"path": path(&dir.join("no/such/dir/x"))})));
         assert!(r.get("result").is_some(), "a file that does not exist yet is an empty buffer: {r}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn deep_fog() {
+        let dir = std::env::temp_dir().join(format!("kiri-fog-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b, c) = (dir.join("a.txt"), dir.join("b.txt"), dir.join("c.txt"));
+        std::fs::write(&a, "one\ntwo\nthree\n").unwrap();
+        std::fs::write(&b, "bee\n").unwrap();
+        std::fs::write(&c, "sea\n").unwrap();
+        let mut ed = Editor::new();
+        ed.regs.no_clipboard = true;
+        ed.open(&a).unwrap();
+        ed.open_background(&b).unwrap();
+        let q = |m: &str, params: Value| json!({"id": 1, "method": m, "params": params}).to_string();
+        let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        // Outside the fog: nothing to report, nothing marked.
+        let r = call(&mut ed, &q("fog", json!({})));
+        assert_eq!(r["result"], json!({"deepfog": false, "files": []}));
+        call(&mut ed, &q("set_lines", json!({"start": 0, "end": 1, "lines": ["ONE"]})));
+        assert!(ed.buf().fog.is_empty());
+        // The fog comes; agents edit, also a file opened only now.
+        let r = call(&mut ed, &q("fog", json!({"enter": true})));
+        assert_eq!(r["result"]["deepfog"], true);
+        assert_eq!(call(&mut ed, &q("state", json!({})))["result"]["deepfog"], true);
+        call(&mut ed, &q("set_lines", json!({"start": 2, "end": 3, "lines": ["THREE", "four"]})));
+        call(&mut ed, &q("edit", json!({"path": path(&b), "start": {"line": 0, "col": 0}, "end": {"line": 0, "col": 3}, "text": "B", "expect": "bee"})));
+        call(&mut ed, &q("set_lines", json!({"path": path(&c), "start": 1, "lines": ["more"]})));
+        // An edit is still refused when its text changed: the fog changes
+        // nothing about that.
+        let r = call(&mut ed, &q("edit", json!({"path": path(&b), "start": {"line": 0, "col": 0}, "end": {"line": 0, "col": 1}, "text": "x", "expect": "b"})));
+        assert_eq!(r["error"]["code"], 409);
+        // Someone types too: that is in the diff, but not in fog.
+        ed.feed_str("ix<Esc>");
+        assert_eq!(ed.buf().fog_spans(), vec![(2, 3)]);
+        let r = call(&mut ed, &q("fog", json!({})));
+        assert_eq!(r["result"]["files"], json!([
+            {"path": path(&a), "added": 3, "removed": 2},
+            {"path": path(&b), "added": 1, "removed": 1},
+            {"path": path(&c), "added": 1, "removed": 0},
+        ]));
+        let r = call(&mut ed, &q("fog", json!({"path": path(&b)})));
+        assert_eq!(r["result"]["diff"], format!("--- a/{0}\n+++ b/{0}\n@@ -1 +1 @@\n-bee\n+B\n", path(&b)));
+        // Undo takes the fog marks back with the text (the typed x stays
+        // undone: +4 -2 in all, below).
+        ed.feed_str("uu");
+        assert_eq!((ed.buf().contents(), ed.buf().fog_spans()), ("ONE\ntwo\nthree\n".into(), vec![]));
+        ed.feed_str("<C-r>");
+        assert_eq!(ed.buf().fog_spans(), vec![(2, 3)]);
+        // It clears: the diff of every file, and the marks are gone.
+        let r = call(&mut ed, &q("fog", json!({"clear": true})));
+        let diff = r["result"]["diff"].as_str().unwrap();
+        assert_eq!(r["result"]["deepfog"], false);
+        assert!(diff.contains("-three\n+THREE\n+four\n") && diff.contains("-bee\n+B\n") && diff.contains(" sea\n+more\n"), "{diff}");
+        assert!(!diff.contains("ONE") || diff.contains(" ONE"), "the change before the fog is not in it: {diff}");
+        assert!(ed.bufs.iter().all(|b| b.fog_base.is_none() && b.fog.is_empty()));
+        assert_eq!(ed.msg.as_ref().unwrap().0, "deep fog cleared: 3 file(s) changed, +4 -2");
+        // Without a screen, nothing opens; `:set deepfog` is the same switch.
+        assert_eq!((ed.tabs.len(), ed.bufs.len()), (1, 3));
+        ed.run_ex("set deepfog");
+        ed.run_ex("1d");
+        ed.run_ex("set nodeepfog");
+        assert_eq!(ed.msg.as_ref().unwrap().0, "deep fog cleared: 1 file(s) changed, +0 -1");
+        // With a screen, the diff opens in a new tab page.
+        ed.has_screen = true;
+        ed.run_ex("set deepfog");
+        call(&mut ed, &q("set_lines", json!({"start": 0, "end": 0, "lines": ["top"]})));
+        ed.run_ex("set nodeepfog");
+        assert_eq!((ed.tabs.len(), ed.buf().opt.filetype.as_str(), ed.buf().modified()), (2, "diff", false));
+        assert!(ed.buf().contents().contains("+top\n"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

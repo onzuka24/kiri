@@ -25,7 +25,7 @@ fn text(f: &Frame) -> String {
 /// One char per cell: `.` plain, `r` reversed (selection, status line),
 /// `s` search match, `i` incremental match, `m` mode badge, `e` error,
 /// `c` other colours (syntax, line numbers), `n` inactive status line,
-/// `z` a full-width space.
+/// `z` a full-width space, `f` deep fog.
 fn styles(f: &Frame, y: usize) -> String {
     f.cells[y * f.w..(y + 1) * f.w]
         .iter()
@@ -42,6 +42,7 @@ fn style_char(s: &Style) -> char {
         (Some(Color::AnsiValue(238)), _) => 'n',
         (_, Some(Color::Red)) if s.bold => 'e',
         _ if s.reverse => 'r',
+        (_, Some(Color::AnsiValue(244))) => 'f',
         (Some(Color::DarkGreen), _) => 'z',
         (_, Some(_)) | (Some(_), _) => 'c',
         _ => '.',
@@ -142,6 +143,22 @@ fn ideographic_space() {
     let f = build(&e, 5, 6);
     assert_eq!((f.row_text(0), styles(&f, 0), styles(&f, 1)), ("a\u{3000}b>".to_string(), ".z.c".to_string(), "z...".to_string()));
     assert_eq!((f.row_text(2), styles(&f, 2)), ("あ\u{3000}>".to_string(), ".zc".to_string()));
+}
+
+/// Deep fog: the lines changed from outside (RPC) are in fog, still
+/// readable; what the person types is not. When it clears with a screen,
+/// the diff opens in a new tab page.
+#[test]
+fn deep_fog() {
+    let mut e = ed("one\ntwo\nthree\nfour", 30, 8, ":set nonu deepfog<CR>");
+    e.has_screen = true;
+    let rpc = |e: &mut Editor, s: &str| kiri::rpc::handle_line(e, s);
+    rpc(&mut e, r#"{"id":1,"method":"set_lines","params":{"start":1,"end":2,"lines":["TWO","2b"]}}"#);
+    e.feed_str("Gix<Esc>");
+    let f = check(&e, &["one", "TWO", "2b", "three", "xfour", "~", " NORMAL  [No Name] [+] [fog]", ""], (0, 4));
+    assert_eq!((styles(&f, 0), styles(&f, 1), styles(&f, 2), styles(&f, 4)), (".".repeat(30), "fff".to_string() + &".".repeat(27), "ff".to_string() + &".".repeat(28), ".".repeat(30)));
+    e.feed_str(":set nodeepfog<CR>");
+    check(&e, &[" + [No Name]  [deep fog]", "--- a/[No Name]", "+++ b/[No Name]", "@@ -1,4 +1,5 @@", " one", "-two", " NORMAL  [deep fog]", "deep fog cleared: 1 file(s) ch"], (0, 1));
 }
 
 /// Tab pages: the tab line appears with the second one, and the windows

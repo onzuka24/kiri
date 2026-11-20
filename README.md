@@ -60,15 +60,15 @@ set ts=4 sw=2
 - **ファイル**: 改行コード（LF / CRLF）を保持、末尾の改行の扱いは Vim と同じ（空のファイルと「空行 1 行」を区別する）、`:set fileformat=unix` / `dos` で変えられる、一時ファイルに書いてから rename する保存（シンボリックリンクの先と権限を保つ）、不正な UTF-8 は置換文字に変えて読み込む
 - **表示**: 長い行の折り返し（`wrap`、既定。全角文字が入らないセルは `>`、収まらない最後の行は `@@@`、画面より長い行の途中からの表示は `<<<` で、Neovim と同じ。`nowrap` なら横スクロール）、`list` と `listchars`（`eol` `tab` `trail` `lead` `space` `nbsp`。タブの上のカーソルは先頭のセルに置く）、行番号、相対行番号、シンタックスハイライト（Rust、C/C++、Go、JS/TS、Python、Elixir、sh、Lua、TOML、YAML、JSON、Markdown）、検索結果の強調、インクリメンタルサーチ、カーソル行の強調、前のフレームとの差分だけを描画（synchronized update でちらつかない）、モードごとのカーソル形状、ブラケットペースト
 
-`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` と書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
+`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace deepfog`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` と `deepfog` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` のように書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
 
 ## Vim との互換性の検証
 
-[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Neovim 0.12 と kiri の結果を比べます。比べるのは、書き出したファイル（バイト単位）、カーソルの位置、レジスタの中身です。842 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・マッピング（Neovim と kiri に同じ kirirc を読ませる）・マクロ・空のファイル・ウィンドウの分割など）。
+[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Neovim 0.12 と kiri の結果を比べます。比べるのは、書き出したファイル（バイト単位）、カーソルの位置、レジスタの中身です。1058 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・マッピング（Neovim と kiri に同じ kirirc を読ませる）・マクロ・空のファイル・ウィンドウの分割など）。
 
 ```sh
 python3 tools/vim_compat.py target/release/kiri
-# kiri == Neovim (file, cursor, registers): 841/842  (1 known, 0 unexpected)
+# kiri == Neovim (file, cursor, registers): 1057/1058  (1 known, 0 unexpected)
 # Vim (:normal, file only) != Neovim: 3/259
 ```
 
@@ -76,7 +76,7 @@ Vim と Neovim で挙動が違う所は Neovim に合わせる方針なので、
 
 Neovim と違うことを承知で残す差は、理由を付けてスクリプトの `KNOWN` に載せます。今は 1 件です。インデントの途中（列 0 以外）から `gc}` のように「次の行の先頭で終わるモーション」でコメントを切り替えると、Neovim は何もしませんが（組み込みの `gc` の不具合と見ています）、kiri はその行をコメントにします。
 
-Vim は参考として、キーを `:normal` で流し、書き出したファイルだけを比べます。`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されるので、218 件で Neovim と結果が分かれます（多くは Undo やマクロを使うケースと、Vim にない `gc` のケース）。
+Vim は参考として、キーを `:normal` で流し、書き出したファイルだけを比べます。`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されるので、276 件で Neovim と結果が分かれます（多くは Undo やマクロを使うケースと、Vim にない `gc` のケース）。
 
 ## 外部からの操作（RPC）
 
@@ -101,6 +101,7 @@ $ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | k
 | `save` | `path`?, `as`? | 保存する。`path` はそのファイルのバッファを保存し、`as` は今のバッファを別の名前で書く |
 | `set_cursor` / `quit` | | カーソルを動かす / 終了（`force`） |
 | `registers` | | 中身のあるレジスタ（`"` `0`〜`9` `-` `a`〜`z`）の `{text, linewise, blockwise}` |
+| `fog` | `enter`?, `clear`?, `path`? | deep fog（下の「深い霧」）。`enter: true` で霧を立て、`clear: true` で晴らす。どちらの場合も、霧が立ってから変わったファイルと、追加・削除した行の数（`files`）を返す。`path` を付けるとそのファイルの差分（unified 形式）、`clear` のときは全ファイルの差分（`diff`）も返す |
 | `subscribe` | | 今の状態を返し、以後、変更のたびに `{"method":"changed","params":<state>}` が届く（通知は `--listen` のときだけ） |
 
 **複数のエージェントが、画面の前の人と並んで 1 つのセッションで編集する前提の作り**です。
@@ -139,11 +140,25 @@ claude mcp add kiri -- python3 /path/to/kiri/tools/kiri_mcp.py --embed /path/to/
 | `kiri_search` | 正規表現で探す |
 | `kiri_save` | ディスクに書く（それまで編集は kiri の中だけにある）。編集の道具に `save: true` を付けると、同じ呼び出しで保存できる |
 | `kiri_commit` | **自分が行った変更だけ**を git にコミットする。ほかのエージェントや人の変更は、コミットされずに作業ツリーに残る |
+| `kiri_fog` | deep fog を立てる・様子を見る・晴らす（晴らすと差分が返る）。エージェントを動かす側が使う |
 | `kiri_wait_changes` | 誰かが変えるまで待つ（`--socket` のときだけ） |
 
 `kiri_replace` と `kiri_edit` は、置き換える文字列が読んだときのままのときだけ通ります。ほかのエージェントが先に変えていたら断られ、今の中身が返るので、エージェントはそれを見て考え直します。行番号は、エディタの表示と同じく 1 から数えます。正規表現は Python の書き方です。
 
 複数のエージェントが同じファイルを同時に編集しても、コミットはエージェントごとに分けられます。ブリッジはエージェントごとに 1 つ動いていて、自分が通した編集を覚えています。`kiri_commit` は、`HEAD` のファイルに自分の編集だけを当てたものをコミットします（kiri 本体は、誰が変えたかを記録しません）。ほかのエージェントがまだコミットしていない変更の上に重ねた編集（相手が足した行を直した、など）は、単独ではコミットできないので断ります。相手がコミットした後なら通ります。`wait_seconds` を付けると、断る代わりに相手のコミットをその秒数まで待ちます。実際の Claude Code のエージェント 3 つに、1 つのファイルの別々の関数を同時に実装させると、コミットは 3 つに分かれ、それぞれ自分の担当の関数だけを含んでいました。
+
+ブリッジに `--tools kiri_read,kiri_replace,…` を付けると、名前を挙げた道具だけを見せます。小さなモデルに道具を絞って渡すときや、deep fog の中で働くエージェントに `kiri_fog` と `kiri_commit` を渡さないときに使います。
+
+#### 深い霧（deep fog）
+
+エージェントごとにコミットを分ける代わりに、**作業の順序や途中の状態がエージェントの間で混ざってよい**と決めて動かす方式です。`:set deepfog`（RPC の `fog` の `enter`、MCP の `kiri_fog`）で霧が立ち、その時点の全バッファの中身を覚えます。エージェントは互いの作業途中を気にせずに編集し、全員が終わったら `:set nodeepfog`（`fog` の `clear`）で霧を晴らします。晴れると、霧が立ってから何が変わったかが差分で返ります。画面があれば、差分は新しいタブページ（`[deep fog]`）に開きます。その後、テストで確かめて 1 つのコミットにします。
+
+- 霧の中でも、編集が消えないこと（`expect` の 409）、1 回の呼び出しの編集をまとめて当てること、人が `u` で戻せることは変わりません。変わるのは見せ方とコミットの単位だけです
+- 画面では、エージェントが変えた所を灰色で描き、ステータス行に `[fog]` を出します。人が打った変更は霧にならず、差分には入ります。人が `u` でエージェントの変更を取り消すと、霧も一緒に戻ります
+- 霧の中では、ブリッジは `kiri_commit` を出さず、呼ばれても断ります
+- 画面のない kiri（`--embed`）でも同じに動きます。描く部分がないだけで、エージェントを動かす側が自分で霧を立て、晴れたときの差分をデータで受け取れます
+
+テストを走らせながら 12 個の不具合を直す課題を 3 つのエージェントで分けたとき、エージェントごとにコミットする方式と deep fog では、速さも費用もほとんど変わりませんでした（Sonnet で各 3 回。中央値 15 秒と 20 秒、1 回あたり 0.15 ドルと 0.16 ドル。差は、エージェントがテストを読んだり走らせ直したりした回数のばらつきで、コミットの手間の分ではありません）。どちらも 3 回とも正しく直り、deep fog は 1 つのコミットになりました。deep fog の得は速さではなく、エージェントに順序や依存を考えさせずに済むことと、結果を 1 つの差分として見られることです。
 
 エージェントの編集にかかる時間は、エディタの速さではなく、道具を呼ぶ回数でほぼ決まります。そのため、1 回の呼び出しで多くの変更を済ませられる道具（`kiri_substitute`、`kiri_replace` の `edits`、`save`）を用意しています。実際の Claude Code（Sonnet）で測ると、1440 行のファイルの 20 か所を直す課題は、Claude Code の標準の道具（Read / Edit）で 35 秒・22 往復、kiri の道具で 10 秒・3 往復でした。テストを走らせながら 12 個の不具合を直す課題は、32 秒・20 往復に対して 21 秒・9 往復です。修正が 1 か所だけの課題では差がありません。1 つのファイルを複数のエージェントで分けても、速さの得は小さく、費用は 2 倍以上になりました（詳しくは #51）。測り方は [tools/agent_compare.py](tools/agent_compare.py) にあります。
 

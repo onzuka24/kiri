@@ -5,6 +5,8 @@
 
 pub mod autocmd;
 pub mod buffer;
+pub mod deepfog;
+pub mod diff;
 pub mod builtin;
 pub mod editor;
 pub mod format;

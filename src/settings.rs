@@ -38,6 +38,9 @@ pub struct Settings {
     /// or like two spaces. Only kiri has this: `silent! set …` in a kirirc
     /// that Neovim reads too.
     pub ideographicspace: bool,
+    /// Deep fog (#75): edits from outside are not minded on the way, and
+    /// looked at as one diff when it clears. kiri only (`silent! set …`).
+    pub deepfog: bool,
     /// The global values of the options each buffer has its own copy of:
     /// what a new buffer starts with.
     pub buf: BufOpts,
@@ -164,6 +167,7 @@ impl Default for Settings {
             belloff: "all".into(),
             mouse: String::new(),
             ideographicspace: true,
+            deepfog: false,
             buf: BufOpts::default(),
         }
     }
@@ -176,10 +180,10 @@ pub enum Opt<'a> {
 }
 
 /// The names shown by `:set` without arguments, in this order.
-pub const ALL: [&str; 34] = [
+pub const ALL: [&str; 35] = [
     "number", "relativenumber", "tabstop", "shiftwidth", "expandtab", "autoindent", "smartindent", "ignorecase", "smartcase", "hlsearch", "incsearch", "wrapscan", "scrolloff", "syntax",
     "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir", "timeout", "timeoutlen", "softtabstop", "smarttab", "list", "listchars", "clipboard",
-    "belloff", "mouse", "filetype", "commentstring", "ideographicspace",
+    "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog",
 ];
 
 /// A set of options that `:set` arguments can be applied to.
@@ -298,6 +302,7 @@ impl Options for Settings {
             "belloff" | "bo" => ("belloff", Opt::Str(&mut self.belloff)),
             "mouse" => ("mouse", Opt::Str(&mut self.mouse)),
             "ideographicspace" | "ids" => ("ideographicspace", Opt::Bool(&mut self.ideographicspace)),
+            "deepfog" => ("deepfog", Opt::Bool(&mut self.deepfog)),
             _ => return None,
         })
     }

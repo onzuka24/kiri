@@ -529,7 +529,7 @@ impl UndoTree {
                     let _ = diff.set(d);
                 }
                 Some(Node {
-                    snap: Snapshot { text: text?, cursor: raw.cursor, version: if i == cur { version } else { fresh_version() }, empty: raw.empty },
+                    snap: Snapshot { text: text?, cursor: raw.cursor, version: if i == cur { version } else { fresh_version() }, empty: raw.empty, fog: Vec::new() },
                     parent: raw.parent,
                     seq: raw.seq,
                     time: raw.time,
@@ -564,7 +564,7 @@ mod tests {
     use super::*;
 
     fn snap(text: &str, version: u64) -> Snapshot {
-        Snapshot { text: Rope::from_str(text), cursor: Pos::default(), version, empty: false }
+        Snapshot { text: Rope::from_str(text), cursor: Pos::default(), version, empty: false, fog: Vec::new() }
     }
 
     /// 0 -> 1 -> 2, then from 1: 3 -> 4 (as in the notes on Neovim).

@@ -144,6 +144,9 @@ pub struct Editor {
     /// windows are `wins`, `win` and `layout` above (see `tabpage`).
     pub tabs: Vec<crate::tabpage::Tab>,
     pub tab: usize,
+    /// There is a screen (the terminal UI): what the deep fog shows when
+    /// it clears goes there. False for `--embed` and `--headless`.
+    pub has_screen: bool,
     /// `:vertical` modifier is in effect for the Ex command being run.
     pub(crate) ex_vertical: bool,
     /// The last operator range was an exclusive motion made linewise
@@ -274,6 +277,7 @@ impl Editor {
             next_win: 2,
             tabs: vec![crate::tabpage::Tab::current()],
             tab: 0,
+            has_screen: false,
             ex_vertical: false,
             excl_linewise: Cell::new(false),
             op_empty: Cell::new(false),
@@ -412,6 +416,11 @@ impl Editor {
         let ft = std::mem::take(&mut b.opt.filetype);
         b.opt = self.set.buf.clone();
         b.set_filetype(&ft);
+        // Under the deep fog, a buffer opened now is compared with what it
+        // held when it was opened.
+        if self.set.deepfog {
+            b.fog_base = Some((b.text.clone(), b.empty));
+        }
         b
     }
 

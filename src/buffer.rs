@@ -82,6 +82,9 @@ pub struct Snapshot {
     pub cursor: Pos,
     pub version: u64,
     pub empty: bool,
+    /// The deep fog marks (`Buffer::fog`): they go back with the text on
+    /// undo. Empty, and so free, outside the fog.
+    pub fog: Vec<Range<usize>>,
 }
 
 pub struct Buffer {
@@ -117,6 +120,15 @@ pub struct Buffer {
     /// window shows this buffer. `None` entries mean the whole text was
     /// replaced (undo, `:s`, ...), which cannot be mapped.
     pub changes: Option<Vec<Option<Change>>>,
+    /// Deep fog (#75): the text when the fog came, to diff against when it
+    /// clears (a Rope copy shares what has not changed since).
+    pub fog_base: Option<(Rope, bool)>,
+    /// Deep fog: the chars changed from outside (RPC) since then, drawn in
+    /// fog. They move with every change of the text.
+    pub fog: Vec<Range<usize>>,
+    /// The name of a buffer that has no file (the diff of the deep fog):
+    /// shown in place of "[No Name]".
+    pub scratch_name: Option<String>,
 }
 
 /// Line of the first difference between `a` and `b` (`None` if equal).
@@ -220,6 +232,9 @@ impl Buffer {
             lang: None,
             opt: BufOpts::default(),
             changes: None,
+            fog_base: None,
+            fog: Vec::new(),
+            scratch_name: None,
         }
     }
 
@@ -322,7 +337,7 @@ impl Buffer {
     pub fn display_name(&self) -> String {
         match &self.path {
             Some(p) => p.display().to_string(),
-            None => "[No Name]".to_string(),
+            None => self.scratch_name.clone().unwrap_or_else(|| "[No Name]".to_string()),
         }
     }
 
@@ -518,10 +533,56 @@ impl Buffer {
         }
     }
 
+    /// Move the fog marks with the change of chars `r` into `n` chars. A
+    /// mark before it stays, one after it shifts, and one it overlaps grows
+    /// to cover it. A change right next to a mark does not grow it (someone
+    /// typing just after an agent's edit is not in the fog).
+    fn fog_follow(&mut self, r: &Range<usize>, n: usize) {
+        if self.fog.is_empty() {
+            return;
+        }
+        let delta = n as isize - (r.end - r.start) as isize;
+        let shift = |x: usize| (x as isize + delta) as usize;
+        for m in &mut self.fog {
+            if m.end <= r.start {
+                continue;
+            }
+            if m.start >= r.end {
+                *m = shift(m.start)..shift(m.end);
+                continue;
+            }
+            let end = if m.end > r.end { shift(m.end) } else { r.start + n };
+            m.start = m.start.min(r.start);
+            m.end = end.max(m.start);
+        }
+    }
+
+    /// Mark chars `r` (as they are now) as changed from outside, under the
+    /// deep fog. An empty range marks the place of a deletion.
+    pub fn fog_mark(&mut self, r: Range<usize>) {
+        if self.fog_base.is_some() {
+            self.fog.push(r);
+        }
+    }
+
+    /// The lines with fog marks on them, as ranges `(first, last)`.
+    pub fn fog_spans(&self) -> Vec<(usize, usize)> {
+        let len = self.text.len_chars();
+        self.fog
+            .iter()
+            .map(|m| {
+                let (s, e) = (m.start.min(len), m.end.min(len));
+                let a = self.text.char_to_line(s);
+                (a, if e > s { self.text.char_to_line(e - 1) } else { a })
+            })
+            .collect()
+    }
+
     pub fn insert(&mut self, idx: usize, s: &str) {
         if s.is_empty() {
             return;
         }
+        self.fog_follow(&(idx..idx), s.chars().count());
         self.log_change(&(idx..idx), s);
         self.text.insert(idx, s);
         self.empty = false;
@@ -532,12 +593,14 @@ impl Buffer {
         if r.start >= r.end {
             return;
         }
+        self.fog_follow(&r, 0);
         self.log_change(&r, "");
         self.text.remove(r);
         self.bump();
     }
 
     pub fn replace(&mut self, r: Range<usize>, s: &str) {
+        self.fog_follow(&r, s.chars().count());
         self.log_change(&r, s);
         let start = r.start;
         if r.start < r.end {
@@ -574,6 +637,7 @@ impl Buffer {
             cursor: self.cursor,
             version: self.version,
             empty: self.empty,
+            fog: self.fog.clone(),
         }
     }
 
@@ -655,6 +719,9 @@ impl Buffer {
         self.version = s.version;
         self.cursor = s.cursor;
         self.empty = s.empty;
+        if self.fog_base.is_some() {
+            self.fog = s.fog;
+        }
     }
 
     // ---- saving ---------------------------------------------------------
@@ -776,6 +843,37 @@ mod tests {
         assert_eq!(b.line_count(), 2);
         assert_eq!(b.line_len(0), 5);
         assert_eq!(b.line_len(1), 2);
+    }
+
+    #[test]
+    fn fog_marks_follow_the_text() {
+        let mut b = Buffer::from_text("aaa\nbbb\nccc\nddd");
+        b.fog_base = Some((b.text.clone(), false));
+        b.replace(4..7, "BBB");
+        b.fog_mark(4..7);
+        let lines = |b: &Buffer| -> Vec<bool> { (0..b.line_count()).map(|l| b.fog_spans().iter().any(|&(a, z)| a <= l && l <= z)).collect() };
+        assert_eq!(lines(&b), [false, true, false, false]);
+        // Lines added above move it; typing right after it does not grow it.
+        b.insert(0, "new\n");
+        assert_eq!(lines(&b), [false, false, true, false, false]);
+        b.insert(11, "x");
+        assert_eq!((b.fog.iter().map(|m| (m.start, m.end)).collect::<Vec<_>>(), lines(&b)), (vec![(8, 11)], vec![false, false, true, false, false]));
+        // A change inside it keeps it whole; deleting it leaves a mark of
+        // nothing where it was, still on its line.
+        b.replace(9..10, "zz");
+        assert_eq!((b.fog[0].start, b.fog[0].end, b.fog.len()), (8, 12, 1));
+        b.remove(8..12);
+        assert_eq!((b.fog.iter().map(|m| (m.start, m.end)).collect::<Vec<_>>(), lines(&b)), (vec![(8, 8)], vec![false, false, true, false, false]));
+        // Undo takes the marks back with the text.
+        let snap = b.snapshot();
+        b.insert(0, "x");
+        b.fog.clear();
+        b.restore(snap);
+        assert_eq!((b.fog[0].start, b.fog[0].end, b.fog.len()), (8, 8, 1));
+        // Outside the fog nothing is marked.
+        let mut c = Buffer::from_text("a");
+        c.fog_mark(0..1);
+        assert!(c.fog.is_empty());
     }
 
     #[test]

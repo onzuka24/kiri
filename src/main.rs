@@ -192,6 +192,7 @@ fn restore_terminal() {
 }
 
 fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
+    ed.has_screen = true;
     let (tx, rx) = mpsc::channel::<Msg>();
     if let Some(p) = &listen {
         server::spawn_listener(p.clone(), tx.clone(), Msg::Server)?;
