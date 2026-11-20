@@ -1444,6 +1444,11 @@ impl Editor {
                 let b = self.buf();
                 self.op_start.set(Some(b.cursor));
                 let l = b.cursor.line;
+                // Like Vim, a count runs up to the last line, but `3dd` on
+                // the last line itself fails.
+                if n > 1 && l == b.last_line() {
+                    return None;
+                }
                 Some(Range::Lines(l, (l + n - 1).min(b.last_line())))
             }
             Target::Object(TextObj::Comment, _) => self.comment_object().map(|(a, z)| Range::Lines(a, z)),

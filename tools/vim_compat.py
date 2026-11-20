@@ -136,6 +136,9 @@ CASES = [
   # H, M, L and zz / zt / zb count screen rows with 'wrap'.
   *[(TALL, ":set nonu so=0<CR>" + k) for k in ["Lx", "Mx", "Hx", "GHx", "GMx", "20jztHx", "20jzbLx", "20jzzHx", "20jzzLx",
                                                 "20jzzMx", "<C-e>Hx", "3<C-e>Lx", "G<C-y>Lx", "20Gzt<C-y>Hx"]],
+  # A count on the last line fails for doubled operators (#46); elsewhere it stops at the end.
+  *[("one two\nthree four\nfive six\n", k) for k in ["G3>>", "G2>>", "G3dd", "G3gUU", "G2yyp", "G3ccx<Esc>", "G2<<", "G3g~~",
+                                                     "j3>>", "j3dd", "j5dd", "Gdd", "G3dd.", "G3ddx", "G1dd"]],
 ]
 # Mappings: the same kirirc is read by Neovim (`nvim --clean -u`) and kiri.
 MAPRC = """\" a comment
