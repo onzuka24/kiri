@@ -15,7 +15,7 @@ Writes <results dir>/results.json (per agent: time, turns, cost, tool
 calls, failed calls) and the transcripts beside it.
 
 With --fog, the session is in deep fog (#75); `--set builtins` gives the
-first stages of #14, #15 and #16, `--set builtins2` the rest of #15 and #16, `--set batch3` #88, #57 and #62: the agents get neither
+first stages of #14, #15 and #16, `--set builtins2` the rest of #15 and #16, `--set batch3` #88, #57 and #62, `--set fogs` #39, #40 and #41: the agents get neither
 kiri_commit nor kiri_fog, they do not wait for each other's work to be
 committed, and nothing is committed. When all are done the fog clears;
 its diff goes to <results dir>/fog.diff, the changed files are saved, and
@@ -293,6 +293,73 @@ switching (#57) at the same time.""",
 }
 
 FOG_SETS["batch3"] = BATCH3_ITEMS
+
+FOGS_COMMON = """
+kiri's messages are English; where these issues give Japanese examples, write English ones in the same spirit. The release
+binary has a budget of 3 MB and is at 2.89 MB now, with three features coming in at once: keep the code lean (no tables of
+text you do not need, no copies of what is already there), and say in your reply how large `target/release/kiri` is when
+you are done. There is no popup layer yet (#33): where an issue says popup, use a split window with a scratch buffer.
+"""
+
+FOGS_ITEMS = {
+    "gaslight": BUILTINS_COMMON + FOGS_COMMON + """
+Your item: issue #39, "gaslight": tell the person that an open file was changed outside (by an agent, `git checkout`,
+another editor) and show what changed. src/builtin/gaslight.rs.
+1. As Vim / Neovim (compatibility): note the file's modification time and size when it is read and written. Check them once
+   (one stat) when the buffer is switched to, when the terminal gets the focus back, and on `:checktime`. Changed: with no
+   unsaved changes and 'autoread' (on by default, as Neovim), read it again; otherwise Vim's W11 warning (the same text as
+   Neovim). Writing over a file that changed on disk asks first, as Vim does (W12 / the "file has changed" question; find
+   out what Neovim does). Focus events: src/main.rs turns crossterm's focus reporting on only while 'imeauto' (#57) is on;
+   make it on while either needs it (the checks are on by default, so it will normally be on: that is one escape sequence).
+2. `:Gaslight` (kiri's own): two diffs in splits, with the diff view of #15 (src/builtin/diffview.rs, `diffview::open`):
+   what changed outside (the text when it was read or last checked, kept as a Rope copy, against the disk now), and the
+   unsaved changes (the disk against the buffer, as Vim's :DiffOrig). Nothing changed: say so.
+3. The 'humor' option (kiri only, on by default; `silent! set nohumor`): with it, messages of kiri's own fog features use
+   playful words ("your memory and the file disagree (3 lines)"); without, plain ones ("the file changed on disk (3
+   lines)"). Vim's own messages (W11 ...) stay exactly Vim's either way. Other agents use 'humor' for #40 and #41: build it
+   first (a field in settings.rs and a small helper that picks one of two texts) so that they can use it.
+Tests: write files under a temporary directory, change them behind the editor's back, check W11, 'autoread', :checktime.
+Other agents are building brain-fog (#40) and fog / fog of war (#41) at the same time.""",
+    "brainfog": BUILTINS_COMMON + FOGS_COMMON + """
+Your item: issue #40, "brain-fog": help the person back into their work after a break. src/builtin/brainfog.rs.
+1. The change list, as Neovim: `g;` / `g,` (with counts) and `:changes` (its listing as Neovim's). Where an entry is added or
+   merged with the last one, the size limit, how entries follow inserted and deleted lines (as the marks and the jump list
+   do: Change::shift_mark, see jumps.rs and CLAUDE.md), and the errors (E662, E663, E664): find out with nvim and add cases
+   to tools/vim_compat.py.
+2. `:BrainFog`: a split with a scratch buffer listing where things stand; `<CR>` on an item goes there. The last edited
+   places (newest first: file, line, the line's text), the last search pattern and Ex command, the buffers with unsaved
+   changes, a macro still being recorded, the TODO / FIXME lines added in this session, how long since the last edit, and
+   files changed outside and not looked at yet (issue #39, built by another agent now: show them if its record is there
+   when you finish, or leave a clear place for it).
+3. Back where you were: when a file is closed (its buffer deleted, or kiri quits), note its last cursor position and the time
+   of its last edit in `<state dir>/brainfog.json` (undo.rs has `state_dir()`; serde_json). When it is opened again, go there
+   and say when it was ("you were here 3 days ago"). 'brainfog' (kiri only, on; `silent! set nobrainfog`). Like Neovim's
+   ShaDa: with `--clean`, `--embed` or `--headless` it is neither read nor written (the differential test and agents must not
+   meet the person's history), and tests use a directory of their own (pass it in; do not set environment variables in tests,
+   they run in parallel). One read when a file is opened, one write when one is closed; keep the file small (prune old entries).
+Messages follow 'humor' (being added by the gaslight agent for #39 now; if it is not there when you need it, build the rest
+first and kiri_wait_changes): e.g. "3 things are waiting for you behind the fog" / "3 unfinished things".
+Other agents are building gaslight (#39) and fog / fog of war (#41) at the same time.""",
+    "fogofwar": BUILTINS_COMMON + FOGS_COMMON + """
+Your item: issue #41, "fog" and "fog of war". src/builtin/fogofwar.rs.
+1. Drawing: lines in fog are drawn in a pale colour (syntax colours too), through the highlight table of #62
+   (src/builtin/highlight.rs; there is a group for the deep fog, KiriFog: use it or add one next to it). render.rs asks your
+   module which lines are in fog; nothing is asked when neither feature is on.
+2. `:Fog`: everything outside the current paragraph goes into fog; typed in Visual mode, outside the selection; it follows the
+   cursor; typed again, it clears. `:Fog indent` (or another name you choose): the block of the same indentation (a function's
+   body) instead of the paragraph.
+3. `:FogOfWar`: from then on, lines not shown on the screen yet are in fog; lines that have been on screen clear. The share
+   read (e.g. `62%`) shows on the status line. A line read before that changes later goes back into fog (an agent's change,
+   #39). The record follows inserted and deleted lines (as marks do: Change::shift_mark, see jumps.rs and CLAUDE.md), and is
+   kept as ranges, not per line (a million-line file stays small). Typed again: stop, and the fog clears.
+Messages follow 'humor' (being added by the gaslight agent for #39 now; if it is not there when you need it, build the rest
+first and kiri_wait_changes): e.g. "the fog lifts" / "still in fog: 38%".
+Tests: screen snapshots of fog, unit tests that scrolling clears it and that changing a read line brings it back.
+Other agents are building gaslight (#39) and brain-fog (#40) at the same time.""",
+}
+
+FOG_SETS["fogs"] = FOGS_ITEMS
+
 
 
 
