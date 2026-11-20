@@ -71,11 +71,11 @@ nmap <leader>n <Plug>(kiri-explore-here)
 
 ## Vim との互換性の検証
 
-[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Neovim 0.12 と kiri の結果を比べます。比べるのは、書き出したファイル（バイト単位）、カーソルの位置、レジスタの中身です。1194 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・マッピング（Neovim と kiri に同じ kirirc を読ませる）・マクロ・空のファイル・ウィンドウの分割など）。
+[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Neovim 0.12 と kiri の結果を比べます。比べるのは、書き出したファイル（バイト単位）、カーソルの位置、レジスタの中身です。1234 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・マッピング（Neovim と kiri に同じ kirirc を読ませる）・マクロ・空のファイル・ウィンドウの分割など）。
 
 ```sh
 python3 tools/vim_compat.py target/release/kiri
-# kiri == Neovim (file, cursor, registers): 1192/1194  (2 known, 0 unexpected)
+# kiri == Neovim (file, cursor, registers): 1232/1234  (2 known, 0 unexpected)
 # Vim (:normal, file only) != Neovim: 3/259
 ```
 
@@ -83,7 +83,7 @@ Vim と Neovim で挙動が違う所は Neovim に合わせる方針なので、
 
 Neovim と違うことを承知で残す差は、理由を付けてスクリプトの `KNOWN` に載せます。今は 1 件です。インデントの途中（列 0 以外）から `gc}` のように「次の行の先頭で終わるモーション」でコメントを切り替えると、Neovim は何もしませんが（組み込みの `gc` の不具合と見ています）、kiri はその行をコメントにします。
 
-Vim は参考として、キーを `:normal` で流し、書き出したファイルだけを比べます。`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されるので、338 件で Neovim と結果が分かれます（多くは Undo やマクロを使うケースと、Vim にない `gc` のケース）。
+Vim は参考として、キーを `:normal` で流し、書き出したファイルだけを比べます。`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されるので、357 件で Neovim と結果が分かれます（多くは Undo やマクロを使うケースと、Vim にない `gc` のケース）。
 
 ## 外部からの操作（RPC）
 
@@ -236,7 +236,7 @@ claude mcp add kiri -- python3 /path/to/kiri/plugin/kiri_mcp.py --embed /path/to
 - `fileformat=mac`、`mouse`（マウスは使わない）
 - ディレクトリの一覧の木の表示（その場でディレクトリを開く）、ファイルシステムの見張り、一覧の文字を書き換えて名前を変えること
 - quickfix: ロケーションリスト（`:lmake` など）、`:cfile` `:cwindow` `:colder` `:cdo`、`]q` `[q`、`errorformat` の `%O` `%P` `%Q`、一覧の色分け。項目の行番号は、後でファイルに行を足したり消したりしても追わない（Vim は追う）
-- Git: 引数なしの `:Git` の状態の画面、`:Gdiffsplit`（`:Git` は git を実行して出力を見せるだけ）
+- Git: 引数なしの `:Git` の状態の画面（`:Git` は git を実行して出力を見せるだけ）
 - ウィンドウごとのオプション（ウィンドウごとに持つのは `scrollbind` `cursorbind` `diff` だけで、`number` `wrap` `list` などは、`:setlocal` で変えても全体に効く）。`scrollopt`（いつも Neovim の既定の `ver,jump`）、`:syncbind`。`:autocmd` のほかのイベント（`BufWritePre`、`VimEnter` など。`E216` になる）。ファイルタイプごとの設定ファイル（ftplugin）はなく、Neovim が ftplugin で入れる値（YAML の `sw=2` など）は kirirc の `:autocmd` で書く（`commentstring` と、Terraform / HCL のインデントの値 `ts=2 sts=2 sw=2 et` だけは組み込みで入る）
 - `:normal` の中でのマクロの記録、`:s` の確認フラグ `c`、バッファごとのマッピング（`<buffer>`）、式のマッピング（`<expr>`）、略語（`:abbreviate`）
 - 自分自身を呼ぶマクロは 100 段まで、自分自身を呼び続けるマッピングは 10 万回の展開で `E223` にして止める（Vim は `Ctrl-C` を押すまで続ける）
