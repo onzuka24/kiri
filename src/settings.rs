@@ -58,6 +58,22 @@ pub struct Settings {
     /// cells left of the line numbers for the signs of the quickfix
     /// entries (#16). 'showmarks' uses the same two cells.
     pub signcolumn: String,
+    /// Draw the `gui` colours of the highlight groups in 24-bit colour;
+    /// off, the `cterm` colours (#62). The default comes from the
+    /// environment (`builtin::highlight::truecolor_default`).
+    pub termguicolors: bool,
+    /// Switch the input source to 'imeabc' (or run 'imecmd') when Insert
+    /// mode or the command line is left, at start-up and when the terminal
+    /// gets the focus back (#57). kiri only (`silent! set …`); off.
+    pub imeauto: bool,
+    /// Entering Insert mode goes back to the input source last used in
+    /// Insert mode (#57). kiri only; off.
+    pub imerestore: bool,
+    /// The id of the alphanumeric input source (macOS).
+    pub imeabc: String,
+    /// A shell command run instead of the macOS API; `%s` in it is the id
+    /// of the source to switch to. Empty: the API.
+    pub imecmd: String,
     /// The global values of the options each buffer has its own copy of:
     /// what a new buffer starts with.
     pub buf: BufOpts,
@@ -214,6 +230,11 @@ impl Default for Settings {
             errorformat: crate::builtin::quickfix::DEFAULT_EFM.into(),
             lint: false,
             signcolumn: "auto".into(),
+            termguicolors: crate::builtin::highlight::truecolor_default(),
+            imeauto: false,
+            imerestore: false,
+            imeabc: "com.apple.keylayout.ABC".into(),
+            imecmd: String::new(),
             buf: BufOpts::default(),
             win: Default::default(),
         }
@@ -227,11 +248,11 @@ pub enum Opt<'a> {
 }
 
 /// The names shown by `:set` without arguments, in this order.
-pub const ALL: [&str; 41] = [
+pub const ALL: &[&str] = &[
     "number", "relativenumber", "tabstop", "shiftwidth", "expandtab", "autoindent", "smartindent", "ignorecase", "smartcase", "hlsearch", "incsearch", "wrapscan", "scrolloff", "syntax",
     "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir", "timeout", "timeoutlen", "softtabstop", "smarttab", "list", "listchars", "clipboard",
     "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks", "showagents",
-    "makeprg", "errorformat", "lint", "signcolumn",
+    "makeprg", "errorformat", "lint", "signcolumn", "termguicolors", "imeauto", "imerestore", "imeabc", "imecmd",
 ];
 
 /// A set of options that `:set` arguments can be applied to.
@@ -361,6 +382,11 @@ impl Options for Settings {
             "errorformat" | "efm" => ("errorformat", Opt::Str(&mut self.errorformat)),
             "lint" => ("lint", Opt::Bool(&mut self.lint)),
             "signcolumn" | "scl" => ("signcolumn", Opt::Str(&mut self.signcolumn)),
+            "termguicolors" | "tgc" => ("termguicolors", Opt::Bool(&mut self.termguicolors)),
+            "imeauto" => ("imeauto", Opt::Bool(&mut self.imeauto)),
+            "imerestore" => ("imerestore", Opt::Bool(&mut self.imerestore)),
+            "imeabc" => ("imeabc", Opt::Str(&mut self.imeabc)),
+            "imecmd" => ("imecmd", Opt::Str(&mut self.imecmd)),
             _ => return None,
         })
     }

@@ -4,10 +4,11 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{cursor::SetCursorStyle, execute};
 
+use kiri::builtin::ime::Ime;
 use kiri::editor::Editor;
 use kiri::key::Key;
 use kiri::{render, rpc, server};
@@ -189,7 +190,7 @@ enum Msg {
 
 fn restore_terminal() {
     let mut out = io::stdout();
-    let _ = execute!(out, DisableBracketedPaste, SetCursorStyle::DefaultUserShape, LeaveAlternateScreen);
+    let _ = execute!(out, DisableBracketedPaste, DisableFocusChange, SetCursorStyle::DefaultUserShape, LeaveAlternateScreen);
     let _ = terminal::disable_raw_mode();
 }
 
@@ -229,6 +230,10 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
     }
     let mut term = render::Terminal::default();
     let mut hub = server::Hub::default();
+    // The input source (#57): focus events are asked for only while
+    // 'imeauto' is on, and nothing is switched before the first frame.
+    let mut ime = Ime::default();
+    let (mut focus, mut started) = (false, false);
     let res = (|| -> io::Result<()> {
         loop {
             let (w, h) = terminal::size()?;
@@ -239,13 +244,27 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
             if ed.quit {
                 return Ok(());
             }
+            if ed.set.imeauto != focus {
+                focus = ed.set.imeauto;
+                if focus {
+                    execute!(out, EnableFocusChange)?;
+                } else {
+                    execute!(out, DisableFocusChange)?;
+                }
+            }
+            if !started {
+                started = true;
+                ime.refresh(&ed.set, ed.mode);
+            }
             // Keys that may become a longer mapping wait 'timeoutlen' for
             // the rest, then run as they are.
             let first = if ed.keys_waiting() && ed.set.timeout {
                 match rx.recv_timeout(Duration::from_millis(ed.set.timeoutlen as u64)) {
                     Ok(m) => m,
                     Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let before = ed.mode;
                         ed.flush_keys();
+                        ime.mode_changed(&ed.set, before, ed.mode);
                         hub.notify(&ed);
                         continue;
                     }
@@ -258,6 +277,7 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
             let mut batch = vec![first];
             batch.extend(rx.try_iter());
             for m in batch {
+                let before = ed.mode;
                 match m {
                     Msg::Term(Event::Key(k)) => {
                         if let Some(k) = to_key(k) {
@@ -266,10 +286,12 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
                     }
                     Msg::Term(Event::Paste(s)) => ed.paste(&s),
                     Msg::Term(Event::Resize(..)) => term.invalidate(),
+                    Msg::Term(Event::FocusGained) => ime.refresh(&ed.set, ed.mode),
                     Msg::Term(_) => {}
                     Msg::Server(req) => hub.handle(&mut ed, req),
                     Msg::Wake => ed.take_background(),
                 }
+                ime.mode_changed(&ed.set, before, ed.mode);
                 if ed.quit {
                     break;
                 }

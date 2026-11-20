@@ -340,6 +340,9 @@ impl Editor {
         if let Some(res) = crate::builtin::diffview::ex(self, &name, bang, range, &arg) {
             return res;
         }
+        if let Some(res) = crate::builtin::highlight::ex(self, &name, bang, &arg) {
+            return res;
+        }
         if is("silent", 3) {
             // `:silent! {cmd}`: no message, and no error either (what the
             // kirirc uses for options only one of kiri and Neovim knows).
@@ -521,9 +524,9 @@ impl Editor {
             }
         } else if is("augroup", 3) {
             self.autocmds.augroup(&arg, bang);
-        } else if is("colorscheme", 4) || is("filetype", 5) {
-            // Accepted for a kirirc shared with Neovim: the colours are
-            // fixed, and the file type always comes from the file name.
+        } else if is("filetype", 5) {
+            // Accepted for a kirirc shared with Neovim: the file type
+            // always comes from the file name.
         } else if is("syntax", 2) {
             match arg.as_str() {
                 "on" | "enable" => self.set.syntax = true,

@@ -9,6 +9,13 @@
 //! nodeepfog` (or RPC `fog` with `clear`) gives the diff since then: as
 //! data over RPC, and in a new tab page when there is a screen. It works
 //! the same with no screen at all (`--embed`): only the drawing is gone.
+//!
+//! Sessions started separately work in one fog as equals (#88): each one
+//! `join`s (the first brings the fog) and `leave`s when done, and the fog
+//! that a `join` brought clears when the last one leaves; that one gets the
+//! diff. Members are connections; who changed what is not recorded.
+
+use std::collections::BTreeSet;
 
 use crate::diff;
 use crate::editor::Editor;
@@ -32,6 +39,26 @@ fn fog_name(b: &crate::buffer::Buffer) -> String {
     }
 }
 
+/// Who is in the fog (#88): the connections that joined and have not left
+/// or gone. `members` is `None` until someone joins, so a fog nobody
+/// joined shows `[fog]` and one everybody left shows `[fog 0]`.
+#[derive(Default)]
+pub struct Peers {
+    pub members: Option<BTreeSet<usize>>,
+    /// The fog was brought by a `join`: it clears when the last member
+    /// leaves. One brought by `:set deepfog` or `enter` stays for whoever
+    /// brought it.
+    pub by_join: bool,
+}
+
+/// What `leave` did.
+pub enum Left {
+    /// Others are still in the fog.
+    Others(usize),
+    /// It was the last member; `true` if the fog cleared with it.
+    Last(bool),
+}
+
 fn lines(text: &str, empty: bool) -> Vec<&str> {
     if empty {
         Vec::new()
@@ -47,6 +74,49 @@ impl Editor {
             b.fog_base = Some((b.text.clone(), b.empty));
             b.fog.clear();
         }
+        self.fog_peers = Peers::default();
+    }
+
+    /// Connection `conn` joins the fog, bringing it if there is none (then
+    /// the diff starts now). Returns whether it brought the fog, and the
+    /// number of members.
+    pub(crate) fn fog_join(&mut self, conn: usize) -> (bool, usize) {
+        let brought = !self.set.deepfog;
+        if brought {
+            self.set.deepfog = true;
+            self.fog_enter();
+            self.fog_peers.by_join = true;
+        }
+        let members = self.fog_peers.members.get_or_insert_with(BTreeSet::new);
+        members.insert(conn);
+        (brought, members.len())
+    }
+
+    /// Connection `conn` leaves the fog. The last one out clears a fog that
+    /// a `join` brought (the caller takes the diff from `fog_clear`, so this
+    /// only says so); `Err` if it was not in the fog.
+    pub(crate) fn fog_leave(&mut self, conn: usize) -> Result<Left, String> {
+        let fog = self.set.deepfog;
+        let Some(members) = self.fog_peers.members.as_mut().filter(|m| fog && m.contains(&conn)) else {
+            return Err("not in the deep fog (join it first, or it has cleared)".into());
+        };
+        members.remove(&conn);
+        Ok(if members.is_empty() { Left::Last(self.fog_peers.by_join) } else { Left::Others(members.len()) })
+    }
+
+    /// Connection `conn` went without leaving (closed, crashed): it is no
+    /// longer a member, but the fog stays even if it was the last, for
+    /// nobody would get the diff. The person clears it, or the next session
+    /// that joins carries on with it.
+    pub(crate) fn fog_gone(&mut self, conn: usize) {
+        if let Some(m) = &mut self.fog_peers.members {
+            m.remove(&conn);
+        }
+    }
+
+    /// Whether connection `conn` is in the fog now.
+    pub fn in_fog(&self, conn: usize) -> bool {
+        self.set.deepfog && self.fog_peers.members.as_ref().is_some_and(|m| m.contains(&conn))
     }
 
     /// The buffers that changed since the fog came, with lines added and
@@ -82,6 +152,7 @@ impl Editor {
             b.fog_base = None;
             b.fog.clear();
         }
+        self.fog_peers = Peers::default();
         let (added, removed) = files.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
         if files.is_empty() {
             self.info("deep fog cleared: nothing changed");

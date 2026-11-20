@@ -31,6 +31,12 @@ or install the plugin (`plugin/`, see the README), which does that for you.
 models, which pick better from fewer, and for agents that must not have some
 (those working in a deep fog get neither kiri_fog nor kiri_commit).
 
+`--fog peer` is for Claude Code sessions started separately that work on one
+kiri as equals, with no one to run the others (#88): kiri_fog offers only
+`join`, `leave` and `status`. Each session joins when it starts (the first
+brings the fog) and leaves when it is done; the last to leave gets the diff
+of everything and checks and commits it.
+
 The tools (lines are numbered from 1, as editors show them):
 
     kiri_list_buffers   the files open in the session, with their versions
@@ -43,7 +49,8 @@ The tools (lines are numbered from 1, as editors show them):
     kiri_search         find a regular expression in a file
     kiri_save           write a file to disk
     kiri_commit         commit to git the changes this agent made, and only those
-    kiri_fog            deep fog: enter it, see what changed, clear it (for whoever runs the agents)
+    kiri_fog            deep fog: enter it, see what changed, clear it (for whoever runs the agents);
+                        join it and leave it (for sessions working as equals)
     kiri_agents         the agents connected to the session now, and the file each was last at
     kiri_wait_changes   wait until someone changes a file (--socket only)
 
@@ -268,12 +275,13 @@ TOOLS = [
             "agents' edits go in without anyone minding the order or each other's half-done work, and nobody commits on their own "
             "(kiri_commit is refused). `status`: which files changed since, with lines added and removed (with `path`, that file's "
             "diff). `clear`: the fog clears and the answer is the diff of everything since `enter`, to check (run the tests) and "
-            "commit in one go."
+            "commit in one go. `join` / `leave` are for sessions working as equals with nobody to run them: the first `join` "
+            "brings the fog, and the last `leave` clears it and gets the diff."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["enter", "status", "clear"], "description": "Default: status."},
+                "action": {"type": "string", "enum": ["enter", "status", "clear", "join", "leave"], "description": "Default: status."},
                 "path": {"type": "string", "description": "With status: the diff of this file."},
             },
             "additionalProperties": False,
@@ -292,6 +300,27 @@ TOOLS = [
         },
     },
 ]
+
+# kiri_fog for sessions working as equals (`--fog peer`, #88).
+PEER_FOG = {
+    "name": "kiri_fog",
+    "description": (
+        "Deep fog shared by the sessions working on this editor as equals. `join` when you start: the first one to join brings "
+        "the fog, and from then on everyone's edits go in without minding the order or each other's half-done work; nobody "
+        "commits on their own (kiri_commit is refused). `status`: which files changed since the fog came (with `path`, that "
+        "file's diff). `leave` when your part is done: if others are still in, that is all. If you are the last, the fog clears "
+        "and the answer is the diff of everything: then check it (save the files, build, run the tests, fix what fails) and "
+        "commit only those files, once, for the whole change."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["join", "status", "leave"], "description": "Default: status."},
+            "path": {"type": "string", "description": "With status: the diff of this file."},
+        },
+        "additionalProperties": False,
+    },
+}
 
 
 class ToolError(Exception):
@@ -444,11 +473,13 @@ def numbered(lines, first):
 
 
 class Bridge:
-    def __init__(self, sock_path=None, embed=None, log=None, tools=None, name=None, kiri_bin=None):
+    def __init__(self, sock_path=None, embed=None, log=None, tools=None, name=None, kiri_bin=None, fog=None):
         self.name = name
         self.kiri = Kiri(sock_path, embed, name, kiri_bin=kiri_bin)
-        # The tools offered (`--tools`); None: all of them.
-        self.tools = [t for t in TOOLS if tools is None or t["name"] in tools]
+        # The tools offered (`--tools`); None: all of them. With `--fog
+        # peer`, kiri_fog only joins, leaves and tells.
+        self.fog = fog
+        self.tools = [PEER_FOG if fog == "peer" and t["name"] == "kiri_fog" else t for t in TOOLS if tools is None or t["name"] in tools]
         self.log = log          # file to note each tool call in (for experiments)
         self.watch = None       # a second connection, subscribed to changes
         self.seen = {}          # path -> version when last reported
@@ -925,16 +956,31 @@ class Bridge:
 
     def kiri_fog(self, args):
         action = args.get("action", "status")
-        params = {"enter": True} if action == "enter" else {"clear": True} if action == "clear" else {}
-        if action not in ("enter", "clear", "status"):
-            raise ToolError("action is enter, status or clear")
-        if args.get("path") and action != "clear":
+        allowed = ("join", "status", "leave") if self.fog == "peer" else ("enter", "status", "clear", "join", "leave")
+        if action not in allowed:
+            raise ToolError(f"action is {', '.join(allowed[:-1])} or {allowed[-1]}")
+        params = {} if action == "status" else {action: True}
+        if args.get("path") and action in ("enter", "status"):
             params["path"] = self.path(args)
         r = self.kiri.call("fog", **params)
+        if action == "join":
+            if r["brought"]:
+                return "joined the deep fog: you brought it, and its diff starts now. Call kiri_fog with `leave` when your part is done."
+            return f"joined the deep fog: {r['members']} member(s) now, you included. Call kiri_fog with `leave` when your part is done."
+        if action == "leave" and not r["last"]:
+            return f"left the deep fog; {r['members']} other member(s) still in it. The last one to leave checks and commits the whole change."
         rows = [f"{f['path']}\t+{f['added']} -{f['removed']}" for f in r["files"]]
-        head = {"enter": "deep fog is on" if r["deepfog"] else "deep fog is off",
-                "status": "deep fog is on" if r["deepfog"] else "deep fog is off",
-                "clear": "deep fog cleared"}[action]
+        if action == "leave" and r["deepfog"]:
+            head = ("you were the last to leave, but this fog was brought by someone else (`:set deepfog` or `enter`) and stays for "
+                    "them to clear: do not commit. Deep fog is on")
+        elif action == "leave":
+            head = ("you were the last to leave: the deep fog cleared. Now save these files, build, run the tests and fix what fails, "
+                    "then `git add` only these files and commit once for the whole change (if the tests cannot be made to pass, do not "
+                    "commit: tell the person what fails). Deep fog cleared")
+        else:
+            head = {"enter": "deep fog is on" if r["deepfog"] else "deep fog is off",
+                    "status": "deep fog is on" if r["deepfog"] else "deep fog is off",
+                    "clear": "deep fog cleared"}[action]
         out = head + (": nothing changed" if not rows else ". Changed since it came:\n" + "\n".join(rows))
         if r.get("diff"):
             out += "\n\n" + r["diff"]
@@ -956,7 +1002,8 @@ class Bridge:
                 continue
             name = a["name"] or f"(no name, connection {a['connection']})"
             me = " (you)" if a["name"] == (self.name or f"agent-{os.getpid()}") else ""
-            rows.append(f"{name}{me}\tquiet for {a['idle_s']:g} s\t{a['file'] or '-'}")
+            fog = "\tin the deep fog" if a.get("fog") else ""
+            rows.append(f"{name}{me}\tquiet for {a['idle_s']:g} s\t{a['file'] or '-'}{fog}")
         return f"{len(rows)} agent(s) connected now:\n" + "\n".join(rows)
 
     def kiri_search(self, args):
@@ -1070,6 +1117,7 @@ def main():
     ap.add_argument("--log", metavar="FILE", help="append one JSON line per tool call (tool, time taken, ok / conflict / error)")
     ap.add_argument("--tools", metavar="LIST", help="offer only these tools, by name, comma-separated (e.g. kiri_read,kiri_replace,kiri_save)")
     ap.add_argument("--name", help="the name this agent goes by in the session (default: agent-<pid>)")
+    ap.add_argument("--fog", choices=["peer"], help="peer: a session working as an equal of others (kiri_fog only joins, leaves and tells)")
     opts = ap.parse_args()
     tools = None
     if opts.tools:
@@ -1079,7 +1127,7 @@ def main():
             ap.error(f"unknown tools: {', '.join(sorted(unknown))} (there are: {', '.join(t['name'] for t in TOOLS)})")
     # (The socket path is used as given: Unix socket paths are limited to
     # about 100 bytes, and a relative one may be the only one short enough.)
-    bridge = Bridge(opts.socket, opts.embed, opts.log, tools, opts.name, opts.kiri)
+    bridge = Bridge(opts.socket, opts.embed, opts.log, tools, opts.name, opts.kiri, opts.fog)
     # MCP over stdio: one JSON-RPC message per line, both ways.
     for line in sys.stdin:
         line = line.strip()
