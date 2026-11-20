@@ -533,11 +533,13 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
         (true, false) => " [+]",
         (false, false) => "",
     };
+    // The agents working in this session now (#81), on the active window.
+    let flag = if active && ed.set.showagents && ed.agents > 0 { format!("{flag} 霧 {}", ed.agents) } else { flag.to_string() };
     let mut name = b.display_name();
     // Room for " name[+]". Like Vim, a long name is cut from the left to keep
     // the right part; only when that would leave the name fewer than 8
     // columns (narrow windows) is the right part dropped instead.
-    let room = text_w.saturating_sub(x - ox + flag.len() + 1);
+    let room = text_w.saturating_sub(x - ox + flag.width() + 1);
     let show_right = room >= rw + 1 + name.width().min(8);
     let avail = if show_right { room - rw - 1 } else { room };
     if name.width() > avail {

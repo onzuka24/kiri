@@ -36,7 +36,12 @@ The tools (lines are numbered from 1, as editors show them):
     kiri_save           write a file to disk
     kiri_commit         commit to git the changes this agent made, and only those
     kiri_fog            deep fog: enter it, see what changed, clear it (for whoever runs the agents)
+    kiri_agents         the agents connected to the session now, and the file each was last at
     kiri_wait_changes   wait until someone changes a file (--socket only)
+
+In a shared session the bridge says who it is (`hello`, the name from
+`--name`, else `agent-<pid>`), so that the person at the screen and the
+agent that runs the others can see who is there now (kiri_agents).
 
 Edits never clobber someone else's work: `kiri_replace` and `kiri_edit` go in
 only if the text they replace is still what the caller read. If it is not,
@@ -241,6 +246,14 @@ TOOLS = [
         },
     },
     {
+        "name": "kiri_agents",
+        "description": (
+            "Who is working in this session now, for whoever runs a team of agents: each connected agent's name, how long it "
+            "has been quiet, and the file it was last at. An agent that disconnected is gone from the list (it is done)."
+        ),
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
         "name": "kiri_fog",
         "description": (
             "Deep fog, for whoever runs a team of agents on this session (not for the agents themselves). `enter`: from now on the "
@@ -281,8 +294,9 @@ class Kiri:
     """A connection to kiri's JSON-lines RPC: a `--listen` socket, or the
     stdio of a `kiri --embed` started here."""
 
-    def __init__(self, sock_path=None, embed=None):
+    def __init__(self, sock_path=None, embed=None, name=None, role="agent"):
         self.sock_path, self.embed = sock_path, embed
+        self.name, self.role = name, role
         self.r = self.w = self.proc = None
         self.n = 0
 
@@ -301,6 +315,11 @@ class Kiri:
             self.sock = s
             self.r = s.makefile("r", encoding="utf-8")
             self.w = s.makefile("w", encoding="utf-8")
+            # Say who this is (a kiri from before #81 does not know `hello`).
+            try:
+                self.call("hello", name=self.name or f"agent-{os.getpid()}", role=self.role)
+            except ToolError:
+                pass
 
     def close(self):
         for f in (self.r, self.w):
@@ -357,8 +376,9 @@ def numbered(lines, first):
 
 
 class Bridge:
-    def __init__(self, sock_path=None, embed=None, log=None, tools=None):
-        self.kiri = Kiri(sock_path, embed)
+    def __init__(self, sock_path=None, embed=None, log=None, tools=None, name=None):
+        self.name = name
+        self.kiri = Kiri(sock_path, embed, name)
         # The tools offered (`--tools`); None: all of them.
         self.tools = [t for t in TOOLS if tools is None or t["name"] in tools]
         self.sock_path = sock_path
@@ -855,6 +875,18 @@ class Bridge:
             out += f"\n\n(the diff is too large to show: {r['diff_omitted']})"
         return out
 
+    def kiri_agents(self, args):
+        if not self.sock_path:
+            return "only you: this editor is private to you (--embed)"
+        rows = []
+        for a in self.kiri.call("agents")["agents"]:
+            if a["role"] == "viewer":
+                continue
+            name = a["name"] or f"(no name, connection {a['connection']})"
+            me = " (you)" if a["name"] == (self.name or f"agent-{os.getpid()}") else ""
+            rows.append(f"{name}{me}\tquiet for {a['idle_s']:g} s\t{a['file'] or '-'}")
+        return f"{len(rows)} agent(s) connected now:\n" + "\n".join(rows)
+
     def kiri_search(self, args):
         path = self.path(args)
         limit = int(args.get("limit") or 100)
@@ -880,7 +912,8 @@ class Bridge:
             raise ToolError("kiri_wait_changes needs a shared session (--socket); this editor is private to you")
         timeout = float(args.get("timeout_seconds") or 30)
         if self.watch is None:
-            self.watch = Kiri(self.sock_path)
+            # Only watches: not one more agent in the list.
+            self.watch = Kiri(self.sock_path, name=f"{self.name or f'agent-{os.getpid()}'} (watch)", role="viewer")
             st = self.watch.call("subscribe")
             self.seen = {b["path"]: b["version"] for b in st["buffers"]}
         deadline = time.time() + timeout
@@ -962,6 +995,7 @@ def main():
     g.add_argument("--embed", metavar="KIRI", help="start a private `KIRI --embed` instead")
     ap.add_argument("--log", metavar="FILE", help="append one JSON line per tool call (tool, time taken, ok / conflict / error)")
     ap.add_argument("--tools", metavar="LIST", help="offer only these tools, by name, comma-separated (e.g. kiri_read,kiri_replace,kiri_save)")
+    ap.add_argument("--name", help="the name this agent goes by in the session (default: agent-<pid>)")
     opts = ap.parse_args()
     tools = None
     if opts.tools:
@@ -971,7 +1005,7 @@ def main():
             ap.error(f"unknown tools: {', '.join(sorted(unknown))} (there are: {', '.join(t['name'] for t in TOOLS)})")
     # (The socket path is used as given: Unix socket paths are limited to
     # about 100 bytes, and a relative one may be the only one short enough.)
-    bridge = Bridge(opts.socket, opts.embed, opts.log, tools)
+    bridge = Bridge(opts.socket, opts.embed, opts.log, tools, opts.name)
     # MCP over stdio: one JSON-RPC message per line, both ways.
     for line in sys.stdin:
         line = line.strip()

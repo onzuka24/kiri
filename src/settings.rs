@@ -44,6 +44,9 @@ pub struct Settings {
     /// Show the marks (`a`-`z`, `A`-`Z`) beside the line numbers, in two
     /// more columns of the gutter. kiri only (`silent! set …`); off.
     pub showmarks: bool,
+    /// Show on the status line how many agents are connected (#81). kiri
+    /// only (`silent! set …`); on: it costs nothing without `--listen`.
+    pub showagents: bool,
     /// The global values of the options each buffer has its own copy of:
     /// what a new buffer starts with.
     pub buf: BufOpts,
@@ -172,6 +175,7 @@ impl Default for Settings {
             ideographicspace: true,
             deepfog: false,
             showmarks: false,
+            showagents: true,
             buf: BufOpts::default(),
         }
     }
@@ -184,10 +188,10 @@ pub enum Opt<'a> {
 }
 
 /// The names shown by `:set` without arguments, in this order.
-pub const ALL: [&str; 36] = [
+pub const ALL: [&str; 37] = [
     "number", "relativenumber", "tabstop", "shiftwidth", "expandtab", "autoindent", "smartindent", "ignorecase", "smartcase", "hlsearch", "incsearch", "wrapscan", "scrolloff", "syntax",
     "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir", "timeout", "timeoutlen", "softtabstop", "smarttab", "list", "listchars", "clipboard",
-    "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks",
+    "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks", "showagents",
 ];
 
 /// A set of options that `:set` arguments can be applied to.
@@ -308,6 +312,7 @@ impl Options for Settings {
             "ideographicspace" | "ids" => ("ideographicspace", Opt::Bool(&mut self.ideographicspace)),
             "deepfog" => ("deepfog", Opt::Bool(&mut self.deepfog)),
             "showmarks" => ("showmarks", Opt::Bool(&mut self.showmarks)),
+            "showagents" => ("showagents", Opt::Bool(&mut self.showagents)),
             _ => return None,
         })
     }
