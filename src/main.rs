@@ -8,6 +8,7 @@ use crossterm::event::{self, DisableBracketedPaste, DisableFocusChange, EnableBr
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{cursor::SetCursorStyle, execute};
 
+use kiri::builtin::fogofwar;
 use kiri::builtin::ime::Ime;
 use kiri::editor::Editor;
 use kiri::key::Key;
@@ -231,7 +232,8 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
     let mut term = render::Terminal::default();
     let mut hub = server::Hub::default();
     // The input source (#57): focus events are asked for only while
-    // 'imeauto' is on, and nothing is switched before the first frame.
+    // 'imeauto' or 'gaslight' (#39) is on, and nothing is switched before
+    // the first frame.
     let mut ime = Ime::default();
     let (mut focus, mut started) = (false, false);
     let res = (|| -> io::Result<()> {
@@ -244,8 +246,8 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
             if ed.quit {
                 return Ok(());
             }
-            if ed.set.imeauto != focus {
-                focus = ed.set.imeauto;
+            if (ed.set.imeauto || ed.set.gaslight) != focus {
+                focus = !focus;
                 if focus {
                     execute!(out, EnableFocusChange)?;
                 } else {
@@ -264,6 +266,7 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         let before = ed.mode;
                         ed.flush_keys();
+                        fogofwar::seen(&mut ed);
                         ime.mode_changed(&ed.set, before, ed.mode);
                         hub.notify(&ed);
                         continue;
@@ -278,6 +281,8 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
             batch.extend(rx.try_iter());
             for m in batch {
                 let before = ed.mode;
+                // What the person does, as opposed to agents (#41).
+                let person = matches!(m, Msg::Term(_));
                 match m {
                     Msg::Term(Event::Key(k)) => {
                         if let Some(k) = to_key(k) {
@@ -286,10 +291,16 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
                     }
                     Msg::Term(Event::Paste(s)) => ed.paste(&s),
                     Msg::Term(Event::Resize(..)) => term.invalidate(),
-                    Msg::Term(Event::FocusGained) => ime.refresh(&ed.set, ed.mode),
+                    Msg::Term(Event::FocusGained) => {
+                        ime.refresh(&ed.set, ed.mode);
+                        kiri::builtin::gaslight::focus(&mut ed);
+                    }
                     Msg::Term(_) => {}
                     Msg::Server(req) => hub.handle(&mut ed, req),
                     Msg::Wake => ed.take_background(),
+                }
+                if person {
+                    fogofwar::seen(&mut ed);
                 }
                 ime.mode_changed(&ed.set, before, ed.mode);
                 if ed.quit {
@@ -300,6 +311,7 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
         }
     })();
     restore_terminal();
+    kiri::builtin::brainfog::quit(&mut ed);
     if let Some(p) = &listen {
         let _ = std::fs::remove_file(p);
     }
@@ -341,6 +353,11 @@ fn main() {
         }
     };
     let mut ed = Editor::new();
+    // Where the files were left (#40): only for the person at the screen,
+    // and not with `--clean` (as Neovim's ShaDa).
+    if !args.clean && !args.headless && !args.embed {
+        ed.brainfog.dir = Some(kiri::undo::state_dir());
+    }
     if args.headless || args.embed {
         ed.regs.no_clipboard = true;
     } else if let Ok((w, h)) = terminal::size() {

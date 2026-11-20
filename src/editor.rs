@@ -205,6 +205,13 @@ pub struct Editor {
     pub(crate) blame: Vec<crate::builtin::git::Blame>,
     /// Diff mode (#15, `builtin::diffview`).
     pub(crate) diff: crate::builtin::diffview::Diff,
+    /// `:BrainFog` and the place each file was left (#40, `builtin::brainfog`).
+    pub brainfog: crate::builtin::brainfog::BrainFog,
+    /// `:Fog` and `:FogOfWar` (#41, `builtin::fogofwar`).
+    pub fogs: crate::builtin::fogofwar::Fogs,
+    /// The question before writing over a file changed outside (#39,
+    /// `builtin::gaslight`).
+    pub gaslight: crate::builtin::gaslight::Gaslight,
 }
 
 /// A key (or `<Cmd>`) waiting in the typeahead.
@@ -331,6 +338,9 @@ impl Editor {
             scb_last: None,
             blame: Vec::new(),
             diff: Default::default(),
+            brainfog: Default::default(),
+            fogs: Default::default(),
+            gaslight: Default::default(),
         }
     }
 
@@ -423,6 +433,7 @@ impl Editor {
         }
         self.info(msg);
         self.buf_read_events(existed);
+        crate::builtin::brainfog::opened(self);
         Ok(())
     }
 
@@ -516,7 +527,8 @@ impl Editor {
     /// Show buffer `i` in the active window, as `CTRL-O` does: no jump.
     pub(crate) fn show_buffer(&mut self, i: usize) {
         if i < self.bufs.len() {
-            if i != self.cur {
+            let switched = i != self.cur;
+            if switched {
                 // The buffer left is the window's alternate file (`#`).
                 let id = self.buf().id;
                 let w = self.win_idx(self.win);
@@ -525,6 +537,9 @@ impl Editor {
             self.cur = i;
             self.mode = Mode::Normal;
             self.pending.clear();
+            if switched {
+                crate::builtin::gaslight::entered(self);
+            }
         }
     }
 
@@ -719,6 +734,7 @@ impl Editor {
             self.msg = None;
         }
         self.want = Want::Update;
+        self.bufm().changelist.next_key();
         match self.mode {
             Mode::Normal => self.normal_key(key),
             Mode::Insert | Mode::Replace => self.insert_key(key),
@@ -797,6 +813,7 @@ impl Editor {
     /// the file itself is written (`:wq` still quits).
     pub(crate) fn written(&mut self, i: usize) {
         self.lint_written(i);
+        crate::builtin::gaslight::written(&mut self.bufs[i]);
         let dir = self.undo_dir();
         let undofile = self.set.undofile;
         let b = &mut self.bufs[i];
@@ -859,6 +876,9 @@ impl Editor {
             return;
         }
         if self.explorer_key(key) {
+            return;
+        }
+        if key == Key::Enter && self.pending.is_empty() && crate::builtin::brainfog::enter(self) {
             return;
         }
         // `<CR>` in the window of the quickfix list goes to the entry.
@@ -981,6 +1001,8 @@ impl Editor {
             }
             Act::TabNext => self.tab_next(cmd.count),
             Act::TabPrev => self.tab_prev(cmd.count),
+            Act::ChangeOlder => crate::builtin::brainfog::step(self, -(n as isize)),
+            Act::ChangeNewer => crate::builtin::brainfog::step(self, n as isize),
             Act::Repeat => self.repeat(cmd.count),
             Act::Visual => self.enter_visual(Mode::Visual),
             Act::VisualLine => self.enter_visual(Mode::VisualLine),
@@ -2957,7 +2979,7 @@ impl Editor {
 
     fn cmdline_key(&mut self, key: Key) {
         self.want = Want::Keep;
-        if self.cmd_kind == CmdKind::Prompt && self.explorer_prompt_key(key) {
+        if self.cmd_kind == CmdKind::Prompt && (crate::builtin::gaslight::prompt_key(self, key) || self.explorer_prompt_key(key)) {
             return;
         }
         if let Some(r) = &mut self.dot_rec {
@@ -3059,7 +3081,10 @@ impl Editor {
         let bid = self.buf().id;
         self.undo_managed = false;
         if let Err(e) = self.exec_ex(text) {
-            self.error(e);
+            // Writing over a file changed outside: asked as in Vim.
+            if !(e == crate::builtin::gaslight::CHANGED && crate::builtin::gaslight::ask(self, text)) {
+                self.error(e);
+            }
         }
         if !self.undo_managed && !matches!(self.mode, Mode::Insert | Mode::Replace) {
             self.commit_undo(bid, snap);

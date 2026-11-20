@@ -153,6 +153,9 @@ pub enum Act {
     /// `g-` / `g+`: to the text state before / after, in time.
     Earlier,
     Later,
+    /// `g;` / `g,`: back / forward in the change list (#40).
+    ChangeOlder,
+    ChangeNewer,
     /// `gt` / `gT`: the next tab page (or number `count`) / `count` back.
     TabNext,
     TabPrev,
@@ -599,6 +602,8 @@ pub fn parse_normal(keys: &[Key]) -> Parsed<Cmd> {
             Some(Char('v')) => Act::Reselect,
             Some(Char('-')) => Act::Earlier,
             Some(Char('+')) => Act::Later,
+            Some(Char(';')) => Act::ChangeOlder,
+            Some(Char(',')) => Act::ChangeNewer,
             Some(Char('t')) => Act::TabNext,
             Some(Char('T')) => Act::TabPrev,
             _ => match parse_motion(keys, i) {
