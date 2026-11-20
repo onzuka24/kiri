@@ -112,6 +112,10 @@ pub struct Editor {
     /// A space was typed in this Insert mode: `<BS>` then takes spaces one
     /// by one, even with 'softtabstop' (Vim's `inserted_space`).
     typed_space: bool,
+    /// The line where this Insert mode put indent of its own (`o`, `O`,
+    /// `cc`, `<CR>`): `<Esc>` drops it if nothing else was typed there.
+    /// Blanks that were already on the line stay (Vim's `did_ai`).
+    ai_line: Option<usize>,
     replace_backup: Vec<Option<char>>,
     undo_snap: Option<(usize, Snapshot)>,
     pub(crate) undo_suspend: usize,
@@ -245,6 +249,7 @@ impl Editor {
             insert_prefix: None,
             insert_ctrl_r: false,
             typed_space: false,
+            ai_line: None,
             replace_backup: Vec::new(),
             undo_snap: None,
             undo_suspend: 0,
@@ -1667,6 +1672,9 @@ impl Editor {
                     }
                 }
                 self.begin_insert_mode(1, None);
+                if let Range::Lines(a, _) = r {
+                    self.ai_line = Some(a);
+                }
             }
             Op::Indent | Op::Dedent => {
                 let (a, z) = self.range_lines(r);
@@ -2058,6 +2066,7 @@ impl Editor {
         self.insert_prefix = prefix;
         self.replace_backup.clear();
         self.typed_space = false;
+        self.ai_line = if prefix.is_some() { Some(self.buf().cursor.line) } else { None };
     }
 
     fn insert_key(&mut self, key: Key) {
@@ -2235,6 +2244,7 @@ impl Editor {
         };
         b.insert(idx, &format!("\n{indent}"));
         b.cursor = Pos::new(cur.line + 1, indent.chars().count());
+        self.ai_line = Some(cur.line + 1);
     }
 
     /// The cursor is in the indent: only blanks before it.
@@ -2352,10 +2362,11 @@ impl Editor {
         }
         self.insert_count = 1;
         let ai = self.buf().opt.autoindent;
+        let ai_line = self.ai_line.take();
         let b = self.bufm();
         let l = b.cursor.line;
         // Drop indentation left behind on a line where nothing was typed.
-        if ai && b.line_len(l) > 0 && b.line_slice(l).chars().all(|c| c == ' ' || c == '\t') && b.cursor.col == b.line_len(l) {
+        if ai && ai_line == Some(l) && b.line_len(l) > 0 && b.line_slice(l).chars().all(|c| c == ' ' || c == '\t') && b.cursor.col == b.line_len(l) {
             let (s, e) = (b.line_start(l), b.line_end(l));
             b.remove(s..e);
             b.cursor.col = 0;

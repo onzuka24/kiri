@@ -147,6 +147,9 @@ CASES = [
   *[("one two\nthree four\nfive six\n", k) for k in ["vp", "vpx", "lvlp", "Vp", "\"avp", "vyjvp", "vP", "vPx", "jVjpx", "<C-v>jlpx", "vlp.", "vlP.", "lvjpu", "wviwpu", "wvePu", "jllVkpu", "jllVpu"]],
   # `^` on a line of only blanks goes to the last blank (#46).
   *[("abc\n   \nxyz\n", k) for k in ["jd^", "jld^", "j$d^", "j^x", "j0^x", "jc^z<Esc>", "jy^P", "jv^d", "j^", "j$^"]],
+  # Leaving Insert mode keeps blanks that were already on the line; only indent it put itself goes (#46).
+  *[("abc\n   \nxyz\n", k) for k in ["jA<Esc>", "jI<Esc>", "jA<Esc>x", "jI<Esc>x", "ja<Esc>x", "jAx<Esc>", "jix<Esc>", "jo<Esc>",
+                                    "jo<Esc>x", "jO<Esc>x", "jcc<Esc>", "jcc<Esc>x", "j3o<Esc>", "jA<Esc>.x"]],
 ]
 # Mappings: the same kirirc is read by Neovim (`nvim --clean -u`) and kiri.
 MAPRC = """\" a comment
