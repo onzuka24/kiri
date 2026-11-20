@@ -25,7 +25,7 @@ COMMANDS = ["cargo build --release", "cargo test", "cargo clippy --all-targets",
 ATTRIBUTION = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 COMMON = f"""You are working on kiri, a Vim-compatible editor in Rust (this repository; read CLAUDE.md for how it is built and checked).
-Two other agents are fixing other items of issue #46 AT THE SAME TIME, in the same files (most likely src/editor.rs and
+Other agents are fixing other items of issue #46 AT THE SAME TIME, in the same files (most likely src/editor.rs and
 tools/vim_compat.py), through the same editor session. So:
 
 - Read and change files ONLY with the kiri tools (kiri_read, kiri_search, kiri_replace, kiri_write, ...). Do not use any other
@@ -36,6 +36,8 @@ tools/vim_compat.py), through the same editor session. So:
   kiri_wait_changes (timeout_seconds 60) and try again. Do not "fix" their code.
 - An edit can be refused because the text changed under you: read again and redo it.
 - You may run only these commands: {", ".join(f"`{c} ...`" for c in COMMANDS)}. The build is shared: it may wait for a lock.
+- Run each command on its own (no `;`, `&&` or pipes into other programs: they are refused). The fuzz test is run after
+  you are done; do not run it.
 - Check your fix with the differential test against Neovim, e.g. `python3 tools/vim_compat.py --no-vim -k "dge" target/release/kiri`
   (after `cargo build --release`), and run `cargo test` before you commit.
 - Add your keys as cases to CASES in tools/vim_compat.py (text, keys), next to the other cases of issue #46 if there are any.
@@ -73,6 +75,73 @@ registers as any delete would. kiri does nothing. Neovim, on "one two\\nthree fo
 - `"avp` -> "ne two\\n...", register " holds "o"
 - `vyjvp` (a non-empty register) already matches Neovim; keep it working.
 Commit message: "Delete the selection on vp with an empty register (#46)".""",
+    # Second run: the other six items of #46.
+    "caret": """Your item: `^` on a line that holds only blanks.
+
+On a line of only spaces, Neovim's `^` goes to the LAST blank (there is no non-blank), so `d^` deletes up to it, exclusive.
+kiri treats it as the end of the line. Neovim, on "abc\\n   \\nxyz\\n" (line 2 is three spaces):
+- `jd^`  -> line 2 is " " (one space), cursor 2:1, register " holds "  " (two spaces, characterwise)
+- `jld^` -> line 2 is "  ", cursor 2:2, register " holds " "
+- `j$d^` -> nothing changes, cursor 2:3, no register written
+Commit message: "Go to the last blank with ^ on a line of blanks (#46)".""",
+    "blankins": """Your item: leaving Insert mode on a line that holds only blanks.
+
+kiri removes the indent that autoindent put on a line when you leave Insert mode without typing anything. It also does that to
+blanks that were already there: on a line of only spaces, `A<Esc>` and `I<Esc>` empty the line. Neovim only removes indent it
+inserted itself. Neovim, on "abc\\n   \\nxyz\\n" (line 2 is three spaces):
+- `jA<Esc>`  -> nothing changes, cursor 2:3
+- `jI<Esc>`  -> nothing changes, cursor 2:3
+- `jA<Esc>x` -> line 2 is "  ", cursor 2:2, register " holds " "
+- `jAx<Esc>`, `jix<Esc>`, `jo<Esc>`, `jcc<Esc>` already match Neovim (`o<Esc>` and `cc<Esc>` do remove the indent they made);
+  keep them working.
+Commit message: "Keep blanks that were there when leaving Insert mode (#46)".""",
+    "brace": """Your item: `i{` / `a{` (and the other bracket objects) when the cursor is not inside a block.
+
+When the cursor is not inside a `{...}` block, Neovim looks forward for the next `{`, also on later lines, and acts on that
+block. kiri does nothing. Neovim, on TEXT = "The (quick) brown 12 fox.\\n\\nx\\n   \\n  two \\"words\\" {here}\\nlast 7\\n":
+- `di{`, `jdi{`, `4Gdi{` -> line 5 is "  two \\"words\\" {}", cursor 5:16, register " holds "here"
+- `ci{z<Esc>` -> line 5 is "  two \\"words\\" {z}", register " holds "here"
+- `jyi{` -> nothing changes, cursor 5:16, register " holds "here"
+- `4Gdi(` -> nothing changes (no `(` after the cursor), cursor 4:1
+- `di(` on line 1 already works (the `(` is on the same line); keep it working.
+Check with the differential test whether `di[`, `di<` and `a{` behave the same way in Neovim, and match it.
+Commit message: "Look forward for the block of i{ and a{ (#46)".""",
+    "blankword": """Your item: word motions over a line of only blanks, for `d` and `c`.
+
+`w` in Vim stops at an empty line but not at a line of only blanks. kiri gets the delete wrong when `dw`, `d2w`, `c2w` go
+over a line of blanks: it deletes whole lines. Neovim, on TEXT = "The (quick) brown 12 fox.\\n\\nx\\n   \\n  two \\"words\\" {here}\\nlast 7\\n"
+(line 3 is "x", line 4 is three spaces):
+- `jjdw`   -> line 3 is "" (only the x goes), cursor 3:1, register " holds "x" (characterwise)
+- `jd2w`   -> lines 2 and 3 go: "The ...\\n   \\n  two ...", cursor 2:1, register " holds "\\nx\\n" (LINEWISE)
+- `jjd2w`  -> "The ...\\n\\n\\"words\\" {here}\\nlast 7\\n", cursor 3:1, register " holds "x\\n   \\n  two " (characterwise)
+- `3jd2w`  -> "...\\nx\\n\\"words\\" {here}\\n...", cursor 4:1, register " holds "   \\n  two "
+- `3jd3w`  -> "...\\nx\\nwords\\" {here}\\n...", register " holds "   \\n  two \\""
+- `jd5w`   -> "The ...\\n\\" {here}\\nlast 7\\n", cursor 2:1, register " holds "\\nx\\n   \\n  two \\"words" (characterwise)
+- `jc2wz<Esc>` -> "The ...\\nz\\n   \\n  two ...", register " holds "\\nx"
+Commit message: "Get dw and cw right over lines of blanks (#46)".""",
+    "emptyaw": """Your item: `aw` / `aW` on an empty line.
+
+On an empty line, Neovim's `aw` takes the line break and the next word (with the blanks before it); on an empty line followed
+by empty lines, those lines. kiri's `aw` fails there. Neovim, on "one two\\n\\nthree four\\n\\n\\nfive\\n" (lines 2, 4 and 5 empty):
+- `jdaw`  -> "one two\\n four\\n\\n\\nfive\\n", cursor 2:1, register " holds "\\nthree" (characterwise)
+- `jvawd`, `jdaW` -> the same; `jyaw` -> nothing changes, register " holds "\\nthree"
+- `jcawz<Esc>` -> "one two\\nz four\\n...", register " holds "\\nthree"
+- `jdawx` -> "one two\\nfour\\n...", register " holds " "
+- `jjjdaw` -> "one two\\n\\nthree four\\nfive\\n", cursor 4:1, register " holds "\\n\\n" (LINEWISE)
+- `jjjjdaw` -> "one two\\n\\nthree four\\n\\n", cursor 4:1, register " holds "\\nfive\\n" (LINEWISE)
+- `jdiw` and `jviwd` already match Neovim; keep them working.
+Commit message: "Make aw work on an empty line (#46)".""",
+    "xundo": """Your item: `u` after a command that changed nothing.
+
+In Neovim, `x` on an empty line changes nothing but still starts an undo step, so a `u` right after it undoes nothing (the
+change before it stays). kiri's `u` undoes the change before. Neovim, on "one two\\n\\nthree four\\n\\n\\nfive\\n":
+- `ixx<Esc>jxu` -> line 1 is still "xxone two", cursor 2:1
+- `ixx<Esc>jxuu` -> line 1 is "one two" (the second u undoes the insert), cursor 1:1
+- `dwjxu` -> line 1 is still "two", cursor 2:1
+- `jxu`, `jXu`, `jdlu`, `jx.u` already match Neovim; keep them working.
+Find out with the differential test which other commands that change nothing behave like this (`X` in column 1, `dl` on an
+empty line, `r` past the end, `J` on the last line, ...) and match what you find.
+Commit message: "Start an undo step for a change that changed nothing (#46)".""",
 }
 
 
@@ -116,7 +185,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("results")
     ap.add_argument("--model", default="opus")
-    ap.add_argument("--only", nargs="*", help="run only these items")
+    ap.add_argument("--only", nargs="*", default=["dge", "count", "vp"], help="run only these items (default: the first run's three)")
     opts = ap.parse_args()
     if subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, capture_output=True, text=True).stdout.strip():
         sys.exit("the working tree has changes: commit or stash them first (the agents commit onto the current branch)")

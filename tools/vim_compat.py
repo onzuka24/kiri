@@ -145,6 +145,38 @@ CASES = [
   *[("one two\nthree four\nfive six\n", k) for k in ["wviwdu", "wvbdu", "jllVdu", "jllVkdu", "jllVjdu", "kllVjdu", "wvjdu", "lvjJu", "wvlrxu", "wvj>u", "jwvkyjviwpu"]],
   # Visual put with an empty register still deletes the selection (#46).
   *[("one two\nthree four\nfive six\n", k) for k in ["vp", "vpx", "lvlp", "Vp", "\"avp", "vyjvp", "vP", "vPx", "jVjpx", "<C-v>jlpx", "vlp.", "vlP.", "lvjpu", "wviwpu", "wvePu", "jllVkpu", "jllVpu"]],
+  # `^` on a line of only blanks goes to the last blank (#46).
+  *[("abc\n   \nxyz\n", k) for k in ["jd^", "jld^", "j$d^", "j^x", "j0^x", "jc^z<Esc>", "jy^P", "jv^d", "j^", "j$^"]],
+  # Leaving Insert mode keeps blanks that were already on the line; only indent it put itself goes (#46).
+  *[("abc\n   \nxyz\n", k) for k in ["jA<Esc>", "jI<Esc>", "jA<Esc>x", "jI<Esc>x", "ja<Esc>x", "jAx<Esc>", "jix<Esc>", "jo<Esc>",
+                                    "jo<Esc>x", "jO<Esc>x", "jcc<Esc>", "jcc<Esc>x", "j3o<Esc>", "jA<Esc>.x"]],
+  # i{ / a{ outside a block use the next block after the cursor, also on later lines (#46).
+  *[("The (quick) brown 12 fox.\n\nx\n   \n  two \"words\" {here}\nlast 7\n", k) for k in [
+      "di{", "jdi{", "4Gdi{", "ci{z<Esc>", "jyi{", "4Gdi(", "di(", "da{", "jda{", "jca{z<Esc>", "jdi[", "jdi<", "Gdi{", "5G$di{", "4Ggqi{", "jgwa{"]],
+  *[("a\nb [x] <y> (z) {w}\n[p]\n", k) for k in [
+      "di[", "da[", "di<", "da<", "di(", "da(", "di{", "da{", "jwwwwdi[", "jwwwwdi<", "jwwwwdi(", "jwwwwda[", "yi[P", "d2i["]],
+  # `aw` on an empty line takes the line break and the next word, or the empty lines after it (#46).
+  *[("one two\n\nthree four\n\n\nfive\n", k) for k in [
+      "jdaw", "jvawd", "jdaW", "jyaw", "jcawz<Esc>", "jdawx", "jjjdaw", "jjjjdaw", "jdiw", "jviwd", "jyawP", "jjjyawP",
+      "jjjjyawP", "jdaw.", "jjjcawz<Esc>", "jjjjcawz<Esc>", "jjjvawd", "jjjjvawd", "jvawy"]],
+  *[("a\n\n   b c\n\n", k) for k in ["jdaw", "jyawP", "jjjdaw", "jjjyaw"]],
+  # `w` stops at an empty line but not at a line of only blanks, for `d` and `c` (#46).
+  *[("The (quick) brown 12 fox.\n\nx\n   \n  two \"words\" {here}\nlast 7\n", k) for k in [
+      "jjdw", "jd2w", "jjd2w", "3jd2w", "3jd3w", "jd5w", "jc2wz<Esc>", "jjc2wz<Esc>", "3jc2wz<Esc>", "3jdw", "3jcwz<Esc>",
+      "jjdW", "jd2W", "jjd3w", "3jd2W", "4jdw", "jjcwz<Esc>", "jdw", "jcwz<Esc>", "jd3w", "$d2w", "$dw", "$c2wz<Esc>"]],
+  # A change that changed nothing is still an undo step: `u` right after it undoes nothing (#46).
+  # Not so for a failed command (`r` past the end, `J` on the last line, `~` on an empty line) or `D` / `diw` on an empty line.
+  *[("one two\n\nthree four\n\n\nfive\n", k) for k in [
+      "jxu", "jXu", "jdlu", "jx.u", "dwjxu", "ixx<Esc>jxu", "ixx<Esc>jxuu", "ixx<Esc>jXu", "ixx<Esc>jdlu", "ixx<Esc>jx.u",
+      "ixx<Esc>jx.uu", "ixx<Esc>0Xu", "ixx<Esc>jdhu", "ixx<Esc>jrxu", "ixx<Esc>5rxu", "ixx<Esc>GJu", "ixx<Esc>jdiwu",
+      "ixx<Esc>j~u", "ixx<Esc>j<C-a>u", "ixx<Esc><C-a>u", "ixx<Esc>j>>u", "ixx<Esc>j<<u", "ixx<Esc>jgUiwu", "ixx<Esc>jg~~u",
+      "ixx<Esc>jgqqu", "ixx<Esc>jgccu", "ixx<Esc>jcl<Esc>u", "ixx<Esc>jclz<Esc>u", "ixx<Esc>jC<Esc>u", "ixx<Esc>jDu",
+      "ixx<Esc>ji<Esc>u", "ixx<Esc>jA<Esc>u", "ixx<Esc>:s/zz/y/<CR>u", "ixx<Esc>j:s/^//<CR>u", "ixx<Esc>jpu", "ixx<Esc>j3xu",
+      "ixx<Esc>jd0u", "ixx<Esc>jd$u", "ixx<Esc>j\"_xu", "ixx<Esc>jv~u", "ixx<Esc>jvrxu", "ixx<Esc>jv>u", "ixx<Esc>jvgqu",
+      "ixx<Esc>jvgcu", "ixx<Esc>j<C-v>~u", "ixx<Esc>jg??u", "ixx<Esc>j:><CR>u", "ixx<Esc>j:norm x<CR>u",
+      "ixx<Esc>jxu<C-r>", "ixx<Esc>jxu<C-r>u", "ixx<Esc>jxuix<Esc>u", "ixx<Esc>jxg-", "ixx<Esc>jxg-g-", "ixx<Esc>jxg-g+g+",
+      "ixx<Esc>jx:undo 1<CR>", "ixx<Esc>jx:earlier 1<CR>", "ixx<Esc>jxix<Esc>g-g-", "ixx<Esc>jxix<Esc>:earlier 2<CR>",
+      "ixx<Esc>jxix<Esc>uu", "ixx<Esc>jxix<Esc>uuu", "ixx<Esc>jxix<Esc>:undo 2<CR>u", "ixx<Esc>jxix<Esc>uu:later 1<CR>"]],
 ]
 # Mappings: the same kirirc is read by Neovim (`nvim --clean -u`) and kiri.
 MAPRC = """\" a comment

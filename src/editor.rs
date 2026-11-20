@@ -112,6 +112,10 @@ pub struct Editor {
     /// A space was typed in this Insert mode: `<BS>` then takes spaces one
     /// by one, even with 'softtabstop' (Vim's `inserted_space`).
     typed_space: bool,
+    /// The line where this Insert mode put indent of its own (`o`, `O`,
+    /// `cc`, `<CR>`): `<Esc>` drops it if nothing else was typed there.
+    /// Blanks that were already on the line stay (Vim's `did_ai`).
+    ai_line: Option<usize>,
     replace_backup: Vec<Option<char>>,
     undo_snap: Option<(usize, Snapshot)>,
     pub(crate) undo_suspend: usize,
@@ -145,6 +149,9 @@ pub struct Editor {
     /// The last operator range was an exclusive motion made linewise
     /// (`:h exclusive-linewise`); deleting it ignores 'startofline'.
     excl_linewise: Cell<bool>,
+    /// The last operator range was an exclusive motion that did not move
+    /// (Vim's `oap->empty`): a delete of it still makes an undo step.
+    op_empty: Cell<bool>,
     /// Where the last operator's motion began (the earlier of the cursor
     /// and where the motion went): `gc` leaves the cursor there.
     pub(crate) op_start: Cell<Option<Pos>>,
@@ -245,6 +252,7 @@ impl Editor {
             insert_prefix: None,
             insert_ctrl_r: false,
             typed_space: false,
+            ai_line: None,
             replace_backup: Vec::new(),
             undo_snap: None,
             undo_suspend: 0,
@@ -268,6 +276,7 @@ impl Editor {
             tab: 0,
             ex_vertical: false,
             excl_linewise: Cell::new(false),
+            op_empty: Cell::new(false),
             op_start: Cell::new(None),
             want: Want::Update,
             recording: None,
@@ -743,6 +752,14 @@ impl Editor {
         }
     }
 
+    /// After a change that changed nothing, still make an undo step, as Vim
+    /// does: `u` right after `x` on an empty line undoes nothing.
+    fn touch_undo(&mut self, version: u64) {
+        if self.buf().version == version {
+            self.bufm().touch();
+        }
+    }
+
     fn commit_undo(&mut self, bid: usize, snap: Snapshot) {
         if self.undo_suspend > 0 {
             return;
@@ -836,6 +853,7 @@ impl Editor {
                     self.enter_cmdline(CmdKind::Search(fwd), String::new());
                     return;
                 }
+                let v = self.buf().version;
                 match self.op_range(op, target, count) {
                     Some(r) => self.apply_op(op, r, cmd.reg, 1),
                     // Like Vim, `x` on an empty line, `X` in the first
@@ -843,6 +861,14 @@ impl Editor {
                     // they are not failures: a macro goes on. Neither is
                     // `%` (Neovim maps it to matchit, which never fails).
                     None => self.beeped = !matches!(target, Target::Motion(Motion::Left | Motion::Right | Motion::MatchPair) | Target::Object(TextObj::Word(_) | TextObj::Comment, _)),
+                }
+                // An operator that changed nothing still makes an undo step
+                // (`x` on an empty line, `>>` on one), except a delete of an
+                // inclusive range on an empty line (`D`, `diw`; Neovim).
+                let empty = self.op_empty.get() || matches!(target, Target::Motion(Motion::Left | Motion::Right));
+                let skipped = matches!(target, Target::Motion(Motion::MatchPair) | Target::Object(TextObj::Comment, _));
+                if !self.beeped && !skipped && op != Op::Yank && (op != Op::Delete || empty) {
+                    self.touch_undo(v);
                 }
             }
             Act::Insert(at) => self.start_insert(at, n),
@@ -909,7 +935,12 @@ impl Editor {
                 let b = self.bufm();
                 b.marks.insert(c, b.cursor);
             }
-            Act::Increment(d) => self.increment(d * n as i64),
+            Act::Increment(d) => {
+                // Vim makes the undo step before it looks for a number.
+                let v = self.buf().version;
+                self.increment(d * n as i64);
+                self.touch_undo(v);
+            }
             Act::FileInfo => self.file_info(),
             Act::Interrupt => self.info("Type  :qa!  and press <Enter> to abandon all changes and exit"),
             Act::Record(r) => self.recording = Some((r, Vec::new())),
@@ -1276,7 +1307,11 @@ impl Editor {
                 (Pos::new(l, b.col_for_display(l, b.want_col, ts)), Linewise)
             }
             Motion::LineStart => (Pos::new(cur.line, 0), Exclusive),
-            Motion::FirstNonBlank => (fnb(cur.line), Exclusive),
+            Motion::FirstNonBlank => {
+                // Vim: on a line of blanks, `^` stops at the last blank.
+                let len = b.line_len(cur.line);
+                (Pos::new(cur.line, b.first_non_blank(cur.line).min(len.saturating_sub(1))), Exclusive)
+            }
             Motion::LineEnd => {
                 let l = (cur.line + n - 1).min(last);
                 let end = if matches!(self.mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock) { b.line_len(l) } else { b.line_len(l).saturating_sub(1) };
@@ -1441,6 +1476,7 @@ impl Editor {
 
     fn op_range(&mut self, op: Op, target: Target, count: Option<usize>) -> Option<Range> {
         self.excl_linewise.set(false);
+        self.op_empty.set(false);
         self.op_start.set(None);
         let n = count.unwrap_or(1).max(1);
         match target {
@@ -1456,7 +1492,11 @@ impl Editor {
                 Some(Range::Lines(l, (l + n - 1).min(b.last_line())))
             }
             Target::Object(TextObj::Comment, _) => self.comment_object().map(|(a, z)| Range::Lines(a, z)),
-            Target::Object(o, around) => self.textobj(o, around, n, op == Op::Change),
+            Target::Object(o, around) => {
+                let r = self.textobj(o, around, n, op == Op::Change)?;
+                // `daw` from an empty line can cover whole lines.
+                Some(if op == Op::Delete && matches!(o, TextObj::Word(_)) { self.delete_linewise(r) } else { r })
+            }
             Target::Motion(m) => {
                 let b = self.buf();
                 let cur = b.cursor;
@@ -1488,11 +1528,11 @@ impl Editor {
                         Range::Chars(b.pos_to_idx(s), ei)
                     }
                     MKind::Exclusive => {
-                        // `dw` on the last word of a line stops at the line end,
-                        // unless no word was moved over (from an empty line).
-                        if matches!(m, Motion::WordFwd(_)) && e.line > s.line && b.line_len(e.line - 1) > 0 {
-                            e = Pos::new(e.line - 1, b.line_len(e.line - 1));
+                        // `dw` on the last word of a line stops at the line end.
+                        if let Motion::WordFwd(big) = m {
+                            e = b.idx_to_pos(motion::next_word_start_op(&b.text, b.pos_to_idx(s), big, n));
                         }
+                        self.op_empty.set(s == e);
                         self.exclusive_range(s, e)
                     }
                 };
@@ -1663,6 +1703,9 @@ impl Editor {
                     }
                 }
                 self.begin_insert_mode(1, None);
+                if let Range::Lines(a, _) = r {
+                    self.ai_line = Some(a);
+                }
             }
             Op::Indent | Op::Dedent => {
                 let (a, z) = self.range_lines(r);
@@ -1720,6 +1763,8 @@ impl Editor {
     fn put(&mut self, reg: Option<char>, after: bool, n: usize) {
         let name = reg.unwrap_or('"');
         let Some(r) = self.regs.get_text(name) else {
+            // Vim makes the undo step before it looks in the register.
+            self.bufm().touch();
             self.error(format!("E353: Nothing in register {name}"));
             return;
         };
@@ -1816,6 +1861,8 @@ impl Editor {
         let new: String = text.chars().map(|c| case_map(c, Op::Toggle)).collect();
         if new != text {
             b.replace(s..e, &new);
+        } else {
+            b.touch();
         }
         b.cursor.col = end;
     }
@@ -2054,6 +2101,7 @@ impl Editor {
         self.insert_prefix = prefix;
         self.replace_backup.clear();
         self.typed_space = false;
+        self.ai_line = if prefix.is_some() { Some(self.buf().cursor.line) } else { None };
     }
 
     fn insert_key(&mut self, key: Key) {
@@ -2231,6 +2279,7 @@ impl Editor {
         };
         b.insert(idx, &format!("\n{indent}"));
         b.cursor = Pos::new(cur.line + 1, indent.chars().count());
+        self.ai_line = Some(cur.line + 1);
     }
 
     /// The cursor is in the indent: only blanks before it.
@@ -2348,10 +2397,11 @@ impl Editor {
         }
         self.insert_count = 1;
         let ai = self.buf().opt.autoindent;
+        let ai_line = self.ai_line.take();
         let b = self.bufm();
         let l = b.cursor.line;
         // Drop indentation left behind on a line where nothing was typed.
-        if ai && b.line_len(l) > 0 && b.line_slice(l).chars().all(|c| c == ' ' || c == '\t') && b.cursor.col == b.line_len(l) {
+        if ai && ai_line == Some(l) && b.line_len(l) > 0 && b.line_slice(l).chars().all(|c| c == ' ' || c == '\t') && b.cursor.col == b.line_len(l) {
             let (s, e) = (b.line_start(l), b.line_end(l));
             b.remove(s..e);
             b.cursor.col = 0;
@@ -2514,6 +2564,7 @@ impl Editor {
         let keys = std::mem::take(&mut self.pending);
         let n = cmd.count.unwrap_or(1).max(1);
         let mut snap = self.buf().snapshot();
+        let v = snap.version;
         // Vim saves the undo state with the cursor at the start of the
         // operated text, where `u` brings it back. With `V` that keeps the
         // cursor's column when the cursor is on the first line and the
@@ -2546,7 +2597,10 @@ impl Editor {
                     match r {
                         Range::Chars(s, e) => {
                             let b = self.buf();
-                            let (a, c) = (b.idx_to_pos(s), b.idx_to_pos(e.saturating_sub(1).max(s)));
+                            // `aw` from an empty line can end on a later empty line.
+                            let on_empty = matches!(o, TextObj::Word(_)) && e > s && b.text.char(e - 1) == '\n'
+                                && b.text.get_char(e).is_none_or(|c| c == '\n');
+                            let (a, c) = (b.idx_to_pos(s), b.idx_to_pos(if on_empty { e } else { e.saturating_sub(1).max(s) }));
                             self.vanchor = a;
                             self.bufm().cursor = c;
                         }
@@ -2718,6 +2772,10 @@ impl Editor {
                 self.enter_cmdline(CmdKind::Ex, "'<,'>".to_string());
             }
             VAct::Scroll(s) => self.scroll(s, cmd.count),
+        }
+        // As in Normal mode, an operator that changed nothing is an undo step.
+        if matches!(cmd.act, VAct::Op(op, _) if op != Op::Yank) && !self.beeped {
+            self.touch_undo(v);
         }
         if matches!(self.mode, Mode::Insert | Mode::Replace) {
             self.undo_snap = Some((bid, snap));

@@ -284,7 +284,7 @@ impl Editor {
         let b = self.buf();
         let lines: Vec<String> = (a..=z).map(|l| b.line_string(l)).collect();
         let cur = b.cursor;
-        let inside = (a..=z).contains(&cur.line).then_some((cur.line - a, cur.col));
+        let inside = (a..=z).contains(&cur.line).then(|| (cur.line - a, cur.col));
         let comments = comments_for(b.lang, b.path.as_deref());
         let (new, moved) = format(&lines, tw, ts, ai, comments, inside.filter(|_| keep_cursor));
         let b = self.bufm();

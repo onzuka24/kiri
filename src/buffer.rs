@@ -477,6 +477,17 @@ impl Buffer {
         self.version = next_version();
     }
 
+    /// Make the next undo step without changing the text, as Vim does for
+    /// a change that changed nothing (`x` on an empty line). An unmodified
+    /// buffer stays unmodified.
+    pub fn touch(&mut self) {
+        let saved = !self.modified();
+        self.bump();
+        if saved {
+            self.saved_version = self.version;
+        }
+    }
+
     /// Record replacing chars `r` with `s` (call before changing the text).
     fn log_change(&mut self, r: &Range<usize>, s: &str) {
         if self.changes.is_none() {

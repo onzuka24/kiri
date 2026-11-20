@@ -72,6 +72,47 @@ pub fn next_word_start(r: &Rope, idx: usize, big: bool) -> usize {
     i
 }
 
+/// `w` after an operator (Vim's `fwd_word` with `eol`): `count` words like
+/// `next_word_start`, except that the last one stops at the end of its line
+/// instead of going on to the next line. Only an empty line stops the
+/// motion; a line of only blanks is skipped like any other blanks.
+pub fn next_word_start_op(r: &Rope, idx: usize, big: bool, count: usize) -> usize {
+    let len = r.len_chars();
+    let nul = |i: usize| i == len || r.char(i) == '\n';
+    let cls = |i: usize| if nul(i) { Class::Space } else { class(r.char(i), big) };
+    // One character on (Vim's `inc`), and whether that reached the end of a
+    // line or the next line; `None` at the end of the buffer.
+    let inc = |i: usize| match i {
+        _ if i == len => None,
+        _ if r.char(i) == '\n' => Some((i + 1, true)),
+        _ => Some((i + 1, nul(i + 1))),
+    };
+    let mut i = idx;
+    for k in (0..count).rev() {
+        let sclass = cls(i);
+        let Some((j, eol)) = inc(i) else { return i };
+        i = j;
+        if i == len || (eol && k == 0) {
+            return i;
+        }
+        while sclass != Class::Space && cls(i) == sclass {
+            let Some((j, eol)) = inc(i) else { return i };
+            i = j;
+            if eol && k == 0 {
+                return i;
+            }
+        }
+        while cls(i) == Class::Space && !at_empty_line(r, i) {
+            let Some((j, eol)) = inc(i) else { return i };
+            i = j;
+            if eol && k == 0 {
+                return i;
+            }
+        }
+    }
+    i
+}
+
 pub fn word_end(r: &Rope, idx: usize, big: bool) -> usize {
     let len = r.len_chars();
     if len == 0 {
@@ -274,10 +315,30 @@ pub fn find_enclosing(r: &Rope, idx: usize, open: char, close: char, nth: usize)
 pub fn obj_word(b: &Buffer, pos: Pos, big: bool, around: bool) -> Option<(usize, usize)> {
     let ls = b.line_start(pos.line);
     let le = ls + b.line_len(pos.line);
-    if ls == le {
-        return None;
-    }
     let r = &b.text;
+    if ls == le {
+        // Vim's `end_word` from an empty line: `aw` takes the line break and
+        // the next word with the blanks before it, or stops at the next empty
+        // line (the end is then that line's start, as for an inclusive motion).
+        if !around || pos.line == b.last_line() {
+            return None;
+        }
+        let mut e = le + 1;
+        while e < r.len_chars() && r.char(e).is_whitespace() {
+            if r.char(e) == '\n' && r.char(e - 1) == '\n' {
+                return Some((ls, e));
+            }
+            e += 1;
+        }
+        if e == r.len_chars() {
+            return Some((ls, e));
+        }
+        let cl = class(r.char(e), big);
+        while e < r.len_chars() && r.char(e) != '\n' && class(r.char(e), big) == cl {
+            e += 1;
+        }
+        return Some((ls, e));
+    }
     let idx = (ls + pos.col).min(le - 1);
     let cl = class(r.char(idx), big);
     let (mut s, mut e) = (idx, idx + 1);
@@ -348,17 +409,16 @@ pub enum ObjRange {
     Lines(usize, usize),
 }
 
-/// Bracket pair for a text object: the `count`-th enclosing pair, or (Vim 9
-/// behaviour) the next pair starting later on the cursor line.
+/// Bracket pair for a text object: the `count`-th enclosing pair, or (like
+/// Neovim) the next pair starting after the cursor, also on later lines.
 fn bracket_pair(b: &Buffer, pos: Pos, open: char, close: char, count: usize) -> Option<(usize, usize)> {
     let r = &b.text;
     find_enclosing(r, b.pos_to_idx(pos), open, close, count).or_else(|| {
         if count > 1 {
             return None;
         }
-        let ls = b.line_start(pos.line);
-        let k = b.line_slice(pos.line).chars().enumerate().skip(pos.col).find(|(_, c)| *c == open)?.0;
-        let o = ls + k;
+        let from = b.pos_to_idx(pos);
+        let o = (from..).zip(r.chars_at(from)).find(|(_, c)| *c == open)?.0;
         Some((o, scan_fwd(r, o + 1, open, close)?))
     })
 }
@@ -465,6 +525,9 @@ mod tests {
         assert_eq!(obj_bracket(&b, Pos::new(0, 6), '(', ')', false, 2), Some(ObjRange::Chars(2, 11)));
         // Cursor before any bracket: use the next pair on the line.
         assert_eq!(obj_bracket(&b, Pos::new(0, 0), '(', ')', false, 1), Some(ObjRange::Chars(2, 11)));
+        // Or on a later line.
+        let b2 = Buffer::from_text("x\ny {z}");
+        assert_eq!(obj_bracket(&b2, Pos::new(0, 0), '{', '}', false, 1), Some(ObjRange::Chars(5, 6)));
         let b = Buffer::from_text("fn x() {\n    a;\n    b;\n}");
         assert_eq!(obj_bracket(&b, Pos::new(1, 4), '{', '}', false, 1), Some(ObjRange::Lines(1, 2)));
     }
