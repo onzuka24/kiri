@@ -14,7 +14,7 @@
 
 use crate::buffer::{char_width, Buffer, Pos};
 use crate::editor::Editor;
-use crate::settings::Settings;
+use crate::settings::{Opt, Options, Settings};
 use crate::wrap;
 
 /// Per-window view of a buffer.
@@ -79,6 +79,70 @@ impl View {
         } else if d + cw > self.left + tw {
             self.left = d + cw - tw;
         }
+    }
+
+    /// The other way round: `top` was set (by 'scrollbind'), so the cursor
+    /// line moves into the window, `scrolloff` lines from an edge that has
+    /// lines beyond it, and goes back to the desired column (Neovim's
+    /// `scrollup` / `scrolldown`, then `cursor_correct`).
+    pub fn follow_top(&mut self, b: &Buffer, h: usize, tw: usize, scrolloff: usize, ts: usize, wrap: bool) {
+        let h = h.max(1);
+        let so = scrolloff.min((h - 1) / 2);
+        let last = b.last_line();
+        self.top = self.top.min(last);
+        self.skip = 0;
+        let bottom = if wrap {
+            let rows = |l: usize| wrap::rows(b, l, tw.max(2), ts);
+            let (mut bottom, mut used) = (self.top, rows(self.top));
+            while bottom < last && used + rows(bottom + 1) <= h {
+                bottom += 1;
+                used += rows(bottom);
+            }
+            bottom
+        } else {
+            (self.top + h - 1).min(last)
+        };
+        let lo = if self.top == 0 { 0 } else { (self.top + so).min(bottom) };
+        let hi = if bottom == last { last } else { bottom.saturating_sub(so).max(self.top) };
+        let line = self.cursor.line.max(lo).min(hi);
+        if line != self.cursor.line {
+            self.cursor.line = line;
+            self.cursor.col = b.col_for_display(line, self.want_col, ts);
+        }
+        self.clamp(b);
+    }
+}
+
+/// The options Vim keeps per window that kiri keeps per window too (the
+/// others, such as 'number' and 'wrap', are still global in `Settings`).
+/// `Settings::win` has the global values: what a window starts with when
+/// it does not copy the window it was split from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WinOpts {
+    /// Scroll together with the other windows of the tab page that have it.
+    pub scrollbind: bool,
+    /// Keep the cursor on the same line as the other windows that have it.
+    pub cursorbind: bool,
+    /// Diff mode (#15, `builtin::diffview`): shown against the other
+    /// window of the tab page that has it.
+    pub diff: bool,
+}
+
+impl WinOpts {
+    /// Whether `name` (full or short) is one of these.
+    pub fn is_local(name: &str) -> bool {
+        matches!(name, "scrollbind" | "scb" | "cursorbind" | "crb" | "diff")
+    }
+}
+
+impl Options for WinOpts {
+    fn opt(&mut self, name: &str) -> Option<(&'static str, Opt<'_>)> {
+        Some(match name {
+            "scrollbind" | "scb" => ("scrollbind", Opt::Bool(&mut self.scrollbind)),
+            "cursorbind" | "crb" => ("cursorbind", Opt::Bool(&mut self.cursorbind)),
+            "diff" => ("diff", Opt::Bool(&mut self.diff)),
+            _ => return None,
+        })
     }
 }
 
@@ -186,6 +250,11 @@ pub struct Window {
     /// The alternate file (`#`, `CTRL-^`): the buffer (`Buffer::id`) this
     /// window showed before.
     pub alt: Option<usize>,
+    /// This window's own options, live for the active one too.
+    pub opt: WinOpts,
+    /// Where 'scrollbind' wants this window's top line, which can be past
+    /// either end of its buffer (Vim's `w_scbind_pos`).
+    pub scb_pos: isize,
 }
 
 /// Screen rectangle of a window, including its status line and separator.
@@ -578,10 +647,20 @@ impl Layout {
     }
 }
 
+/// Whether the signs of buffer `b` are drawn ('signcolumn').
+pub fn shows_signs(b: &Buffer, set: &Settings) -> bool {
+    match set.signcolumn.as_str() {
+        "yes" => true,
+        "no" => false,
+        _ => !b.signs.is_empty(),
+    }
+}
+
 /// Width of the line-number gutter for buffer `b`.
 pub fn gutter_width(b: &Buffer, set: &Settings) -> usize {
-    // 'showmarks': a mark and a blank before the numbers.
-    let marks = if set.showmarks { 2 } else { 0 };
+    // The sign column and 'showmarks' share two cells before the numbers:
+    // a sign or a mark, and a blank.
+    let marks = if set.showmarks || shows_signs(b, set) { 2 } else { 0 };
     if set.number || set.relativenumber {
         let mut n = b.line_count();
         let mut digits = 1;
@@ -721,9 +800,12 @@ impl Editor {
             Some(i) if i != cur.buf => (i, View::of(&self.bufs[i])),
             _ => (cur.buf, cur.view),
         };
-        // The new window starts with a copy of the jump list (Vim).
+        // The new window starts with a copy of the jump list (Vim), and of
+        // the options when it shows the same buffer (others get the global
+        // values, as `:new` does in Neovim).
         let (jumps, alt) = (cur.jumps.clone(), cur.alt);
-        self.wins.push(Window { id, buf: bi, view, jumps, alt });
+        let opt = if bi == cur.buf { cur.opt } else { self.set.win };
+        self.wins.push(Window { id, buf: bi, view, jumps, alt, opt, scb_pos: view.top as isize });
         self.prev_win = Some(self.win);
         self.win = id;
         self.load_view();
@@ -759,7 +841,85 @@ impl Editor {
             self.load_view();
         }
         self.sync_layout();
+        crate::builtin::git::window_closed(self, id);
         Ok(())
+    }
+
+    /// 'scrollbind', after each command (Vim's `do_check_scrollbind`, with
+    /// the default 'scrollopt' "ver,jump"). When the active window has it
+    /// and its top line moved, the other windows of the tab page that have
+    /// it move by as many lines. On coming to such a window from another,
+    /// the others first move back by what this one could not follow past
+    /// the ends of its buffer.
+    pub(crate) fn check_scrollbind(&mut self) {
+        let b = self.buf();
+        let now = (self.win, b.id, b.top);
+        let i = self.win_idx(self.win);
+        if self.wins[i].opt.scrollbind {
+            let diff = match self.scb_last {
+                Some((w, id, top)) if w == now.0 => if id == now.1 { now.2 as isize - top as isize } else { 0 },
+                _ => now.2 as isize - self.wins[i].scb_pos,
+            };
+            if diff != 0 {
+                self.scroll_bound(diff);
+            }
+            self.wins[i].scb_pos = now.2 as isize;
+        }
+        self.scb_last = Some(now);
+    }
+
+    /// Move the top line of the other 'scrollbind' windows by `diff` lines;
+    /// their cursors stay in view.
+    fn scroll_bound(&mut self, diff: isize) {
+        let (so, wrap) = (self.set.scrolloff, self.set.wrap);
+        let in_diff = self.wins[self.win_idx(self.win)].opt.diff;
+        for (id, r) in self.layout.rects() {
+            let i = self.win_idx(id);
+            let w = &mut self.wins[i];
+            // Two diff windows scroll through the diff (`diffview::scrolled`).
+            if id == self.win || !w.opt.scrollbind || (in_diff && w.opt.diff) {
+                continue;
+            }
+            w.scb_pos += diff;
+            let b = &self.bufs[w.buf];
+            w.view.top = w.scb_pos.clamp(0, b.last_line() as isize) as usize;
+            let tw = r.text_w().saturating_sub(gutter_width(b, &self.set));
+            w.view.follow_top(b, r.text_h(), tw, so, b.opt.tabstop, wrap);
+        }
+    }
+
+    /// 'cursorbind', after each command (Vim's `do_check_cursorbind`): the
+    /// other windows of the tab page that have it put their cursor on the
+    /// same line (in diff mode, the line across from it), column and desired
+    /// column.
+    pub(crate) fn check_cursorbind(&mut self) {
+        // After a whole command only (not after the `d` of `dp`).
+        if self.mode == crate::editor::Mode::Command || !self.pending.is_empty() {
+            return;
+        }
+        let after_get_put = std::mem::take(&mut self.diff.skip_bind);
+        if after_get_put || !self.wins[self.win_idx(self.win)].opt.cursorbind {
+            return;
+        }
+        let (cur, want) = (self.buf().cursor, self.buf().want_col);
+        for i in 0..self.wins.len() {
+            let id = self.wins[i].id;
+            if id == self.win || !self.wins[i].opt.cursorbind {
+                continue;
+            }
+            let line = crate::builtin::diffview::corresponding(self, id, cur.line);
+            let b = &self.bufs[self.wins[i].buf];
+            let mut v = self.wins[i].view;
+            v.cursor = Pos::new(line.min(b.last_line()), cur.col);
+            (v.want_col, v.want_dirty) = (want, false);
+            v.clamp(b);
+            // Only scroll when 'scrollbind' has not done it.
+            if !self.wins[i].opt.scrollbind {
+                let r = self.win_rect(id);
+                v.scroll_into_view(b, r.text_h(), r.text_w().saturating_sub(gutter_width(b, &self.set)), self.set.scrolloff, b.opt.tabstop, self.set.wrap);
+            }
+            self.wins[i].view = v;
+        }
     }
 
     /// `:only`: close every other window.
@@ -1212,5 +1372,81 @@ mod tests {
         l.split(1, 2, true, true).unwrap();
         l.resize(100, 23);
         assert_eq!(sizes(&l), vec![(1, 0, 0, 40, 22), (2, 41, 0, 59, 22)]);
+    }
+
+    /// Window `id`'s top line and cursor line.
+    fn top_and_line(e: &Editor, id: usize) -> (usize, usize) {
+        let v = e.win_state(id).1;
+        (v.top, v.cursor.line)
+    }
+
+    /// 'scrollbind', as Neovim 0.12 does it (each number checked there with
+    /// two windows of 22 lines).
+    #[test]
+    fn scrollbind() {
+        let hundred: Vec<String> = (1..=100).map(|i| i.to_string()).collect();
+        let mut e = ed(&hundred.join("\n"));
+        e.feed_str(":set so=0 scb<CR>:vsplit<CR>5<C-E>");
+        let (a, b) = (e.win, e.wins.iter().find(|w| w.id != e.win).unwrap().id);
+        assert_eq!((top_and_line(&e, a), top_and_line(&e, b)), ((5, 5), (5, 5)));
+        e.feed_str("<C-w>w2<C-Y>");
+        assert_eq!((top_and_line(&e, a), top_and_line(&e, b)), ((3, 5), (3, 5)));
+        e.feed_str("G");
+        assert_eq!((top_and_line(&e, a), top_and_line(&e, b)), ((78, 78), (78, 99)));
+        // The cursor follows 'scrolloff' lines from the edges.
+        let mut e = ed(&hundred.join("\n"));
+        e.feed_str(":set so=3 scb<CR>:vsplit<CR>5<C-E>");
+        let (a, b) = (e.win, e.wins.iter().find(|w| w.id != e.win).unwrap().id);
+        assert_eq!((top_and_line(&e, a), top_and_line(&e, b)), ((5, 8), (5, 8)));
+        e.feed_str("50G");
+        let top = top_and_line(&e, a).0;
+        assert_eq!(top_and_line(&e, b), (top, top + 3));
+        e.feed_str("10G");
+        let top = top_and_line(&e, a).0;
+        assert_eq!(top_and_line(&e, b), (top, top + 21 - 3));
+        // Without it a window stays where it is.
+        e.feed_str(":setlocal noscb<CR>G");
+        assert_eq!(top_and_line(&e, b), (top, top + 21 - 3));
+    }
+
+    /// A shorter buffer stops at its last line but remembers how far it
+    /// should have gone; coming to its window brings the others back.
+    #[test]
+    fn scrollbind_past_the_end() {
+        let hundred: Vec<String> = (1..=100).map(|i| i.to_string()).collect();
+        let ten: Vec<String> = (1..=10).map(|i| i.to_string()).collect();
+        let start = || {
+            let mut e = ed(&hundred.join("\n"));
+            e.feed_str(&format!(":set so=0 scb<CR>:vnew<CR>i{}<Esc>gg<C-w>w30<C-E>", ten.join("<CR>")));
+            let short = e.wins.iter().find(|w| w.id != e.win).unwrap().id;
+            (e, short)
+        };
+        let (mut e, short) = start();
+        let long = e.win;
+        assert_eq!((top_and_line(&e, short), top_and_line(&e, long)), ((9, 9), (30, 30)));
+        e.feed_str("25<C-Y>");
+        assert_eq!((top_and_line(&e, short), top_and_line(&e, long)), ((5, 9), (5, 26)));
+        let (mut e, short) = start();
+        e.feed_str("<C-w>w");
+        assert_eq!((top_and_line(&e, short), top_and_line(&e, long)), ((9, 9), (9, 30)));
+    }
+
+    /// A window split from another copies its value; one on a new buffer
+    /// takes the global value (Neovim).
+    #[test]
+    fn scrollbind_is_per_window() {
+        let mut e = ed("x");
+        e.feed_str(":set scb<CR>:split<CR>");
+        assert!(e.wins.iter().all(|w| w.opt.scrollbind));
+        e.feed_str(":setglobal noscb<CR>:vsplit<CR>");
+        assert!(e.wins.iter().all(|w| w.opt.scrollbind) && !e.set.win.scrollbind);
+        e.feed_str(":new<CR>");
+        assert_eq!(e.wins.iter().filter(|w| w.opt.scrollbind).count(), 3);
+        e.feed_str(":set scb?<CR>");
+        assert_eq!(e.msg.clone().unwrap().0, "noscrollbind");
+        e.feed_str(":setlocal scrollbind<CR>:set invscb<CR>:setglobal scb?<CR>");
+        assert_eq!(e.msg.clone().unwrap().0, "noscrollbind");
+        e.feed_str(":set scb<CR>:setglobal scb?<CR>");
+        assert_eq!(e.msg.clone().unwrap().0, "  scrollbind");
     }
 }

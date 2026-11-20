@@ -173,6 +173,20 @@ pub struct Buffer {
     /// The name of a buffer that has no file (the diff of the deep fog):
     /// shown in place of "[No Name]".
     pub scratch_name: Option<String>,
+    /// The lines with a sign (#16), in order of line, one per line. Set
+    /// from the quickfix list when it changes; they do not follow edits.
+    pub signs: Vec<Sign>,
+}
+
+/// A sign in the sign column: a line with a quickfix entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sign {
+    /// From 0.
+    pub line: usize,
+    /// `E` (an error), `W` (a warning) or `I` (anything else).
+    pub kind: char,
+    /// The index of its entry in the quickfix list.
+    pub entry: usize,
 }
 
 /// Line of the first difference between `a` and `b` (`None` if equal).
@@ -282,6 +296,7 @@ impl Buffer {
             fog_base: None,
             fog: Vec::new(),
             scratch_name: None,
+            signs: Vec::new(),
         }
     }
 

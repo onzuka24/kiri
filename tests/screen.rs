@@ -25,7 +25,8 @@ fn text(f: &Frame) -> String {
 /// One char per cell: `.` plain, `r` reversed (selection, status line),
 /// `s` search match, `i` incremental match, `m` mode badge, `e` error,
 /// `c` other colours (syntax, line numbers), `n` inactive status line,
-/// `z` a full-width space, `f` deep fog.
+/// `z` a full-width space, `f` deep fog, `a` `d` `t` an added line, a
+/// changed line and its changed text in diff mode (filler rows are `e`).
 fn styles(f: &Frame, y: usize) -> String {
     f.cells[y * f.w..(y + 1) * f.w]
         .iter()
@@ -44,6 +45,9 @@ fn style_char(s: &Style) -> char {
         _ if s.reverse => 'r',
         (_, Some(Color::AnsiValue(244))) => 'f',
         (Some(Color::DarkGreen), _) => 'z',
+        (Some(Color::AnsiValue(22)), _) => 'a',
+        (Some(Color::AnsiValue(239)), _) => 'd',
+        (Some(Color::AnsiValue(30)), _) => 't',
         (_, Some(_)) | (Some(_), _) => 'c',
         _ => '.',
     }
@@ -197,6 +201,76 @@ fn git_diff() {
     assert_eq!(f.cursor, (0, 0));
 }
 
+/// `:Git blame` (#15): who last changed each line, in a window on the left
+/// as wide as its lines; a line not written yet says so.
+#[test]
+fn git_blame() {
+    let dir = std::env::temp_dir().join(format!("kiri-screen-blame-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=Kiri", "-c", "user.email=kiri@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&dir)
+            .env("GIT_AUTHOR_DATE", "2026-11-18T23:30:00+0900")
+            .env("GIT_COMMITTER_DATE", "2026-11-18T23:30:00+0900")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "a.txt"]);
+    git(&["commit", "-q", "-m", "first"]);
+    let mut e = ed("", 50, 6, ":set nonu<CR>");
+    e.open(&dir.join("a.txt")).unwrap();
+    e.feed_str("Gothree<Esc>:Git blame<CR>");
+    let f = build(&e, 50, 6);
+    let _ = std::fs::remove_dir_all(&dir);
+    // (The file's status line shows the end of the temporary path.)
+    let rows: Vec<String> = text(&f).lines().take(4).map(String::from).collect();
+    assert_eq!(
+        rows,
+        [
+            "7b5a394 Kiri              2026-11-18│one",
+            "7b5a394 Kiri              2026-11-18│two",
+            "0000000 Not Committed Yet           │three",
+            "~                                   │~",
+        ]
+    );
+    assert!(text(&f).lines().nth(4).unwrap().starts_with(" NORMAL  [git blame a.txt]          │"));
+    assert_eq!(f.cursor, (0, 2));
+}
+
+/// Diff mode (#15): a changed line with its changed text, an added line,
+/// and filler rows on the side that lacks lines, the two windows aligned
+/// (Neovim draws the same, less its fold column).
+#[test]
+fn diff_mode() {
+    let e = ed("one\ntwo\nthree\nfour\nfive", 30, 8, ":set nonu<CR>:diffthis<CR>:vnew<CR>ione<CR>tw0<CR>new<CR>three<CR>five<Esc>:diffthis<CR>");
+    let f = check(
+        &e,
+        &[
+            "one            │one",
+            "tw0            │two",
+            "new            │--------------",
+            "three          │three",
+            "---------------│four",
+            "five           │five",
+            " NORMAL  <] [+]│ [No Name]",
+            "",
+        ],
+        (3, 5),
+    );
+    // The separator is plain, the rest of a line takes its colour.
+    assert_eq!(styles(&f, 1), "ddt".to_string() + &"d".repeat(12) + "c" + "ddt" + &"d".repeat(11));
+    assert_eq!(styles(&f, 2), "a".repeat(15) + "c" + &"e".repeat(14));
+    assert_eq!(styles(&f, 4), "e".repeat(15) + "c" + &"a".repeat(14));
+    assert_eq!(styles(&f, 3), ".".repeat(15) + "c" + &".".repeat(14));
+}
+
 /// `:copen` (#16): the quickfix list in a window across the bottom, its
 /// lines as Neovim writes them (a line that is no error has no place).
 #[test]
@@ -263,6 +337,49 @@ fn show_marks() {
     check(&e, &["  one", "A two", "  three", "a four", "~", " NORMAL  [No Name]", ""], (2, 3));
     e.feed_str(":set noshowmarks<CR>");
     check(&e, &["one", "two", "three", "four", "~", " NORMAL  [No Name]", ""], (0, 3));
+}
+
+/// The sign column (#16): the lines of the quickfix entries get a sign in
+/// the two cells before the numbers, which 'showmarks' shares (a sign wins
+/// over a mark); 'signcolumn' shows it always, only with signs, or never.
+#[test]
+fn sign_column() {
+    let dir = std::env::temp_dir().join(format!("kiri-screen-signs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.txt");
+    std::fs::write(&a, "one\ntwo\nthree\nfour\n").unwrap();
+    std::fs::write(dir.join("errors"), format!("{0}:1:w:x\n{0}:1:e:bad\n{0}:2:w:warn\n{0}:4:n:note\n", a.display())).unwrap();
+    let mut e = ed("", 20, 7, "");
+    e.open(&a).unwrap();
+    e.feed_str(&format!(":set efm=%f:%l:%t:%m makeprg=cat\\ {}<CR>:silent make!<CR>", dir.join("errors").display()));
+    let rows = |f: &Frame, n: usize| text(f).lines().take(n).map(String::from).collect::<Vec<_>>();
+    let f = build(&e, 20, 7);
+    assert_eq!(rows(&f, 5), ["E>  1 one", "W>  2 two", "    3 three", "I>  4 four", "~"]);
+    assert_eq!(f.cursor, (6, 0));
+    // Errors red, warnings yellow, the others blue.
+    let fg = |f: &Frame, y: usize| (f.cells[y * f.w].style.fg, f.cells[y * f.w + 1].style.fg);
+    assert_eq!([fg(&f, 0), fg(&f, 1), fg(&f, 3)], [(Some(Color::Red), Some(Color::Red)), (Some(Color::Yellow), Some(Color::Yellow)), (Some(Color::Blue), Some(Color::Blue))]);
+    // Without numbers only the column is left.
+    e.feed_str(":set nonu<CR>");
+    assert_eq!(rows(&build(&e, 20, 7), 4), ["E>one", "W>two", "  three", "I>four"]);
+    // 'showmarks' uses the same two cells; the sign wins on line 1.
+    e.feed_str(":set nu<CR>:silent! set showmarks<CR>ma3Gmb");
+    let f = build(&e, 20, 7);
+    assert_eq!(rows(&f, 4), ["E>  1 one", "W>  2 two", "b   3 three", "I>  4 four"]);
+    assert_eq!(f.cursor, (6, 2));
+    // 'signcolumn=no': the marks are left.
+    e.feed_str(":set scl=no<CR>");
+    assert_eq!(rows(&build(&e, 20, 7), 4), ["a   1 one", "    2 two", "b   3 three", "    4 four"]);
+    e.feed_str(":set noshowmarks<CR>");
+    assert_eq!(rows(&build(&e, 20, 7), 2), ["  1 one", "  2 two"]);
+    // A window on a buffer without signs has no column ('signcolumn=auto'),
+    // unless 'signcolumn=yes'.
+    e.feed_str(":set scl=auto<CR>:vsplit<CR>:enew<CR>");
+    let f = build(&e, 20, 7);
+    assert_eq!(rows(&f, 2), ["  1       │E>  1 one", "~         │W>  2 two"]);
+    e.feed_str(":set scl=yes<CR>");
+    assert_eq!(rows(&build(&e, 20, 7), 2), ["    1     │E>  1 one", "~         │W>  2 two"]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Tab pages: the tab line appears with the second one, and the windows

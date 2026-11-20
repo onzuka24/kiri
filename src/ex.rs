@@ -337,6 +337,9 @@ impl Editor {
         if let Some(res) = crate::builtin::git::ex(self, &name, &arg) {
             return res;
         }
+        if let Some(res) = crate::builtin::diffview::ex(self, &name, bang, range, &arg) {
+            return res;
+        }
         if is("silent", 3) {
             // `:silent! {cmd}`: no message, and no error either (what the
             // kirirc uses for options only one of kiri and Neovim knows).
@@ -998,8 +1001,23 @@ impl Editor {
                         shown.extend(out);
                     }
                 }
+            } else if crate::window::WinOpts::is_local(name) {
+                // The active window's value ('scrollbind'); `:set` makes the
+                // global one the same, for the windows to come.
+                let i = self.win_idx(self.win);
+                if scope == Scope::Global {
+                    shown.extend(self.set.win.set_arg(a)?);
+                    continue;
+                }
+                let out = self.wins[i].opt.set_arg(a)?;
+                if out.is_none() && scope == Scope::Both {
+                    settings::copy_opt(&mut self.wins[i].opt, &mut self.set.win, name);
+                }
+                shown.extend(out);
+                // Bound from where it is now (Vim's `did_set_scrollbind`).
+                self.wins[i].scb_pos = self.buf().top as isize;
             } else if !BufOpts::is_local(name) {
-                // (Options that Vim keeps per window are global here.)
+                // (Most options that Vim keeps per window are global here.)
                 shown.extend(self.set.set_arg(a)?);
             } else if scope == Scope::Global {
                 shown.extend(self.set.buf.set_arg(a)?);

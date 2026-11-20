@@ -41,6 +41,8 @@ pub enum Motion {
     /// `g0` / `g$`: start / end of the screen row.
     ScreenLineStart,
     ScreenLineEnd,
+    /// `]c` / `[c`: the next / previous change in diff mode.
+    DiffChange(bool),
 }
 
 impl Motion {
@@ -48,7 +50,7 @@ impl Motion {
         use Motion::*;
         matches!(
             self,
-            GotoLine | GotoFirst | MatchPair | ParaFwd | ParaBack | ScreenTop | ScreenMid | ScreenBottom | SearchNext(_) | SearchWord(_) | Mark(..) | SearchPrompt(_)
+            GotoLine | GotoFirst | MatchPair | ParaFwd | ParaBack | ScreenTop | ScreenMid | ScreenBottom | SearchNext(_) | SearchWord(_) | Mark(..) | SearchPrompt(_) | DiffChange(_)
         )
     }
 
@@ -161,6 +163,8 @@ pub enum Act {
     JumpNewer,
     /// `CTRL-^`: the alternate file.
     AltFile,
+    /// `do` / `dp` (`true`): `:diffget` / `:diffput` at the cursor.
+    DiffGetPut(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -343,6 +347,11 @@ fn parse_motion(keys: &[Key], i: usize) -> P<Motion> {
             Some(Char(m)) => M::Mark(*m, c == '\''),
             _ => return P::Bad,
         },
+        Char(c @ (']' | '[')) => match keys.get(i + 1) {
+            None => return P::Inc,
+            Some(Char('c')) => M::DiffChange(c == ']'),
+            _ => return P::Bad,
+        },
         Char('g') => match keys.get(i + 1) {
             None => return P::Inc,
             Some(Char('g')) => M::GotoFirst,
@@ -473,6 +482,10 @@ pub fn parse_normal(keys: &[Key]) -> Parsed<Cmd> {
                 Some(k3) if *k3 == keys[i + 1] => return line,
                 _ => {}
             }
+        }
+        // `do` / `dp` are not a delete (Vim's `nv_diffgetput`).
+        if op == Op::Delete && count2.is_none() && matches!(k2, Char('o' | 'p')) {
+            return done(Act::DiffGetPut(k2 == Char('p')));
         }
         if k2 == Key::Builtin(key::Builtin::CommentObject) {
             return Parsed::Done(Cmd { count, reg, act: Act::Op { op, count2, target: Target::Object(TextObj::Comment, false) } });

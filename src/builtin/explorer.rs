@@ -352,7 +352,7 @@ impl Editor {
         let (jumps, alt) = (w.jumps.clone(), w.alt);
         self.bufs.push(self.empty_buffer());
         let bi = self.bufs.len() - 1;
-        self.wins.push(Window { id, buf: bi, view: View::default(), jumps, alt });
+        self.wins.push(Window { id, buf: bi, view: View::default(), jumps, alt, opt: self.set.win, scb_pos: 0 });
         self.prev_win = Some(self.win);
         self.win = id;
         self.load_view();
