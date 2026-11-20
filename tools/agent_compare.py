@@ -3,10 +3,11 @@
 
 usage: python3 tools/agent_compare.py target/release/kiri <results dir> [--only NAME] [--reps N] [--model M]
 
-Runs real Claude Code agents (`claude -p`), so it costs money: about 27 agent
-runs by default. Results are appended to <results dir>/results.jsonl, with
-the transcript of every agent beside it; a run that is already there is
-skipped, so the script can be stopped and started again.
+Runs real Claude Code agents (`claude -p`), so it costs money: 57 runs
+(one to three agents each) by default. Results are appended to
+<results dir>/results.jsonl, with the transcript of every agent beside it;
+a run that is already there is skipped, so the script can be stopped and
+started again.
 
 Comparison 1: one agent, the same task with two sets of tools
     standard    Claude Code's own Read / Edit / Write
@@ -38,6 +39,10 @@ and a test file per group that fails. The agents run the tests (exactly
 `python3 test_<group>.py`, nothing else), fix, and run them again; each
 function they fix goes into the FIXED list at the end of the file.
     one-standard, one-kiri, three-standard, three-kiri-commit  (as above)
+    three-kiri-fog     three agents in one kiri session in deep fog (#75):
+                       no commits by the agents (their bridges do not offer
+                       kiri_commit or kiri_fog); when all are done, the fog
+                       clears and the diff becomes one commit
 The tests read the file on disk: with kiri, edits count once saved. With
 three agents, one agent's half-done work can break another's test run.
 
@@ -49,7 +54,9 @@ import argparse, json, os, pty, select, shutil, subprocess, sys, textwrap, threa
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BRIDGE = os.path.join(HERE, "kiri_mcp.py")
-KIRI_TOOLS = ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_write", "kiri_search", "kiri_save", "kiri_commit", "kiri_wait_changes"]
+KIRI_TOOLS = ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_write", "kiri_search", "kiri_save", "kiri_commit", "kiri_fog", "kiri_wait_changes"]
+# In deep fog the agents only edit: committing and the fog are the caller's.
+FOG_TOOLS = [t for t in KIRI_TOOLS if t not in ("kiri_commit", "kiri_fog")]
 DONE = "The task is done when the file on disk holds the change. Do not run anything. Reply with one short sentence when you are done."
 
 # ---- the tasks ---------------------------------------------------------
@@ -725,6 +732,26 @@ class Session:
             time.sleep(0.05)
         os.kill(self.pid, 9); os.waitpid(self.pid, 0)
 
+def rpc(d, method, **params):
+    """One call to the RPC of the session in `d` (for the deep fog arm)."""
+    import socket
+    s = socket.socket(socket.AF_UNIX)
+    here = os.getcwd()
+    os.chdir(d)   # a socket path is short only when relative
+    try:
+        s.connect("k.sock")
+    finally:
+        os.chdir(here)
+    f = s.makefile("rw", encoding="utf-8")
+    f.write(json.dumps({"id": 1, "method": method, "params": params}) + "\n"); f.flush()
+    while True:
+        msg = json.loads(f.readline())
+        if msg.get("id") == 1:
+            s.close()
+            if "error" in msg:
+                raise RuntimeError(f"{method}: {msg['error']}")
+            return msg["result"]
+
 def conflicts(log):
     if not os.path.exists(log):
         return 0
@@ -824,8 +851,9 @@ def debug(opts, arm, rep_no, d):
     """Comparison 4: fix twelve functions, running the tests."""
     check = task_debug(d)
     commit = arm.endswith("-commit")
+    fog = arm.endswith("-fog")
     tools = "kiri" if "kiri" in arm else "standard"
-    if commit:
+    if commit or fog:
         for c in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "Add mathbox and its tests"]):
             subprocess.run(["git", *c], cwd=d, check=True, capture_output=True)
     groups = list(DEBUG)
@@ -835,7 +863,10 @@ def debug(opts, arm, rep_no, d):
         if tools != "kiri":
             return None
         how = ["--socket", "k.sock"] if session else ["--embed", opts.kiri]
-        return mcp_config(d, f"mcp-{tag}.json", [*how, "--log", os.path.join(d, f"bridge-{tag}.log")])
+        only = ["--tools", ",".join(FOG_TOOLS)] if fog else []
+        return mcp_config(d, f"mcp-{tag}.json", [*how, *only, "--log", os.path.join(d, f"bridge-{tag}.log")])
+    if fog:
+        rpc(d, "fog", enter=True)
     out = [None] * len(jobs)
     def go(i, gs, tag):
         out[i] = run_agent(debug_prompt(gs, len(jobs) > 1, tools, commit), d, tools, os.path.join(d, f"transcript-{tag}.jsonl"), opts.model, mcp(tag),
@@ -844,6 +875,17 @@ def debug(opts, arm, rep_no, d):
     threads = [threading.Thread(target=go, args=(i, *j)) for i, j in enumerate(jobs)]
     for th in threads: th.start()
     for th in threads: th.join()
+    extra = {}
+    if fog:
+        # The fog clears; what the agents made goes in as one commit.
+        cleared = rpc(d, "fog", clear=True)
+        for f in cleared["files"]:
+            rpc(d, "save", path=f["path"])
+        subprocess.run(["git", "commit", "-q", "-am", "Fix the mathbox bugs"], cwd=d, capture_output=True)
+        git = lambda *a: subprocess.run(["git", *a], cwd=d, capture_output=True, text=True).stdout
+        clean = git("show", "HEAD:mathbox.py") == open(os.path.join(d, "mathbox.py")).read()
+        extra = {"fog_files": cleared["files"], "diff_lines": len((cleared.get("diff") or "").splitlines()),
+                 "commits_ok": len(git("rev-list", "HEAD").split()) == 2 and clean, "head_is_disk": clean}
     wall = time.time() - t
     if session:
         session.close()
@@ -852,7 +894,8 @@ def debug(opts, arm, rep_no, d):
     for line in detail.splitlines():
         if line.startswith("RESULT "):
             res = json.loads(line[7:])
-    extra = debug_commits(d) if commit else {}
+    if commit:
+        extra = debug_commits(d)
     test_runs = sum(sum(v for k, v in a["tool_calls"].items() if k == "Bash") for a in out)
     return {
         **extra, **res, "test_runs": test_runs,
@@ -1002,7 +1045,7 @@ def main():
             plan.append((f"multi/{arm}/{rep}", lambda d, arm=arm, rep=rep: multi(opts, arm, rep, d)))
         for arm in ["one-standard", "one-kiri", "three-standard", "three-kiri-commit"]:
             plan.append((f"big/{arm}/{rep}", lambda d, arm=arm, rep=rep: big(opts, arm, rep, d)))
-        for arm in ["one-standard", "one-kiri", "three-standard", "three-kiri-commit"]:
+        for arm in ["one-standard", "one-kiri", "three-standard", "three-kiri-commit", "three-kiri-fog"]:
             plan.append((f"debug/{arm}/{rep}", lambda d, arm=arm, rep=rep: debug(opts, arm, rep, d)))
     for name, fn in plan:
         if name in done or (opts.only and opts.only not in name):

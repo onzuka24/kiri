@@ -19,6 +19,10 @@ Register it with Claude Code:
 
     claude mcp add kiri -- python3 /path/to/tools/kiri_mcp.py --socket /tmp/k.sock
 
+`--tools kiri_read,kiri_replace,...` offers only the tools named: for small
+models, which pick better from fewer, and for agents that must not have some
+(those working in a deep fog get neither kiri_fog nor kiri_commit).
+
 The tools (lines are numbered from 1, as editors show them):
 
     kiri_list_buffers   the files open in the session, with their versions
@@ -31,6 +35,7 @@ The tools (lines are numbered from 1, as editors show them):
     kiri_search         find a regular expression in a file
     kiri_save           write a file to disk
     kiri_commit         commit to git the changes this agent made, and only those
+    kiri_fog            deep fog: enter it, see what changed, clear it (for whoever runs the agents)
     kiri_wait_changes   wait until someone changes a file (--socket only)
 
 Edits never clobber someone else's work: `kiri_replace` and `kiri_edit` go in
@@ -236,6 +241,24 @@ TOOLS = [
         },
     },
     {
+        "name": "kiri_fog",
+        "description": (
+            "Deep fog, for whoever runs a team of agents on this session (not for the agents themselves). `enter`: from now on the "
+            "agents' edits go in without anyone minding the order or each other's half-done work, and nobody commits on their own "
+            "(kiri_commit is refused). `status`: which files changed since, with lines added and removed (with `path`, that file's "
+            "diff). `clear`: the fog clears and the answer is the diff of everything since `enter`, to check (run the tests) and "
+            "commit in one go."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["enter", "status", "clear"], "description": "Default: status."},
+                "path": {"type": "string", "description": "With status: the diff of this file."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "kiri_wait_changes",
         "description": (
             "Wait until a file in the shared kiri editor session changes (another agent or the user edits it), then say which files "
@@ -334,8 +357,10 @@ def numbered(lines, first):
 
 
 class Bridge:
-    def __init__(self, sock_path=None, embed=None, log=None):
+    def __init__(self, sock_path=None, embed=None, log=None, tools=None):
         self.kiri = Kiri(sock_path, embed)
+        # The tools offered (`--tools`); None: all of them.
+        self.tools = [t for t in TOOLS if tools is None or t["name"] in tools]
         self.sock_path = sock_path
         self.log = log          # file to note each tool call in (for experiments)
         self.watch = None       # a second connection, subscribed to changes
@@ -402,7 +427,7 @@ class Bridge:
         after = text
         for a, z, new in sorted(spans, reverse=True):
             after = after[:a] + new + after[z:]
-        self._remember(path, text, after)
+        self._remember(path, text, after, r)
         self._edited(path, seen, r["version"])
         return r
 
@@ -455,11 +480,14 @@ class Bridge:
         base += now[k:]
         return [self._hunk(base, where[id(h)], h["old"], h["new"]) if id(h) in where else h for h in hunks]
 
-    def _remember(self, path, before, after):
+    def _remember(self, path, before, after, result=None):
         """Note the change from `before` to `after` (the file around this
         agent's edit). A change that touches lines this agent changed
         before is merged with that change, so that what is kept is the net
-        change: an edit and its undoing leave nothing."""
+        change: an edit and its undoing leave nothing. Not under the deep
+        fog (`result` of the edit says): then nobody commits on their own."""
+        if result and result.get("deepfog"):
+            return
         a, b = self._lines(before), self._lines(after)
         ops = [op[1:] for op in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes() if op[0] != "equal"]
         if not ops:
@@ -559,7 +587,16 @@ class Bridge:
             raise ToolError(f"git {args[0]} failed: {r.stderr.decode(errors='replace').strip()}")
         return r
 
+    def _fog_on(self):
+        try:
+            return bool(self.kiri.call("state").get("deepfog"))
+        except ToolError:
+            return False
+
     def kiri_commit(self, args):
+        if self._fog_on():
+            raise ToolError("Nothing was committed: the session is in deep fog. Nobody commits on their own in it; all the changes are "
+                            "committed together when it clears.")
         message = args["message"].strip()
         if not message:
             raise ToolError("the commit message is empty")
@@ -755,7 +792,7 @@ class Bridge:
                 f"conflict: lines {start}-{end} do not hold what you expect. Nothing was changed. They hold now:\n{now}\n"
                 f"(the file has {d.get('line_count')} lines, version {d.get('version')}). If your text moved, find it with kiri_read or use kiri_replace."
             )
-        self._remember(path, "\n".join(before), "\n".join(before[:start - 1] + lines + before[end:]))
+        self._remember(path, "\n".join(before), "\n".join(before[:start - 1] + lines + before[end:]), r)
         self._edited(path, seen, r["version"])
         return self._saved(args, path, f"replaced lines {start}-{end} of {path} with {len(lines)} line(s) (now {r['line_count']} lines, version {r['version']})")
 
@@ -773,7 +810,7 @@ class Bridge:
         else:
             r = self.kiri.call("set_lines", path=path, start=line - 1, end=line - 1, lines=lines)
         before = self._lines(text)
-        self._remember(path, text, "\n".join(before[:line - 1] + lines + before[line - 1:]))
+        self._remember(path, text, "\n".join(before[:line - 1] + lines + before[line - 1:]), r)
         self._edited(path, seen, r["version"])
         return self._saved(args, path, f"inserted {len(lines)} line(s) before line {line} of {path} (now {r['line_count']} lines, version {r['version']})")
 
@@ -795,9 +832,28 @@ class Bridge:
             if getattr(e, "code", None) == 409:
                 raise ToolError("Nothing was written: the file changed while the write was on its way (someone else edited it). Read it again.")
             raise
-        self._remember(path, text, new)
+        self._remember(path, text, new, r)
         self.known[path] = r["version"]
         return self._saved(args, path, f"wrote {len(lines)} line(s) to {path} (version {r['version']})")
+
+    def kiri_fog(self, args):
+        action = args.get("action", "status")
+        params = {"enter": True} if action == "enter" else {"clear": True} if action == "clear" else {}
+        if action not in ("enter", "clear", "status"):
+            raise ToolError("action is enter, status or clear")
+        if args.get("path") and action != "clear":
+            params["path"] = self.path(args)
+        r = self.kiri.call("fog", **params)
+        rows = [f"{f['path']}\t+{f['added']} -{f['removed']}" for f in r["files"]]
+        head = {"enter": "deep fog is on" if r["deepfog"] else "deep fog is off",
+                "status": "deep fog is on" if r["deepfog"] else "deep fog is off",
+                "clear": "deep fog cleared"}[action]
+        out = head + (": nothing changed" if not rows else ". Changed since it came:\n" + "\n".join(rows))
+        if r.get("diff"):
+            out += "\n\n" + r["diff"]
+        elif r.get("diff_omitted"):
+            out += f"\n\n(the diff is too large to show: {r['diff_omitted']})"
+        return out
 
     def kiri_search(self, args):
         path = self.path(args)
@@ -871,11 +927,14 @@ class Bridge:
         if method == "ping":
             return ok({})
         if method == "tools/list":
-            return ok({"tools": TOOLS})
+            # Under the deep fog nobody commits on their own: kiri_commit is
+            # not offered (and is refused if it is called anyway).
+            fog = any(t["name"] == "kiri_commit" for t in self.tools) and self._fog_on()
+            return ok({"tools": [t for t in self.tools if not (fog and t["name"] == "kiri_commit")]})
         if method == "tools/call":
             p = msg.get("params") or {}
             name, args = p.get("name"), p.get("arguments") or {}
-            fn = getattr(self, name, None) if name in {t["name"] for t in TOOLS} else None
+            fn = getattr(self, name, None) if name in {t["name"] for t in self.tools} else None
             if fn is None:
                 return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"unknown tool: {name}"}}
             t = time.time()
@@ -902,10 +961,17 @@ def main():
     g.add_argument("--socket", help="socket of a running `kiri --listen <socket>`")
     g.add_argument("--embed", metavar="KIRI", help="start a private `KIRI --embed` instead")
     ap.add_argument("--log", metavar="FILE", help="append one JSON line per tool call (tool, time taken, ok / conflict / error)")
+    ap.add_argument("--tools", metavar="LIST", help="offer only these tools, by name, comma-separated (e.g. kiri_read,kiri_replace,kiri_save)")
     opts = ap.parse_args()
+    tools = None
+    if opts.tools:
+        tools = {t.strip() for t in opts.tools.split(",") if t.strip()}
+        unknown = tools - {t["name"] for t in TOOLS}
+        if unknown:
+            ap.error(f"unknown tools: {', '.join(sorted(unknown))} (there are: {', '.join(t['name'] for t in TOOLS)})")
     # (The socket path is used as given: Unix socket paths are limited to
     # about 100 bytes, and a relative one may be the only one short enough.)
-    bridge = Bridge(opts.socket, opts.embed, opts.log)
+    bridge = Bridge(opts.socket, opts.embed, opts.log, tools)
     # MCP over stdio: one JSON-RPC message per line, both ways.
     for line in sys.stdin:
         line = line.strip()

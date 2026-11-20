@@ -256,6 +256,9 @@ fn list_cell((first, fill, last): ListSym, k: usize, width: usize) -> char {
     }
 }
 
+/// The colour of text in the deep fog: grey, still readable.
+const FOG: Color = Color::AnsiValue(244);
+
 fn list_style(st: Style) -> Style {
     Style { fg: Some(Color::DarkGrey), ..st }
 }
@@ -271,6 +274,8 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
     let nlines = b.line_count();
     let hl = ed.highlight_regex();
     let lang = b.lang.filter(|_| ed.set.syntax);
+    // Deep fog: the line ranges changed from outside (few: one per edit).
+    let fog: Vec<(usize, usize)> = if ed.set.deepfog { b.fog_spans() } else { Vec::new() };
     let visual = (active && matches!(ed.mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock)).then(|| ed.visual_bounds());
     let block = (active && ed.mode == Mode::VisualBlock).then(|| ed.block());
     let inc_match = if active { ed.inc_match } else { None };
@@ -328,6 +333,13 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
                 for (i, t) in syntax::highlight(lang, &chars, &mut in_block).into_iter().enumerate() {
                     styles[i] = Style { bg: line_bg, ..tok_style(t) };
                 }
+            }
+        }
+        // Deep fog: lines changed from outside are in fog, their text still
+        // readable. Search matches and the selection still show over it.
+        if fog.iter().any(|&(a, z)| a <= l && l <= z) {
+            for st in styles.iter_mut() {
+                st.fg = Some(FOG);
             }
         }
         // Full-width spaces stand out ('ideographicspace'); a search match
@@ -497,7 +509,12 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
         pct
     );
     let rw = right.width();
-    let flag = if b.modified() { " [+]" } else { "" };
+    let flag = match (b.modified(), ed.set.deepfog) {
+        (true, true) => " [+] [fog]",
+        (false, true) => " [fog]",
+        (true, false) => " [+]",
+        (false, false) => "",
+    };
     let mut name = b.display_name();
     // Room for " name[+]". Like Vim, a long name is cut from the left to keep
     // the right part; only when that would leave the name fewer than 8

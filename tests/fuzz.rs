@@ -163,7 +163,7 @@ fn command(r: &mut Rng) -> String {
                 "set nolist", "set lcs=eol:$,tab:>.,trail:_,lead:~", "set lcs=tab:<->,space:.,nbsp:+", "set ff=dos", "set ff=unix", "set ff?",
                 // Options of the buffer, file types, autocommands.
                 "setlocal ts=2 sw=2 sts=2", "setlocal ts=8 noet", "setglobal ts=4 et", "setlocal tw=20", "set ft=rust", "setlocal ft=yaml", "set ft=",
-                "autocmd FileType * setlocal sw=3", "autocmd FileType rust ++once set ft=python", "autocmd FileType yaml set ft=yaml", "autocmd!", "set", "set noids", "set ids",
+                "autocmd FileType * setlocal sw=3", "autocmd FileType rust ++once set ft=python", "autocmd FileType yaml set ft=yaml", "autocmd!", "set", "set noids", "set ids", "set deepfog", "set nodeepfog", "set deepfog",
                 // Comments: marks on one side, on both, none, not valid.
                 "set cms=//\\ %s", "set cms=#%s", "setlocal cms=<!--\\ %s\\ -->", "set cms=/*%s*/", "set cms=", "set cms=x", "nunmap gcc", "ounmap gc",
                 "nnoremap ,x <Plug>(kiri-comment-line)", "nmap gz <Plug>(kiri-comment)ip",
@@ -267,6 +267,12 @@ fn check(e: &Editor, step: &str) {
     all.sort_unstable();
     all.dedup();
     assert_eq!(all.len(), n, "{step}: a window is in two tab pages");
+    // Deep fog: a mark is a range inside the text, and only in the fog.
+    for (i, b) in e.bufs.iter().enumerate() {
+        assert!(b.fog.iter().all(|m| m.start <= m.end && m.end <= b.text.len_chars()), "{step}: a fog mark of buffer {i} is outside the text");
+        assert!(b.fog.is_empty() || b.fog_base.is_some(), "{step}: fog marks in buffer {i} with no fog");
+        assert_eq!(b.fog_base.is_some() && e.set.deepfog, b.fog_base.is_some(), "{step}: buffer {i} keeps a fog base after the fog cleared");
+    }
     // Windows: the layout and the window list agree, every view fits.
     let mut ids = e.layout.ids();
     ids.sort_unstable();

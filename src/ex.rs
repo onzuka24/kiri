@@ -850,6 +850,13 @@ impl Editor {
     /// `:set`: the options of `Settings`, and the ones that live elsewhere
     /// ('fileformat' is the buffer's line ending).
     fn ex_set(&mut self, arg: &str, scope: Scope) -> Result<(), String> {
+        let fog_was = self.set.deepfog;
+        let res = self.ex_set_args(arg, scope);
+        self.fog_switched(fog_was);
+        res
+    }
+
+    fn ex_set_args(&mut self, arg: &str, scope: Scope) -> Result<(), String> {
         let args = set_args(arg);
         let cur = self.cur;
         let mut shown = Vec::new();
