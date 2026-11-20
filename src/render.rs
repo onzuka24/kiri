@@ -11,6 +11,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::buffer::{char_width, Buffer, Pos};
 use crate::builtin::diffview;
+use crate::builtin::highlight::{Hl, Palette};
 use crate::editor::{CmdKind, Editor, Mode};
 use crate::search;
 use crate::settings::ListChars;
@@ -24,11 +25,24 @@ pub struct Style {
     pub bg: Option<Color>,
     pub bold: bool,
     pub reverse: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
 }
 
 impl Style {
-    fn fg(c: Color) -> Style {
-        Style { fg: Some(c), ..Default::default() }
+    /// `top` drawn over this: its colours where it has them, its
+    /// attributes added.
+    pub fn over(self, top: Style) -> Style {
+        Style {
+            fg: top.fg.or(self.fg),
+            bg: top.bg.or(self.bg),
+            bold: self.bold || top.bold,
+            reverse: self.reverse || top.reverse,
+            italic: self.italic || top.italic,
+            underline: self.underline || top.underline,
+            strike: self.strike || top.strike,
+        }
     }
 }
 
@@ -62,8 +76,8 @@ pub struct Frame {
 }
 
 impl Frame {
-    fn new(w: usize, h: usize) -> Frame {
-        Frame { w, h, cells: vec![Cell::default(); w * h], cursor: (0, 0), shape: Shape::Block }
+    fn new(w: usize, h: usize, style: Style) -> Frame {
+        Frame { w, h, cells: vec![Cell { sym: " ".into(), style }; w * h], cursor: (0, 0), shape: Shape::Block }
     }
 
     fn put(&mut self, x: usize, y: usize, sym: &str, style: Style) {
@@ -104,38 +118,41 @@ impl Frame {
     }
 }
 
-fn tok_style(t: Tok) -> Style {
-    match t {
-        Tok::Normal => Style::default(),
-        Tok::Keyword => Style::fg(Color::Magenta),
-        Tok::Type => Style::fg(Color::Yellow),
-        Tok::Str => Style::fg(Color::Green),
-        Tok::Comment => Style::fg(Color::DarkGrey),
-        Tok::Number => Style::fg(Color::Cyan),
-        Tok::Function => Style::fg(Color::Blue),
-        Tok::Heading => Style { fg: Some(Color::Magenta), bold: true, ..Default::default() },
-        Tok::Added => Style::fg(Color::Green),
-        Tok::Removed => Style::fg(Color::Red),
-    }
+/// The highlight group of a syntax token (none for plain text).
+fn tok_hl(t: Tok) -> Option<Hl> {
+    Some(match t {
+        Tok::Normal => return None,
+        Tok::Keyword => Hl::Keyword,
+        Tok::Type => Hl::Type,
+        Tok::Str => Hl::String,
+        Tok::Comment => Hl::Comment,
+        Tok::Number => Hl::Number,
+        Tok::Function => Hl::Function,
+        Tok::Heading => Hl::Title,
+        Tok::Added => Hl::Added,
+        Tok::Removed => Hl::Removed,
+    })
 }
 
 const MAX_HL_LEN: usize = 5000;
 
 pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
-    let mut f = Frame::new(w, h);
+    let pal = ed.hl.palette(ed.set.termguicolors);
+    let normal = pal.get(Hl::Normal);
+    let mut f = Frame::new(w, h, normal);
     if w < 4 || h < 3 {
         return f;
     }
     // The tab line: a label per tab page, the current one plain and the
     // others on the bar, as in Vim.
     if ed.tabline_rows() > 0 {
-        let bar = Style { fg: Some(Color::Grey), bg: Some(Color::AnsiValue(238)), ..Default::default() };
+        let fill = pal.full(Hl::TabLineFill);
         for x in 0..w {
-            f.put(x, 0, " ", bar);
+            f.put(x, 0, " ", fill);
         }
         let mut x = 0;
         for i in 0..ed.tabs.len() {
-            let st = if i == ed.tab { Style { bold: true, ..Default::default() } } else { bar };
+            let st = pal.full(if i == ed.tab { Hl::TabLineSel } else { Hl::TabLine });
             x = f.text_until(x, 0, &format!(" {} ", ed.tab_label(i)), st, w);
         }
     }
@@ -170,7 +187,7 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
                     })
                     .collect()
             };
-            let x = f.text(0, cy, &visible, Style::default());
+            let x = f.text(0, cy, &visible, normal);
             f.cursor = (x.min(w - 1), cy);
             f.shape = Shape::Bar;
             return f;
@@ -179,15 +196,15 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
             // Columns used on the last row, so the pending keys do not cover them.
             let mut used = 0;
             if let Some((m, err)) = &ed.msg {
-                let st = if *err { Style { fg: Some(Color::Red), bold: true, ..Default::default() } } else { Style::default() };
+                let st = if *err { pal.full(Hl::ErrorMsg) } else { normal };
                 let lines: Vec<&str> = m.lines().collect();
                 let start_row = h - lines.len().min(h);
                 for (k, line) in lines.iter().enumerate().skip(lines.len().saturating_sub(h)) {
                     let y = start_row + k - lines.len().saturating_sub(h);
                     if lines.len() > 1 {
-                        f.fill_row(y, Style::default());
+                        f.fill_row(y, normal);
                     }
-                    let st = if lines.len() > 1 && k == lines.len() - 1 { Style::fg(Color::Green) } else { st };
+                    let st = if lines.len() > 1 && k == lines.len() - 1 { pal.full(Hl::Question) } else { st };
                     used = f.text(0, y, line, st);
                 }
             } else if matches!(ed.mode, Mode::Insert | Mode::Replace | Mode::Visual | Mode::VisualLine | Mode::VisualBlock) {
@@ -198,19 +215,19 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
                     Mode::VisualBlock => "-- VISUAL BLOCK --",
                     _ => "-- VISUAL LINE --",
                 };
-                used = f.text(0, cy, s, Style { bold: true, ..Default::default() });
+                used = f.text(0, cy, s, pal.full(Hl::ModeMsg));
             }
             if let Some((r, _)) = &ed.recording {
                 if ed.msg.is_none() {
                     let x = if matches!(ed.mode, Mode::Normal) { 0 } else { 20 };
-                    used = f.text(x, cy, &format!("recording @{r}"), Style::default());
+                    used = f.text(x, cy, &format!("recording @{r}"), normal);
                 }
             }
             // Pending keys (Vim's 'showcmd') near the right, after what is there.
             let pend: String = ed.pending_display().chars().take(10).collect();
             let x = w.saturating_sub(12).max(used + 1);
             if !pend.is_empty() && x + pend.width() <= w {
-                f.text(x, cy, &pend, Style::default());
+                f.text(x, cy, &pend, normal);
             }
         }
     }
@@ -260,34 +277,18 @@ fn list_cell((first, fill, last): ListSym, k: usize, width: usize) -> char {
     }
 }
 
-/// The colour of the marks 'showmarks' shows.
-const MARK: Color = Color::Cyan;
-
-/// The colour of a sign: errors red, warnings yellow, the others blue.
-fn sign_colour(kind: char) -> Color {
+/// The group of a sign: errors, warnings, the others.
+fn sign_hl(kind: char) -> Hl {
     match kind {
-        'E' => Color::Red,
-        'W' => Color::Yellow,
-        _ => Color::Blue,
+        'E' => Hl::KiriSignError,
+        'W' => Hl::KiriSignWarning,
+        _ => Hl::KiriSignInfo,
     }
 }
 
-/// The colour of text in the deep fog: grey, still readable.
-const FOG: Color = Color::AnsiValue(244);
-
-/// Diff mode: the backgrounds of added and changed lines and of the
-/// changed text in them (Neovim's DiffAdd, DiffChange, DiffText), and the
-/// filler rows (DiffDelete).
-const DIFF_ADD: Color = Color::AnsiValue(22);
-const DIFF_CHANGE: Color = Color::AnsiValue(239);
-const DIFF_TEXT: Color = Color::AnsiValue(30);
-const DIFF_DELETE: Style = Style { fg: Some(Color::Red), bg: None, bold: true, reverse: false };
-
-fn list_style(st: Style) -> Style {
-    Style { fg: Some(Color::DarkGrey), ..st }
-}
-
 fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, active: bool, diff: Option<diffview::Shown>) {
+    let pal = ed.hl.palette(ed.set.termguicolors);
+    let normal = pal.get(Hl::Normal);
     let ts = b.opt.tabstop;
     let list = ed.set.list.then(|| ListChars::parse(&ed.set.listchars).unwrap_or_default());
     let (ox, oy) = (r.x, r.y);
@@ -334,7 +335,7 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
 
     let wrap = ed.set.wrap;
     let x0 = ox + gw;
-    let nontext = Style::fg(Color::Blue);
+    let nontext = pal.full(Hl::NonText);
     let (mut row, mut l) = (0, top);
     let mut filled = None;
     while row < text_h {
@@ -346,36 +347,39 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
             let n = if l == top { d.topfill } else { d.align.fill_above(d.side, l) }.min(text_h - row);
             for k in 0..n {
                 for x in x0..ox + text_w {
-                    f.put(x, y + k, "-", DIFF_DELETE);
+                    f.put(x, y + k, "-", pal.full(Hl::DiffDelete));
                 }
             }
             row += n;
             continue;
         }
         if l >= nlines {
-            f.put(ox, y, "~", nontext);
+            f.put(ox, y, "~", pal.full(Hl::EndOfBuffer));
             row += 1;
             continue;
         }
         let is_cur = l == cursor.line;
-        let line_bg = if ed.set.cursorline && is_cur { Some(Color::AnsiValue(236)) } else { None };
+        let cul = ed.set.cursorline && is_cur;
+        // Under the text: Normal, the cursor line, then (over the syntax
+        // colours, as in Vim) the colour of a diff line.
+        let line_st = if cul { normal.over(pal.get(Hl::CursorLine)) } else { normal };
         let kind = diff.as_ref().and_then(|d| d.align.kind(d.side, l));
-        let diff_bg = kind.map(|k| if k == diffview::Kind::Added { DIFF_ADD } else { DIFF_CHANGE });
-        let text_bg = diff_bg.or(line_bg);
+        let diff_top = kind.map(|k| pal.get(if k == diffview::Kind::Added { Hl::DiffAdd } else { Hl::DiffChange }));
+        let text_st = diff_top.map_or(line_st, |d| line_st.over(d));
         // Screen rows of this line in the window: all of it, less the rows
         // scrolled off the top line, cut at the bottom.
         let skip = if wrap && l == top { view.skip } else { 0 };
         let line_rows = if wrap { wrap::rows(b, l, tw, ts) } else { 1 };
         let shown = (line_rows - skip.min(line_rows - 1)).min(text_h - row);
         for k in 0..shown {
-            if let Some(bg) = line_bg {
+            if cul {
                 for x in 0..text_w {
-                    f.put(ox + x, y + k, " ", Style { bg: Some(bg), ..Default::default() });
+                    f.put(ox + x, y + k, " ", line_st);
                 }
             }
-            if let Some(bg) = diff_bg {
+            if diff_top.is_some() {
                 for x in x0..ox + text_w {
-                    f.put(x, y + k, " ", Style { bg: Some(bg), ..Default::default() });
+                    f.put(x, y + k, " ", text_st);
                 }
             }
         }
@@ -383,46 +387,51 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
         if gw > mw && skip == 0 {
             let num = if ed.set.relativenumber && !is_cur { l.abs_diff(cursor.line) } else { l + 1 };
             let s = format!("{:>width$} ", num, width = gw - mw - 1);
-            let st = if is_cur { Style { fg: Some(Color::Yellow), bg: line_bg, ..Default::default() } } else { Style::fg(Color::DarkGrey) };
+            let st = if is_cur { line_st.over(pal.get(Hl::CursorLineNr)) } else { normal.over(pal.get(Hl::LineNr)) };
             f.text_until(ox + mw, y, &s, st, ox + gw);
         }
         if mw > 0 && gw >= mw && skip == 0 {
             // A sign wins over a mark on the same line.
-            let (s, fg) = match b.signs.iter().find(|s| s.line == l).filter(|_| signs) {
-                Some(s) => (format!("{}>", s.kind), sign_colour(s.kind)),
-                None => (format!("{} ", marks.iter().find(|(ml, _)| *ml == l).map_or(' ', |&(_, c)| c)), MARK),
+            let (s, h) = match b.signs.iter().find(|s| s.line == l).filter(|_| signs) {
+                Some(s) => (format!("{}>", s.kind), sign_hl(s.kind)),
+                None => (format!("{} ", marks.iter().find(|(ml, _)| *ml == l).map_or(' ', |&(_, c)| c)), Hl::KiriMark),
             };
-            f.text_until(ox, y, &s, Style { fg: Some(fg), bg: line_bg, ..Default::default() }, ox + mw);
+            let under = if cul { line_st } else { normal.over(pal.get(Hl::SignColumn)) };
+            f.text_until(ox, y, &s, under.over(pal.get(h)), ox + mw);
         }
         let len = b.line_len(l);
         let chars: Vec<char> = b.line_slice(l).chars().collect();
-        let mut styles = vec![Style { bg: text_bg, ..Default::default() }; len + 1];
+        let mut styles = vec![text_st; len + 1];
         if let Some(lang) = lang {
             if len <= MAX_HL_LEN {
                 for (i, t) in syntax::highlight(lang, &chars, &mut in_block).into_iter().enumerate() {
-                    styles[i] = Style { bg: text_bg, ..tok_style(t) };
+                    if let Some(h) = tok_hl(t) {
+                        let st = line_st.over(pal.get(h));
+                        styles[i] = diff_top.map_or(st, |d| st.over(d));
+                    }
                 }
             }
         }
         // Deep fog: lines changed from outside are in fog, their text still
         // readable. Search matches and the selection still show over it.
         if fog.iter().any(|&(a, z)| a <= l && l <= z) {
+            let top = pal.get(Hl::KiriFog);
             for st in styles.iter_mut() {
-                st.fg = Some(FOG);
+                *st = st.over(top);
             }
         }
-        // Directories in blue, marked entries in bold yellow.
+        // Directories, and marked entries.
         if let Some(&(_, marked)) = entries.get(l).filter(|&&(d, m)| d || m) {
+            let top = pal.get(if marked { Hl::KiriMarked } else { Hl::Directory });
             for st in styles.iter_mut() {
-                st.fg = Some(if marked { Color::Yellow } else { Color::Blue });
-                st.bold = marked;
+                *st = st.over(top);
             }
         }
         // Full-width spaces stand out ('ideographicspace'); a search match
         // or a selection on top of one still shows as such.
         if ed.set.ideographicspace {
             for (i, _) in chars.iter().enumerate().filter(|(_, c)| **c == '\u{3000}') {
-                styles[i].bg = Some(Color::DarkGreen);
+                styles[i] = styles[i].over(pal.get(Hl::KiriIdeographicSpace));
             }
         }
         // The changed text of a changed line.
@@ -430,7 +439,7 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
             if len <= MAX_HL_LEN {
                 for r in diffview::inline(&b.line_cow(l), &ed.bufs[d.other].line_cow(o)).0 {
                     for st in styles.iter_mut().take(r.end.min(len)).skip(r.start) {
-                        st.bg = Some(DIFF_TEXT);
+                        *st = st.over(pal.get(Hl::DiffText));
                     }
                 }
             }
@@ -444,20 +453,24 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
             if len <= MAX_HL_LEN {
                 let line = b.line_cow(l);
                 for (s, e) in search::line_matches(&line, re) {
-                    mark(s, e, Style { fg: Some(Color::Black), bg: Some(Color::Yellow), ..Default::default() });
+                    mark(s, e, pal.full(Hl::Search));
                 }
             }
         }
         if let Some((s, e)) = inc_match {
             if s.line == l {
                 let end = if e.line == l { e.col } else { len };
-                mark(s.col, end.max(s.col + 1), Style { fg: Some(Color::Black), bg: Some(Color::DarkYellow), ..Default::default() });
+                mark(s.col, end.max(s.col + 1), pal.full(Hl::IncSearch));
             }
         }
+        // Whether the selection takes in the line break (drawn as a cell).
+        let mut sel_end = false;
+        let visual_st = pal.get(Hl::Visual);
         if let Some(blk) = block.filter(|k| l >= k.top && l <= k.bot) {
             let (s, e) = ed.block_chars(&blk, l);
+            sel_end = s <= len && e > len;
             for st in styles.iter_mut().take(e).skip(s) {
-                st.reverse = true;
+                *st = st.over(visual_st);
             }
         } else if let Some((vs, ve)) = visual {
             if l >= vs.line && l <= ve.line {
@@ -468,8 +481,9 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
                     let e = if l == ve.line { ve.col + 1 } else { len + 1 };
                     (s, e)
                 };
+                sel_end = s <= len && e > len;
                 for st in styles.iter_mut().take(e.min(len + 1)).skip(s) {
-                    st.reverse = true;
+                    *st = st.over(visual_st);
                 }
             }
         }
@@ -477,7 +491,7 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
         let syms = list.as_ref().map(|lc| list_syms(&chars, lc)).unwrap_or_default();
         let eol = list.as_ref().and_then(|lc| lc.eol);
         if wrap {
-            draw_wrapped(f, b, l, &styles, WrapArea { x0, y0: y as isize - skip as isize, top: y, bottom: y + shown, width: tw, ts }, &syms, eol);
+            draw_wrapped(f, b, l, &styles, WrapArea { x0, y0: y as isize - skip as isize, top: y, bottom: y + shown, width: tw, ts, sel_end, pal: &pal }, &syms, eol);
             if skip > 0 {
                 // Like Neovim: the line is shown from its middle.
                 f.text_until(ox, y, "<<<", nontext, ox + text_w);
@@ -509,13 +523,13 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
             if d + cw > left {
                 if let Some(sym) = syms.get(ci).copied().flatten() {
                     for k in 0..cw {
-                        put_vis(f, d + k, d + k + 1, list_cell(sym, k, cw).encode_utf8(&mut [0; 4]), list_style(st));
+                        put_vis(f, d + k, d + k + 1, list_cell(sym, k, cw).encode_utf8(&mut [0; 4]), st.over(pal.get(Hl::Whitespace)));
                     }
                 } else if c == '\t' {
                     put_vis(f, d, d + cw, " ", st);
                 } else if (c as u32) < 0x20 || c == '\u{7f}' {
                     let ctl = if c == '\u{7f}' { '?' } else { char::from_u32(c as u32 + 0x40).unwrap_or('?') };
-                    let cs = Style { fg: Some(Color::Blue), ..st };
+                    let cs = st.over(pal.get(Hl::SpecialKey));
                     put_vis(f, d, d + 1, "^", cs);
                     put_vis(f, d + 1, d + 2, ctl.encode_utf8(&mut [0; 4]), cs);
                 } else if cw == 0 {
@@ -540,8 +554,8 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
         // Show selected / highlighted line ends (e.g. empty lines in visual mode).
         if d >= left && d < left + tw {
             if let Some(c) = eol {
-                f.put(x0 + d - left, y, c.encode_utf8(&mut [0; 4]), Style { fg: Some(Color::Blue), ..styles[len] });
-            } else if styles[len].reverse {
+                f.put(x0 + d - left, y, c.encode_utf8(&mut [0; 4]), styles[len].over(pal.get(Hl::NonText)));
+            } else if sel_end {
                 f.put(x0 + d - left, y, " ", styles[len]);
             }
         }
@@ -552,30 +566,26 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
     // Separator between side-by-side windows.
     if r.sep {
         for y in oy..oy + r.h {
-            f.put(ox + r.w - 1, y, "│", Style::fg(Color::DarkGrey));
+            f.put(ox + r.w - 1, y, "│", pal.full(Hl::WinSeparator));
         }
     }
 
     // Status line.
     let sy = oy + text_h;
     let end = ox + text_w;
-    let bar = if active {
-        Style { reverse: true, ..Default::default() }
-    } else {
-        Style { fg: Some(Color::Grey), bg: Some(Color::AnsiValue(238)), ..Default::default() }
-    };
+    let bar = pal.full(if active { Hl::StatusLine } else { Hl::StatusLineNC });
     for x in ox..end {
         f.put(x, sy, " ", bar);
     }
     let mut x = ox;
     if active {
-        let mode_bg = match ed.mode {
-            Mode::Normal | Mode::Command => Color::Blue,
-            Mode::Insert => Color::Green,
-            Mode::Replace => Color::Red,
-            Mode::Visual | Mode::VisualLine | Mode::VisualBlock => Color::Magenta,
+        let badge = match ed.mode {
+            Mode::Normal | Mode::Command => Hl::KiriModeNormal,
+            Mode::Insert => Hl::KiriModeInsert,
+            Mode::Replace => Hl::KiriModeReplace,
+            Mode::Visual | Mode::VisualLine | Mode::VisualBlock => Hl::KiriModeVisual,
         };
-        x = f.text_until(x, sy, &format!(" {} ", ed.mode.name()), Style { fg: Some(Color::Black), bg: Some(mode_bg), bold: true, reverse: false }, end);
+        x = f.text_until(x, sy, &format!(" {} ", ed.mode.name()), pal.full(badge), end);
     }
     let pct = if nlines <= text_h {
         "All".to_string()
@@ -595,14 +605,15 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
         pct
     );
     let rw = right.width();
-    let flag = match (b.modified(), ed.set.deepfog) {
-        (true, true) => " [+] [fog]",
-        (false, true) => " [fog]",
-        (true, false) => " [+]",
-        (false, false) => "",
+    // The fog, with its members once sessions have joined it (#88).
+    let fog = match &ed.fog_peers.members {
+        _ if !ed.set.deepfog => String::new(),
+        Some(m) => format!(" [fog {}]", m.len()),
+        None => " [fog]".to_string(),
     };
+    let flag = format!("{}{fog}", if b.modified() { " [+]" } else { "" });
     // The agents working in this session now (#81), on the active window.
-    let flag = if active && ed.set.showagents && ed.agents > 0 { format!("{flag} 霧 {}", ed.agents) } else { flag.to_string() };
+    let flag = if active && ed.set.showagents && ed.agents > 0 { format!("{flag} 霧 {}", ed.agents) } else { flag };
     let mut name = b.display_name();
     // Room for " name[+]". Like Vim, a long name is cut from the left to keep
     // the right part; only when that would leave the name fewer than 8
@@ -627,14 +638,17 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
 
 /// Where a wrapped line goes: screen rows `top..bottom` are the window's,
 /// `y0` is the screen row of the line's first row (negative when scrolled
-/// off), `x0` the first text column.
-struct WrapArea {
+/// off), `x0` the first text column; `sel_end`: the selection takes in the
+/// line break.
+struct WrapArea<'a> {
     x0: usize,
     y0: isize,
     top: usize,
     bottom: usize,
     width: usize,
     ts: usize,
+    sel_end: bool,
+    pal: &'a Palette,
 }
 
 /// Draw line `l` wrapped at `a.width` cells (see `wrap::walk`).
@@ -667,7 +681,7 @@ fn draw_wrapped(f: &mut Frame, b: &Buffer, l: usize, styles: &[Style], a: WrapAr
             let st = styles[ci];
             if let Some(sym) = syms.get(ci).copied().flatten() {
                 for k in 0..cell.width {
-                    put(f, at + k, list_cell(sym, k, cell.width).encode_utf8(&mut [0; 4]), list_style(st));
+                    put(f, at + k, list_cell(sym, k, cell.width).encode_utf8(&mut [0; 4]), st.over(a.pal.get(Hl::Whitespace)));
                 }
             } else if c == '\t' {
                 for k in 0..cell.width {
@@ -675,7 +689,7 @@ fn draw_wrapped(f: &mut Frame, b: &Buffer, l: usize, styles: &[Style], a: WrapAr
                 }
             } else if (c as u32) < 0x20 || c == '\u{7f}' {
                 let ctl = if c == '\u{7f}' { '?' } else { char::from_u32(c as u32 + 0x40).unwrap_or('?') };
-                let cs = Style { fg: Some(Color::Blue), ..st };
+                let cs = st.over(a.pal.get(Hl::SpecialKey));
                 put(f, at, "^", cs);
                 put(f, at + 1, ctl.encode_utf8(&mut [0; 4]), cs);
             } else if cell.width == 0 {
@@ -697,7 +711,7 @@ fn draw_wrapped(f: &mut Frame, b: &Buffer, l: usize, styles: &[Style], a: WrapAr
     );
     // A double-width char moved to the next row leaves this in its place.
     for cell in fillers {
-        put(f, cell, ">", Style::fg(Color::Blue));
+        put(f, cell, ">", a.pal.full(Hl::NonText));
     }
     // Show selected / highlighted line ends (e.g. empty lines in visual mode).
     let len = styles.len() - 1;
@@ -705,8 +719,8 @@ fn draw_wrapped(f: &mut Frame, b: &Buffer, l: usize, styles: &[Style], a: WrapAr
     // Vim gives it one more row, this does not.)
     let fits = len == 0 || end.1 > 0;
     if let Some(c) = eol.filter(|_| fits) {
-        put(f, end.0 * w + end.1, c.encode_utf8(&mut [0; 4]), Style { fg: Some(Color::Blue), ..styles[len] });
-    } else if styles[len].reverse {
+        put(f, end.0 * w + end.1, c.encode_utf8(&mut [0; 4]), styles[len].over(a.pal.get(Hl::NonText)));
+    } else if a.sel_end {
         put(f, end.0 * w + end.1, " ", styles[len]);
     }
 }
@@ -788,6 +802,15 @@ impl Terminal {
                     }
                     if cell.style.reverse {
                         queue!(out, SetAttribute(Attribute::Reverse))?;
+                    }
+                    if cell.style.italic {
+                        queue!(out, SetAttribute(Attribute::Italic))?;
+                    }
+                    if cell.style.underline {
+                        queue!(out, SetAttribute(Attribute::Underlined))?;
+                    }
+                    if cell.style.strike {
+                        queue!(out, SetAttribute(Attribute::CrossedOut))?;
                     }
                     cur = cell.style;
                 }

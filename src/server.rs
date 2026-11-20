@@ -124,6 +124,9 @@ pub struct Hub {
     /// or went, said `hello`, or moved to another file (not the time of a
     /// request alone, or every request would send one).
     conns_changed: bool,
+    /// The fog and its members when `agents_changed` was last sent: the
+    /// person may clear it, which takes everyone out.
+    last_fog: (bool, usize),
 }
 
 impl Hub {
@@ -141,6 +144,8 @@ impl Hub {
                 self.conns_changed = true;
             }
             Request::Close(conn) => {
+                // Gone without `leave`: out of the fog, which stays (#88).
+                ed.fog_gone(conn);
                 self.conns.remove(&conn);
                 self.subscribers.retain(|(c, _)| *c != conn);
                 self.conns_changed = true;
@@ -149,8 +154,9 @@ impl Hub {
         ed.agents = self.conns.values().filter(|c| !c.viewer).count();
     }
 
-    /// `hello` and `agents` are about the connections, which only the hub
-    /// knows; the rest goes to `rpc`, noting the file a request is about.
+    /// `hello`, `agents` and `fog` with `join` / `leave` (#88) are about the
+    /// connections, which only the hub knows; the rest goes to `rpc`,
+    /// noting the file a request is about.
     fn request(&mut self, ed: &mut Editor, conn: usize, line: &str) -> Option<String> {
         let Ok(req) = serde_json::from_str::<Value>(line) else { return rpc::handle_line(ed, line) };
         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
@@ -179,7 +185,11 @@ impl Hub {
                     Ok(json!({"connection": conn}))
                 }
             }
-            "agents" => Ok(json!({"agents": self.list()})),
+            "agents" => Ok(json!({"agents": self.list(ed)})),
+            "fog" if ["join", "leave"].iter().any(|k| params.get(k).and_then(Value::as_bool).unwrap_or(false)) => {
+                self.conns_changed = true;
+                rpc::fog_peer(ed, conn, &params)
+            }
             _ => return rpc::handle_request(ed, &req),
         };
         let id = id?;
@@ -191,13 +201,13 @@ impl Hub {
     }
 
     /// The connections now: agents and viewers, with how long each has
-    /// been quiet.
-    pub fn list(&self) -> Vec<Value> {
+    /// been quiet and whether it is in the deep fog.
+    pub fn list(&self, ed: &Editor) -> Vec<Value> {
         self.conns
             .iter()
             .map(|(n, c)| {
                 json!({"connection": n, "name": c.name, "role": if c.viewer { "viewer" } else { "agent" }, "since": c.since,
-                       "idle_s": (c.last.elapsed().as_secs_f64() * 10.0).round() / 10.0, "file": c.file})
+                       "idle_s": (c.last.elapsed().as_secs_f64() * 10.0).round() / 10.0, "file": c.file, "fog": ed.in_fog(*n)})
             })
             .collect()
     }
@@ -213,10 +223,15 @@ impl Hub {
             self.subscribers.retain(|(_, s)| s.send(n.clone()).is_ok());
         }
         self.last_seen = Some(seen);
+        let fog = (ed.set.deepfog, ed.fog_peers.members.as_ref().map_or(0, |m| m.len()));
+        if fog != self.last_fog {
+            self.last_fog = fog;
+            self.conns_changed = true;
+        }
         if self.conns_changed {
             self.conns_changed = false;
             if !self.subscribers.is_empty() {
-                let n = json!({"method": "agents_changed", "params": {"agents": self.list()}}).to_string();
+                let n = json!({"method": "agents_changed", "params": {"agents": self.list(ed)}}).to_string();
                 self.subscribers.retain(|(_, s)| s.send(n.clone()).is_ok());
             }
         }
@@ -394,5 +409,88 @@ mod tests {
         a.recv();
         editor.join().unwrap();
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// One request from connection `conn`, straight to the hub; the result.
+    fn ask(hub: &mut Hub, ed: &mut Editor, conn: usize, method: &str, params: Value) -> Value {
+        let (tx, rx) = mpsc::channel();
+        hub.handle(ed, Request::Rpc(conn, json!({"id": 1, "method": method, "params": params}).to_string(), tx));
+        let r: Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
+        if r["error"].is_object() {
+            r
+        } else {
+            r["result"].clone()
+        }
+    }
+
+    /// Sessions as equals in the deep fog (#88): the first `join` brings it,
+    /// the last `leave` clears it and alone gets the diff, and one that goes
+    /// without leaving does not clear it.
+    #[test]
+    fn fog_peers() {
+        let mut ed = Editor::new();
+        ed.bufs[0] = Buffer::from_text("a\nb\nc");
+        let mut hub = Hub::default();
+        for c in [1, 2, 3] {
+            hub.handle(&mut ed, Request::Open(c));
+        }
+        let (join, leave) = (json!({"join": true}), json!({"leave": true}));
+        assert_eq!(ask(&mut hub, &mut ed, 1, "fog", join.clone()), json!({"deepfog": true, "members": 1, "brought": true}));
+        ask(&mut hub, &mut ed, 1, "set_lines", json!({"start": 0, "end": 1, "lines": ["A"]}));
+        // A second join only joins: the diff still starts at the first.
+        assert_eq!(ask(&mut hub, &mut ed, 2, "fog", join.clone()), json!({"deepfog": true, "members": 2, "brought": false}));
+        ask(&mut hub, &mut ed, 2, "set_lines", json!({"start": 2, "end": 3, "lines": ["C"]}));
+        let list = ask(&mut hub, &mut ed, 3, "agents", json!({}));
+        let fogs: Vec<Value> = list["agents"].as_array().unwrap().iter().map(|c| c["fog"].clone()).collect();
+        assert_eq!(fogs, vec![json!(true), json!(true), json!(false)]);
+        assert_eq!(ed.fog_peers.members.as_ref().map(|m| m.len()), Some(2));
+        // A leave that is not the last does not clear; leaving twice is refused.
+        assert_eq!(ask(&mut hub, &mut ed, 1, "fog", leave.clone()), json!({"last": false, "members": 1}));
+        assert!(ed.set.deepfog);
+        assert_eq!(ask(&mut hub, &mut ed, 1, "fog", leave.clone())["error"]["code"], 400);
+        // The last leave clears it and gets what `clear` gives.
+        let r = ask(&mut hub, &mut ed, 2, "fog", leave.clone());
+        assert_eq!((r["last"].clone(), r["deepfog"].clone(), r["members"].clone()), (json!(true), json!(false), json!(0)));
+        assert_eq!(r["files"].as_array().unwrap().len(), 1);
+        let diff = r["diff"].as_str().unwrap();
+        assert!(diff.contains("-a\n+A\n") && diff.contains("-c\n+C\n"), "{diff}");
+        assert!(!ed.set.deepfog && ed.bufs[0].fog_base.is_none());
+        // A join right after brings a new fog; the diff starts then.
+        assert_eq!(ask(&mut hub, &mut ed, 3, "fog", join.clone())["brought"], true);
+        ask(&mut hub, &mut ed, 3, "set_lines", json!({"start": 1, "end": 2, "lines": ["B"]}));
+        // It goes without leaving: out of the fog, which stays.
+        hub.handle(&mut ed, Request::Close(3));
+        assert!(ed.set.deepfog);
+        assert_eq!(ed.fog_peers.members.as_ref().map(|m| m.len()), Some(0));
+        // The next session carries on with it, and its leave clears it.
+        assert_eq!(ask(&mut hub, &mut ed, 1, "fog", join.clone()), json!({"deepfog": true, "members": 1, "brought": false}));
+        let r = ask(&mut hub, &mut ed, 1, "fog", leave.clone());
+        assert_eq!((r["last"].clone(), r["deepfog"].clone()), (json!(true), json!(false)));
+        let diff = r["diff"].as_str().unwrap();
+        assert!(diff.contains("-b\n+B\n") && !diff.contains("+A"), "{diff}");
+    }
+
+    /// A fog brought by `:set deepfog` (or `enter`) is cleared by whoever
+    /// brought it: the last `leave` says it was the last, and the fog stays.
+    #[test]
+    fn fog_peers_in_a_fog_set_by_hand() {
+        let mut ed = Editor::new();
+        ed.bufs[0] = Buffer::from_text("a\nb");
+        let mut hub = Hub::default();
+        hub.handle(&mut ed, Request::Open(1));
+        ed.run_ex("set deepfog");
+        assert_eq!(ask(&mut hub, &mut ed, 1, "fog", json!({"join": true}))["brought"], false);
+        ask(&mut hub, &mut ed, 1, "set_lines", json!({"start": 0, "end": 1, "lines": ["A"]}));
+        let r = ask(&mut hub, &mut ed, 1, "fog", json!({"leave": true}));
+        assert_eq!((r["last"].clone(), r["deepfog"].clone(), r["diff"].clone()), (json!(true), json!(true), Value::Null));
+        assert_eq!(r["files"].as_array().unwrap().len(), 1);
+        assert!(ed.set.deepfog && ed.bufs[0].fog_base.is_some());
+        // The person clears it; nobody is in the fog any more.
+        ed.run_ex("set nodeepfog");
+        assert!(!ed.set.deepfog && ed.fog_peers.members.is_none());
+        let r = ask(&mut hub, &mut ed, 1, "fog", json!({"enter": true}));
+        assert_eq!(r["deepfog"], true);
+        ask(&mut hub, &mut ed, 1, "fog", json!({"join": true}));
+        assert_eq!(ask(&mut hub, &mut ed, 1, "fog", json!({"leave": true}))["deepfog"], true);
     }
 }

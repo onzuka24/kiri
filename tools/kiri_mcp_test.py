@@ -338,6 +338,43 @@ c.close()
 bad = subprocess.run([sys.executable, BRIDGE, "--embed", KIRI, "--tools", "kiri_read,kiri_nope"], capture_output=True, text=True, input="")
 check("an unknown tool name is an error", (bad.returncode, "unknown tools: kiri_nope" in bad.stderr), (2, True))
 
+# ---- 5. sessions as equals in one fog (#88), on a kiri with a screen -------
+os.chdir(work)
+open("p.py", "w").write("one = 1\ntwo = 2\n")
+pid, fd = pty.fork()
+if pid == 0:
+    os.environ["TERM"] = "xterm"; os.execv(KIRI, [KIRI, "--clean", "--listen", "q.sock", "p.py"])
+threading.Thread(target=reader, daemon=True).start()
+for _ in range(50):
+    if os.path.exists("q.sock"): break
+    time.sleep(0.05)
+a, b = Client("--socket", "q.sock", "--name", "alice", "--fog", "peer"), Client("--socket", "q.sock", "--name", "bob", "--fog", "peer")
+for x in (a, b):
+    x.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
+fog = [t for t in a.send("tools/list")["result"]["tools"] if t["name"] == "kiri_fog"][0]
+check("--fog peer offers join, status and leave", fog["inputSchema"]["properties"]["action"]["enum"], ["join", "status", "leave"])
+check("--fog peer hides enter and clear", (a.tool("kiri_fog", action="enter")[1], a.tool("kiri_fog", action="clear")[1], a.tool("kiri_fog")[0]), (True, True, "deep fog is off: nothing changed"))
+text, err = a.tool("kiri_fog", action="join")
+check("the first join brings the fog", (text.startswith("joined the deep fog: you brought it"), err), (True, False))
+check("the second only joins", b.tool("kiri_fog", action="join")[0].startswith("joined the deep fog: 2 member(s) now"), True)
+check("both are in the fog", [r.endswith("\tin the deep fog") for r in a.tool("kiri_agents")[0].splitlines()[1:]], [True, True])
+a.tool("kiri_replace", path="p.py", old_text="one = 1", new_text="one = 10")
+b.tool("kiri_insert", path="p.py", line=3, text="three = 3", save=True)
+check("kiri_commit is refused in the fog", "deep fog" in b.tool("kiri_commit", message="x")[0], True)
+text, err = a.tool("kiri_fog", action="leave")
+check("the first to leave gets no diff", (text.startswith("left the deep fog; 1 other member(s) still in it"), "+one = 10" in text, err), (True, False, False))
+text, err = b.tool("kiri_fog", action="leave")
+check("the last to leave gets the diff", (text.startswith("you were the last to leave: the deep fog cleared"), "-one = 1\n+one = 10\n" in text, "+three = 3\n" in text, err), (True, True, True, False))
+check("then the fog is off", b.tool("kiri_fog")[0], "deep fog is off: nothing changed")
+check("leaving again is refused", b.tool("kiri_fog", action="leave")[1], True)
+a.close(); b.close()
+os.write(fd, b":qa!\r")
+for _ in range(50):
+    if os.waitpid(pid, os.WNOHANG)[0]: break
+    time.sleep(0.05)
+else:
+    os.kill(pid, 9); failures.append("kiri did not quit (peers)")
+
 os.chdir("/"); shutil.rmtree(work, ignore_errors=True)
 print(f"{'FAILED: ' + ', '.join(failures) if failures else 'ok: all MCP checks passed'}")
 sys.exit(1 if failures else 0)

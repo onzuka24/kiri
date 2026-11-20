@@ -294,6 +294,21 @@ fn agents() {
     e.agents = 0;
     check(&e, &["one", "~", " NORMAL  [No Name]", ""], (0, 0));
 }
+
+/// Sessions working as equals in the fog (#88): the status line counts its
+/// members once someone has joined, down to `[fog 0]`.
+#[test]
+fn fog_members() {
+    let mut e = ed("one", 30, 4, ":set nonu deepfog<CR>");
+    check(&e, &["one", "~", " NORMAL  [No Name] [fog]", ""], (0, 0));
+    kiri::rpc::handle_line(&mut e, r#"{"id":1,"method":"fog","params":{"join":true}}"#);
+    check(&e, &["one", "~", " NORMAL  [No Name] [fog 1]", ""], (0, 0));
+    // The fog was not brought by `join`: it stays when the last one leaves.
+    kiri::rpc::handle_line(&mut e, r#"{"id":2,"method":"fog","params":{"leave":true}}"#);
+    check(&e, &["one", "~", " NORMAL  [No Name] [fog 0]", ""], (0, 0));
+    e.feed_str(":set nodeepfog<CR>");
+    check(&e, &["one", "~", " NORMAL  [No Name]", "deep fog cleared: nothing chan"], (0, 0));
+}
 /// A directory listing (#14): directories first and in blue, a marked
 /// entry in bold yellow, a question on the command line, and `:Lexplore`
 /// along the left edge.
@@ -703,3 +718,50 @@ fn visual_block() {
     assert_eq!(styles(&f, 1), ".r..................");
     assert_eq!(styles(&f, 2), ".rr.................");
 }
+
+/// Colour schemes (#62): `:highlight` changes a group and what links to
+/// it; `:colorscheme desert` in 256 colours and, with 'termguicolors', in
+/// 24-bit colour; a group with only a gui colour in 256 colours.
+#[test]
+fn colours() {
+    let mut e = ed("let x = 1; // n\n\u{3000}", 20, 5, ":set ft=rust notgc<CR>");
+    let cell = |e: &Editor, x: usize, y: usize| build(e, 20, 5).cells[y * 20 + x].style;
+    let rgb = |r, g, b| Some(Color::Rgb { r, g, b });
+    // The default look: `let` a keyword, `// n` a comment, `　` shown.
+    assert_eq!((cell(&e, 4, 0).fg, cell(&e, 15, 0).fg, cell(&e, 4, 1).bg), (Some(Color::Magenta), Some(Color::DarkGrey), Some(Color::DarkGreen)));
+    e.feed_str(":hi Comment ctermfg=1 cterm=italic,underline<CR>:hi! link Statement Type<CR>:hi KiriIdeographicSpace ctermbg=darkmagenta<CR>");
+    e.feed_str(":hi StatusLine ctermfg=0 ctermbg=7 cterm=NONE<CR>");
+    let c = cell(&e, 15, 0);
+    assert_eq!((c.fg, c.italic, c.underline), (Some(Color::DarkRed), true, true));
+    // `Keyword` links to `Statement`, which now links to `Type`.
+    assert_eq!((cell(&e, 4, 0).fg, cell(&e, 4, 1).bg), (Some(Color::Yellow), Some(Color::DarkMagenta)));
+    assert_eq!(cell(&e, 12, 3), Style { fg: Some(Color::Black), bg: Some(Color::Grey), ..Default::default() });
+    e.feed_str(":hi Nope<CR>");
+    // (The full-width space counts as trailing white space here.)
+    check(&e, &["  1 let x = 1; // n", "  2", "~", " NORMAL  [No Name]", "E411: Highlight grou"], (4, 0));
+    // desert, in 256 colours: Normal under everything, the text unchanged.
+    e.feed_str(":colorscheme desert<CR>:colo<CR>");
+    check(&e, &["  1 let x = 1; // n", "  2", "~", " NORMAL  [No Name]", "desert"], (4, 0));
+    let a = Color::AnsiValue;
+    assert_eq!((cell(&e, 19, 0).fg, cell(&e, 19, 0).bg), (Some(a(231)), Some(a(236))));
+    assert_eq!((cell(&e, 15, 0).fg, cell(&e, 15, 0).italic), (Some(a(81)), false));
+    assert_eq!((cell(&e, 4, 0).fg, cell(&e, 4, 0).bold, cell(&e, 0, 0).fg), (Some(a(186)), true, Some(a(226))));
+    assert_eq!((cell(&e, 0, 2).fg, cell(&e, 0, 2).bg), (Some(a(81)), Some(a(239))));
+    assert_eq!((cell(&e, 12, 3).fg, cell(&e, 12, 3).bg), (Some(a(236)), Some(a(144))));
+    // The mode badge is kiri's own group, which desert leaves as it is.
+    assert_eq!(cell(&e, 1, 3).bg, Some(Color::Blue));
+    // 'termguicolors': desert's gui colours.
+    e.feed_str(":set tgc<CR>");
+    assert_eq!((cell(&e, 19, 0).bg, cell(&e, 15, 0).fg), (rgb(0x33, 0x33, 0x33), rgb(0x6d, 0xce, 0xeb)));
+    // default has cterm colours only: the same with 'termguicolors'.
+    e.feed_str(":colo default<CR>");
+    assert_eq!((cell(&e, 19, 0).bg, cell(&e, 15, 0).fg, cell(&e, 4, 0).fg), (None, Some(Color::DarkGrey), Some(Color::Magenta)));
+    // Only a gui colour: as it is, or the nearest of the 256 colours.
+    e.feed_str(":hi clear Comment<CR>:hi Comment guifg=#ff8700<CR>");
+    assert_eq!(cell(&e, 15, 0).fg, rgb(0xff, 0x87, 0));
+    e.feed_str(":set notgc<CR>");
+    assert_eq!(cell(&e, 15, 0).fg, Some(a(208)));
+    e.feed_str(":colo nosuch<CR>");
+    assert_eq!(text(&build(&e, 20, 5)).lines().last(), Some("E185: Cannot find co"));
+}
+

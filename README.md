@@ -61,13 +61,15 @@ nmap <leader>n <Plug>(kiri-explore-here)
 - **バッファごとのオプションと自動コマンド**: `tabstop` `softtabstop` `shiftwidth` `expandtab` `autoindent` `smartindent` `textwidth` `filetype` `commentstring` `fileformat` はバッファごとに持つ。`:set` は今のバッファと全体の値の両方を変え、`:setlocal` は今のバッファだけ、`:setglobal` は全体の値（新しいバッファの初期値）だけを変える。`filetype` はファイル名から決まり（名前は Neovim と同じ。`typescript`、`cpp` など）、`:set filetype=…` で変えると構文色と `commentstring` も変わる。`:autocmd` は `BufNewFile` `BufRead`（`BufReadPost`）`FileType` に対応し、ファイルのパターン（`*.yaml,*.yml`、`*.{c,h}`）やファイルタイプごとにコマンドを実行する。`:augroup` と `:autocmd!`、`++once` も使える。実行の順序は Neovim と同じ（ファイルを読んだときの自動コマンドが先、ファイルタイプの自動コマンドが後）
 - **レジスタ**: 無名、`0`、`1`〜`9`、`-`、`a`〜`z`（大文字は追記）、`_`、`+` / `*`（`pbcopy` / `wl-copy` / `xclip` 経由でシステムのクリップボード）。`q` で記録したマクロは、Vim と同じく制御文字のまま入る（`<CR>` は `\r`）。バッファに貼ると `\r` は改行になる（Vim は `^M` という文字のまま貼る）。`:set clipboard=unnamedplus`（または `unnamed`）で、レジスタを指定しないヤンク・削除・貼り付けがシステムのクリップボードを使う
 - **挿入モード**: `<Tab>` と `<BS>` は `softtabstop` `smarttab` `expandtab` `shiftwidth` に従う（インデントの中では `shiftwidth` の単位、それ以外は `softtabstop` の単位。`noexpandtab` なら空白をタブにまとめる。打ったばかりの空白は 1 つずつ消す）。自動インデント、`{` の後のインデント追加と `}` での戻し、`Ctrl-W` `Ctrl-U` `Ctrl-R {r}` `Ctrl-T` `Ctrl-D`、カウント付き挿入（`3ifoo<Esc>`）
-- **Ex コマンド**: `:w :q :wq :x :wa :qa :e :e! :enew :bn :bp :b N :bd :ls :s :& :g :v :d :y :j :> :< :t :m :sort :norm :r :r !cmd :!cmd :{範囲}!filter :set :noh :reg :marks :delmarks :jumps :clearjumps :cd :pwd :sav :up :f :undo :redo :earlier :later :map 系 :let mapleader :silent :source :setlocal :setglobal :autocmd :augroup :tabnew :tabclose などのタブページのコマンド`。`:colorscheme`、`:filetype`、`:syntax on` / `off` は、Neovim と共有する kirirc のために受け付ける（配色は固定で、ファイルタイプは常にファイル名から決める）。`:normal!` はマッピングを使わない。外部の整形ツールのためのコマンドは持たず、フィルタで通す（Terraform なら `:%!terraform fmt -`）。範囲は `% . $ N 'x '<,'> /pat/ ±N`
+- **Ex コマンド**: `:w :q :wq :x :wa :qa :e :e! :enew :bn :bp :b N :bd :ls :s :& :g :v :d :y :j :> :< :t :m :sort :norm :r :r !cmd :!cmd :{範囲}!filter :set :noh :reg :marks :delmarks :jumps :clearjumps :cd :pwd :sav :up :f :undo :redo :earlier :later :map 系 :let mapleader :silent :source :setlocal :setglobal :autocmd :augroup :tabnew :tabclose などのタブページのコマンド`。`:filetype`、`:syntax on` / `off` は、Neovim と共有する kirirc のために受け付ける（ファイルタイプは常にファイル名から決める）。`:normal!` はマッピングを使わない。外部の整形ツールのためのコマンドは持たず、フィルタで通す（Terraform なら `:%!terraform fmt -`）。範囲は `% . $ N 'x '<,'> /pat/ ±N`
 - **正規表現**: Vim の magic 構文（`\(\)` `\|` `\+` `\?` `\{n,m}` `\{-}` `\<\>` `\s\d\w\a\l\u\x` `\%(\)` `\c\C`）を Rust の regex に変換して実行する。`\v` を付けると、以降を Rust の構文として扱う。`&` / `\1` / `\r` による置換に対応。`ignorecase` / `smartcase`
 - **日本語**: 全角文字の表示幅、ひらがな・カタカナ・漢字の切れ目で止まる単語移動（`w` `b` `e` `iw`）、全角空白（U+3000）の強調（背景を緑にする。`ideographicspace` オプションで、既定でオン。`:set noideographicspace` で消せる）
+- **入力ソースの自動切り替え**（macOS）: im-select やプラグインの代わり。`imeauto`（kiri だけのオプション、既定はオフ）を入れると、挿入モードやコマンド行（`:` `/`）からノーマル・ビジュアルモードに戻ったとき、起動したとき、端末にフォーカスが戻ったときに、入力ソースを英数（`imeabc`、既定は `com.apple.keylayout.ABC`。「U.S.」を使っているなら `com.apple.keylayout.US`）に切り替える。macOS の入力ソースの API を直接呼ぶ（最初に使ったときに読み込むので、オフなら起動に何も足さない）。`imerestore`（既定はオフ）を入れると、挿入モードに入ったとき、前に挿入モードで使っていた入力ソースに戻す。ただし、日本語の入力ソースは API で選んでもメニューバーの表示しか変わらないことがあり、確実ではない。`imecmd` に外部のコマンドを書くと、API の代わりにそれをシェルで実行する（別のスレッドで動くので、打鍵を待たせない。`%s` は切り替える先の入力ソースの名前）。例: `silent! set imeauto imerestore imecmd=macism\ %s`。macOS 以外では `imecmd` があるときだけ動く。ノーマルモードで打った全角の英字（`ｊ` など）は、Neovim と同じく半角のキーとしては扱わない（使いたいときは `nnoremap ｊ j` のように書く）
 - **ファイル**: 改行コード（LF / CRLF）を保持、末尾の改行の扱いは Vim と同じ（空のファイルと「空行 1 行」を区別する）、`:set fileformat=unix` / `dos` で変えられる、一時ファイルに書いてから rename する保存（シンボリックリンクの先と権限を保つ）、不正な UTF-8 は置換文字に変えて読み込む
+- **配色（`:colorscheme` / `:highlight`）**: 画面の色はすべて、Vim と同じ名前の強調グループ（`Normal` `Comment` `String` `Statement` `Type` `LineNr` `CursorLine` `StatusLine` `Search` `Visual` `NonText` `Whitespace` `DiffAdd` など）と、kiri だけのグループ（`KiriFog` 深い霧、`KiriIdeographicSpace` 全角空白、`KiriMark` マーク、`KiriSignError` `KiriSignWarning` `KiriSignInfo` サイン、`KiriMarked` 一覧の印、`KiriModeNormal` などステータス行のモード）から取る。`:highlight {グループ} ctermfg= ctermbg= cterm= guifg= guibg= gui=`（`bold` `italic` `underline` `undercurl` `reverse` `standout` `strikethrough` `NONE`）、`:highlight {グループ}` で今の値を見る、`:highlight` で一覧、`:highlight clear [グループ]`、`:highlight[!] [default] link {グループ} {先}`。動きとエラーは Neovim と同じ。配色は組み込みの `default`（kiri のいつもの色）と `desert`（Neovim の desert と同じ色）で、`:colorscheme desert` で切り替え、`:colorscheme` で今の名前を見る。配色のファイル（Vim script / Lua）は読まない。`termguicolors` を入れると `gui` の色を 24 ビットの色で、切ると `cterm` の色（256 色の番号）で描く。既定は環境変数で決め、`COLORTERM` が `truecolor` / `24bit` ならオン、ターミナル.app ならオフ（端末には問い合わせない）。片方の色しかないグループはそちらで描き、`gui` の色しかないときは 256 色のうち最も近い色にする
 - **表示**: 長い行の折り返し（`wrap`、既定。全角文字が入らないセルは `>`、収まらない最後の行は `@@@`、画面より長い行の途中からの表示は `<<<` で、Neovim と同じ。`nowrap` なら横スクロール）、`list` と `listchars`（`eol` `tab` `trail` `lead` `space` `nbsp`。タブの上のカーソルは先頭のセルに置く）、行番号、相対行番号、シンタックスハイライト（Rust、C/C++、Go、JS/TS、Python、Elixir、sh、Lua、TOML、YAML、JSON、SQL、Terraform / HCL、Markdown、diff）、検索結果の強調、インクリメンタルサーチ、カーソル行の強調、前のフレームとの差分だけを描画（synchronized update でちらつかない）、モードごとのカーソル形状、ブラケットペースト
 
-`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace deepfog showmarks showagents makeprg errorformat lint signcolumn scrollbind cursorbind diff`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` `deepfog` `showmarks` `showagents` `lint` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` のように書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
+`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace deepfog showmarks showagents makeprg errorformat lint signcolumn termguicolors imeauto imerestore imeabc imecmd scrollbind cursorbind diff`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` `deepfog` `showmarks` `showagents` `lint` `imeauto` `imerestore` `imeabc` `imecmd` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` のように書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
 
 ## Vim との互換性の検証
 
@@ -108,7 +110,7 @@ $ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | k
 | `save` | `path`?, `as`? | 保存する。`path` はそのファイルのバッファを保存し、`as` は今のバッファを別の名前で書く |
 | `set_cursor` / `quit` | | カーソルを動かす / 終了（`force`） |
 | `registers` | | 中身のあるレジスタ（`"` `0`〜`9` `-` `a`〜`z`）の `{text, linewise, blockwise}` |
-| `fog` | `enter`?, `clear`?, `path`? | deep fog（下の「深い霧」）。`enter: true` で霧を立て、`clear: true` で晴らす。どちらの場合も、霧が立ってから変わったファイルと、追加・削除した行の数（`files`）を返す。`path` を付けるとそのファイルの差分（unified 形式）、`clear` のときは全ファイルの差分（`diff`）も返す |
+| `fog` | `enter`?, `clear`?, `path`?, `join`?, `leave`? | deep fog（下の「深い霧」）。`enter: true` で霧を立て、`clear: true` で晴らす。どちらの場合も、霧が立ってから変わったファイルと、追加・削除した行の数（`files`）を返す。`path` を付けるとそのファイルの差分（unified 形式）、`clear` のときは全ファイルの差分（`diff`）も返す。`join: true` は霧に加わり（霧がなければ立てる）、加わっている数（`members`）を返す。`leave: true` は霧から抜け、まだ残りがいれば `last: false`、最後なら `last: true` と `clear` と同じ答えを返す（下の「対等なセッション」） |
 | `hello` | `name`?, `role`? | `--listen` のセッションに名乗る。`role` は `agent`（既定）か `viewer`（見るだけの窓。数に入れない） |
 | `agents` | | 今つながっている接続の一覧（名前、役割、つないだ時刻、何秒動いていないか `idle_s`、最後に `path` で触ったファイル）。切れた接続は忘れる |
 | `subscribe` | | 今の状態を返し、以後、変更のたびに `{"method":"changed","params":<state>}` が届く（通知は `--listen` のときだけ）。接続の一覧が変わると `{"method":"agents_changed","params":{"agents":[…]}}` も届く |
@@ -173,7 +175,7 @@ claude mcp add kiri -- python3 /path/to/kiri/plugin/kiri_mcp.py --embed /path/to
 | `kiri_save` | ディスクに書く（それまで編集は kiri の中だけにある）。編集の道具に `save: true` を付けると、同じ呼び出しで保存できる |
 | `kiri_commit` | **自分が行った変更だけ**を git にコミットする。ほかのエージェントや人の変更は、コミットされずに作業ツリーに残る |
 | `kiri_agents` | 今つながっているエージェントと、それぞれが最後に触ったファイル。エージェントを動かす側が使う |
-| `kiri_fog` | deep fog を立てる・様子を見る・晴らす（晴らすと差分が返る）。エージェントを動かす側が使う |
+| `kiri_fog` | deep fog を立てる・様子を見る・晴らす（晴らすと差分が返る）。エージェントを動かす側が使う。対等なセッションは加わる（`join`）・抜ける（`leave`）を使う |
 | `kiri_wait_changes` | 誰かが変えるまで待つ（`--socket` のときだけ） |
 
 `kiri_replace` と `kiri_edit` は、置き換える文字列が読んだときのままのときだけ通ります。ほかのエージェントが先に変えていたら断られ、今の中身が返るので、エージェントはそれを見て考え直します。行番号は、エディタの表示と同じく 1 から数えます。正規表現は Python の書き方です。
@@ -192,6 +194,12 @@ claude mcp add kiri -- python3 /path/to/kiri/plugin/kiri_mcp.py --embed /path/to
 - 画面では、エージェントが変えた所を灰色で描き、ステータス行に `[fog]` を出します。人が打った変更は霧にならず、差分には入ります。人が `u` でエージェントの変更を取り消すと、霧も一緒に戻ります
 - 霧の中では、ブリッジは `kiri_commit` を出さず、呼ばれても断ります
 - 画面のない kiri（`--embed`）でも同じに動きます。描く部分がないだけで、エージェントを動かす側が自分で霧を立て、晴れたときの差分をデータで受け取れます
+
+**対等なセッション**: 別々に起動した Claude Code のセッションが、親なしで 1 つの kiri（`--listen`）を編集するときは、各セッションが霧に加わり（`kiri_fog` の `join`）、終わったら抜けます（`leave`）。最初に加わったセッションが霧を立て、最後に抜けたセッションが霧を晴らして差分を受け取り、テストで確かめて 1 つのコミットにします（手順はプラグインの `deep-fog` スキル）。ブリッジに `--fog peer` を付けると、`kiri_fog` は `join` `leave` `status` だけになります。
+
+- ステータス行には加わっている数を出します（`[fog 3]`）。`kiri_agents` は、霧に加わっているエージェントに印を付けます
+- 自分で晴れるのは `join` で立った霧だけです。`:set deepfog` や `enter` で立てた霧は、最後のセッションが抜けても残り、立てた人が晴らします
+- `leave` せずに接続が切れたセッションは霧から外れますが、それが最後でも霧は晴れません（差分を受け取って後を引き受ける人がいないため）。ステータス行は `[fog 0]` になり、人が `:set nodeepfog` で晴らすか、次に加わったセッションが続きを引き受けます
 
 テストを走らせながら 12 個の不具合を直す課題を 3 つのエージェントで分けたとき、エージェントごとにコミットする方式と deep fog では、速さも費用もほとんど変わりませんでした（Sonnet で各 3 回。中央値 15 秒と 20 秒、1 回あたり 0.15 ドルと 0.16 ドル。差は、エージェントがテストを読んだり走らせ直したりした回数のばらつきで、コミットの手間の分ではありません）。どちらも 3 回とも正しく直り、deep fog は 1 つのコミットになりました。deep fog の得は速さではなく、エージェントに順序や依存を考えさせずに済むことと、結果を 1 つの差分として見られることです。
 
@@ -242,6 +250,7 @@ claude mcp add kiri -- python3 /path/to/kiri/plugin/kiri_mcp.py --embed /path/to
 - 自分自身を呼ぶマクロは 100 段まで、自分自身を呼び続けるマッピングは 10 万回の展開で `E223` にして止める（Vim は `Ctrl-C` を押すまで続ける）
 - 置換の `~`、`:g` の中で後ろの行に及ぶ変更（行番号の追跡は、変更が現在の行かそれより前にある前提）
 - Windows（Unix ソケットとシェルの呼び出しが Unix 前提）
+- 配色: `ColorScheme` の自動コマンド、配色のファイル、`guisp` `font` `blend`（受け付けるだけ）。`guifg=` の色の名前は基本の色といくつかだけ（ほかは `#rrggbb` で書く）で、`:highlight` は名前で書いた色も `#rrggbb` で見せる。`:highlight` の一覧の `xxx` に色は付かない。`Folded` `Pmenu` など、kiri が描かないもののグループはない
 
 ## ライセンス
 

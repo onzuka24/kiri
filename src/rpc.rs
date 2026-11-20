@@ -22,6 +22,8 @@
 //!   changed since the caller last looked.
 //! - `fog` is the deep fog (#75): `{"enter": true}` brings it, `{}` says
 //!   what changed since, `{"clear": true}` clears it and returns the diff.
+//!   `{"join": true}` and `{"leave": true}` are for sessions working as
+//!   equals (#88): the last to leave a fog a `join` brought clears it.
 //! - `hello` (`name`, `role`: `agent` or `viewer`) and `agents` are about
 //!   the connections to a `--listen` session; `server::Hub` answers them.
 //!   Here (`--embed`, one caller) `hello` does nothing and the list is
@@ -373,27 +375,24 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
         "fog" => {
             // The deep fog: bring it, look at it, clear it. The diff of every
             // file is in the answer when it clears, unless it is large: then
-            // ask for one file with `path` (and no `clear`).
-            if p.get("enter").and_then(Value::as_bool).unwrap_or(false) && !ed.set.deepfog {
+            // ask for one file with `path` (and no `clear`). `join` and
+            // `leave` are for sessions working as equals (#88); here
+            // (`--embed`) the one caller is connection 0.
+            let flag = |k: &str| p.get(k).and_then(Value::as_bool).unwrap_or(false);
+            if flag("join") || flag("leave") {
+                return Ok(fog_peer(ed, 0, p)?);
+            }
+            if flag("enter") && !ed.set.deepfog {
                 ed.set.deepfog = true;
                 ed.fog_enter();
             }
-            let files = ed.fog_files();
-            let list: Vec<Value> = files.iter().map(|f| json!({"path": f.name, "added": f.added, "removed": f.removed})).collect();
-            let mut out = json!({"deepfog": ed.set.deepfog, "files": list});
+            let mut out = fog_report(ed);
             if p.get("path").is_some() {
                 let i = target(ed, p)?;
                 out["diff"] = json!(ed.fog_diff(i));
             }
-            if p.get("clear").and_then(Value::as_bool).unwrap_or(false) && ed.set.deepfog {
-                ed.set.deepfog = false;
-                let (_, text) = ed.fog_clear();
-                out["deepfog"] = json!(false);
-                if text.len() <= 256 * 1024 {
-                    out["diff"] = json!(text);
-                } else {
-                    out["diff_omitted"] = json!(format!("{} bytes: ask for one file at a time with `path` before clearing", text.len()));
-                }
+            if flag("clear") && ed.set.deepfog {
+                fog_clear_into(ed, &mut out);
             }
             Ok(out)
         }
@@ -463,6 +462,47 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
             dispatch(ed, "ex", &json!({"cmd": if force { "qa!" } else { "qa" }}))
         }
         _ => Err(RpcError::new(404, format!("unknown method: {method} (available: {})", METHODS.join(", ")))),
+    }
+}
+
+/// The fog now: whether there is one, and the files changed in it.
+fn fog_report(ed: &Editor) -> Value {
+    let list: Vec<Value> = ed.fog_files().iter().map(|f| json!({"path": f.name, "added": f.added, "removed": f.removed})).collect();
+    json!({"deepfog": ed.set.deepfog, "files": list})
+}
+
+/// The fog clears; `out` gets the diff of every file, unless it is large.
+fn fog_clear_into(ed: &mut Editor, out: &mut Value) {
+    ed.set.deepfog = false;
+    let (_, text) = ed.fog_clear();
+    out["deepfog"] = json!(false);
+    if text.len() <= 256 * 1024 {
+        out["diff"] = json!(text);
+    } else {
+        out["diff_omitted"] = json!(format!("{} bytes: ask for one file at a time with `path` before clearing", text.len()));
+    }
+}
+
+/// `fog` with `join` or `leave`, from connection `conn` (#88). `join`
+/// brings the fog if there is none. `leave` from the last member clears a
+/// fog a `join` brought and answers what `clear` does, with `last`; a fog
+/// brought otherwise stays for whoever brought it.
+pub(crate) fn fog_peer(ed: &mut Editor, conn: usize, p: &Value) -> Result<Value, String> {
+    if p.get("join").and_then(Value::as_bool).unwrap_or(false) {
+        let (brought, members) = ed.fog_join(conn);
+        return Ok(json!({"deepfog": true, "members": members, "brought": brought}));
+    }
+    match ed.fog_leave(conn)? {
+        crate::deepfog::Left::Others(n) => Ok(json!({"last": false, "members": n})),
+        crate::deepfog::Left::Last(clears) => {
+            let mut out = fog_report(ed);
+            if clears {
+                fog_clear_into(ed, &mut out);
+            }
+            out["last"] = json!(true);
+            out["members"] = json!(0);
+            Ok(out)
+        }
     }
 }
 

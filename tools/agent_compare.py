@@ -3,7 +3,7 @@
 
 usage: python3 tools/agent_compare.py target/release/kiri <results dir> [--only NAME] [--reps N] [--model M]
 
-Runs real Claude Code agents (`claude -p`), so it costs money: 57 runs
+Runs real Claude Code agents (`claude -p`), so it costs money: 60 runs
 (one to three agents each) by default. Results are appended to
 <results dir>/results.jsonl, with the transcript of every agent beside it;
 a run that is already there is skipped, so the script can be stopped and
@@ -39,6 +39,10 @@ and a test file per group that fails. The agents run the tests (exactly
 `python3 test_<group>.py`, nothing else), fix, and run them again; each
 function they fix goes into the FIXED list at the end of the file.
     one-standard, one-kiri, three-standard, three-kiri-commit  (as above)
+    three-kiri-peerfog three agents as equals (#88): each joins the fog itself
+                       (`--fog peer`), and leaves when its tests pass; the
+                       last to leave runs all the tests and commits the
+                       fog's diff once. Checked: one commit, HEAD == disk
     three-kiri-fog     three agents in one kiri session in deep fog (#75):
                        no commits by the agents (their bridges do not offer
                        kiri_commit or kiri_fog); when all are done, the fog
@@ -628,6 +632,12 @@ def debug_prompt(groups, others, tools, commit):
     if others:
         job += (" Two other agents are fixing the other two groups in this same file at the same time: change only your own functions and "
                 "your own entries of FIXED. Their functions may be broken while they work; only your own tests matter to you.")
+    if commit == "peer":
+        return job + (" You work in the session's deep fog: call kiri_fog with action \"join\" before anything else. When your tests pass, "
+                      "call kiri_fog with action \"leave\". If its answer says you were the last to leave (last: true), the whole change "
+                      "is yours to finish: save every file in the diff it shows (kiri_save), run all three tests (`python3 test_text.py`, "
+                      "`python3 test_numbers.py`, `python3 test_lists.py`), fix what fails, then `git add` exactly the files in the diff and "
+                      "`git commit -m \"Fix the mathbox bugs\"`. If you were not the last, you are done. Reply with one short sentence.")
     if commit:
         return job + f" When your tests pass, commit your own changes with kiri_commit and the message \"Fix the {groups[0]} group\". Reply with one short sentence when you are done."
     return job + " The task is done when your tests pass on the file on disk. Reply with one short sentence when you are done."
@@ -851,9 +861,10 @@ def debug(opts, arm, rep_no, d):
     """Comparison 4: fix twelve functions, running the tests."""
     check = task_debug(d)
     commit = arm.endswith("-commit")
-    fog = arm.endswith("-fog")
+    peer = arm.endswith("-peerfog")
+    fog = arm.endswith("-fog") and not peer
     tools = "kiri" if "kiri" in arm else "standard"
-    if commit or fog:
+    if commit or fog or peer:
         for c in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "Add mathbox and its tests"]):
             subprocess.run(["git", *c], cwd=d, check=True, capture_output=True)
     groups = list(DEBUG)
@@ -863,14 +874,14 @@ def debug(opts, arm, rep_no, d):
         if tools != "kiri":
             return None
         how = ["--socket", "k.sock"] if session else ["--embed", opts.kiri]
-        only = ["--tools", ",".join(FOG_TOOLS)] if fog else []
+        only = ["--tools", ",".join(FOG_TOOLS)] if fog else ["--fog", "peer", "--name", tag] if peer else []
         return mcp_config(d, f"mcp-{tag}.json", [*how, *only, "--log", os.path.join(d, f"bridge-{tag}.log")])
     if fog:
         rpc(d, "fog", enter=True)
     out = [None] * len(jobs)
     def go(i, gs, tag):
-        out[i] = run_agent(debug_prompt(gs, len(jobs) > 1, tools, commit), d, tools, os.path.join(d, f"transcript-{tag}.jsonl"), opts.model, mcp(tag),
-                           commands=[f"python3 test_{g}.py" for g in gs])
+        out[i] = run_agent(debug_prompt(gs, len(jobs) > 1, tools, "peer" if peer else commit), d, tools, os.path.join(d, f"transcript-{tag}.jsonl"),
+                           opts.model, mcp(tag), commands=[f"python3 test_{g}.py" for g in (DEBUG if peer else gs)] + (["git add:*", "git commit:*"] if peer else []))
     t = time.time()
     threads = [threading.Thread(target=go, args=(i, *j)) for i, j in enumerate(jobs)]
     for th in threads: th.start()
@@ -896,6 +907,11 @@ def debug(opts, arm, rep_no, d):
             res = json.loads(line[7:])
     if commit:
         extra = debug_commits(d)
+    if peer:
+        git = lambda *a: subprocess.run(["git", *a], cwd=d, capture_output=True, text=True).stdout
+        clean = git("show", "HEAD:mathbox.py") == open(os.path.join(d, "mathbox.py")).read()
+        extra = {"commits_ok": len(git("rev-list", "HEAD").split()) == 2 and clean, "head_is_disk": clean,
+                 "committed": git("show", "--stat", "--format=%s", "HEAD").strip()[:300]}
     test_runs = sum(sum(v for k, v in a["tool_calls"].items() if k == "Bash") for a in out)
     return {
         **extra, **res, "test_runs": test_runs,
@@ -1045,7 +1061,7 @@ def main():
             plan.append((f"multi/{arm}/{rep}", lambda d, arm=arm, rep=rep: multi(opts, arm, rep, d)))
         for arm in ["one-standard", "one-kiri", "three-standard", "three-kiri-commit"]:
             plan.append((f"big/{arm}/{rep}", lambda d, arm=arm, rep=rep: big(opts, arm, rep, d)))
-        for arm in ["one-standard", "one-kiri", "three-standard", "three-kiri-commit", "three-kiri-fog"]:
+        for arm in ["one-standard", "one-kiri", "three-standard", "three-kiri-commit", "three-kiri-fog", "three-kiri-peerfog"]:
             plan.append((f"debug/{arm}/{rep}", lambda d, arm=arm, rep=rep: debug(opts, arm, rep, d)))
     for name, fn in plan:
         if name in done or (opts.only and opts.only not in name):

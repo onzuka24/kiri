@@ -6,4 +6,6 @@ pub mod comment;
 pub mod diffview;
 pub mod explorer;
 pub mod git;
+pub mod highlight;
+pub mod ime;
 pub mod quickfix;

@@ -151,6 +151,8 @@ pub struct Editor {
     pub has_screen: bool,
     /// The agents connected to this session now (`server::Hub`, #81).
     pub agents: usize,
+    /// Who is in the deep fog, for sessions working as equals (#88).
+    pub fog_peers: crate::deepfog::Peers,
     /// The file marks `A`-`Z` (`jumps.rs`).
     pub file_marks: std::collections::HashMap<char, crate::jumps::FileMark>,
     /// Jumps are not recorded (inside `:g`, which records one for all).
@@ -189,6 +191,8 @@ pub struct Editor {
     pub(crate) beeped: bool,
     /// The directory listings (#14, `builtin::explorer`).
     pub explorer: crate::builtin::explorer::Explorer,
+    /// The highlight groups and the colour scheme (#62, `builtin::highlight`).
+    pub hl: crate::builtin::highlight::Highlights,
     /// The quickfix list (#16, `builtin::quickfix`).
     pub(crate) qf: crate::builtin::quickfix::Quickfix,
     /// Wakes the screen's loop when work on another thread is done (lint);
@@ -302,6 +306,7 @@ impl Editor {
             has_screen: false,
             file_marks: std::collections::HashMap::new(),
             agents: 0,
+            fog_peers: Default::default(),
             jumps_off: 0,
             ex_vertical: false,
             excl_linewise: Cell::new(false),
@@ -320,6 +325,7 @@ impl Editor {
             typeahead: VecDeque::new(),
             beeped: false,
             explorer: Default::default(),
+            hl: Default::default(),
             qf: Default::default(),
             waker: None,
             scb_last: None,
