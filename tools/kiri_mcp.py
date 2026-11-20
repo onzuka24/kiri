@@ -418,16 +418,101 @@ class Bridge:
         if self.known.get(path) == seen:
             self.known[path] = now
 
+    @staticmethod
+    def _hunk(base, s, old, new):
+        """A hunk replacing `old` at line index `s` of `base` (the text
+        without this agent's changes) with `new`, with three lines of
+        context on each side. `bof` / `eof`: the context reaches the start /
+        end of the file."""
+        e = s + len(old)
+        return {"line": s + 1, "pre": base[max(0, s - 3):s], "old": old, "new": new, "post": base[e:e + 3], "bof": s <= 3, "eof": e + 3 >= len(base)}
+
+    def _locate(self, lines, hunks):
+        """Where the new lines of each hunk are in `lines` (the editor now),
+        as [start, end) or None; None for all if two would overlap."""
+        spans = []
+        for h in hunks:
+            i = self._place(lines, {**h, "old": h["new"]}, 0)
+            spans.append(None if i is None else (i, i + len(h["new"])))
+        found = sorted(x for x in spans if x)
+        if any(a[1] > b[0] or (a[0] == b[0] and a != b) for a, b in zip(found, found[1:])):
+            return [None] * len(hunks)
+        return spans
+
+    def _anchor(self, now, hunks):
+        """The hunks with their context taken again from `now` (the editor
+        at commit time) with this agent's changes taken out: the lines
+        around a change when it was made may since have had others' lines
+        put next to them, and only the lines around it now tell where it
+        goes. A hunk not found in `now` keeps the context it had."""
+        spans = self._locate(now, hunks)
+        base, k, where = [], 0, {}
+        for s1, s2, h in sorted((sp[0], sp[1], h) for h, sp in zip(hunks, spans) if sp):
+            base += now[k:s1]
+            where[id(h)] = len(base)
+            base += h["old"]
+            k = s2
+        base += now[k:]
+        return [self._hunk(base, where[id(h)], h["old"], h["new"]) if id(h) in where else h for h in hunks]
+
     def _remember(self, path, before, after):
         """Note the change from `before` to `after` (the file around this
-        agent's edit) as hunks: the lines replaced, the lines put there and
-        up to three lines on each side, to find the place again in HEAD."""
+        agent's edit). A change that touches lines this agent changed
+        before is merged with that change, so that what is kept is the net
+        change: an edit and its undoing leave nothing."""
         a, b = self._lines(before), self._lines(after)
-        for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
-            if tag != "equal":
-                # `bof` / `eof`: the context reaches the start / end of the file.
-                self.mine.setdefault(path, []).append({"line": i1 + 1, "pre": a[max(0, i1 - 3):i1], "old": a[i1:i2], "new": b[j1:j2], "post": a[i2:i2 + 3],
-                                                       "bof": i1 <= 3, "eof": i2 + 3 >= len(a)})
+        ops = [op[1:] for op in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes() if op[0] != "equal"]
+        if not ops:
+            return
+        hunks = self.mine.get(path, [])
+        spans = self._locate(a, hunks)
+        # Groups of intervals of `a` to rebuild: this edit's changes, and the
+        # earlier changes of this agent they touch (overlap, or meet).
+        items = sorted([(i1, i2, None) for i1, i2, _, _ in ops] + [(sp[0], sp[1], h) for h, sp in zip(hunks, spans) if sp], key=lambda x: (x[0], x[1]))
+        groups = []
+        for it in items:
+            if groups and it[0] <= max(x[1] for x in groups[-1]):
+                groups[-1].append(it)
+            else:
+                groups.append([it])
+        groups = [g for g in groups if any(x[2] is None for x in g)]   # earlier changes this edit does not touch stay as they are
+        merged = {id(x[2]) for g in groups for x in g if x[2] is not None}
+
+        def to_b(x, end):
+            """Index `x` of `a` (a group boundary) in `b`."""
+            d = 0
+            for i1, i2, j1, j2 in ops:
+                if i2 <= x if end else i2 < x:
+                    d = j2 - i2
+            return x + d
+
+        # The text without this agent's changes, and where an index of `a` is in it.
+        located = sorted((sp[0], sp[1], h) for h, sp in zip(hunks, spans) if sp)
+        base, k = [], 0
+        for s1, s2, h in located:
+            base += a[k:s1] + h["old"]
+            k = s2
+        base += a[k:]
+
+        def to_base(x):
+            return x + sum(len(h["old"]) - (s2 - s1) for s1, s2, h in located if s2 <= x)
+
+        out = [h for h in hunks if id(h) not in merged]
+        for g in groups:
+            m1, m2 = min(x[0] for x in g), max(x[1] for x in g)
+            old, k = [], m1
+            for s1, s2, h in sorted((x for x in g if x[2] is not None), key=lambda x: x[0]):
+                old += a[k:s1] + h["old"]
+                k = s2
+            old += a[k:m2]
+            new = b[to_b(m1, False):to_b(m2, True)]
+            if old != new:
+                out.append(self._hunk(base, to_base(m1), old, new))
+        out.sort(key=lambda h: h["line"])
+        if out:
+            self.mine[path] = out
+        else:
+            self.mine.pop(path, None)
 
     @staticmethod
     def _place(lines, h, shift):
@@ -493,7 +578,8 @@ class Bridge:
                     undone.append(f"{os.path.basename(p)} near line {h['line']}")
                 else:
                     kept.append(h)
-            self.mine[p] = mine[p] = kept
+            self.mine[p] = kept
+            mine[p] = self._anchor(now, kept)
             if not kept:
                 del mine[p]
         note = f" Not committed, because they were undone in the editor: your changes at {', '.join(undone)}." if undone else ""
@@ -524,15 +610,23 @@ class Bridge:
                 crlf = "\r\n" in raw
                 base = raw.replace("\r\n", "\n")
                 lines = self._lines(base[:-1] if base.endswith("\n") else base)
-                shift = 0
+                # Find every place in HEAD as it is, then apply from the
+                # bottom up, so that one change does not move the next.
+                placed = []
                 for h in hunks:
-                    i = self._place(lines, h, shift)
+                    i = self._place(lines, h, 0)
                     if i is None:
                         what = (h["old"] or h["new"] or [""])[0].strip()[:60]
                         problems.append(f"{rel}: your change near line {h['line']} (\"{what}\") was made on top of text that is not committed yet")
                         break
+                    placed.append((i, h["line"], h))
+                placed.sort(key=lambda x: (x[0], x[1]))
+                if any(i1 + len(h1["old"]) > i2 for (i1, _, h1), (i2, _, _) in zip(placed, placed[1:])):
+                    problems.append(f"{rel}: your changes overlap where they would go: the text around them is not committed yet")
+                if problems:
+                    break
+                for i, _, h in reversed(placed):
                     lines[i:i + len(h["old"])] = h["new"]
-                    shift += len(h["new"]) - len(h["old"])
                 mode = "100644"
                 if existed:
                     mode = self._git(root, "ls-tree", head, "--", rel).stdout.decode().split()[0]

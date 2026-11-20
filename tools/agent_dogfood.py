@@ -36,6 +36,8 @@ tools/vim_compat.py), through the same editor session. So:
   kiri_wait_changes (timeout_seconds 60) and try again. Do not "fix" their code.
 - An edit can be refused because the text changed under you: read again and redo it.
 - You may run only these commands: {", ".join(f"`{c} ...`" for c in COMMANDS)}. The build is shared: it may wait for a lock.
+- Run each command on its own (no `;`, `&&` or pipes into other programs: they are refused). The fuzz test is run after
+  you are done; do not run it.
 - Check your fix with the differential test against Neovim, e.g. `python3 tools/vim_compat.py --no-vim -k "dge" target/release/kiri`
   (after `cargo build --release`), and run `cargo test` before you commit.
 - Add your keys as cases to CASES in tools/vim_compat.py (text, keys), next to the other cases of issue #46 if there are any.

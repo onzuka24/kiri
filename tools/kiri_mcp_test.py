@@ -237,6 +237,32 @@ check("HEAD is the editor", git("status", "--porcelain", "--untracked-files=no")
 a.tool("kiri_replace", path="f.py", old_text="def three():  # by A", new_text="def three():")
 os.write(fd, b"u"); time.sleep(0.3)
 check("all undone: nothing to commit", "were undone in the editor" in a.tool("kiri_commit", message="x")[0], True)
+# Two agents add to the same list, B after A's line, and B commits first
+# (#46, second run): A's line still goes before B's in HEAD, as in the
+# editor (A added it when the next line was the closing bracket).
+open("cases.py", "w").write("CASES = [\n    'x',\n]\n")
+git("add", "cases.py"); git("commit", "-q", "-m", "cases")
+a.tool("kiri_insert", path="cases.py", line=3, text="    'a',")
+b.tool("kiri_insert", path="cases.py", line=4, text="    'b',")      # after A's line
+check("B commits first", b.tool("kiri_commit", message="B: b", paths=["cases.py"])[1], False)
+check("A commits", a.tool("kiri_commit", message="A: a", paths=["cases.py"])[1], False)
+check("HEAD is in the editor's order", git("show", "HEAD:cases.py"), "CASES = [\n    'x',\n    'a',\n    'b',\n]\n")
+check("nothing left over", git("status", "--porcelain", "--untracked-files=no"), "")
+# An agent changes its own change, and changes it back (#46, second run):
+# what is committed is the net change.
+open("g.py", "w").write("def g():\n    return 1\n\n\ndef h():\n    return 2\n")
+git("add", "g.py"); git("commit", "-q", "-m", "g")
+a.tool("kiri_replace", path="g.py", old_text="    return 1", new_text="    return 10\n    # ten")
+a.tool("kiri_replace", path="g.py", old_text="return 10", new_text="return 11")
+a.tool("kiri_replace", path="g.py", old_text="return 2", new_text="return 20")
+a.tool("kiri_replace", path="g.py", old_text="return 20", new_text="return 2")   # back as it was
+text, err = a.tool("kiri_commit", message="A: g", paths=["g.py"])
+check("the net change is committed", (err, [l for l in git("show", "--format=", "HEAD").splitlines() if l[:1] in "+-" and l[:3] not in ("+++", "---")]),
+      (False, ["-    return 1", "+    return 11", "+    # ten"]))
+a.tool("kiri_replace", path="g.py", old_text="return 11", new_text="return 12")
+a.tool("kiri_replace", path="g.py", old_text="return 12", new_text="return 11")
+check("a change and its undoing: nothing to commit", "no changes" in a.tool("kiri_commit", message="x", paths=["g.py"])[0], True)
+check("HEAD is the editor", git("status", "--porcelain", "--untracked-files=no"), "")
 # Only some files; a file outside any repository.
 a.tool("kiri_insert", path="notes.txt", line=2, text="more"); a.tool("kiri_replace", path="f.py", old_text="return 10", new_text="return 11")
 check("commit one file of two", a.tool("kiri_commit", message="A: notes", paths=["notes.txt"])[1], False)
