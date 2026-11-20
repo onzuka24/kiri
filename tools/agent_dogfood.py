@@ -68,7 +68,8 @@ runs the checks, and commits it. So:
 - An edit can be refused because the text changed under you: read again and redo it.
 - You may run only these commands: {", ".join(f"`{c} ...`" for c in COMMANDS)}. The build is shared: it may wait for a lock.
   `nvim --clean --headless` is the real Neovim 0.12, for finding out how it behaves (e.g.
-  `nvim --clean --headless -c "echo &filetype &commentstring &shiftwidth" -c q /tmp/x.tf` prints to stderr).
+  `nvim --clean --headless -c "echo &filetype &commentstring &shiftwidth" -c "qa!" /tmp/x.tf` prints to stderr). Always end
+  with `-c "qa!"`: without it nvim waits for keys forever. nvim takes at most 10 `-c` arguments.
 - Run each command on its own (no `;`, `&&` or pipes into other programs: they are refused). The fuzz test is run after
   you are done; do not run it.
 - Run `cargo test` and `cargo clippy --all-targets` (no warnings) when you are done. Never use git. Then reply with two or
@@ -209,9 +210,26 @@ def run_agent(name, prompt, mcp, out, model, log):
     cmd = ["claude", "-p", prompt, "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence",
            "--strict-mcp-config", "--mcp-config", mcp, "--tools", "Bash", "--allowedTools", ",".join(allowed), "--max-budget-usd", "10"]
     t = time.time()
-    with open(out, "w") as f:
-        p = subprocess.run(cmd, cwd=ROOT, stdout=f, stderr=subprocess.PIPE, text=True, timeout=3600)
-    wall = time.time() - t
+    with open(out, "w") as f, open(out + ".stderr", "w+") as err:
+        # A process the agent left running (an nvim that was never told to
+        # quit) keeps `claude` from exiting after its answer: once the
+        # answer is in, give it a little while, then stop the lot.
+        p = subprocess.Popen(cmd, cwd=ROOT, stdout=f, stderr=err, text=True, start_new_session=True)
+        answered = None
+        while p.poll() is None and time.time() - t < 3600:
+            time.sleep(1)
+            if answered is None and '"type":"result"' in open(out).read():
+                answered = time.time()
+            if answered and time.time() - answered > 15:
+                log(f"{time.strftime('%H:%M:%S')} {name} answered but did not exit: stopping what it left running")
+                os.killpg(p.pid, 9)
+                break
+        if p.poll() is None:
+            os.killpg(p.pid, 9)
+        p.wait()
+        err.seek(0)
+        stderr = err.read()
+    wall = (answered or time.time()) - t
     calls, failed, result = {}, [], {}
     names = {}
     for line in open(out):
@@ -235,7 +253,7 @@ def run_agent(name, prompt, mcp, out, model, log):
             result = ev
     r = {"agent": name, "wall_s": round(wall, 1), "turns": result.get("num_turns"), "cost_usd": result.get("total_cost_usd"),
          "tool_calls": calls, "failed": failed, "reply": (result.get("result") or "")[:800], "exit": p.returncode,
-         "stderr": p.stderr[-400:] if p.returncode else ""}
+         "stderr": stderr[-400:] if p.returncode else ""}
     log(f"{time.strftime('%H:%M:%S')} {name} done: {r['wall_s']} s, {r['turns']} turns, ${r['cost_usd']}, {len(failed)} failed calls")
     return r
 
