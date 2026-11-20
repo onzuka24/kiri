@@ -274,10 +274,30 @@ pub fn find_enclosing(r: &Rope, idx: usize, open: char, close: char, nth: usize)
 pub fn obj_word(b: &Buffer, pos: Pos, big: bool, around: bool) -> Option<(usize, usize)> {
     let ls = b.line_start(pos.line);
     let le = ls + b.line_len(pos.line);
-    if ls == le {
-        return None;
-    }
     let r = &b.text;
+    if ls == le {
+        // Vim's `end_word` from an empty line: `aw` takes the line break and
+        // the next word with the blanks before it, or stops at the next empty
+        // line (the end is then that line's start, as for an inclusive motion).
+        if !around || pos.line == b.last_line() {
+            return None;
+        }
+        let mut e = le + 1;
+        while e < r.len_chars() && r.char(e).is_whitespace() {
+            if r.char(e) == '\n' && r.char(e - 1) == '\n' {
+                return Some((ls, e));
+            }
+            e += 1;
+        }
+        if e == r.len_chars() {
+            return Some((ls, e));
+        }
+        let cl = class(r.char(e), big);
+        while e < r.len_chars() && r.char(e) != '\n' && class(r.char(e), big) == cl {
+            e += 1;
+        }
+        return Some((ls, e));
+    }
     let idx = (ls + pos.col).min(le - 1);
     let cl = class(r.char(idx), big);
     let (mut s, mut e) = (idx, idx + 1);

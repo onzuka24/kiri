@@ -155,6 +155,11 @@ CASES = [
       "di{", "jdi{", "4Gdi{", "ci{z<Esc>", "jyi{", "4Gdi(", "di(", "da{", "jda{", "jca{z<Esc>", "jdi[", "jdi<", "Gdi{", "5G$di{", "4Ggqi{", "jgwa{"]],
   *[("a\nb [x] <y> (z) {w}\n[p]\n", k) for k in [
       "di[", "da[", "di<", "da<", "di(", "da(", "di{", "da{", "jwwwwdi[", "jwwwwdi<", "jwwwwdi(", "jwwwwda[", "yi[P", "d2i["]],
+  # `aw` on an empty line takes the line break and the next word, or the empty lines after it (#46).
+  *[("one two\n\nthree four\n\n\nfive\n", k) for k in [
+      "jdaw", "jvawd", "jdaW", "jyaw", "jcawz<Esc>", "jdawx", "jjjdaw", "jjjjdaw", "jdiw", "jviwd", "jyawP", "jjjyawP",
+      "jjjjyawP", "jdaw.", "jjjcawz<Esc>", "jjjjcawz<Esc>", "jjjvawd", "jjjjvawd", "jvawy"]],
+  *[("a\n\n   b c\n\n", k) for k in ["jdaw", "jyawP", "jjjdaw", "jjjyaw"]],
 ]
 # Mappings: the same kirirc is read by Neovim (`nvim --clean -u`) and kiri.
 MAPRC = """\" a comment

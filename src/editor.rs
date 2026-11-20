@@ -1465,7 +1465,11 @@ impl Editor {
                 Some(Range::Lines(l, (l + n - 1).min(b.last_line())))
             }
             Target::Object(TextObj::Comment, _) => self.comment_object().map(|(a, z)| Range::Lines(a, z)),
-            Target::Object(o, around) => self.textobj(o, around, n, op == Op::Change),
+            Target::Object(o, around) => {
+                let r = self.textobj(o, around, n, op == Op::Change)?;
+                // `daw` from an empty line can cover whole lines.
+                Some(if op == Op::Delete && matches!(o, TextObj::Word(_)) { self.delete_linewise(r) } else { r })
+            }
             Target::Motion(m) => {
                 let b = self.buf();
                 let cur = b.cursor;
@@ -2561,7 +2565,10 @@ impl Editor {
                     match r {
                         Range::Chars(s, e) => {
                             let b = self.buf();
-                            let (a, c) = (b.idx_to_pos(s), b.idx_to_pos(e.saturating_sub(1).max(s)));
+                            // `aw` from an empty line can end on a later empty line.
+                            let on_empty = matches!(o, TextObj::Word(_)) && e > s && b.text.char(e - 1) == '\n'
+                                && b.text.get_char(e).is_none_or(|c| c == '\n');
+                            let (a, c) = (b.idx_to_pos(s), b.idx_to_pos(if on_empty { e } else { e.saturating_sub(1).max(s) }));
                             self.vanchor = a;
                             self.bufm().cursor = c;
                         }
