@@ -539,7 +539,12 @@ impl Editor {
             let b = self.bufm();
             b.cursor = Pos::new(a, b.first_non_blank(a));
         } else if name.starts_with('>') || name.starts_with('<') {
+            let v = self.buf().version;
             self.shift_lines(lines.0, lines.1, name.starts_with('>'), name.len());
+            // Shifting empty lines changes nothing, but it is an undo step (Vim).
+            if self.buf().version == v {
+                self.bufm().touch();
+            }
             // Like Vim, `:>` leaves the cursor on the last line of the range.
             let b = self.bufm();
             b.cursor = Pos::new(lines.1, b.first_non_blank(lines.1));

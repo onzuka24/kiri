@@ -164,6 +164,19 @@ CASES = [
   *[("The (quick) brown 12 fox.\n\nx\n   \n  two \"words\" {here}\nlast 7\n", k) for k in [
       "jjdw", "jd2w", "jjd2w", "3jd2w", "3jd3w", "jd5w", "jc2wz<Esc>", "jjc2wz<Esc>", "3jc2wz<Esc>", "3jdw", "3jcwz<Esc>",
       "jjdW", "jd2W", "jjd3w", "3jd2W", "4jdw", "jjcwz<Esc>", "jdw", "jcwz<Esc>", "jd3w", "$d2w", "$dw", "$c2wz<Esc>"]],
+  # A change that changed nothing is still an undo step: `u` right after it undoes nothing (#46).
+  # Not so for a failed command (`r` past the end, `J` on the last line, `~` on an empty line) or `D` / `diw` on an empty line.
+  *[("one two\n\nthree four\n\n\nfive\n", k) for k in [
+      "jxu", "jXu", "jdlu", "jx.u", "dwjxu", "ixx<Esc>jxu", "ixx<Esc>jxuu", "ixx<Esc>jXu", "ixx<Esc>jdlu", "ixx<Esc>jx.u",
+      "ixx<Esc>jx.uu", "ixx<Esc>0Xu", "ixx<Esc>jdhu", "ixx<Esc>jrxu", "ixx<Esc>5rxu", "ixx<Esc>GJu", "ixx<Esc>jdiwu",
+      "ixx<Esc>j~u", "ixx<Esc>j<C-a>u", "ixx<Esc><C-a>u", "ixx<Esc>j>>u", "ixx<Esc>j<<u", "ixx<Esc>jgUiwu", "ixx<Esc>jg~~u",
+      "ixx<Esc>jgqqu", "ixx<Esc>jgccu", "ixx<Esc>jcl<Esc>u", "ixx<Esc>jclz<Esc>u", "ixx<Esc>jC<Esc>u", "ixx<Esc>jDu",
+      "ixx<Esc>ji<Esc>u", "ixx<Esc>jA<Esc>u", "ixx<Esc>:s/zz/y/<CR>u", "ixx<Esc>j:s/^//<CR>u", "ixx<Esc>jpu", "ixx<Esc>j3xu",
+      "ixx<Esc>jd0u", "ixx<Esc>jd$u", "ixx<Esc>j\"_xu", "ixx<Esc>jv~u", "ixx<Esc>jvrxu", "ixx<Esc>jv>u", "ixx<Esc>jvgqu",
+      "ixx<Esc>jvgcu", "ixx<Esc>j<C-v>~u", "ixx<Esc>jg??u", "ixx<Esc>j:><CR>u", "ixx<Esc>j:norm x<CR>u",
+      "ixx<Esc>jxu<C-r>", "ixx<Esc>jxu<C-r>u", "ixx<Esc>jxuix<Esc>u", "ixx<Esc>jxg-", "ixx<Esc>jxg-g-", "ixx<Esc>jxg-g+g+",
+      "ixx<Esc>jx:undo 1<CR>", "ixx<Esc>jx:earlier 1<CR>", "ixx<Esc>jxix<Esc>g-g-", "ixx<Esc>jxix<Esc>:earlier 2<CR>",
+      "ixx<Esc>jxix<Esc>uu", "ixx<Esc>jxix<Esc>uuu", "ixx<Esc>jxix<Esc>:undo 2<CR>u", "ixx<Esc>jxix<Esc>uu:later 1<CR>"]],
 ]
 # Mappings: the same kirirc is read by Neovim (`nvim --clean -u`) and kiri.
 MAPRC = """\" a comment
