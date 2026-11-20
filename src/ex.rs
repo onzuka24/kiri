@@ -281,6 +281,7 @@ impl Editor {
             }
         }
         // So do the quickfix commands (`:3cnext`, `:2cc`).
+        #[cfg(feature = "quickfix")]
         if let Some(res) = self.ex_quickfix(count, word, after) {
             return res;
         }
@@ -334,21 +335,29 @@ impl Editor {
             }
             return Ok(());
         }
+        if let Some(e) = crate::builtin::missing(&name) {
+            return Err(e);
+        }
+        #[cfg(feature = "git")]
         if let Some(res) = crate::builtin::git::ex(self, &name, &arg) {
             return res;
         }
+        #[cfg(feature = "gaslight")]
         if let Some(res) = crate::builtin::gaslight::ex(self, &name, &arg) {
             return res;
         }
+        #[cfg(feature = "diff")]
         if let Some(res) = crate::builtin::diffview::ex(self, &name, bang, range, &arg) {
             return res;
         }
         if let Some(res) = crate::builtin::highlight::ex(self, &name, bang, &arg) {
             return res;
         }
+        #[cfg(feature = "fogofwar")]
         if let Some(res) = crate::builtin::fogofwar::ex(self, &name, range, &arg) {
             return res;
         }
+        #[cfg(feature = "brainfog")]
         if let Some(res) = crate::builtin::brainfog::ex(self, &name) {
             return res;
         }
@@ -480,10 +489,12 @@ impl Editor {
             self.switch_buffer(self.bufs.len() - 1);
         } else if is("edit", 1) {
             self.edit(&arg, bang)?;
-        } else if is("Explore", 2) {
-            self.ex_explore(&arg)?;
-        } else if is("Lexplore", 3) {
-            self.ex_lexplore(&arg)?;
+        } else if cfg!(feature = "explorer") && (is("Explore", 2) || is("Lexplore", 3)) {
+            #[cfg(feature = "explorer")]
+            {
+                let res = if name.starts_with('E') { self.ex_explore(&arg) } else { self.ex_lexplore(&arg) };
+                res?;
+            }
         } else if is("bnext", 2) {
             let n = self.bufs.len();
             self.switch_buffer((self.cur + 1) % n);
@@ -759,6 +770,7 @@ impl Editor {
         }
         let last = self.buf().last_line();
         let partial = range.filter(|&r| r != (0, last));
+        #[cfg(feature = "gaslight")]
         if is_own && partial.is_none() && !bang {
             crate::builtin::gaslight::may_write(self, self.cur)?;
         }
@@ -791,6 +803,7 @@ impl Editor {
             if !self.bufs[i].modified() {
                 continue;
             }
+            #[cfg(feature = "gaslight")]
             crate::builtin::gaslight::may_write(self, i)?;
             let b = &mut self.bufs[i];
             let p = b.path.clone().ok_or("E141: No file name for buffer")?;
@@ -816,7 +829,10 @@ impl Editor {
         let (nb, msg) = Buffer::open(&p).map_err(|e| e.to_string())?;
         let b = self.bufm();
         b.crlf = nb.crlf;
-        b.disk = nb.disk;
+        #[cfg(feature = "gaslight")]
+        {
+            b.disk = nb.disk;
+        }
         b.set_rope(nb.text);
         b.empty = nb.empty;
         b.mark_saved();

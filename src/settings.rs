@@ -209,6 +209,18 @@ impl ListChars {
     }
 }
 
+/// Neovim's default 'errorformat'. Here and not in `builtin::quickfix`: the
+/// option is there in a build without that feature too.
+pub const DEFAULT_EFM: &str = concat!(
+    r#"%*[^"]"%f"%*\D%l: %m,"%f"%*\D%l: %m,%-Gg%\?make[%*\d]: *** [%f:%l:%m,%-Gg%\?make: *** [%f:%l:%m,"#,
+    r#"%-G%f:%l: (Each undeclared identifier is reported only once,%-G%f:%l: for each function it appears in.),"#,
+    r#"%-GIn file included from %f:%l:%c:,%-GIn file included from %f:%l:%c\,,%-GIn file included from %f:%l:%c,"#,
+    r#"%-GIn file included from %f:%l,%-G%*[ ]from %f:%l:%c,%-G%*[ ]from %f:%l:,%-G%*[ ]from %f:%l\,,%-G%*[ ]from %f:%l,"#,
+    r#"%f:%l:%c:%m,%f(%l):%m,%f:%l:%m,"%f"\, line %l%*\D%c%*[^ ] %m,"#,
+    r#"%D%*\a[%*\d]: Entering directory %*[`']%f',%X%*\a[%*\d]: Leaving directory %*[`']%f',"#,
+    r#"%D%*\a: Entering directory %*[`']%f',%X%*\a: Leaving directory %*[`']%f',%DMaking %*\a in %f,%f|%l| %m"#
+);
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -241,7 +253,7 @@ impl Default for Settings {
             showmarks: false,
             showagents: true,
             makeprg: "make".into(),
-            errorformat: crate::builtin::quickfix::DEFAULT_EFM.into(),
+            errorformat: DEFAULT_EFM.into(),
             lint: false,
             signcolumn: "auto".into(),
             termguicolors: crate::builtin::highlight::truecolor_default(),

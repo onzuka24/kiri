@@ -168,6 +168,7 @@ fn deep_fog() {
 /// `:Fog` (#41): outside the paragraph of the cursor is in fog, syntax
 /// colours too. `:FogOfWar`: a line an agent changes on the screen is in
 /// fog until the person's next key; the status line has the share read.
+#[cfg(feature = "fogofwar")]
 #[test]
 fn fog() {
     let mut e = ed("fn a() {}\n\nfn b() {}\nfn c() {}", 40, 7, ":set nonu<CR>:Fog<CR>");
@@ -187,6 +188,7 @@ fn fog() {
 
 /// `:Git diff` (#15): the output opens in a split above, as a diff with
 /// its colours.
+#[cfg(feature = "git")]
 #[test]
 fn git_diff() {
     let dir = std::env::temp_dir().join(format!("kiri-screen-git-{}", std::process::id()));
@@ -223,6 +225,7 @@ fn git_diff() {
 
 /// `:Git blame` (#15): who last changed each line, in a window on the left
 /// as wide as its lines; a line not written yet says so.
+#[cfg(feature = "git")]
 #[test]
 fn git_blame() {
     let dir = std::env::temp_dir().join(format!("kiri-screen-blame-{}", std::process::id()));
@@ -267,6 +270,7 @@ fn git_blame() {
 /// Diff mode (#15): a changed line with its changed text, an added line,
 /// and filler rows on the side that lacks lines, the two windows aligned
 /// (Neovim draws the same, less its fold column).
+#[cfg(feature = "diff")]
 #[test]
 fn diff_mode() {
     let e = ed("one\ntwo\nthree\nfour\nfive", 30, 8, ":set nonu<CR>:diffthis<CR>:vnew<CR>ione<CR>tw0<CR>new<CR>three<CR>five<Esc>:diffthis<CR>");
@@ -293,6 +297,7 @@ fn diff_mode() {
 
 /// `:copen` (#16): the quickfix list in a window across the bottom, its
 /// lines as Neovim writes them (a line that is no error has no place).
+#[cfg(feature = "quickfix")]
 #[test]
 fn quickfix() {
     let mut e = ed("one\ntwo\nthree", 30, 10, ":set nonu<CR>:vs<CR>");
@@ -332,6 +337,7 @@ fn fog_members() {
 /// A directory listing (#14): directories first and in blue, a marked
 /// entry in bold yellow, a question on the command line, and `:Lexplore`
 /// along the left edge.
+#[cfg(feature = "explorer")]
 #[test]
 fn explorer() {
     let dir = std::env::temp_dir().join(format!("kiri-screen-explorer-{}", std::process::id()));
@@ -377,6 +383,7 @@ fn show_marks() {
 /// The sign column (#16): the lines of the quickfix entries get a sign in
 /// the two cells before the numbers, which 'showmarks' shares (a sign wins
 /// over a mark); 'signcolumn' shows it always, only with signs, or never.
+#[cfg(feature = "quickfix")]
 #[test]
 fn sign_column() {
     let dir = std::env::temp_dir().join(format!("kiri-screen-signs-{}", std::process::id()));
@@ -788,6 +795,7 @@ fn colours() {
 
 /// Gaslight (#39): the question before writing over a file changed
 /// outside, and the warning of a check (Vim's line, then kiri's).
+#[cfg(feature = "gaslight")]
 #[test]
 fn gaslight() {
     let dir = std::env::temp_dir().join(format!("kiri-screen-gaslight-{}", std::process::id()));
@@ -813,6 +821,7 @@ fn gaslight() {
 
 /// `:BrainFog` (#40): where things stand, in a split above, its first line
 /// saying how much is waiting.
+#[cfg(feature = "brainfog")]
 #[test]
 fn brain_fog() {
     let e = ed("one\ntwo\nthree", 50, 14, ":set nonu<CR>2Gx:BrainFog<CR>");

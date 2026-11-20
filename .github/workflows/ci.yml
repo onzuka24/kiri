@@ -31,6 +31,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
       - run: cargo clippy --all-targets -- -D warnings
+      # The smallest build: every built-in feature left out (Cargo.toml, #10).
+      - name: Without the built-in features
+        run: |
+          cargo clippy --no-default-features --all-targets -- -D warnings
+          cargo test --no-default-features
 
   compat:
     runs-on: ubuntu-24.04

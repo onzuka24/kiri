@@ -648,12 +648,31 @@ impl Layout {
 }
 
 /// Whether the signs of buffer `b` are drawn ('signcolumn').
+#[cfg(feature = "quickfix")]
 pub fn shows_signs(b: &Buffer, set: &Settings) -> bool {
     match set.signcolumn.as_str() {
         "yes" => true,
         "no" => false,
         _ => !b.signs.is_empty(),
     }
+}
+
+/// The kind of the sign on line `l` of buffer `b` (`E`, `W`, `I`).
+#[cfg(feature = "quickfix")]
+pub fn sign_at(b: &Buffer, l: usize) -> Option<char> {
+    b.signs.iter().find(|s| s.line == l).map(|s| s.kind)
+}
+
+/// Without the quickfix feature there are no signs: the column is there
+/// for 'showmarks' only.
+#[cfg(not(feature = "quickfix"))]
+pub fn shows_signs(_: &Buffer, _: &Settings) -> bool {
+    false
+}
+
+#[cfg(not(feature = "quickfix"))]
+pub fn sign_at(_: &Buffer, _: usize) -> Option<char> {
+    None
 }
 
 /// Width of the line-number gutter for buffer `b`.
@@ -841,6 +860,7 @@ impl Editor {
             self.load_view();
         }
         self.sync_layout();
+        #[cfg(feature = "git")]
         crate::builtin::git::window_closed(self, id);
         Ok(())
     }
@@ -872,7 +892,7 @@ impl Editor {
     /// their cursors stay in view.
     fn scroll_bound(&mut self, diff: isize) {
         let (so, wrap) = (self.set.scrolloff, self.set.wrap);
-        let in_diff = self.wins[self.win_idx(self.win)].opt.diff;
+        let in_diff = cfg!(feature = "diff") && self.wins[self.win_idx(self.win)].opt.diff;
         for (id, r) in self.layout.rects() {
             let i = self.win_idx(id);
             let w = &mut self.wins[i];
@@ -897,8 +917,11 @@ impl Editor {
         if self.mode == crate::editor::Mode::Command || !self.pending.is_empty() {
             return;
         }
-        let after_get_put = std::mem::take(&mut self.diff.skip_bind);
-        if after_get_put || !self.wins[self.win_idx(self.win)].opt.cursorbind {
+        #[cfg(feature = "diff")]
+        if std::mem::take(&mut self.diff.skip_bind) {
+            return;
+        }
+        if !self.wins[self.win_idx(self.win)].opt.cursorbind {
             return;
         }
         let (cur, want) = (self.buf().cursor, self.buf().want_col);
@@ -907,7 +930,10 @@ impl Editor {
             if id == self.win || !self.wins[i].opt.cursorbind {
                 continue;
             }
+            #[cfg(feature = "diff")]
             let line = crate::builtin::diffview::corresponding(self, id, cur.line);
+            #[cfg(not(feature = "diff"))]
+            let line = cur.line;
             let b = &self.bufs[self.wins[i].buf];
             let mut v = self.wins[i].view;
             v.cursor = Pos::new(line.min(b.last_line()), cur.col);
@@ -949,6 +975,7 @@ impl Editor {
     /// them all, the remaining one switches to a neighbouring buffer.
     pub(crate) fn delete_buffer(&mut self, i: usize) {
         self.save_view();
+        #[cfg(feature = "brainfog")]
         crate::builtin::brainfog::closed(self, &[i]);
         let showing: Vec<usize> = self.wins.iter().filter(|w| w.buf == i).map(|w| w.id).collect();
         for id in showing {

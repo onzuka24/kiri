@@ -24,16 +24,7 @@ use crate::buffer::{self, Pos};
 use crate::editor::{Editor, Mode};
 use crate::window::{View, Window};
 
-/// Neovim's default 'errorformat'.
-pub const DEFAULT_EFM: &str = concat!(
-    r#"%*[^"]"%f"%*\D%l: %m,"%f"%*\D%l: %m,%-Gg%\?make[%*\d]: *** [%f:%l:%m,%-Gg%\?make: *** [%f:%l:%m,"#,
-    r#"%-G%f:%l: (Each undeclared identifier is reported only once,%-G%f:%l: for each function it appears in.),"#,
-    r#"%-GIn file included from %f:%l:%c:,%-GIn file included from %f:%l:%c\,,%-GIn file included from %f:%l:%c,"#,
-    r#"%-GIn file included from %f:%l,%-G%*[ ]from %f:%l:%c,%-G%*[ ]from %f:%l:,%-G%*[ ]from %f:%l\,,%-G%*[ ]from %f:%l,"#,
-    r#"%f:%l:%c:%m,%f(%l):%m,%f:%l:%m,"%f"\, line %l%*\D%c%*[^ ] %m,"#,
-    r#"%D%*\a[%*\d]: Entering directory %*[`']%f',%X%*\a[%*\d]: Leaving directory %*[`']%f',"#,
-    r#"%D%*\a: Entering directory %*[`']%f',%X%*\a: Leaving directory %*[`']%f',%DMaking %*\a in %f,%f|%l| %m"#
-);
+pub use crate::settings::DEFAULT_EFM;
 
 /// Wakes the screen's loop when a result is ready on another thread.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;

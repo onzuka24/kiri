@@ -12,7 +12,7 @@ Vim / Neovim を置き換える Rust 製エディタ。2026-11-18 に初版を�
 - **プラグインは本体に組み込む**（#10）。Lua / Vim script は実行せず、Neovim のプラグインとの互換はねらわない。そのかわり、使わない機能は切れることと、軽さを保つことを条件にした。機能は次の 3 種類に分け、種類ごとにオンオフの仕方を変える。
   1. コマンドやキーで呼んだときだけ動く機能（`gc`、ファイル一覧、`:Git`）: 実行時のスイッチは置かない
   2. 自動で動く機能（ファイルタイプの判定、保存時の lint、全角空白の強調）: `:set` の真偽値のオプションで切る。既定でオンにするのは軽いものだけ
-  3. 外部プロセスやソケットを持つ機能、または crate を足す必要がある機能（Claude Code 連携、LSP / Copilot、端末）: Cargo の feature にする。**既定のビルドには何も入れない**。入れてビルドした場合も既定はオフで、コマンドを打ったときに初めて起動する。Claude Code 連携の WebSocket は自前で書き、crate を増やさない
+  3. 外部プロセスやソケットを持つ機能、または crate を足す必要がある機能（Claude Code 連携、LSP / Copilot、端末）: Cargo の feature にする。**既定のビルドには何も入れない**（ほかの組み込み機能も feature だが、既定のビルドに入れる。下の「組み込み機能の Cargo feature」）。入れてビルドした場合も既定はオフで、コマンドを打ったときに初めて起動する。Claude Code 連携の WebSocket は自前で書き、crate を増やさない
   - 起動時に機能の初期化をしない。スレッド・子プロセス・ソケットは、その機能を最初に使ったときに作る。1 つの機能は `src/builtin/` の 1 モジュールにまとめ、`editor.rs` からは少数のフックで呼ぶ
   - 既定のビルドの依存は crossterm, ropey, regex, unicode-width, serde_json の 5 つから増やさない
   - 全角空白の強調は、`:highlight` と `:match` を作らずに、組み込みの表示（`ideographicspace`、既定でオン）にした。日本語向けの調整を前提にするため（ユーザーの判断）。色は今の Neovim の設定と同じ DarkGreen の背景で、検索の一致や選択が重なったときはそちらを優先して描く
@@ -57,6 +57,22 @@ Vim / Neovim を置き換える Rust 製エディタ。2026-11-18 に初版を�
 | `rpc.rs` | JSON-lines の RPC のメソッド。`--embed` では `main.rs` が標準入出力とつなぐ |
 | `deepfog.rs` / `diff.rs` | deep fog（#75）: 霧を立てたときの全バッファの中身、変わったファイルの一覧、晴らしたときの差分、霧に加わっているセッション（#88）。`diff.rs` は行単位の差分（Myers）と unified 形式 |
 | `server.rs` | `--listen` の Unix ソケット。接続ごとのスレッドが要求を `Editor` を持つスレッドへ送り、`Hub` が答えて購読者に変更を知らせる。画面のループもテストも同じ `Hub` を使う。`Hub` は接続ごとの今の様子（名前、役割、最後の要求の時刻、最後のファイル）を持ち、`hello` と `agents` には自分で答える（#81） |
+
+## 組み込み機能の Cargo feature（#10）
+
+組み込みの機能は、`src/builtin/` のモジュールごとに Cargo の feature にしてあり、**既定のビルドにはすべて入れる**（2026-11-20 にユーザーと決めた）。新しい組み込み機能を足すときは、feature を `Cargo.toml` に足して `default` に入れる。`--no-default-features` で全部を外した一番小さい kiri になる。
+
+- 外した機能は、モジュールも、`Editor` / `Buffer` / `Window` のフィールドも、各所のフックも、そのテストもコンパイルしない（`#[cfg(feature = "…")]`）。`cfg` は少なく保つ: 1 か所に `cfg` 付きのフックの呼び出し 1 つ、散らばった判定より `cfg` 付きのフィールド
+- 外した機能のコマンドは、Vim にもあるものは Vim と同じ `E319: Sorry, the command is not available in this version`、kiri だけのものは `… is not in this build of kiri (feature …)` で失敗する。どちらも `builtin::missing` の表（`GATED`）に機能ごとの 1 行で書く。キー（`g;`、`]c`）は知らないキーと同じく失敗する（パーサの腕も外す）。オプションは `:set` で受け付けて何もしない（1 つの kirirc をどのビルドでも使うため）
+- 確かめるのは、既定、`--no-default-features`、機能 1 つだけ（`--no-default-features --features X`）での `cargo clippy --all-targets -- -D warnings` と `cargo test`。CI は既定と `--no-default-features` を回す。差分テスト（`vim_compat.py`）は既定のビルドだけ
+- `brainfog`（#40）: 変更の履歴（`Buffer::changelist`）ごと外れ、`g;` `g,` は知らないキーになる。`gaslight` がないビルドでは、`:BrainFog` の「外で変わったファイル」の節が出ない
+- `fogofwar`（#41）: `Buffer::war` と `Editor::fogs` ごと外れる。霧を描くこと（`KiriFog`。深い霧も使う）は本体に残る
+- `diff`（#15）: `Editor::diff` と描画の filler・行の色ごと外れる。`diff` のオプション（`WinOpts::diff`）は本体に残り、外したビルドでは何も読まない（`scroll_bound` は `cfg!` で見ない）。行の差分の `diff.rs` は深い霧も使うので本体。`]c` `[c` `do` `dp` はパーサが `cfg!` で作らないので、`Motion::DiffChange` と `Act::DiffGetPut` は列挙型に残る（`editor.rs` に `unreachable!` の腕が 1 つある）
+- `git`（#15）: `Editor::blame` ごと外れる。`:Gdiffsplit` が差分モードを使うので `diff` を連れてくる。blame の窓が使う `scrollbind` は本体
+- `gaslight`（#39）: `Buffer::disk` と `Editor::gaslight` ごと外れ、外で変わったファイルを調べず、書き込みの前に聞かない。`autoread` と `gaslight` のオプションは残る。端末のフォーカスの通知は、`ime` か `gaslight` が入っていて、そのオプションがオンのときだけ頼む（`main.rs`）
+- `explorer`（#14）: `Editor::explorer` ごと外れる。ディレクトリを開くと（`:e`、`kiri {ディレクトリ}`）、一覧を作らず `"…" is a directory` で失敗する。`:Explore` `:Lexplore` は省略なしの名前のときだけ feature の名前を言い、省略形は知らないコマンドになる。コマンド行の問い（`CmdKind::Prompt`）は gaslight と共有なので本体に残り、問いの文は `render.rs` の `prompt` が入っている機能に聞く。`Builtin::ExploreHere` も外れるので、`<Plug>(kiri-explore-here)` はほかの知らない `<Plug>` の名前と同じく失敗する
+- `quickfix`（#16）: `Editor::qf`、`Editor::waker`、`Buffer::signs` と `Sign` ごと外れ、lint のスレッドも画面のループの `Msg::Wake` もない（今は lint だけが `waker` を使う。ほかの機能が使うようになったら、`waker` を本体に移す）。サインの列は `window::shows_signs` と `sign_at` の 2 つが外したビルドで「なし」を返すだけで、2 桁は 'showmarks' のためだけに残る。'errorformat' の既定値（`settings::DEFAULT_EFM`）はオプションと一緒に本体にある
+- `ime`（#57）: `builtin/ime.rs` ごと外れる。`main.rs` は外したビルドで何もしない `Ime` を自分で持つ（呼ぶ所に `cfg` を散らさないため）。`imeauto` などのオプションは残り、フォーカスの通知も頼まない
 
 ## 守っている不変条件（崩すとバグになる）
 
@@ -145,7 +161,7 @@ Vim / Neovim を置き換える Rust 製エディタ。2026-11-18 に初版を�
 3. 画面: `tests/screen.rs` のスナップショットテスト（`cargo test` に含まれる）が、`render::build` の結果を文字列で比べる。画面は小さく（24 桁 × 8 行ほど）、色や反転は必要な行だけを 1 文字ずつの記号（`styles`）で比べる。描画を変えて差が出たら、出力を目で確かめてから期待値を直す。実際の端末での見た目は `tools/screen.py`（PTY と pyte。pyte は作業用の venv に入れる）で確かめる。こちらは CI では回さない。Neovim の画面と比べたいだけなら、pyte は要らない。`tools/nvim_rpc.py` で `nvim --embed` に `nvim_ui_attach(幅, 高さ, {})` を送ると、`screenstring(行, 列)` と `screencol()` / `screenrow()` で画面の文字とカーソルの位置を取り出せる（`list` の表示はこれで確かめた）。
    - ランダムな入力（`tests/fuzz.rs`）: ランダムなテキストに、ランダムに組み合わせたコマンドを与え、コマンドごとに不変条件（空のバッファの印、`\r` がないこと、書き出して読み直すと同じになること、カーソルの範囲と見える位置、ウィンドウの状態）と描画を確かめる。最後に Undo をすべて戻して Redo をすべてやり直し、同じテキストに戻ることも確かめる。続けて Undo ファイルをメモリに書いて読み直し、すべての節のテキストが元と同じになることを確かめる（ファイルには書かない）。ケースはコアの数だけ並列に実行する（ケースごとにエディタを作るので、互いに影響しない）。CI では種 1〜25 だけ回す（デバッグビルドで 1 秒未満）。大きく変えたら手元で `KIRI_FUZZ_CASES=100000 cargo test --release --test fuzz`（8 コアで約 45 秒）。並列なので、「ファイルを書いた」という失敗は同時に走っていた別の種のものかもしれない。報告された種を 1 つだけ流して確かめる。失敗したら、報告された種を `KIRI_FUZZ_SEED=… KIRI_FUZZ_VERBOSE=1` で流すと、テキストとコマンドが出る。1 件が 10 秒を超えたら、止まらないものとして報告する。マクロは `<Esc><Esc>` で区切ってから記録・実行する（自分を 2 回呼ぶマクロは Vim でも止まらないため）。マッピングの定義も語彙に入れてある。自分を呼ぶマッピングは、いつか失敗するコマンドを含むものだけにする（`nmap x xx` は空行の `x` が失敗しないので終わらない）。コマンド行を開いたままにするマッピングがあるので、次のコマンドの前にコマンド行を閉じる（閉じないと、続くキーが `:x?x` のようなファイルを書くコマンドになることがある）。最後の Undo の確認の前にマッピングを消す。種を 1 つだけ指定したとき（`KIRI_FUZZ_SEED`）は、パニックの内容とバックトレース（`RUST_BACKTRACE=1`）を表示する
 4. 性能: `python3 tools/bench.py target/release/kiri <作業ディレクトリ>`。TUI の起動時間は、Vim / Neovim が端末への問い合わせの応答を待つ時間を含むので、比較には使わない。
-   - 軽さの基準（#10）: 既定のビルドの release バイナリは 3MB まで（2026-11-18 の時点で 2.2MB）。`kiri --clean` の起動時間と最大 RSS は、README の表の値（起動して終了で 15ms / 2MB）から 10% まで。超えたら理由を書く
+   - 軽さの基準（#10）: 既定のビルドの release バイナリは 4MB まで（2026-11-20 に 3MB から上げた）（2026-11-18 の時点で 2.2MB）。`kiri --clean` の起動時間と最大 RSS は、README の表の値（起動して終了で 15ms / 2MB）から 10% まで。超えたら理由を書く
    - AI から使う経路（#52）: `python3 tools/bench.py target/release/kiri <作業ディレクトリ> --ai` で、`kiri --embed` の数字だけを数秒で測れる。2026-11-19 の時点（Apple M3）で、起動して終了が中央値 8ms、RPC の 1 往復が中央値 20µs（読むだけの呼び出しは 13µs、編集は 21µs）、1000 行のバッファに 1000 回編集した後の最大メモリが 5.7MB。ここから 10% までに収める。メモリの大半は Undo の履歴（編集 1 回で約 2.4KB）。#52 に最初に書いた値（1 往復 14µs、2.6MB）は、測定スクリプトの `edit` の引数が誤っていて編集が毎回エラーになっていたときのもので、編集を含まない。2026-11-18 の版と並べて測り直して、差がないことを確かめた
 5. RPC: `python3 tools/agents_demo.py target/release/kiri <短いパス>`。MCP のブリッジ: `python3 tools/kiri_mcp_test.py target/release/kiri`（数秒。`initialize` / `tools/list` / `tools/call` の往復と、すべての道具を、画面なしの kiri と、画面つきの kiri に 2 つつないだ場合の両方で確かめる。git のリポジトリを作って、エージェントごとのコミットも確かめる）
 6. 依存のライセンス（crate を足したり上げたりしたとき）: `cargo metadata --format-version 1 --locked` の `packages[].license` で、すべての crate が MIT として使えることを確かめる（kiri は MIT。[LICENSE](LICENSE)）。2026-11-19 の時点で、間接的なものを含めて 52 の crate がすべて MIT を選べる。`unicode-ident` には Unicode-3.0 の条件も付くが、コンパイルのときだけ動くマクロから使われ、バイナリには入らない。Windows 用の crate も含めて調べるので、手元にないものを取りに行けるように `--offline` は付けない。README の「ライセンス」の表も合わせて直す

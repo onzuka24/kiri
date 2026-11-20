@@ -190,27 +190,35 @@ pub struct Editor {
     /// macro is dropped.
     pub(crate) beeped: bool,
     /// The directory listings (#14, `builtin::explorer`).
+    #[cfg(feature = "explorer")]
     pub explorer: crate::builtin::explorer::Explorer,
     /// The highlight groups and the colour scheme (#62, `builtin::highlight`).
     pub hl: crate::builtin::highlight::Highlights,
     /// The quickfix list (#16, `builtin::quickfix`).
+    #[cfg(feature = "quickfix")]
     pub(crate) qf: crate::builtin::quickfix::Quickfix,
     /// Wakes the screen's loop when work on another thread is done (lint);
     /// it then calls `take_background`. None without a screen.
+    #[cfg(feature = "quickfix")]
     pub waker: Option<crate::builtin::quickfix::Waker>,
     /// The active window, its buffer (`Buffer::id`) and top line when the
     /// last command ended: what 'scrollbind' compares with.
     pub(crate) scb_last: Option<(usize, usize, usize)>,
     /// The windows of `:Git blame` (#15, `builtin::git`).
+    #[cfg(feature = "git")]
     pub(crate) blame: Vec<crate::builtin::git::Blame>,
     /// Diff mode (#15, `builtin::diffview`).
+    #[cfg(feature = "diff")]
     pub(crate) diff: crate::builtin::diffview::Diff,
     /// `:BrainFog` and the place each file was left (#40, `builtin::brainfog`).
+    #[cfg(feature = "brainfog")]
     pub brainfog: crate::builtin::brainfog::BrainFog,
     /// `:Fog` and `:FogOfWar` (#41, `builtin::fogofwar`).
+    #[cfg(feature = "fogofwar")]
     pub fogs: crate::builtin::fogofwar::Fogs,
     /// The question before writing over a file changed outside (#39,
     /// `builtin::gaslight`).
+    #[cfg(feature = "gaslight")]
     pub gaslight: crate::builtin::gaslight::Gaslight,
 }
 
@@ -331,15 +339,23 @@ impl Editor {
             filetype_events: 0,
             typeahead: VecDeque::new(),
             beeped: false,
+            #[cfg(feature = "explorer")]
             explorer: Default::default(),
             hl: Default::default(),
+            #[cfg(feature = "quickfix")]
             qf: Default::default(),
+            #[cfg(feature = "quickfix")]
             waker: None,
             scb_last: None,
+            #[cfg(feature = "git")]
             blame: Vec::new(),
+            #[cfg(feature = "diff")]
             diff: Default::default(),
+            #[cfg(feature = "brainfog")]
             brainfog: Default::default(),
+            #[cfg(feature = "fogofwar")]
             fogs: Default::default(),
+            #[cfg(feature = "gaslight")]
             gaslight: Default::default(),
         }
     }
@@ -407,7 +423,10 @@ impl Editor {
 
     pub fn open(&mut self, path: &Path) -> Result<(), String> {
         if path.is_dir() {
+            #[cfg(feature = "explorer")]
             return self.explore(path, None);
+            #[cfg(not(feature = "explorer"))]
+            return Err(format!("\"{}\" is a directory", path.display()));
         }
         if let Some(i) = self
             .bufs
@@ -433,6 +452,7 @@ impl Editor {
         }
         self.info(msg);
         self.buf_read_events(existed);
+        #[cfg(feature = "brainfog")]
         crate::builtin::brainfog::opened(self);
         Ok(())
     }
@@ -475,7 +495,10 @@ impl Editor {
         if self.set.deepfog {
             b.fog_base = Some((b.text.clone(), b.empty));
         }
-        b.signs = self.qf_signs(b.path.as_deref());
+        #[cfg(feature = "quickfix")]
+        {
+            b.signs = self.qf_signs(b.path.as_deref());
+        }
         b
     }
 
@@ -537,6 +560,7 @@ impl Editor {
             self.cur = i;
             self.mode = Mode::Normal;
             self.pending.clear();
+            #[cfg(feature = "gaslight")]
             if switched {
                 crate::builtin::gaslight::entered(self);
             }
@@ -734,6 +758,7 @@ impl Editor {
             self.msg = None;
         }
         self.want = Want::Update;
+        #[cfg(feature = "brainfog")]
         self.bufm().changelist.next_key();
         match self.mode {
             Mode::Normal => self.normal_key(key),
@@ -771,6 +796,7 @@ impl Editor {
             b.want_dirty = false;
         }
         self.sync_other_views();
+        #[cfg(feature = "quickfix")]
         self.lint_echo();
         self.scroll_to_cursor();
         self.check_scrollbind();
@@ -799,6 +825,7 @@ impl Editor {
         let mut v = View::of(b);
         v.scroll_into_view(b, h, tw, so, ts, self.set.wrap);
         v.apply(b);
+        #[cfg(feature = "diff")]
         crate::builtin::diffview::scrolled(self);
     }
 
@@ -812,7 +839,9 @@ impl Editor {
     /// tree goes to disk. Failing to write the undo file is reported, but
     /// the file itself is written (`:wq` still quits).
     pub(crate) fn written(&mut self, i: usize) {
+        #[cfg(feature = "quickfix")]
         self.lint_written(i);
+        #[cfg(feature = "gaslight")]
         crate::builtin::gaslight::written(&mut self.bufs[i]);
         let dir = self.undo_dir();
         let undofile = self.set.undofile;
@@ -875,18 +904,22 @@ impl Editor {
             self.stop_recording();
             return;
         }
+        #[cfg(feature = "explorer")]
         if self.explorer_key(key) {
             return;
         }
+        #[cfg(feature = "brainfog")]
         if key == Key::Enter && self.pending.is_empty() && crate::builtin::brainfog::enter(self) {
             return;
         }
         // `<CR>` in the window of the quickfix list goes to the entry.
+        #[cfg(feature = "quickfix")]
         if key == Key::Enter && self.pending.is_empty() && self.qf_here() {
             self.qf_enter();
             return;
         }
         // `<CR>` in a blame window shows the commit of the line.
+        #[cfg(feature = "git")]
         if key == Key::Enter && self.pending.is_empty() && crate::builtin::git::blame_enter(self) {
             return;
         }
@@ -1001,7 +1034,9 @@ impl Editor {
             }
             Act::TabNext => self.tab_next(cmd.count),
             Act::TabPrev => self.tab_prev(cmd.count),
+            #[cfg(feature = "brainfog")]
             Act::ChangeOlder => crate::builtin::brainfog::step(self, -(n as isize)),
+            #[cfg(feature = "brainfog")]
             Act::ChangeNewer => crate::builtin::brainfog::step(self, n as isize),
             Act::Repeat => self.repeat(cmd.count),
             Act::Visual => self.enter_visual(Mode::Visual),
@@ -1068,6 +1103,7 @@ impl Editor {
                 self.touch_undo(v);
             }
             Act::FileInfo => self.file_info(),
+            #[cfg(feature = "diff")]
             Act::DiffGetPut(put) => {
                 // The desired column stays (Vim).
                 self.want = Want::Keep;
@@ -1075,6 +1111,9 @@ impl Editor {
                     self.error(e);
                 }
             }
+            // Not parsed without diff mode.
+            #[cfg(not(feature = "diff"))]
+            Act::DiffGetPut(_) => unreachable!(),
             Act::Interrupt => self.info("Type  :qa!  and press <Enter> to abandon all changes and exit"),
             Act::Record(r) => self.recording = Some((r, Vec::new())),
             Act::StopRecord => self.stop_recording(),
@@ -1357,6 +1396,7 @@ impl Editor {
                 let col = motion::find_in_line(b, b.cursor, c, fwd, till, n, true)?;
                 return Some((Pos::new(b.cursor.line, col), if fwd { Inclusive } else { Exclusive }));
             }
+            #[cfg(feature = "diff")]
             Motion::DiffChange(fwd) => {
                 let l = crate::builtin::diffview::next_change(self, fwd, n)?;
                 return Some((Pos::new(l, 0), Exclusive));
@@ -2979,7 +3019,12 @@ impl Editor {
 
     fn cmdline_key(&mut self, key: Key) {
         self.want = Want::Keep;
-        if self.cmd_kind == CmdKind::Prompt && (crate::builtin::gaslight::prompt_key(self, key) || self.explorer_prompt_key(key)) {
+        #[cfg(feature = "gaslight")]
+        if self.cmd_kind == CmdKind::Prompt && crate::builtin::gaslight::prompt_key(self, key) {
+            return;
+        }
+        #[cfg(feature = "explorer")]
+        if self.cmd_kind == CmdKind::Prompt && self.explorer_prompt_key(key) {
             return;
         }
         if let Some(r) = &mut self.dot_rec {
@@ -3041,6 +3086,7 @@ impl Editor {
         self.inc_match = None;
         self.cmdline.clear();
         self.mode = Mode::Normal;
+        #[cfg(feature = "explorer")]
         self.explorer_cancel();
         match self.search_pending.take() {
             Some(SearchPending::Op { .. }) => {
@@ -3059,7 +3105,11 @@ impl Editor {
         let hist = match self.cmd_kind {
             CmdKind::Ex => &mut self.cmd_hist,
             CmdKind::Search(_) => &mut self.search_hist,
-            CmdKind::Prompt => return self.explorer_answer(&text),
+            CmdKind::Prompt => {
+                #[cfg(feature = "explorer")]
+                self.explorer_answer(&text);
+                return;
+            }
         };
         if !text.is_empty() {
             hist.retain(|h| *h != text);
@@ -3082,7 +3132,11 @@ impl Editor {
         self.undo_managed = false;
         if let Err(e) = self.exec_ex(text) {
             // Writing over a file changed outside: asked as in Vim.
-            if !(e == crate::builtin::gaslight::CHANGED && crate::builtin::gaslight::ask(self, text)) {
+            #[cfg(feature = "gaslight")]
+            let asked = e == crate::builtin::gaslight::CHANGED && crate::builtin::gaslight::ask(self, text);
+            #[cfg(not(feature = "gaslight"))]
+            let asked = false;
+            if !asked {
                 self.error(e);
             }
         }

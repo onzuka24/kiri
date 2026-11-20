@@ -154,7 +154,9 @@ pub enum Act {
     Earlier,
     Later,
     /// `g;` / `g,`: back / forward in the change list (#40).
+    #[cfg(feature = "brainfog")]
     ChangeOlder,
+    #[cfg(feature = "brainfog")]
     ChangeNewer,
     /// `gt` / `gT`: the next tab page (or number `count`) / `count` back.
     TabNext,
@@ -352,7 +354,7 @@ fn parse_motion(keys: &[Key], i: usize) -> P<Motion> {
         },
         Char(c @ (']' | '[')) => match keys.get(i + 1) {
             None => return P::Inc,
-            Some(Char('c')) => M::DiffChange(c == ']'),
+            Some(Char('c')) if cfg!(feature = "diff") => M::DiffChange(c == ']'),
             _ => return P::Bad,
         },
         Char('g') => match keys.get(i + 1) {
@@ -487,7 +489,7 @@ pub fn parse_normal(keys: &[Key]) -> Parsed<Cmd> {
             }
         }
         // `do` / `dp` are not a delete (Vim's `nv_diffgetput`).
-        if op == Op::Delete && count2.is_none() && matches!(k2, Char('o' | 'p')) {
+        if cfg!(feature = "diff") && op == Op::Delete && count2.is_none() && matches!(k2, Char('o' | 'p')) {
             return done(Act::DiffGetPut(k2 == Char('p')));
         }
         if k2 == Key::Builtin(key::Builtin::CommentObject) {
@@ -602,7 +604,9 @@ pub fn parse_normal(keys: &[Key]) -> Parsed<Cmd> {
             Some(Char('v')) => Act::Reselect,
             Some(Char('-')) => Act::Earlier,
             Some(Char('+')) => Act::Later,
+            #[cfg(feature = "brainfog")]
             Some(Char(';')) => Act::ChangeOlder,
+            #[cfg(feature = "brainfog")]
             Some(Char(',')) => Act::ChangeNewer,
             Some(Char('t')) => Act::TabNext,
             Some(Char('T')) => Act::TabPrev,
@@ -720,6 +724,10 @@ mod tests {
         assert!(matches!(n("10j"), Parsed::Done(Cmd { count: Some(10), act: Act::Move(Motion::Down), .. })));
         assert_eq!(n("dq"), Parsed::Invalid);
         assert_eq!(n("z"), Parsed::Incomplete);
+        // Diff mode's keys (#15) are unknown keys in a build without it.
+        for s in ["]c", "[c", "do", "dp"] {
+            assert_eq!(n(s) == Parsed::Invalid, !cfg!(feature = "diff"), "{s}");
+        }
     }
 
     fn done(s: &str) -> Cmd {
