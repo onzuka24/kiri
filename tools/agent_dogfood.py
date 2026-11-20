@@ -15,7 +15,7 @@ Writes <results dir>/results.json (per agent: time, turns, cost, tool
 calls, failed calls) and the transcripts beside it.
 
 With --fog, the session is in deep fog (#75); `--set builtins` gives the
-first stages of #14, #15 and #16, `--set builtins2` the rest of #15 and #16: the agents get neither
+first stages of #14, #15 and #16, `--set builtins2` the rest of #15 and #16, `--set batch3` #88, #57 and #62: the agents get neither
 kiri_commit nor kiri_fog, they do not wait for each other's work to be
 committed, and nothing is committed. When all are done the fog clears;
 its diff goes to <results dir>/fog.diff, the changed files are saved, and
@@ -29,7 +29,7 @@ KIRI_TOOLS = ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute
               "kiri_search", "kiri_save", "kiri_commit", "kiri_wait_changes"]
 # Prefix rules: the command must start with this.
 COMMANDS = ["cargo build --release", "cargo test", "cargo clippy --all-targets", "python3 tools/vim_compat.py", "grep -n", "grep -rn",
-            "nvim --clean --headless"]
+            "nvim --clean --headless", "python3 tools/kiri_mcp_test.py"]
 ATTRIBUTION = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 COMMON = f"""You are working on kiri, a Vim-compatible editor in Rust (this repository; read CLAUDE.md for how it is built and checked).
@@ -215,6 +215,85 @@ your column must also be right in.""",
 }
 
 FOG_SETS = {"first": FOG_ITEMS, "builtins": BUILTIN_ITEMS, "builtins2": BUILTIN_ITEMS_2}
+
+BATCH3_ITEMS = {
+    "peerfog": BUILTINS_COMMON + """
+Your item: issue #88: the deep fog for several Claude Code sessions started separately, editing one kiri (`--listen`) as
+equals, with no parent to enter and clear the fog. Read src/deepfog.rs, src/server.rs (the Hub keeps the connections, #81),
+src/rpc.rs (`fog`), plugin/kiri_mcp.py (`kiri_fog`) and plugin/skills/deep-fog/SKILL.md first.
+- RPC `fog` gets `join` and `leave`, answered by the Hub (members are connections; who changed what is not recorded):
+  `join`: no fog: bring one (as `enter`; the diff starts now) and join it; fog: join it. The answer has the number of members.
+  `leave`: leave. Others still in: `{"last": false, "members": n}`. The last one: the fog clears, and the answer is what
+  `clear` gives (the files and the diff) with `"last": true`.
+- Only a fog brought by `join` clears by itself. A fog brought by `:set deepfog` or `enter` is cleared by whoever brought
+  it: when all members have left, it stays, and the last `leave` answers `last: true` without clearing.
+- A member whose connection goes without `leave` (closed, crashed) is no longer a member, but the fog does NOT clear even if
+  it was the last (nobody would get the diff to do the work after). The fog stays; `[fog 0]` on the status line; the person
+  clears it with `:set nodeepfog`, or the next session that joins carries on with it. The person can always clear it.
+- A join right after the fog cleared brings a new fog (the diff starts then).
+- `agents` says whether each connection is in the fog. The status line's `[fog]` gets the number of members: `[fog 3]`.
+- The bridge: `kiri_fog` gets `join` and `leave`. `--fog peer` makes it offer only `join`, `leave` and `status` (no `enter`,
+  no `clear`), for sessions working as equals. `kiri_commit` stays refused in the fog.
+- The last session's work, in the deep-fog skill (a new section "Sessions as equals"): `join` when starting, `leave` when
+  done; with `last: true`: save the files in the fog's diff, build and run the tests, fix what fails (the fog is gone, it is
+  ordinary editing), then `git add` ONLY the files in the fog's diff and commit once with a message for the whole change (other
+  changes in the working tree are not its own). If the tests cannot be made to pass, do not commit: leave the change in the
+  working tree and tell the person what fails.
+- Tests: in server.rs (join brings the fog, a second join only joins, a leave that is not last does not clear, only the last
+  leave gets the diff, a connection that goes without leave does not clear, a fog brought by `:set deepfog` does not clear by
+  itself), and in tools/kiri_mcp_test.py (two bridges on a kiri with a screen: join, edit, leave, leave; only the second gets
+  the diff; `--fog peer` hides enter and clear). You may run `python3 tools/kiri_mcp_test.py target/release/kiri`.
+Other agents are building IME switching (#57) and colour schemes (#62) at the same time.""",
+    "ime": BUILTINS_COMMON + """
+Your item: issue #57: switch the input method to the alphanumeric input source when returning to Normal mode (`imeauto`),
+built in (Japanese users otherwise need im-select or a plugin). src/builtin/ime.rs.
+- `silent! set imeauto` (kiri only, off): when Insert mode or the command line (`:`, `/`) is left for Normal mode, switch the
+  input source to the alphanumeric one: 'imeabc' (default `com.apple.keylayout.ABC`). Also at start-up and when the terminal
+  gets the focus back (in Normal mode): crossterm's focus events (EnableFocusChange) only when 'imeauto' is on.
+- `imerestore` (off): when entering Insert mode, go back to the input source last used in Insert mode. Known to be unreliable
+  for Japanese sources through the API: make it work as well as you can, and say so in README.
+- macOS: the HIToolbox input source API (TISCopyCurrentKeyboardInputSource, TISCopyInputSourceForLanguage or
+  TISCreateInputSourceList to find 'imeabc', TISSelectInputSource, and the property for the source id), called through
+  `extern "C"`, no crates. Do NOT link the framework: load it with dlopen / dlsym the first time it is used, so that start-up
+  (and `--embed`, #52) costs nothing. 'imecmd' (empty by default): an external command to run instead (e.g. `macism
+  com.apple.keylayout.ABC`, or `im-select ...`), through the shell, on a thread so that it never slows typing.
+- Not on `--embed` / `--headless` (no screen); on other systems than macOS without 'imecmd', nothing happens and no error.
+- Do not switch the person's input source in tests (they may be typing on this machine right now): a test may load the
+  framework and READ the current source; the switching itself is checked by the person in Ghostty and Terminal.app.
+- Full-width letters typed in Normal mode (`ｊ` `ｋ` ...): decide whether to take them as the half-width keys, and say why in
+  CLAUDE.md (Neovim does not).
+- Check that start-up time does not change with 'imeauto' off (python3 tools/bench.py is not in your commands: compare
+  `cargo build --release` binaries by reasoning about what runs at start-up; say what you checked).
+Other agents are building the deep fog for peer sessions (#88) and colour schemes (#62) at the same time.""",
+    "colors": BUILTINS_COMMON + """
+Your item: issue #62: colour schemes, `:highlight` and `:colorscheme`. Today every colour is fixed in src/render.rs (syntax in
+`tok_style`, line numbers, status line, search, selection, `list`, full-width spaces, signs, diff mode, the directory
+listing, deep fog...).
+- Move the colours into a table of named highlight groups, as Vim's (Normal, Comment, Constant, String, Identifier,
+  Statement, Type, PreProc, Special, LineNr, CursorLineNr, CursorLine, StatusLine, StatusLineNC, TabLine, TabLineSel, Search,
+  IncSearch, Visual, NonText, SpecialKey, ErrorMsg, WarningMsg, ModeMsg, MoreMsg, Directory, DiffAdd, DiffChange, DiffDelete,
+  DiffText, SignColumn, VertSplit / WinSeparator, Folded later...; kiri's own: e.g. KiriFog for the deep fog, KiriIdeographicSpace,
+  KiriMark, KiriSignError...). Every place that draws a colour asks the table. The default look stays as it is today (the
+  screen tests must pass unchanged, or change only where you can say why).
+- `:highlight {group} ctermfg= ctermbg= cterm= guifg= guibg= gui=` (bold, italic, underline, reverse, NONE), `:highlight
+  {group}` shows it, `:highlight clear [group]`, `:highlight link {from} {to}` / `default link`, as in Neovim (find out with
+  nvim; errors as Neovim's).
+- `termguicolors`: true colour (24-bit `guifg`/`guibg`) when on, 256-colour numbers (`ctermfg`) when off. Its default comes
+  from the environment (`COLORTERM=truecolor`/`24bit`: on; Terminal.app (`TERM_PROGRAM=Apple_Terminal`): off), never from
+  asking the terminal and waiting. When only the gui colour of a group is set and termguicolors is off, use the nearest of the
+  256 colours.
+- `:colorscheme {name}`: built in, a few schemes, at least `default` (today's look) and `desert` (the person's Neovim uses
+  `colorscheme desert`). Take desert's colours by running Neovim (`nvim --clean --headless -c "colorscheme desert" -c "hi
+  Comment" ...`) and reading what it reports: do not copy Vim's or Neovim's colour scheme files (CLAUDE.md, #54). Unknown
+  names: Neovim's error (E185). `:colorscheme` with no name shows the current one. No Vim script / Lua colour scheme files.
+- The cost: nothing at start-up beyond what is there today (the table can be a static default with changes on top).
+- Screen tests for groups changed by `:highlight`, `:colorscheme desert`, `termguicolors` on and off.
+Other agents are building the deep fog for peer sessions (#88, it adds a count to `[fog]` on the status line) and IME
+switching (#57) at the same time.""",
+}
+
+FOG_SETS["batch3"] = BATCH3_ITEMS
+
 
 
 ITEMS = {
