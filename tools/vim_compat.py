@@ -160,6 +160,10 @@ CASES = [
       "jdaw", "jvawd", "jdaW", "jyaw", "jcawz<Esc>", "jdawx", "jjjdaw", "jjjjdaw", "jdiw", "jviwd", "jyawP", "jjjyawP",
       "jjjjyawP", "jdaw.", "jjjcawz<Esc>", "jjjjcawz<Esc>", "jjjvawd", "jjjjvawd", "jvawy"]],
   *[("a\n\n   b c\n\n", k) for k in ["jdaw", "jyawP", "jjjdaw", "jjjyaw"]],
+  # `w` stops at an empty line but not at a line of only blanks, for `d` and `c` (#46).
+  *[("The (quick) brown 12 fox.\n\nx\n   \n  two \"words\" {here}\nlast 7\n", k) for k in [
+      "jjdw", "jd2w", "jjd2w", "3jd2w", "3jd3w", "jd5w", "jc2wz<Esc>", "jjc2wz<Esc>", "3jc2wz<Esc>", "3jdw", "3jcwz<Esc>",
+      "jjdW", "jd2W", "jjd3w", "3jd2W", "4jdw", "jjcwz<Esc>", "jdw", "jcwz<Esc>", "jd3w", "$d2w", "$dw", "$c2wz<Esc>"]],
 ]
 # Mappings: the same kirirc is read by Neovim (`nvim --clean -u`) and kiri.
 MAPRC = """\" a comment

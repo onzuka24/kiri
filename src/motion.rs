@@ -72,6 +72,47 @@ pub fn next_word_start(r: &Rope, idx: usize, big: bool) -> usize {
     i
 }
 
+/// `w` after an operator (Vim's `fwd_word` with `eol`): `count` words like
+/// `next_word_start`, except that the last one stops at the end of its line
+/// instead of going on to the next line. Only an empty line stops the
+/// motion; a line of only blanks is skipped like any other blanks.
+pub fn next_word_start_op(r: &Rope, idx: usize, big: bool, count: usize) -> usize {
+    let len = r.len_chars();
+    let nul = |i: usize| i == len || r.char(i) == '\n';
+    let cls = |i: usize| if nul(i) { Class::Space } else { class(r.char(i), big) };
+    // One character on (Vim's `inc`), and whether that reached the end of a
+    // line or the next line; `None` at the end of the buffer.
+    let inc = |i: usize| match i {
+        _ if i == len => None,
+        _ if r.char(i) == '\n' => Some((i + 1, true)),
+        _ => Some((i + 1, nul(i + 1))),
+    };
+    let mut i = idx;
+    for k in (0..count).rev() {
+        let sclass = cls(i);
+        let Some((j, eol)) = inc(i) else { return i };
+        i = j;
+        if i == len || (eol && k == 0) {
+            return i;
+        }
+        while sclass != Class::Space && cls(i) == sclass {
+            let Some((j, eol)) = inc(i) else { return i };
+            i = j;
+            if eol && k == 0 {
+                return i;
+            }
+        }
+        while cls(i) == Class::Space && !at_empty_line(r, i) {
+            let Some((j, eol)) = inc(i) else { return i };
+            i = j;
+            if eol && k == 0 {
+                return i;
+            }
+        }
+    }
+    i
+}
+
 pub fn word_end(r: &Rope, idx: usize, big: bool) -> usize {
     let len = r.len_chars();
     if len == 0 {

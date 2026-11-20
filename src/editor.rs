@@ -1501,10 +1501,9 @@ impl Editor {
                         Range::Chars(b.pos_to_idx(s), ei)
                     }
                     MKind::Exclusive => {
-                        // `dw` on the last word of a line stops at the line end,
-                        // unless no word was moved over (from an empty line).
-                        if matches!(m, Motion::WordFwd(_)) && e.line > s.line && b.line_len(e.line - 1) > 0 {
-                            e = Pos::new(e.line - 1, b.line_len(e.line - 1));
+                        // `dw` on the last word of a line stops at the line end.
+                        if let Motion::WordFwd(big) = m {
+                            e = b.idx_to_pos(motion::next_word_start_op(&b.text, b.pos_to_idx(s), big, n));
                         }
                         self.exclusive_range(s, e)
                     }
