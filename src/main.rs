@@ -194,8 +194,10 @@ fn restore_terminal() {
 fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
     ed.has_screen = true;
     let (tx, rx) = mpsc::channel::<Msg>();
+    let mut session = None;
     if let Some(p) = &listen {
         server::spawn_listener(p.clone(), tx.clone(), Msg::Server)?;
+        session = server::register_session(p);
     }
     terminal::enable_raw_mode()?;
     let mut out = io::BufWriter::with_capacity(1 << 16, io::stdout());
@@ -268,6 +270,9 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
     restore_terminal();
     if let Some(p) = &listen {
         let _ = std::fs::remove_file(p);
+    }
+    if let Some(f) = session {
+        let _ = std::fs::remove_file(f);
     }
     res
 }

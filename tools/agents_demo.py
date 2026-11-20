@@ -54,7 +54,10 @@ class Agent:
                 drain(0.02)
             msg = json.loads(self.f.readline())
             if msg.get("id") == self.n: return msg
-            print(f"  [{self.name}] notification: changed -> version {msg['params']['version']}")
+            if msg.get("method") == "agents_changed":
+                print(f"  [{self.name}] notification: agents_changed -> {len(msg['params']['agents'])} connected")
+            else:
+                print(f"  [{self.name}] notification: changed -> version {msg['params']['version']}")
 A, B = Agent("A"), Agent("B")
 B.call("subscribe")
 v = A.call("state")["result"]["version"]

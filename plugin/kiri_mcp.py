@@ -5,19 +5,27 @@ kiri speaks its own JSON-lines RPC; agents call tools over MCP (Model Context
 Protocol). This program sits between them: an MCP server on stdin/stdout that
 turns each tool call into RPC calls. Only the standard library is used.
 
-Two ways to reach an editor:
+Three ways to reach an editor:
 
-    python3 tools/kiri_mcp.py --socket /tmp/k.sock
+    python3 plugin/kiri_mcp.py
+        Find one (the Claude Code plugin, #80): at the first tool call, the
+        `kiri --listen` session working in this directory (or one above it)
+        if there is one, else a private `kiri --embed` (`kiri` on PATH, or
+        `--kiri`). Starting the bridge alone starts nothing.
+
+    python3 plugin/kiri_mcp.py --socket /tmp/k.sock
         Join a session someone is looking at (`kiri --listen /tmp/k.sock`).
         Several agents can connect to the same session; the person at the
         screen sees their edits arrive and can type too.
 
-    python3 tools/kiri_mcp.py --embed target/release/kiri
+    python3 plugin/kiri_mcp.py --embed target/release/kiri
         Start a private `kiri --embed` with no screen (one agent on its own).
 
 Register it with Claude Code:
 
-    claude mcp add kiri -- python3 /path/to/tools/kiri_mcp.py --socket /tmp/k.sock
+    claude mcp add kiri -- python3 /path/to/plugin/kiri_mcp.py --socket /tmp/k.sock
+
+or install the plugin (`plugin/`, see the README), which does that for you.
 
 `--tools kiri_read,kiri_replace,...` offers only the tools named: for small
 models, which pick better from fewer, and for agents that must not have some
@@ -59,7 +67,7 @@ work in one file and still leave one commit each. kiri itself keeps no record
 of who changed what. A change made on top of someone else's uncommitted change
 cannot be committed alone: the commit is refused until theirs is in.
 """
-import argparse, difflib, json, os, re, socket, subprocess, sys, tempfile, time
+import argparse, difflib, glob, json, os, re, shutil, socket, subprocess, sys, tempfile, time
 
 PROTOCOL = "2025-06-18"
 
@@ -290,26 +298,86 @@ class ToolError(Exception):
     """A failure the agent should read and act on (not a broken bridge)."""
 
 
+def find_session(cwd):
+    """The socket of the `kiri --listen` session for directory `cwd`: of
+    the sessions working in it or in a directory above it, the closest (then
+    the newest). Each session leaves `<state>/kiri/sessions/<pid>.json`;
+    the files of sessions whose process is gone are removed here."""
+    state = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    here = os.path.realpath(cwd)
+    best = None
+    for f in glob.glob(os.path.join(state, "kiri", "sessions", "*.json")):
+        try:
+            info = json.load(open(f))
+            os.kill(int(info["pid"]), 0)
+        except ProcessLookupError:
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+            continue
+        except PermissionError:
+            pass  # alive, someone else's
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        top = os.path.realpath(info.get("cwd", ""))
+        if (here == top or here.startswith(top.rstrip(os.sep) + os.sep)) and os.path.exists(info.get("socket", "")):
+            key = (len(top), info.get("started", 0))
+            if best is None or key > best[0]:
+                best = (key, info["socket"])
+    return best and best[1]
+
+
+def connect_unix(path):
+    """A Unix socket connected to `path`, which may be longer than the ~100
+    bytes such paths are limited to: then it is reached from its directory."""
+    s = socket.socket(socket.AF_UNIX)
+    if len(os.fsencode(path)) < 100:
+        s.connect(path)
+        return s
+    here = os.getcwd()
+    try:
+        os.chdir(os.path.dirname(path) or ".")
+        s.connect(os.path.basename(path))
+    finally:
+        os.chdir(here)
+    return s
+
+
 class Kiri:
     """A connection to kiri's JSON-lines RPC: a `--listen` socket, or the
-    stdio of a `kiri --embed` started here."""
+    stdio of a `kiri --embed` started here. With neither, the first call
+    looks for a session (`find_session`), else starts a private kiri
+    (`kiri_bin`, or `kiri` on PATH)."""
 
-    def __init__(self, sock_path=None, embed=None, name=None, role="agent"):
+    def __init__(self, sock_path=None, embed=None, name=None, role="agent", kiri_bin=None):
         self.sock_path, self.embed = sock_path, embed
         self.name, self.role = name, role
+        self.kiri_bin = kiri_bin
         self.r = self.w = self.proc = None
         self.n = 0
+
+    def decide(self):
+        """With no --socket or --embed: which editor to use, decided once."""
+        if self.sock_path or self.embed:
+            return
+        self.sock_path = find_session(os.getcwd())
+        if not self.sock_path:
+            self.embed = self.kiri_bin or shutil.which("kiri")
+            if not self.embed:
+                raise ToolError("kiri is not installed: no `kiri` on PATH, and no `kiri --listen` session for this directory. "
+                                "Build it and put it on PATH (`cargo install --path .` in the kiri repository), or start the bridge with --kiri.")
 
     def connect(self):
         if self.r:
             return
+        self.decide()
         if self.embed:
             self.proc = subprocess.Popen([self.embed, "--embed"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
             self.r, self.w = self.proc.stdout, self.proc.stdin
         else:
-            s = socket.socket(socket.AF_UNIX)
             try:
-                s.connect(self.sock_path)
+                s = connect_unix(self.sock_path)
             except OSError as e:
                 raise ToolError(f"cannot reach kiri at {self.sock_path}: {e}. Is `kiri --listen {self.sock_path}` running?")
             self.sock = s
@@ -376,12 +444,11 @@ def numbered(lines, first):
 
 
 class Bridge:
-    def __init__(self, sock_path=None, embed=None, log=None, tools=None, name=None):
+    def __init__(self, sock_path=None, embed=None, log=None, tools=None, name=None, kiri_bin=None):
         self.name = name
-        self.kiri = Kiri(sock_path, embed, name)
+        self.kiri = Kiri(sock_path, embed, name, kiri_bin=kiri_bin)
         # The tools offered (`--tools`); None: all of them.
         self.tools = [t for t in TOOLS if tools is None or t["name"] in tools]
-        self.sock_path = sock_path
         self.log = log          # file to note each tool call in (for experiments)
         self.watch = None       # a second connection, subscribed to changes
         self.seen = {}          # path -> version when last reported
@@ -875,8 +942,13 @@ class Bridge:
             out += f"\n\n(the diff is too large to show: {r['diff_omitted']})"
         return out
 
+    def shared(self):
+        """The socket of the session, if the editor is a shared one."""
+        self.kiri.connect()
+        return self.kiri.sock_path
+
     def kiri_agents(self, args):
-        if not self.sock_path:
+        if not self.shared():
             return "only you: this editor is private to you (--embed)"
         rows = []
         for a in self.kiri.call("agents")["agents"]:
@@ -908,12 +980,12 @@ class Bridge:
         return f"saved {path}"
 
     def kiri_wait_changes(self, args):
-        if not self.sock_path:
+        if not self.shared():
             raise ToolError("kiri_wait_changes needs a shared session (--socket); this editor is private to you")
         timeout = float(args.get("timeout_seconds") or 30)
         if self.watch is None:
             # Only watches: not one more agent in the list.
-            self.watch = Kiri(self.sock_path, name=f"{self.name or f'agent-{os.getpid()}'} (watch)", role="viewer")
+            self.watch = Kiri(self.kiri.sock_path, name=f"{self.name or f'agent-{os.getpid()}'} (watch)", role="viewer")
             st = self.watch.call("subscribe")
             self.seen = {b["path"]: b["version"] for b in st["buffers"]}
         deadline = time.time() + timeout
@@ -961,8 +1033,9 @@ class Bridge:
             return ok({})
         if method == "tools/list":
             # Under the deep fog nobody commits on their own: kiri_commit is
-            # not offered (and is refused if it is called anyway).
-            fog = any(t["name"] == "kiri_commit" for t in self.tools) and self._fog_on()
+            # not offered (and is refused if it is called anyway). Only asked
+            # when connected already: listing the tools starts no editor.
+            fog = any(t["name"] == "kiri_commit" for t in self.tools) and self.kiri.r is not None and self._fog_on()
             return ok({"tools": [t for t in self.tools if not (fog and t["name"] == "kiri_commit")]})
         if method == "tools/call":
             p = msg.get("params") or {}
@@ -990,9 +1063,10 @@ class Bridge:
 
 def main():
     ap = argparse.ArgumentParser(description="MCP bridge to a kiri editor session")
-    g = ap.add_mutually_exclusive_group(required=True)
+    g = ap.add_mutually_exclusive_group()
     g.add_argument("--socket", help="socket of a running `kiri --listen <socket>`")
     g.add_argument("--embed", metavar="KIRI", help="start a private `KIRI --embed` instead")
+    ap.add_argument("--kiri", metavar="KIRI", help="with neither: the kiri to start when no session is found (default: kiri on PATH)")
     ap.add_argument("--log", metavar="FILE", help="append one JSON line per tool call (tool, time taken, ok / conflict / error)")
     ap.add_argument("--tools", metavar="LIST", help="offer only these tools, by name, comma-separated (e.g. kiri_read,kiri_replace,kiri_save)")
     ap.add_argument("--name", help="the name this agent goes by in the session (default: agent-<pid>)")
@@ -1005,7 +1079,7 @@ def main():
             ap.error(f"unknown tools: {', '.join(sorted(unknown))} (there are: {', '.join(t['name'] for t in TOOLS)})")
     # (The socket path is used as given: Unix socket paths are limited to
     # about 100 bytes, and a relative one may be the only one short enough.)
-    bridge = Bridge(opts.socket, opts.embed, opts.log, tools, opts.name)
+    bridge = Bridge(opts.socket, opts.embed, opts.log, tools, opts.name, opts.kiri)
     # MCP over stdio: one JSON-RPC message per line, both ways.
     for line in sys.stdin:
         line = line.strip()

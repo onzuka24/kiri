@@ -120,15 +120,38 @@ $ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | k
 
 ### AI のエージェントから使う（MCP）
 
-Claude Code などのエージェントは、外部の道具を MCP（Model Context Protocol）で呼びます。[tools/kiri_mcp.py](tools/kiri_mcp.py) は、その呼び出しを kiri の RPC に変えるブリッジです（Python の標準ライブラリだけで動きます）。
+Claude Code などのエージェントは、外部の道具を MCP（Model Context Protocol）で呼びます。[plugin/kiri_mcp.py](plugin/kiri_mcp.py) は、その呼び出しを kiri の RPC に変えるブリッジです（Python の標準ライブラリだけで動きます）。
+
+#### Claude Code のプラグイン
+
+Claude Code には、ブリッジ・使い方（スキル）・作業用のエージェントをまとめたプラグイン（[plugin/](plugin/)）で入れます。このリポジトリ自体がプラグインの配布元です。前提は、`kiri` が PATH にあることと `python3` です。
+
+```sh
+# いつも読み込む（どのディレクトリで claude を起動しても使える）
+claude plugin marketplace add /path/to/kiri      # このリポジトリ（手元のディレクトリ）
+claude plugin install kiri@kiri --scope user
+
+# 開発中: 入れずに、ディレクトリをそのまま読む（入れたものより優先される）
+claude --plugin-dir /path/to/kiri/plugin
+```
+
+手元のディレクトリを配布元にした場合、プラグインはその場所から読まれるので、直したものが次のセッションから効きます。道具の名前は `mcp__plugin_kiri_kiri__kiri_read` のようになります。
+
+- **使わないセッションでは何も起こさない**: ブリッジは Claude Code と一緒に起動しますが、kiri につなぐのは最初に道具が呼ばれたときです。
+- **共有のセッションを自分で見つける**: `kiri --listen` は、ソケットの場所と作業ディレクトリを `~/.local/state/kiri/sessions/<pid>.json`（`$XDG_STATE_HOME` があればその下）に書き、終わるときに消します。ブリッジは、Claude Code の作業ディレクトリと同じか、それを含むディレクトリのセッションを選びます（いちばん近いもの、次に新しいもの）。なければ、自分専用の `kiri --embed` を起動します。
+- **スキル**: `kiri`（往復を減らす使い方、断られたときの直し方）と `deep-fog`（霧を立てる → 子のエージェントに分ける → テスト → 晴らして差分を見る → まとめてコミット）。
+- **エージェント**: `kiri:kiri-worker`。使える道具は kiri の編集の道具（と Grep、Glob）だけで、`kiri_fog`、`kiri_commit`、`kiri_agents` は持たない。
+- 同じ Claude Code の中のサブエージェントは、ブリッジを 1 つ共有します。そのため、エージェントごとのコミット（`kiri_commit`）が分かれるのは、エージェントを別の `claude -p` として起動したときだけです。サブエージェントで分けるときは deep fog を使います。
+
+#### 手で登録する
 
 ```sh
 # 人が見ている kiri に、エージェントをつなぐ（何人でもつなげる）
 kiri --listen /tmp/k.sock main.py
-claude mcp add kiri -- python3 /path/to/kiri/tools/kiri_mcp.py --socket /tmp/k.sock
+claude mcp add kiri -- python3 /path/to/kiri/plugin/kiri_mcp.py --socket /tmp/k.sock
 
 # 画面なしで、エージェント 1 つが自分用の kiri を使う
-claude mcp add kiri -- python3 /path/to/kiri/tools/kiri_mcp.py --embed /path/to/kiri
+claude mcp add kiri -- python3 /path/to/kiri/plugin/kiri_mcp.py --embed /path/to/kiri
 ```
 
 | 道具 | 内容 |

@@ -1,14 +1,15 @@
-"""Tests for tools/kiri_mcp.py: MCP round trips against a real kiri.
+"""Tests for plugin/kiri_mcp.py: MCP round trips against a real kiri.
 
 usage: python3 tools/kiri_mcp_test.py target/release/kiri
 Part 1 runs the bridge with a private `kiri --embed`. Part 2 starts kiri with
 a screen (a PTY) and `--listen`, and joins it with two bridges, as two agents
-would. Exits 1 if a check fails.
+would; a bridge given neither finds that session (the plugin's way, #80).
+Exits 1 if a check fails.
 """
 import json, os, pty, select, shutil, subprocess, sys, tempfile, threading, time
 
 KIRI = os.path.abspath(shutil.which(sys.argv[1]) or sys.argv[1])
-BRIDGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kiri_mcp.py")
+BRIDGE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugin", "kiri_mcp.py")
 failures = []
 
 def check(what, got, want):
@@ -36,6 +37,18 @@ class Client:
 
 work = tempfile.mkdtemp(prefix="kmcp-")   # the socket is named relative to it: socket paths are limited
 os.chdir(work)
+# Sessions announce themselves under the state directory: a private one.
+os.environ["XDG_STATE_HOME"] = os.path.join(work, "state")
+SESSIONS = os.path.join(work, "state", "kiri", "sessions")
+
+# ---- 0. the plugin's bridge starts nothing until a tool is called (#80) ---
+lazy = Client("--kiri", KIRI)
+lazy.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
+lazy.send("tools/list")
+check("no editor before the first call", subprocess.run(["pgrep", "-P", str(lazy.p.pid)], capture_output=True, text=True).stdout, "")
+check("no session here: a private kiri", lazy.tool("kiri_agents")[0], "only you: this editor is private to you (--embed)")
+check("now there is one", bool(subprocess.run(["pgrep", "-P", str(lazy.p.pid)], capture_output=True, text=True).stdout), True)
+lazy.close()
 
 # ---- 1. the protocol, and every tool, with a private editor -------------
 c = Client("--embed", KIRI)
@@ -133,10 +146,20 @@ threading.Thread(target=reader, daemon=True).start()
 for _ in range(50):
     if os.path.exists("k.sock"): break
     time.sleep(0.05)
+check("the session is announced", [json.load(open(os.path.join(SESSIONS, f)))["socket"] for f in os.listdir(SESSIONS)], [os.path.join(os.path.realpath(work), "k.sock")])
 a, b = Client("--socket", "k.sock", "--name", "alice"), Client("--socket", "k.sock", "--name", "bob")
 for x in (a, b):
     x.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
 check("A reads", a.tool("kiri_read", path="s.py")[0].splitlines()[0], "     1\talpha = 1")
+# A bridge given neither --socket nor --embed, in a directory below the
+# session's: it finds the session. A file of a session that is gone goes.
+os.makedirs("sub", exist_ok=True)
+json.dump({"socket": "/nonexistent.sock", "cwd": work, "pid": 999999, "started": 0}, open(os.path.join(SESSIONS, "999999.json"), "w"))
+found = subprocess.Popen([sys.executable, BRIDGE, "--kiri", "/nonexistent"], cwd="sub", stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+found.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "kiri_list_buffers", "arguments": {}}}) + "\n"); found.stdin.flush()
+check("found the session", json.loads(found.stdout.readline())["result"]["content"][0]["text"].splitlines()[-1], f"on screen: {os.path.realpath('s.py')}")
+found.stdin.close(); found.wait(timeout=5)
+check("a gone session's file is removed", sorted(os.listdir(SESSIONS)), [f"{pid}.json"])
 # Who is here (#81): both agents, by name; A was last at s.py, B nowhere yet.
 b.tool("kiri_list_buffers")
 rows = a.tool("kiri_agents")[0].splitlines()
@@ -172,6 +195,7 @@ for _ in range(50):
     time.sleep(0.05)
 else:
     os.kill(pid, 9); failures.append("kiri did not quit")
+check("the session file goes with it", os.listdir(SESSIONS), [])
 
 # ---- 3. each agent commits its own changes, and only those ----------------
 os.environ.update(GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")

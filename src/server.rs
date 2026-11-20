@@ -34,6 +34,22 @@ pub enum Request {
 
 static NEXT_CONN: AtomicUsize = AtomicUsize::new(1);
 
+/// Tell programs looking for a session (the MCP bridge, #80) that this one
+/// listens on `sock`: `<state dir>/sessions/<pid>.json` holds the socket,
+/// the working directory and the process. Returns the file, to remove when
+/// the session ends; a file left by a session that was killed names a
+/// process that is gone, and the bridge removes it.
+pub fn register_session(sock: &std::path::Path) -> Option<PathBuf> {
+    let dir = crate::undo::state_dir().join("sessions");
+    std::fs::create_dir_all(&dir).ok()?;
+    let cwd = std::env::current_dir().ok()?;
+    let started = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let info = json!({"socket": cwd.join(sock), "cwd": cwd, "pid": std::process::id(), "started": started});
+    let file = dir.join(format!("{}.json", std::process::id()));
+    std::fs::write(&file, info.to_string() + "\n").ok()?;
+    Some(file)
+}
+
 /// Listen on `path` (replacing a stale socket file). Requests are passed to
 /// `tx` wrapped by `wrap`, so the owner can mix them with other events.
 pub fn spawn_listener<T: Send + 'static>(

@@ -6,7 +6,7 @@ usage: python3 tools/agent_dogfood.py <results dir> [--model opus]
 Runs real agents (`claude -p`), so it costs money. Starts kiri with a
 screen (in a PTY) and `--listen` at the root of this repository, on the
 current branch, and one agent per item below. Each agent reads and edits
-the code through the kiri MCP tools only (tools/kiri_mcp.py --socket), may
+the code through the kiri MCP tools only (plugin/kiri_mcp.py --socket), may
 run only the commands in COMMANDS, and commits its own change with
 kiri_commit. The working tree must be clean: the agents' commits go onto
 the current branch.
@@ -23,7 +23,7 @@ the change is left in the working tree for a person to check and commit.
 import argparse, json, os, pty, select, shutil, subprocess, sys, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BRIDGE = os.path.join(ROOT, "tools", "kiri_mcp.py")
+BRIDGE = os.path.join(ROOT, "plugin", "kiri_mcp.py")
 KIRI_TOOLS = ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_write",
               "kiri_search", "kiri_save", "kiri_commit", "kiri_wait_changes"]
 # Prefix rules: the command must start with this.

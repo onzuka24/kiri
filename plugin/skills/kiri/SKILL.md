@@ -1,0 +1,32 @@
+---
+name: kiri
+description: How to edit files through the kiri tools (mcp__plugin_kiri_kiri__*) with few round trips and without clobbering anyone else's work. Use whenever you read or change files with kiri, or share a kiri session with a person or other agents.
+---
+
+# Editing through kiri
+
+kiri is an editor that agents and a person can use at the same time. Your edits land in the editor first; the disk changes when you save.
+
+## Few calls
+
+Each tool call costs you seconds, the editor microseconds. So:
+
+- Make all the changes of a file in **one** `kiri_replace` call, with `edits` (a list of `{old_text, new_text}`). All go in, or none.
+- The same change in many places (a rename, a pattern): `kiri_substitute` with a regular expression (Python's `re`), and `count` when you know how many matches to expect.
+- Save in the same call: `save: true` on any editing tool. Builds and tests read the disk.
+- Read a file once, whole, rather than in pieces.
+- A new file, or a whole file only you are editing: `kiri_write`.
+
+## Place by content, not by line number
+
+`kiri_replace` finds `old_text` in the file as it is now, so it works even when someone added lines above. `old_text` must occur exactly once: add a neighbouring line to make it unique. `kiri_edit` and `kiri_insert` go by line number (from 1) and break when lines move.
+
+## When an edit is refused
+
+Someone changed that text after you read it. Nothing of your call went in. The answer shows what is there now: read it, decide again, and resend. Never "fix" what another agent is in the middle of.
+
+## Sharing a session
+
+- `kiri_list_buffers`: the files open, and the one on the person's screen.
+- `kiri_wait_changes`: wait until someone changes a file (a shared session only).
+- `kiri_commit`: commit only your own changes to git. Each agent's changes are told apart by its bridge, so this needs each agent to run as its own Claude Code process (`claude -p`). Subagents inside one Claude Code share one bridge: for a team of them, use the deep fog instead (the `deep-fog` skill).

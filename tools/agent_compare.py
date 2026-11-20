@@ -11,7 +11,7 @@ started again.
 
 Comparison 1: one agent, the same task with two sets of tools
     standard    Claude Code's own Read / Edit / Write
-    kiri        the kiri MCP tools only (tools/kiri_mcp.py --embed)
+    kiri        the kiri MCP tools only (plugin/kiri_mcp.py --embed)
   on three tasks: one fix in a 30-line file, a rename with 6 call sites in a
   300-line file, and the same small change in 20 places of a 1500-line file.
 
@@ -53,7 +53,7 @@ conflicts the bridge reports), and whether the result is right.
 import argparse, json, os, pty, select, shutil, subprocess, sys, textwrap, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-BRIDGE = os.path.join(HERE, "kiri_mcp.py")
+BRIDGE = os.path.join(os.path.dirname(HERE), "plugin", "kiri_mcp.py")
 KIRI_TOOLS = ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_write", "kiri_search", "kiri_save", "kiri_commit", "kiri_fog", "kiri_wait_changes"]
 # In deep fog the agents only edit: committing and the fog are the caller's.
 FOG_TOOLS = [t for t in KIRI_TOOLS if t not in ("kiri_commit", "kiri_fog")]
