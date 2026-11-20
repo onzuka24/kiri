@@ -15,7 +15,7 @@ Writes <results dir>/results.json (per agent: time, turns, cost, tool
 calls, failed calls) and the transcripts beside it.
 
 With --fog, the session is in deep fog (#75); `--set builtins` gives the
-first stages of #14, #15 and #16, `--set builtins2` the rest of #15 and #16, `--set batch3` #88, #57 and #62, `--set fogs` #39, #40 and #41: the agents get neither
+first stages of #14, #15 and #16, `--set builtins2` the rest of #15 and #16, `--set batch3` #88, #57 and #62, `--set fogs` #39, #40 and #41, `--set gates` the build features: the agents get neither
 kiri_commit nor kiri_fog, they do not wait for each other's work to be
 committed, and nothing is committed. When all are done the fog clears;
 its diff goes to <results dir>/fog.diff, the changed files are saved, and
@@ -359,6 +359,62 @@ Other agents are building gaslight (#39) and brain-fog (#40) at the same time.""
 }
 
 FOG_SETS["fogs"] = FOGS_ITEMS
+
+GATES_COMMON = """
+The task: make built-in features things a build can leave out, as Cargo features. Cargo.toml already declares them (read
+its [features] section; do not change it): explorer, git (needs diff), diff, quickfix, gaslight (needs diff), brainfog,
+fogofwar, ime, all in the default build. The default build must stay exactly as it is today (same behaviour, every test and
+the differential test pass). With a feature left out:
+- its module in src/builtin/ is not compiled (`#[cfg(feature = "...")]` on its `pub mod` in src/builtin/mod.rs), nor are its
+  fields in Editor / Buffer / Window, its hooks in editor.rs, ex.rs, render.rs, main.rs, window.rs ..., nor its tests (unit
+  tests, tests/screen.rs, cases in tools/vim_compat.py may stay: that test runs the default build only).
+- its Vim commands (`:make`, `:copen`, `:diffthis`, `:changes`, `:checktime` ...) fail with Vim's
+  "E319: Sorry, the command is not available in this version"; kiri's own commands (`:Explore`, `:Git`, `:Fog` ...) with a
+  kiri message naming the feature ("... is not in this build of kiri (feature explorer)"). Keys of a left-out feature (`g;`,
+  `]c`, `do`) fail as an unknown key does.
+- its options are still accepted by `:set` (so one kirirc fits every build) and do nothing.
+Keep the cfg lines few: prefer one guarded hook call per place over many small ones, and a guarded field over scattered
+checks. Check what you touch with `cargo build`, `cargo test` and `cargo clippy --all-targets -- -D warnings`, both with the
+default features and with `--no-default-features`, and with each of your features alone (`--no-default-features --features
+X`); the commands must start as allowed, so put the flags after: `cargo clippy --all-targets --no-default-features -- -D
+warnings`, `cargo build --release --no-default-features --features X`, `cargo test --no-default-features`. A failing build in
+code another agent is gating: kiri_wait_changes and try again. Do not change the features of the
+other agents. Keep README and CLAUDE.md short on this: one section in CLAUDE.md lists the features and the rule above (the
+agent with "docs" in its item writes it; the others add a line for their features there).
+"""
+
+GATES_ITEMS = {
+    "gate-a": BUILTINS_COMMON + GATES_COMMON + """
+Your features: explorer (#14, src/builtin/explorer.rs), quickfix (#16, src/builtin/quickfix.rs: the quickfix list, `:make`,
+'lint' and its thread and the Msg::Wake path in main.rs, the sign column 'signcolumn'), ime (#57, src/builtin/ime.rs and
+its hooks in main.rs, focus events). The sign column shares the gutter with 'showmarks' (core, stays): without quickfix, the
+column is there for marks only.
+Other agents gate git / diff / gaslight and brainfog / fogofwar at the same time.""",
+    "gate-b": BUILTINS_COMMON + GATES_COMMON + """
+Your features: diff (#15 diff mode, src/builtin/diffview.rs, the 'diff' window option and its drawing, filler lines,
+`]c` `[c` `do` `dp`, `:diff...` commands), git (#15, src/builtin/git.rs: `:Git` `:G` `:Gread` `:Gwrite`, blame, `:Gdiffsplit`;
+git needs diff, Cargo.toml says so), gaslight (#39, src/builtin/gaslight.rs: the stat checks, W11/W12/W13, the write
+question, `:checktime`, 'autoread', `:Gaslight`). 'scrollbind' and 'cursorbind' are core (window options): they stay.
+'humor' is core too (kiri's messages use it): it stays. The focus events in main.rs are shared with ime (another agent):
+turn them on when either built-in feature needs them.
+Other agents gate explorer / quickfix / ime and brainfog / fogofwar at the same time.""",
+    "gate-c": BUILTINS_COMMON + GATES_COMMON + """
+Your features: brainfog (#40, src/builtin/brainfog.rs: the change list `g;` `g,` `:changes`, `:BrainFog`, 'brainfog' and
+<state>/brainfog.json), fogofwar (#41, src/builtin/fogofwar.rs: `:Fog`, `:FogOfWar`, `Buffer::war`, `[read N%]`). The
+drawing of fog (KiriFog, also used by the deep fog) is core: it stays. `:BrainFog` lists files changed outside through
+gaslight (another agent's feature): without gaslight, that part is left out.
+You also do "docs" and CI:
+- CLAUDE.md: one short section on the build features (the list, what a left-out feature does, the rule for adding one: a new
+  built-in feature is a Cargo feature in the default build) — the others add their lines; the binary budget in CLAUDE.md
+  goes from 3 MB to 4 MB for the default build (the person decided this; leave the numbers of sizes to the person).
+- README: a few lines on `--no-default-features` and `--features` in the build section.
+- .github/workflows/ci.yml: one more step (or a small job) that runs `cargo clippy --no-default-features --all-targets -- -D
+  warnings` and `cargo test --no-default-features` (the CI time matters: no second differential test, no extra release build).
+Other agents gate explorer / quickfix / ime and git / diff / gaslight at the same time.""",
+}
+
+FOG_SETS["gates"] = GATES_ITEMS
+
 
 
 
