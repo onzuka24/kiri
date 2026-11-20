@@ -15,7 +15,7 @@ Writes <results dir>/results.json (per agent: time, turns, cost, tool
 calls, failed calls) and the transcripts beside it.
 
 With --fog, the session is in deep fog (#75); `--set builtins` gives the
-first stages of #14, #15 and #16: the agents get neither
+first stages of #14, #15 and #16, `--set builtins2` the rest of #15 and #16: the agents get neither
 kiri_commit nor kiri_fog, they do not wait for each other's work to be
 committed, and nothing is committed. When all are done the fog clears;
 its diff goes to <results dir>/fog.diff, the changed files are saved, and
@@ -161,7 +161,61 @@ Your item: issue #16, stages 1 to 3: quickfix, `:make`, and lint on save, instea
 Other agents are building the directory listing (#14) and `:Git` (#15) at the same time.""",
 }
 
-FOG_SETS = {"first": FOG_ITEMS, "builtins": BUILTIN_ITEMS}
+BUILTIN_ITEMS_2 = {
+    "blame": BUILTINS_COMMON + """
+Your item: issue #15, stage 2: `:Git blame` (and `:G blame`), in src/builtin/git.rs (which has `:Git`, `:Gread` and `:Gwrite`
+already; read it first).
+- A narrow window on the left of the file's window shows, for each line of the file, who last changed it: the short commit,
+  the author and the date (`git blame --porcelain`), as vim-fugitive shows it. Lines not committed yet say so. The window is
+  a scratch buffer (not a file, not modified, file type `fugitiveblame` or kiri's own name).
+- The two windows scroll together. For this, build Vim's 'scrollbind' option (`:set scrollbind` / `:setlocal scb`): it is
+  a WINDOW option in Vim, but kiri keeps window options globally for now (see CLAUDE.md), so this one needs a per-window value
+  (e.g. a field of `Window`). Behave as Neovim with the default 'scrollopt' (vertical scrolling only, and the cursor line
+  follows): scrolling or moving in one bound window moves the others by the same number of lines. Check it against Neovim
+  with two windows (`:set scb` in both). Another agent builds the diff view (#15 stage 3) at the same time and will use your
+  'scrollbind': make it a plain, reusable part of the windows (window.rs), not something only blame knows.
+- `<CR>` on a line of the blame window shows that commit (`git show <hash>`) in a scratch buffer. `:q` closes the blame
+  window as any window; when the file's window closes, the blame window goes too.
+Other agents are building the diff view (`:Gdiffsplit`, #15 stage 3) and the sign column (#16) at the same time.""",
+    "diff": BUILTINS_COMMON + """
+Your item: issue #15, stage 3: the diff view, `:Gdiffsplit [rev]` and `:Gvdiffsplit [rev]`, in a new src/builtin/diffview.rs
+(the git part goes in git.rs, which has `:Git`, `:Gread` and `:Gwrite`; read it first).
+- `:Gdiffsplit` opens, in a split (`:Gvdiffsplit`: side by side), the file as it is in the index (or in `rev`, e.g. `HEAD`,
+  `HEAD~1`), as a scratch buffer, and puts both windows in diff mode. The same diff mode as Vim's: the window option 'diff'
+  (per window, as 'scrollbind' below), `:diffthis`, `:diffoff[!]`, `:diffupdate`. Lines are compared with src/diff.rs
+  (Myers, already there; use it, do not write another).
+- Drawn as Neovim draws it: added, changed and deleted lines in their colours (DiffAdd, DiffChange with the changed part of
+  the line marked as DiffText, DiffDelete), and filler lines (`-` across the row) where the other side has lines this side
+  does not, so that the two sides stay aligned. Check the screen against Neovim's (`nvim --clean --headless` with
+  `nvim_ui_attach` and `screenstring()`, as CLAUDE.md describes, or just reason from the docs; do not spend long on colours).
+- The windows scroll together, aligned through the diff. Another agent builds Vim's 'scrollbind' option (a per-window value
+  in window.rs) at the same time for `:Git blame`: use it rather than building your own; if it is not there yet when you
+  need it, build the rest first and `kiri_wait_changes`.
+- `]c` / `[c`: the next / previous change (with a count; a jump); `do` / `dp` (`:diffget` / `:diffput`) for the change
+  under the cursor between the two buffers. Check these against Neovim in the differential test where you can.
+- Make the view usable for other callers: issue #17 (Claude Code's `openDiff`) will show "the file now" against "the file
+  Claude proposes" with the same view, so keep the entry point a function that takes two buffers.
+Other agents are building `:Git blame` (with 'scrollbind') and the sign column (#16) at the same time.""",
+    "signs": BUILTINS_COMMON + """
+Your item: issue #16, stage 4: a sign column for the quickfix entries and lint, in src/builtin/quickfix.rs (which has
+quickfix, `:make` and 'lint' already; read it first) and src/render.rs.
+- Vim's 'signcolumn' option (`auto`, the default: shown only when the buffer has signs; `yes`; `no`), two cells wide,
+  left of the line numbers. kiri's 'showmarks' (marks beside the line numbers, in jumps.rs / render.rs) already uses two cells
+  there: make the two share the one column (a sign wins over a mark on the same line), not two columns side by side.
+  window::gutter_width is the one place the width comes from: the cursor, scrolling and wrapping follow it.
+- The lines of the current buffer that have quickfix entries get a sign: `E>` for errors (type `E` or no type), `W>` for
+  warnings (`W`), `I>` for the others, in colours (red, yellow, ...). The signs follow the entries when the quickfix list
+  changes (`:make`, lint, `:cexpr` if there is one). Entry line numbers do not follow edits yet (CLAUDE.md says so):
+  leave that as it is.
+- When the cursor rests on a line with an entry, the entry's text is shown on the message line (as ALE does), unless
+  another message is showing; kiri's own behaviour, on with 'lint' only.
+- Screen tests in tests/screen.rs for the column, with and without 'number', with 'showmarks', and 'signcolumn=no'.
+Other agents are building `:Git blame` and the diff view (#15) at the same time; both open windows of their own, which
+your column must also be right in.""",
+}
+
+FOG_SETS = {"first": FOG_ITEMS, "builtins": BUILTIN_ITEMS, "builtins2": BUILTIN_ITEMS_2}
+
 
 ITEMS = {
     "dge": """Your item: `dge` at the very start of the buffer.
