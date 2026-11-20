@@ -129,6 +129,7 @@ impl UndoTree {
             self.cur = self.add(before.clone(), Some(self.cur));
         }
         after.cursor = before.cursor;
+        after.marks = before.marks;
         self.cur = self.add(after, Some(self.cur));
         if self.nodes.len() > MAX_NODES + MAX_NODES / 10 {
             self.prune();
@@ -164,25 +165,29 @@ impl UndoTree {
     }
 
     /// Take one step; returns the state to restore (its `cursor` is the
-    /// cursor before the change undone or redone).
-    pub fn step(&mut self, step: Step) -> Option<Snapshot> {
+    /// cursor before the change undone or redone, its `marks` the marks to
+    /// put back). `marks` are the lowercase marks now: the change keeps
+    /// them for the way back (Vim's `uh_namedm`).
+    pub fn step(&mut self, step: Step, marks: Vec<(char, Pos)>) -> Option<Snapshot> {
         let cur = self.nodes.get(self.cur)?;
         match step {
             Step::Undo => {
                 let p = cur.parent?;
                 let cursor = cur.snap.cursor;
+                let back = std::mem::replace(&mut self.nodes[self.cur].snap.marks, marks);
                 self.nodes[p].redo = Some(self.cur);
                 self.cur = p;
-                Some(Snapshot { cursor, ..self.nodes[p].snap.clone() })
+                Some(Snapshot { cursor, marks: back, ..self.nodes[p].snap.clone() })
             }
             Step::Redo(to) => {
                 let c = to.or(cur.redo)?;
                 if self.nodes.get(c)?.parent != Some(self.cur) {
                     return None;
                 }
+                let back = std::mem::replace(&mut self.nodes[c].snap.marks, marks);
                 self.nodes[self.cur].redo = Some(c);
                 self.cur = c;
-                Some(self.nodes[c].snap.clone())
+                Some(Snapshot { marks: back, ..self.nodes[c].snap.clone() })
             }
         }
     }
@@ -529,7 +534,7 @@ impl UndoTree {
                     let _ = diff.set(d);
                 }
                 Some(Node {
-                    snap: Snapshot { text: text?, cursor: raw.cursor, version: if i == cur { version } else { fresh_version() }, empty: raw.empty, fog: Vec::new() },
+                    snap: Snapshot { text: text?, cursor: raw.cursor, version: if i == cur { version } else { fresh_version() }, empty: raw.empty, fog: Vec::new(), marks: Vec::new() },
                     parent: raw.parent,
                     seq: raw.seq,
                     time: raw.time,
@@ -564,7 +569,7 @@ mod tests {
     use super::*;
 
     fn snap(text: &str, version: u64) -> Snapshot {
-        Snapshot { text: Rope::from_str(text), cursor: Pos::default(), version, empty: false, fog: Vec::new() }
+        Snapshot { text: Rope::from_str(text), cursor: Pos::default(), version, empty: false, fog: Vec::new(), marks: Vec::new() }
     }
 
     /// 0 -> 1 -> 2, then from 1: 3 -> 4 (as in the notes on Neovim).
@@ -572,7 +577,7 @@ mod tests {
         let mut t = UndoTree::default();
         t.push(snap("abcdef", 10), snap("bcdef", 11));
         t.push(snap("bcdef", 11), snap("cdef", 12));
-        t.step(Step::Undo);
+        t.step(Step::Undo, Vec::new());
         t.push(snap("bcdef", 11), snap("bcdef!", 13));
         t.push(snap("bcdef!", 13), snap("bcde!", 14));
         t
@@ -581,7 +586,7 @@ mod tests {
     fn go(t: &mut UndoTree, seq: u64) -> String {
         let mut text = String::new();
         for s in t.path_to(seq).unwrap() {
-            text = t.step(s).unwrap().text.to_string();
+            text = t.step(s, Vec::new()).unwrap().text.to_string();
         }
         text
     }
@@ -597,10 +602,10 @@ mod tests {
         assert_eq!(t.seq_by_count(-1), 1);
         assert_eq!(go(&mut t, 1), "bcdef");
         // Redo follows the branch last come from.
-        assert_eq!(t.step(Step::Redo(None)).unwrap().text.to_string(), "cdef");
-        assert!(t.step(Step::Redo(None)).is_none());
+        assert_eq!(t.step(Step::Redo(None), Vec::new()).unwrap().text.to_string(), "cdef");
+        assert!(t.step(Step::Redo(None), Vec::new()).is_none());
         assert_eq!(go(&mut t, 0), "abcdef");
-        assert!(t.step(Step::Undo).is_none());
+        assert!(t.step(Step::Undo, Vec::new()).is_none());
         assert_eq!(t.seq_by_count(-5), 0);
         assert_eq!(t.seq_by_count(9), 4);
         assert!(t.path_to(9).is_none());
@@ -614,8 +619,8 @@ mod tests {
         // The buffer went to "abX" (version 3) without a push.
         t.push(snap("abX", 3), snap("abXY", 4));
         assert_eq!(t.seq(), (3, 3));
-        assert_eq!(t.step(Step::Undo).unwrap().text.to_string(), "abX");
-        assert_eq!(t.step(Step::Undo).unwrap().text.to_string(), "ab");
+        assert_eq!(t.step(Step::Undo, Vec::new()).unwrap().text.to_string(), "abX");
+        assert_eq!(t.step(Step::Undo, Vec::new()).unwrap().text.to_string(), "ab");
     }
 
     #[test]
@@ -627,9 +632,9 @@ mod tests {
         t.sync(snap("abX", 3));
         t.push(snap("ab", 2), snap("abXY", 4));
         assert_eq!(t.seq(), (3, 3));
-        assert_eq!(t.step(Step::Undo).unwrap().text.to_string(), "abX");
-        assert_eq!(t.step(Step::Undo).unwrap().text.to_string(), "ab");
-        assert_eq!(t.step(Step::Undo).unwrap().text.to_string(), "a");
+        assert_eq!(t.step(Step::Undo, Vec::new()).unwrap().text.to_string(), "abX");
+        assert_eq!(t.step(Step::Undo, Vec::new()).unwrap().text.to_string(), "ab");
+        assert_eq!(t.step(Step::Undo, Vec::new()).unwrap().text.to_string(), "a");
         // Nothing more happened after the write: no second state.
         t.sync(snap("abXYZ", 5));
         t.push(snap("abXY", 4), snap("abXYZ", 5));
@@ -707,7 +712,7 @@ mod tests {
         }
         assert!(t.nodes.len() <= MAX_NODES + MAX_NODES / 10);
         assert_eq!(t.seq().0, n as u64);
-        assert_eq!(t.step(Step::Undo).unwrap().text.to_string(), format!("v{}", n - 1));
+        assert_eq!(t.step(Step::Undo, Vec::new()).unwrap().text.to_string(), format!("v{}", n - 1));
         // The oldest state left is the new root.
         let oldest = t.nodes[0].seq;
         assert!(oldest > 0);

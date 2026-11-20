@@ -69,8 +69,8 @@ class Nvim:
     """`Nvim(["nvim", "--embed", "--headless", ...])`; `request` raises
     RuntimeError with Neovim's error on failure."""
 
-    def __init__(self, args, timeout=10):
-        self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    def __init__(self, args, timeout=10, cwd=None):
+        self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=cwd)
         self.rd = Reader(self.p.stdout.fileno(), timeout)
         self.id = 0
     def request(self, method, *params):

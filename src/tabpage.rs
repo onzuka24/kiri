@@ -111,10 +111,11 @@ impl Editor {
     /// A new tab page at position `at` (from 0) with one window on an empty
     /// buffer, or on `file`.
     pub(crate) fn tab_new(&mut self, at: usize, file: Option<&Path>) -> Result<(), String> {
+        let jumps = self.jumplist().clone();
         self.stash_tab();
         self.bufs.push(self.empty_buffer());
         let bi = self.bufs.len() - 1;
-        self.open_tab(at, Window { id: self.next_win, buf: bi, view: View::of(&self.bufs[bi]) });
+        self.open_tab(at, Window { id: self.next_win, buf: bi, view: View::of(&self.bufs[bi]), jumps, alt: None });
         self.next_win += 1;
         match file {
             Some(p) => self.open(p),
@@ -124,8 +125,9 @@ impl Editor {
 
     /// A new tab page after this one showing buffer `bi` (`-p`).
     pub fn tab_for_buffer(&mut self, bi: usize) {
+        let jumps = self.jumplist().clone();
         self.stash_tab();
-        self.open_tab(self.tab + 1, Window { id: self.next_win, buf: bi, view: View::of(&self.bufs[bi]) });
+        self.open_tab(self.tab + 1, Window { id: self.next_win, buf: bi, view: View::of(&self.bufs[bi]), jumps, alt: None });
         self.next_win += 1;
     }
 

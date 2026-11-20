@@ -10,6 +10,7 @@ pub mod diff;
 pub mod builtin;
 pub mod editor;
 pub mod format;
+pub mod jumps;
 pub mod ex;
 pub mod key;
 pub mod map;

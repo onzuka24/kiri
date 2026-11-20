@@ -161,6 +161,21 @@ fn deep_fog() {
     check(&e, &[" + [No Name]  [deep fog]", "--- a/[No Name]", "+++ b/[No Name]", "@@ -1,4 +1,5 @@", " one", "-two", " NORMAL  [deep fog]", "deep fog cleared: 1 file(s) ch"], (0, 1));
 }
 
+/// 'showmarks': two more columns before the numbers, with the first mark
+/// of each line (lowercase first, then the file marks of this buffer).
+#[test]
+fn show_marks() {
+    let mut e = ed("one\ntwo\nthree\nfour", 20, 7, ":silent! set showmarks<CR>jmbmAjjma");
+    let f = check(&e, &["    1 one", "b   2 two", "    3 three", "a   4 four", "~", " NORMAL  [No Name]", ""], (6, 3));
+    // The mark is in colour, as the number is.
+    assert_eq!(&styles(&f, 1)[..6], "cccccc");
+    // Without line numbers only the marks' columns are left.
+    e.feed_str(":set nonu<CR>:delm b<CR>");
+    check(&e, &["  one", "A two", "  three", "a four", "~", " NORMAL  [No Name]", ""], (2, 3));
+    e.feed_str(":set noshowmarks<CR>");
+    check(&e, &["one", "two", "three", "four", "~", " NORMAL  [No Name]", ""], (0, 3));
+}
+
 /// Tab pages: the tab line appears with the second one, and the windows
 /// move down a row. The label has the number of windows, `+` for a modified
 /// buffer, and the name with its directories cut short.

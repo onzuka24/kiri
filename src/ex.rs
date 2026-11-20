@@ -356,9 +356,8 @@ impl Editor {
 
         if name.is_empty() {
             if let Some((_, z)) = range {
+                // Not a jump in Neovim: `''` and the jump list stay.
                 let want = self.buf().want(self.buf().opt.tabstop);
-                let b = self.bufm();
-                b.marks.insert('\'', b.cursor);
                 self.begin_line_sol(z, want);
             }
             return Ok(());
@@ -487,6 +486,9 @@ impl Editor {
                 })
                 .collect();
             self.info(list.join("\n") + "\nPress ENTER to continue");
+        } else if is("buffer", 1) && arg == "#" {
+            let i = self.alt_buffer()?;
+            self.switch_buffer(i);
         } else if is("buffer", 1) {
             let n: usize = arg.parse().map_err(|_| format!("E86: Buffer {arg} does not exist"))?;
             if n == 0 || n > self.bufs.len() {
@@ -522,6 +524,8 @@ impl Editor {
         } else if is("substitute", 1) || name == "&" {
             self.substitute(lines, raw.trim_start(), name == "&")?;
         } else if is("delete", 1) {
+            // `:d`, `:>` and `:<` are jumps (Vim's `ex_operators`).
+            self.set_pcmark();
             let reg = arg.chars().next();
             let r = Range::Lines(lines.0, lines.1);
             let rg = self.range_reg(r);
@@ -539,6 +543,7 @@ impl Editor {
             let b = self.bufm();
             b.cursor = Pos::new(a, b.first_non_blank(a));
         } else if name.starts_with('>') || name.starts_with('<') {
+            self.set_pcmark();
             let v = self.buf().version;
             self.shift_lines(lines.0, lines.1, name.starts_with('>'), name.len());
             // Shifting empty lines changes nothing, but it is an undo step (Vim).
@@ -567,6 +572,10 @@ impl Editor {
                 out.push(format!("  {}  \"{k}   {t}", if r.linewise { 'l' } else { 'c' }));
             }
             self.info(out.join("\n") + "\nPress ENTER to continue");
+        } else if is("jumps", 2) {
+            self.list_jumps();
+        } else if is("clearjumps", 3) {
+            *self.jumplist() = Default::default();
         } else if is("delmarks", 4) {
             // A `"` starts a comment (Neovim).
             let arg = arg.split('"').next().unwrap_or_default().trim();
@@ -663,6 +672,7 @@ impl Editor {
                     i += 2;
                 }
                 self.bufm().marks.retain(|k, _| !(m..=to).contains(k));
+                self.file_marks.retain(|k, _| !(m..=to).contains(k));
             } else if m == '<' || m == '>' {
                 self.bufm().marks.remove(&m);
             } else if !" ^.[]".contains(m) {
@@ -680,6 +690,15 @@ impl Editor {
         let mut out = vec!["mark line  col file/text".to_string()];
         let names = std::iter::once('\'').chain('a'..='z').chain('A'..='Z').chain(['<', '>']);
         for m in names.filter(|m| arg.is_empty() || arg.contains(*m)) {
+            // A file mark in another file shows the file's name.
+            if let Some(fm) = self.file_marks.get(&m).filter(|_| self.file_mark_elsewhere(m)) {
+                let name = match self.bufs.iter().find(|b| b.id == fm.buf) {
+                    Some(b) => b.display_name(),
+                    None => fm.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+                };
+                out.push(format!(" {m} {:>6} {:>4} {name}", fm.pos.line + 1, fm.pos.col));
+                continue;
+            }
             let Some(p) = self.mark(m) else { continue };
             let line = self.buf().line_string(p.line);
             let col: usize = line.chars().take(p.col).map(char::len_utf8).sum();
@@ -752,6 +771,11 @@ impl Editor {
     }
 
     fn edit(&mut self, arg: &str, bang: bool) -> Result<(), String> {
+        if arg == "#" {
+            let i = self.alt_buffer()?;
+            self.switch_buffer(i);
+            return Ok(());
+        }
         if !arg.is_empty() {
             return self.open(&expand_path(arg));
         }
@@ -788,6 +812,7 @@ impl Editor {
             ic = false;
         }
         let re = search::build_regex(&pat, ic, scs)?;
+        let from = self.buf().cursor;
         let res = search::substitute(self.bufm(), l1, l2, &re, &rep, flags.contains('g'));
         self.last_sub = Some((pat.clone(), rep, flags.clone()));
         self.last_search = Some(pat.clone());
@@ -798,6 +823,8 @@ impl Editor {
             }
             return Err(format!("E486: Pattern not found: {pat}"));
         }
+        // A jump, when something was substituted.
+        self.set_pcmark_at(from);
         let b = self.bufm();
         let l = res.last_line.min(b.last_line());
         b.cursor = Pos::new(l, b.first_non_blank(l));
@@ -838,11 +865,14 @@ impl Editor {
             self.info(lines.join("\n") + "\nPress ENTER to continue");
             return Ok(());
         }
+        // One jump for all the lines, from where the cursor was.
+        self.set_pcmark();
         if cmd == "d" || cmd == "delete" {
             self.delete_lines_bulk(&targets);
             return Ok(());
         }
         self.undo_suspend += 1;
+        self.jumps_off += 1;
         let mut delta: isize = 0;
         let mut res = Ok(());
         for t in targets {
@@ -859,6 +889,7 @@ impl Editor {
             }
         }
         self.undo_suspend -= 1;
+        self.jumps_off -= 1;
         res
     }
 

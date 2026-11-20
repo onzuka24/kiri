@@ -156,6 +156,11 @@ pub enum Act {
     TabPrev,
     /// `CTRL-W {c}`: window command (`CTRL-W CTRL-x` and arrows normalised to `x`).
     Window(char),
+    /// `CTRL-O` / `CTRL-I` (`<Tab>`): back / forward in the jump list.
+    JumpOlder,
+    JumpNewer,
+    /// `CTRL-^`: the alternate file.
+    AltFile,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -532,6 +537,9 @@ pub fn parse_normal(keys: &[Key]) -> Parsed<Cmd> {
         Char('J') => Act::Join { spaces: true },
         Char('u') => Act::Undo,
         Ctrl('r') => Act::Redo,
+        Ctrl('o') => Act::JumpOlder,
+        Ctrl('^') => Act::AltFile,
+        Ctrl('i') | Tab => Act::JumpNewer,
         Char('.') => Act::Repeat,
         Char('v') => Act::Visual,
         Char('V') => Act::VisualLine,

@@ -181,6 +181,11 @@ pub struct Window {
     pub buf: usize,
     /// Stale for the active window (the buffer holds it) until `save_view`.
     pub view: View,
+    /// This window's jump list (`CTRL-O`), live for the active one too.
+    pub jumps: crate::jumps::JumpList,
+    /// The alternate file (`#`, `CTRL-^`): the buffer (`Buffer::id`) this
+    /// window showed before.
+    pub alt: Option<usize>,
 }
 
 /// Screen rectangle of a window, including its status line and separator.
@@ -545,6 +550,8 @@ impl Layout {
 
 /// Width of the line-number gutter for buffer `b`.
 pub fn gutter_width(b: &Buffer, set: &Settings) -> usize {
+    // 'showmarks': a mark and a blank before the numbers.
+    let marks = if set.showmarks { 2 } else { 0 };
     if set.number || set.relativenumber {
         let mut n = b.line_count();
         let mut digits = 1;
@@ -552,14 +559,14 @@ pub fn gutter_width(b: &Buffer, set: &Settings) -> usize {
             n /= 10;
             digits += 1;
         }
-        digits.max(3) + 1
+        marks + digits.max(3) + 1
     } else {
-        0
+        marks
     }
 }
 
 impl Editor {
-    fn win_idx(&self, id: usize) -> usize {
+    pub(crate) fn win_idx(&self, id: usize) -> usize {
         self.wins.iter().position(|w| w.id == id).expect("window id is valid")
     }
 
@@ -597,9 +604,18 @@ impl Editor {
                 }
                 w.view.clamp(b);
             }
+            let id = b.id;
+            for c in log.iter().flatten() {
+                self.shift_jumps(id, c);
+            }
         }
         for w in self.wins.iter().filter(|w| w.id != active).chain(self.tabs.iter().flat_map(|t| t.wins.iter())) {
             self.bufs[w.buf].changes.get_or_insert_with(Vec::new);
+        }
+        // The jump lists and file marks follow their buffers' edits too.
+        let ids = self.jump_buffers();
+        for b in self.bufs.iter_mut().filter(|b| ids.binary_search(&b.id).is_ok()) {
+            b.changes.get_or_insert_with(Vec::new);
         }
     }
 
@@ -675,7 +691,9 @@ impl Editor {
             Some(i) if i != cur.buf => (i, View::of(&self.bufs[i])),
             _ => (cur.buf, cur.view),
         };
-        self.wins.push(Window { id, buf: bi, view });
+        // The new window starts with a copy of the jump list (Vim).
+        let (jumps, alt) = (cur.jumps.clone(), cur.alt);
+        self.wins.push(Window { id, buf: bi, view, jumps, alt });
         self.prev_win = Some(self.win);
         self.win = id;
         self.load_view();
@@ -987,11 +1005,13 @@ mod tests {
         // Same text in both windows; the old cursor line is gone, so clamp.
         assert_eq!(e.buf().contents(), "b\nc\nd\n");
         assert_eq!(e.buf().cursor, Pos::new(2, 0));
-        // Undo and `.` work on the shared buffer from either window.
+        // Undo and `.` work on the shared buffer from either window. The
+        // undo puts "a" back above the other window's cursor, which stays
+        // on "b" (as in Neovim).
         e.feed_str("u");
         assert_eq!(e.buf().contents(), "a\nb\nc\nd\n");
         e.feed_str("<C-w>j.");
-        assert_eq!(e.buf().contents(), "b\nc\nd\n");
+        assert_eq!(e.buf().contents(), "a\nc\nd\n");
     }
 
     #[test]
