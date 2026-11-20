@@ -1,0 +1,8 @@
+{
+  "name": "kiri",
+  "description": "Lets Claude edit through kiri: few round trips, no clobbered edits, per-agent commits, and the deep fog for teams of agents",
+  "author": { "name": "onzuka24" },
+  "repository": "https://github.com/onzuka24/kiri",
+  "license": "MIT",
+  "keywords": ["editor", "mcp", "multi-agent"]
+}

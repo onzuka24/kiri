@@ -557,11 +557,17 @@ pub fn file_for(dir: &Path, file: &Path) -> PathBuf {
 
 /// Neovim's place for it, under kiri's name: `$XDG_STATE_HOME/kiri/undo`.
 pub fn default_dir() -> PathBuf {
+    state_dir().join("undo")
+}
+
+/// kiri's directory for state: `$XDG_STATE_HOME/kiri`, else
+/// `~/.local/state/kiri`.
+pub fn state_dir() -> PathBuf {
     let state = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("state")))
         .unwrap_or_else(|| PathBuf::from("."));
-    state.join("kiri").join("undo")
+    state.join("kiri")
 }
 
 #[cfg(test)]

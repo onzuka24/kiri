@@ -1,0 +1,12 @@
+{
+  "name": "kiri",
+  "owner": { "name": "onzuka24" },
+  "description": "kiri: an editor with Vim's keys, built for working with AI agents",
+  "plugins": [
+    {
+      "name": "kiri",
+      "source": "./plugin",
+      "description": "Lets Claude edit through kiri: few round trips, no clobbered edits, per-agent commits, and the deep fog for teams of agents"
+    }
+  ]
+}

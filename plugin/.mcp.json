@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "kiri": {
+      "command": "python3",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/kiri_mcp.py"]
+    }
+  }
+}
