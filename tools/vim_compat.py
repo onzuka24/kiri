@@ -272,6 +272,9 @@ CASES += [(COMM, k, "txt") for k in ["gcc", "jgcj", "11Ggcc", "4Ggcgc", "gcG"]]
 # starts with something else than `;` or `/`.
 CASES += [(COMM.replace("//", "#"), k, ext) for ext in ["tf", "hcl"] for k in ["gcc", "jgcj", "9Ggcc", "gcG", ":e!<CR>jI<Tab>x<Esc>>>", ":e!<CR>Gi<Tab><Tab><BS>x<Esc>"]]
 CASES += [(COMM, k, "tfvars") for k in ["gcc", "jgcj"]]
+# SQL: `--` comments, also for gq.
+SQLC = "-- one two three four five six seven eight nine ten eleven twelve\n-- thirteen\nselect 1; -- a comment at the end that is long enough to wrap around\n\n// other\n// lines\n"
+CASES += [(SQLC, k, "sql") for k in ["gcc", "jgcj", ":set nonu<CR>gqip", ":set tw=30<CR>gqip", ":set tw=30<CR>jjgqq", ":set tw=20<CR>Ggqk", "Gkgcc"]]
 # Tab pages. The keys end in a window on the file that is compared; an
 # edit made in one tab page moves the cursors of the others.
 CASES += [(NUMBERED, k) for k in [
