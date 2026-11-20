@@ -43,6 +43,15 @@ impl Disk {
     }
 }
 
+/// Whether buffer `b`'s file is no longer what the buffer read or wrote
+/// (one stat): changed outside, and not taken in yet (`:BrainFog`, #40).
+pub fn changed_outside(b: &Buffer) -> bool {
+    match (&b.path, &b.disk) {
+        (Some(p), Some(d)) => stamp(p) != d.read,
+        _ => false,
+    }
+}
+
 /// The stamp of `path`; None if there is no such file.
 pub fn stamp(path: &Path) -> Option<Stamp> {
     let m = std::fs::metadata(path).ok()?;
@@ -311,9 +320,12 @@ mod tests {
         // Nothing changed: nothing to say.
         e.feed_str(":checktime<CR>");
         assert_eq!(e.msg, None);
-        // Read again, as one undo step.
+        // Read again, as one undo step. Until then it is a file changed
+        // outside (`:BrainFog` lists it); after, it is not.
         fs::write(&p, "one\nTWO\nthree\n").unwrap();
+        assert!(changed_outside(e.buf()));
         e.feed_str(":checktime<CR>");
+        assert!(!changed_outside(e.buf()));
         assert_eq!((e.buf().text.to_string().as_str(), e.buf().modified()), ("one\nTWO\nthree", false));
         assert_eq!(msg(&e), format!("\"{name}\" shifted in the fog: read again (2 lines)"));
         e.feed_str("u");
@@ -329,6 +341,8 @@ mod tests {
         e.feed_str(":checktime<CR>");
         assert_eq!(msg(&e), format!("W11: Warning: File \"{name}\" has changed since editing started\nthe file changed on disk (3 lines): :Gaslight shows the changes\nPress ENTER to continue"));
         assert_eq!(e.buf().text.to_string(), "one\nTWO\nthree");
+        // Warned about but not taken in: still changed outside.
+        assert!(changed_outside(e.buf()));
         e.feed_str("<Esc>:checktime<CR>");
         assert_eq!(e.msg, None);
         // The buffer has changes: W12, 'autoread' or not.

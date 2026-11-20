@@ -239,12 +239,10 @@ fn todos(b: &Buffer) -> Vec<usize> {
     out
 }
 
-/// The files changed outside kiri and not looked at since (#39). Empty for
-/// now: gaslight keeps the stamp of each file as last looked at
-/// (`Buffer::disk`, `Disk::seen`) to itself. A function of its own telling
-/// whether a buffer's file differs from that (one `stat`) fills this.
-fn outside(_ed: &Editor) -> Vec<PathBuf> {
-    Vec::new()
+/// The files changed outside kiri and not taken in since (#39): one stat
+/// each, through gaslight.
+fn outside(ed: &Editor) -> Vec<PathBuf> {
+    ed.bufs.iter().filter(|b| crate::builtin::gaslight::changed_outside(b)).filter_map(|b| b.path.clone()).collect()
 }
 
 /// `:BrainFog`: where things stand, in a split above; `<CR>` on a line
