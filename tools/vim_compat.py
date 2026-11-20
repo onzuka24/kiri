@@ -150,6 +150,11 @@ CASES = [
   # Leaving Insert mode keeps blanks that were already on the line; only indent it put itself goes (#46).
   *[("abc\n   \nxyz\n", k) for k in ["jA<Esc>", "jI<Esc>", "jA<Esc>x", "jI<Esc>x", "ja<Esc>x", "jAx<Esc>", "jix<Esc>", "jo<Esc>",
                                     "jo<Esc>x", "jO<Esc>x", "jcc<Esc>", "jcc<Esc>x", "j3o<Esc>", "jA<Esc>.x"]],
+  # i{ / a{ outside a block use the next block after the cursor, also on later lines (#46).
+  *[("The (quick) brown 12 fox.\n\nx\n   \n  two \"words\" {here}\nlast 7\n", k) for k in [
+      "di{", "jdi{", "4Gdi{", "ci{z<Esc>", "jyi{", "4Gdi(", "di(", "da{", "jda{", "jca{z<Esc>", "jdi[", "jdi<", "Gdi{", "5G$di{", "4Ggqi{", "jgwa{"]],
+  *[("a\nb [x] <y> (z) {w}\n[p]\n", k) for k in [
+      "di[", "da[", "di<", "da<", "di(", "da(", "di{", "da{", "jwwwwdi[", "jwwwwdi<", "jwwwwdi(", "jwwwwda[", "yi[P", "d2i["]],
 ]
 # Mappings: the same kirirc is read by Neovim (`nvim --clean -u`) and kiri.
 MAPRC = """\" a comment

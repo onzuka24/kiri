@@ -348,17 +348,16 @@ pub enum ObjRange {
     Lines(usize, usize),
 }
 
-/// Bracket pair for a text object: the `count`-th enclosing pair, or (Vim 9
-/// behaviour) the next pair starting later on the cursor line.
+/// Bracket pair for a text object: the `count`-th enclosing pair, or (like
+/// Neovim) the next pair starting after the cursor, also on later lines.
 fn bracket_pair(b: &Buffer, pos: Pos, open: char, close: char, count: usize) -> Option<(usize, usize)> {
     let r = &b.text;
     find_enclosing(r, b.pos_to_idx(pos), open, close, count).or_else(|| {
         if count > 1 {
             return None;
         }
-        let ls = b.line_start(pos.line);
-        let k = b.line_slice(pos.line).chars().enumerate().skip(pos.col).find(|(_, c)| *c == open)?.0;
-        let o = ls + k;
+        let from = b.pos_to_idx(pos);
+        let o = (from..).zip(r.chars_at(from)).find(|(_, c)| *c == open)?.0;
         Some((o, scan_fwd(r, o + 1, open, close)?))
     })
 }
@@ -465,6 +464,9 @@ mod tests {
         assert_eq!(obj_bracket(&b, Pos::new(0, 6), '(', ')', false, 2), Some(ObjRange::Chars(2, 11)));
         // Cursor before any bracket: use the next pair on the line.
         assert_eq!(obj_bracket(&b, Pos::new(0, 0), '(', ')', false, 1), Some(ObjRange::Chars(2, 11)));
+        // Or on a later line.
+        let b2 = Buffer::from_text("x\ny {z}");
+        assert_eq!(obj_bracket(&b2, Pos::new(0, 0), '{', '}', false, 1), Some(ObjRange::Chars(5, 6)));
         let b = Buffer::from_text("fn x() {\n    a;\n    b;\n}");
         assert_eq!(obj_bracket(&b, Pos::new(1, 4), '{', '}', false, 1), Some(ObjRange::Lines(1, 2)));
     }
