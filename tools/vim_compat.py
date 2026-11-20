@@ -143,6 +143,8 @@ CASES = [
   *[("one two\nthree four\nfive six\n", k) for k in ["dge", "dgex", "wdge", "lldge", "gex", "wd2ge", "wd3ge", "w3gex", "jdge", "dgE", "w3gEx"]],
   # After a change in Visual mode, `u` puts the cursor at the start of the text changed (#46).
   *[("one two\nthree four\nfive six\n", k) for k in ["wviwdu", "wvbdu", "jllVdu", "jllVkdu", "jllVjdu", "kllVjdu", "wvjdu", "lvjJu", "wvlrxu", "wvj>u", "jwvkyjviwpu"]],
+  # Visual put with an empty register still deletes the selection (#46).
+  *[("one two\nthree four\nfive six\n", k) for k in ["vp", "vpx", "lvlp", "Vp", "\"avp", "vyjvp", "vP", "vPx", "jVjpx", "<C-v>jlpx", "vlp.", "vlP.", "lvjpu", "wviwpu", "wvePu", "jllVkpu", "jllVpu"]],
 ]
 # Mappings: the same kirirc is read by Neovim (`nvim --clean -u`) and kiri.
 MAPRC = """\" a comment
