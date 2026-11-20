@@ -239,6 +239,17 @@ mod tests {
             self.r.read_line(&mut line).unwrap();
             serde_json::from_str(&line).unwrap()
         }
+
+        /// The next message that is not about who is connected (those
+        /// come whenever someone comes or goes).
+        fn recv_no_agents(&mut self) -> Value {
+            loop {
+                let m = self.recv();
+                if m["method"] != "agents_changed" {
+                    return m;
+                }
+            }
+        }
     }
 
     /// Two clients on one session: one edits, the other subscribes, and a
@@ -278,18 +289,18 @@ mod tests {
         let v1 = a.recv()["result"]["version"].as_u64().unwrap();
         assert_ne!(v0, v1);
         // B hears about it, with the new state.
-        let n = b.recv();
+        let n = b.recv_no_agents();
         assert_eq!(n["method"], "changed");
         assert_eq!(n["params"]["version"].as_u64(), Some(v1));
 
         // B edits with the version it had: refused.
         b.send(json!({"id": 2, "method": "insert", "params": {"at": {"line": 0, "col": 0}, "text": "x", "if_version": v0}}));
-        let r = b.recv();
+        let r = b.recv_no_agents();
         assert_eq!(r["id"], 2);
         assert_eq!(r["error"]["code"], 409);
         // Out of range: refused, not clamped.
         b.send(json!({"id": 3, "method": "insert", "params": {"at": {"line": 9, "col": 0}, "text": "x"}}));
-        assert_eq!(b.recv()["error"]["code"], 400);
+        assert_eq!(b.recv_no_agents()["error"]["code"], 400);
 
         a.send(json!({"id": 3, "method": "quit", "params": {"force": true}}));
         a.recv();
