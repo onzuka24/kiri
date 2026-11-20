@@ -44,7 +44,7 @@ check("initialize", (r["result"]["protocolVersion"], r["result"]["serverInfo"]["
 check("initialized is a notification", c.send("notifications/initialized", notify=True), None)
 check("ping", c.send("ping")["result"], {})
 tools = c.send("tools/list")["result"]["tools"]
-check("tools/list", [t["name"] for t in tools], ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_search", "kiri_write", "kiri_save", "kiri_commit", "kiri_fog", "kiri_wait_changes"])
+check("tools/list", [t["name"] for t in tools], ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_search", "kiri_write", "kiri_save", "kiri_commit", "kiri_agents", "kiri_fog", "kiri_wait_changes"])
 check("every tool has a schema", all(t["inputSchema"]["type"] == "object" and t["description"] for t in tools), True)
 check("unknown method", c.send("nope")["error"]["code"], -32601)
 check("unknown tool", c.send("tools/call", {"name": "rm", "arguments": {}})["error"]["code"], -32602)
@@ -133,10 +133,14 @@ threading.Thread(target=reader, daemon=True).start()
 for _ in range(50):
     if os.path.exists("k.sock"): break
     time.sleep(0.05)
-a, b = Client("--socket", "k.sock"), Client("--socket", "k.sock")
+a, b = Client("--socket", "k.sock", "--name", "alice"), Client("--socket", "k.sock", "--name", "bob")
 for x in (a, b):
     x.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
 check("A reads", a.tool("kiri_read", path="s.py")[0].splitlines()[0], "     1\talpha = 1")
+# Who is here (#81): both agents, by name; A was last at s.py, B nowhere yet.
+b.tool("kiri_list_buffers")
+rows = a.tool("kiri_agents")[0].splitlines()
+check("two agents", (rows[0], [r.split("\t")[0] for r in rows[1:]], rows[1].split("\t")[2]), ("2 agent(s) connected now:", ["alice (you)", "bob"], os.path.realpath("s.py")))
 # B waits for a change while A edits; then both change different lines.
 got = {}
 t = threading.Thread(target=lambda: got.update(wait=b.tool("kiri_wait_changes", timeout_seconds=5)))
@@ -144,6 +148,7 @@ t.start(); time.sleep(0.3)
 check("A replaces", a.tool("kiri_replace", path="s.py", old_text="alpha = 1", new_text="alpha = 10")[1], False)
 t.join(timeout=6)
 check("B is told", got.get("wait"), (f"changed: {os.path.realpath('s.py')}", False))
+check("B's watch is not one more agent", a.tool("kiri_agents")[0].splitlines()[0], "2 agent(s) connected now:")
 check("B replaces another line", b.tool("kiri_replace", path="s.py", old_text="gamma = 3", new_text="gamma = 30")[1], False)
 # The same line: the second one learns what it holds now, and goes on.
 check("A edits line 2", a.tool("kiri_edit", path="s.py", start_line=2, end_line=2, new_text="beta = 20", expect="beta = 2")[1], False)

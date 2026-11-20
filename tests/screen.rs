@@ -161,6 +161,20 @@ fn deep_fog() {
     check(&e, &[" + [No Name]  [deep fog]", "--- a/[No Name]", "+++ b/[No Name]", "@@ -1,4 +1,5 @@", " one", "-two", " NORMAL  [deep fog]", "deep fog cleared: 1 file(s) ch"], (0, 1));
 }
 
+/// The agents connected now (#81): their number on the status line of the
+/// active window, none when there are none or with 'noshowagents'.
+#[test]
+fn agents() {
+    let mut e = ed("one", 30, 4, ":set nonu<CR>");
+    e.agents = 3;
+    check(&e, &["one", "~", " NORMAL  [No Name] 霧 3", ""], (0, 0));
+    e.feed_str(":silent! set noshowagents<CR>");
+    check(&e, &["one", "~", " NORMAL  [No Name]", ""], (0, 0));
+    e.feed_str(":set showagents<CR>");
+    e.agents = 0;
+    check(&e, &["one", "~", " NORMAL  [No Name]", ""], (0, 0));
+}
+
 /// 'showmarks': two more columns before the numbers, with the first mark
 /// of each line (lowercase first, then the file marks of this buffer).
 #[test]

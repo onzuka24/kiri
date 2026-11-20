@@ -22,6 +22,10 @@
 //!   changed since the caller last looked.
 //! - `fog` is the deep fog (#75): `{"enter": true}` brings it, `{}` says
 //!   what changed since, `{"clear": true}` clears it and returns the diff.
+//! - `hello` (`name`, `role`: `agent` or `viewer`) and `agents` are about
+//!   the connections to a `--listen` session; `server::Hub` answers them.
+//!   Here (`--embed`, one caller) `hello` does nothing and the list is
+//!   empty.
 
 use std::path::Path;
 
@@ -33,7 +37,7 @@ use crate::key::Key;
 use crate::search;
 
 pub const METHODS: &[&str] = &[
-    "state", "keys", "ex", "get_lines", "get_text", "set_lines", "edit", "edits", "insert", "search", "fog", "open", "save", "set_cursor", "registers", "subscribe", "quit",
+    "state", "keys", "ex", "get_lines", "get_text", "set_lines", "edit", "edits", "insert", "search", "fog", "hello", "agents", "open", "save", "set_cursor", "registers", "subscribe", "quit",
 ];
 
 /// Code, message, and for a conflict what the caller needs to go on.
@@ -364,6 +368,8 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
             apply_edit(ed, i, s, e, &text, false);
             Ok(done(ed, i, p))
         }
+        "hello" => Ok(json!({})),
+        "agents" => Ok(json!({"agents": []})),
         "fog" => {
             // The deep fog: bring it, look at it, clear it. The diff of every
             // file is in the answer when it clears, unless it is large: then
@@ -463,10 +469,14 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
 /// Handle one request line. Returns the response line (None for notifications
 /// sent without an id).
 pub fn handle_line(ed: &mut Editor, line: &str) -> Option<String> {
-    let req: Value = match serde_json::from_str(line) {
-        Ok(v) => v,
-        Err(e) => return Some(json!({"id": null, "error": {"code": 400, "message": format!("parse error: {e}")}}).to_string()),
-    };
+    match serde_json::from_str(line) {
+        Ok(req) => handle_request(ed, &req),
+        Err(e) => Some(json!({"id": null, "error": {"code": 400, "message": format!("parse error: {e}")}}).to_string()),
+    }
+}
+
+/// One request already parsed; the answer, unless it is a notification.
+pub fn handle_request(ed: &mut Editor, req: &Value) -> Option<String> {
     let id = req.get("id").cloned();
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let params = req.get("params").cloned().unwrap_or(json!({}));

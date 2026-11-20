@@ -320,7 +320,7 @@ def main():
     def go(name, text):
         mcp = os.path.join(results, f"mcp-{name}.json")
         only = ["--tools", ",".join(t for t in KIRI_TOOLS if t != "kiri_commit")] if opts.fog else []
-        json.dump({"mcpServers": {"kiri": {"command": sys.executable, "args": [BRIDGE, "--socket", sock, *only, "--log", os.path.join(results, f"bridge-{name}.log")]}}}, open(mcp, "w"))
+        json.dump({"mcpServers": {"kiri": {"command": sys.executable, "args": [BRIDGE, "--socket", sock, *only, "--name", name, "--log", os.path.join(results, f"bridge-{name}.log")]}}}, open(mcp, "w"))
         if opts.fog:
             out[name] = run_agent(name, FOG_COMMON + "\n" + text, mcp, os.path.join(results, f"transcript-{name}.jsonl"), opts.model, log)
             return

@@ -166,7 +166,7 @@ fn command(r: &mut Rng) -> String {
                 // Options of the buffer, file types, autocommands.
                 "setlocal ts=2 sw=2 sts=2", "setlocal ts=8 noet", "setglobal ts=4 et", "setlocal tw=20", "set ft=rust", "setlocal ft=yaml", "set ft=",
                 "autocmd FileType * setlocal sw=3", "autocmd FileType rust ++once set ft=python", "autocmd FileType yaml set ft=yaml", "autocmd!", "set", "set noids", "set ids", "set deepfog", "set nodeepfog", "set deepfog",
-                "jumps", "clearjumps", "marks", "delm a", "delm!", "delm A-Z", "e #", "b#", "silent! set showmarks", "set noshowmarks",
+                "jumps", "clearjumps", "marks", "delm a", "delm!", "delm A-Z", "e #", "b#", "silent! set showmarks", "set noshowmarks", "set noshowagents", "set showagents",
                 // Comments: marks on one side, on both, none, not valid.
                 "set cms=//\\ %s", "set cms=#%s", "setlocal cms=<!--\\ %s\\ -->", "set cms=/*%s*/", "set cms=", "set cms=x", "nunmap gcc", "ounmap gc",
                 "nnoremap ,x <Plug>(kiri-comment-line)", "nmap gz <Plug>(kiri-comment)ip",

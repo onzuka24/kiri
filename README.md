@@ -61,7 +61,7 @@ set ts=4 sw=2
 - **ファイル**: 改行コード（LF / CRLF）を保持、末尾の改行の扱いは Vim と同じ（空のファイルと「空行 1 行」を区別する）、`:set fileformat=unix` / `dos` で変えられる、一時ファイルに書いてから rename する保存（シンボリックリンクの先と権限を保つ）、不正な UTF-8 は置換文字に変えて読み込む
 - **表示**: 長い行の折り返し（`wrap`、既定。全角文字が入らないセルは `>`、収まらない最後の行は `@@@`、画面より長い行の途中からの表示は `<<<` で、Neovim と同じ。`nowrap` なら横スクロール）、`list` と `listchars`（`eol` `tab` `trail` `lead` `space` `nbsp`。タブの上のカーソルは先頭のセルに置く）、行番号、相対行番号、シンタックスハイライト（Rust、C/C++、Go、JS/TS、Python、Elixir、sh、Lua、TOML、YAML、JSON、SQL、Terraform / HCL、Markdown）、検索結果の強調、インクリメンタルサーチ、カーソル行の強調、前のフレームとの差分だけを描画（synchronized update でちらつかない）、モードごとのカーソル形状、ブラケットペースト
 
-`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace deepfog showmarks`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` `deepfog` `showmarks` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` のように書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
+`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace deepfog showmarks showagents`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` `deepfog` `showmarks` `showagents` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` のように書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
 
 ## Vim との互換性の検証
 
@@ -103,7 +103,9 @@ $ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | k
 | `set_cursor` / `quit` | | カーソルを動かす / 終了（`force`） |
 | `registers` | | 中身のあるレジスタ（`"` `0`〜`9` `-` `a`〜`z`）の `{text, linewise, blockwise}` |
 | `fog` | `enter`?, `clear`?, `path`? | deep fog（下の「深い霧」）。`enter: true` で霧を立て、`clear: true` で晴らす。どちらの場合も、霧が立ってから変わったファイルと、追加・削除した行の数（`files`）を返す。`path` を付けるとそのファイルの差分（unified 形式）、`clear` のときは全ファイルの差分（`diff`）も返す |
-| `subscribe` | | 今の状態を返し、以後、変更のたびに `{"method":"changed","params":<state>}` が届く（通知は `--listen` のときだけ） |
+| `hello` | `name`?, `role`? | `--listen` のセッションに名乗る。`role` は `agent`（既定）か `viewer`（見るだけの窓。数に入れない） |
+| `agents` | | 今つながっている接続の一覧（名前、役割、つないだ時刻、何秒動いていないか `idle_s`、最後に `path` で触ったファイル）。切れた接続は忘れる |
+| `subscribe` | | 今の状態を返し、以後、変更のたびに `{"method":"changed","params":<state>}` が届く（通知は `--listen` のときだけ）。接続の一覧が変わると `{"method":"agents_changed","params":{"agents":[…]}}` も届く |
 
 **複数のエージェントが、画面の前の人と並んで 1 つのセッションで編集する前提の作り**です。
 
@@ -141,12 +143,15 @@ claude mcp add kiri -- python3 /path/to/kiri/tools/kiri_mcp.py --embed /path/to/
 | `kiri_search` | 正規表現で探す |
 | `kiri_save` | ディスクに書く（それまで編集は kiri の中だけにある）。編集の道具に `save: true` を付けると、同じ呼び出しで保存できる |
 | `kiri_commit` | **自分が行った変更だけ**を git にコミットする。ほかのエージェントや人の変更は、コミットされずに作業ツリーに残る |
+| `kiri_agents` | 今つながっているエージェントと、それぞれが最後に触ったファイル。エージェントを動かす側が使う |
 | `kiri_fog` | deep fog を立てる・様子を見る・晴らす（晴らすと差分が返る）。エージェントを動かす側が使う |
 | `kiri_wait_changes` | 誰かが変えるまで待つ（`--socket` のときだけ） |
 
 `kiri_replace` と `kiri_edit` は、置き換える文字列が読んだときのままのときだけ通ります。ほかのエージェントが先に変えていたら断られ、今の中身が返るので、エージェントはそれを見て考え直します。行番号は、エディタの表示と同じく 1 から数えます。正規表現は Python の書き方です。
 
 複数のエージェントが同じファイルを同時に編集しても、コミットはエージェントごとに分けられます。ブリッジはエージェントごとに 1 つ動いていて、自分が通した編集を覚えています。`kiri_commit` は、`HEAD` のファイルに自分の編集だけを当てたものをコミットします（kiri 本体は、誰が変えたかを記録しません）。ほかのエージェントがまだコミットしていない変更の上に重ねた編集（相手が足した行を直した、など）は、単独ではコミットできないので断ります。相手がコミットした後なら通ります。`wait_seconds` を付けると、断る代わりに相手のコミットをその秒数まで待ちます。実際の Claude Code のエージェント 3 つに、1 つのファイルの別々の関数を同時に実装させると、コミットは 3 つに分かれ、それぞれ自分の担当の関数だけを含んでいました。
+
+画面つきの kiri につながっているエージェントの数は、ステータス行に `霧 3` のように出ます（`showagents`、kiri だけのオプションで既定はオン）。ブリッジはつないだときに名乗ります（`--name`、なければ `agent-<pid>`）。誰が何をしたかの履歴は持たず、今の様子だけです。
 
 ブリッジに `--tools kiri_read,kiri_replace,…` を付けると、名前を挙げた道具だけを見せます。小さなモデルに道具を絞って渡すときや、deep fog の中で働くエージェントに `kiri_fog` と `kiri_commit` を渡さないときに使います。
 

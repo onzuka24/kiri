@@ -147,6 +147,8 @@ pub struct Editor {
     /// There is a screen (the terminal UI): what the deep fog shows when
     /// it clears goes there. False for `--embed` and `--headless`.
     pub has_screen: bool,
+    /// The agents connected to this session now (`server::Hub`, #81).
+    pub agents: usize,
     /// The file marks `A`-`Z` (`jumps.rs`).
     pub file_marks: std::collections::HashMap<char, crate::jumps::FileMark>,
     /// Jumps are not recorded (inside `:g`, which records one for all).
@@ -283,6 +285,7 @@ impl Editor {
             tab: 0,
             has_screen: false,
             file_marks: std::collections::HashMap::new(),
+            agents: 0,
             jumps_off: 0,
             ex_vertical: false,
             excl_linewise: Cell::new(false),
