@@ -567,6 +567,21 @@ impl Editor {
                 out.push(format!("  {}  \"{k}   {t}", if r.linewise { 'l' } else { 'c' }));
             }
             self.info(out.join("\n") + "\nPress ENTER to continue");
+        } else if is("delmarks", 4) {
+            // A `"` starts a comment (Neovim).
+            let arg = arg.split('"').next().unwrap_or_default().trim();
+            if bang {
+                if !arg.is_empty() {
+                    return Err("E474: Invalid argument".into());
+                }
+                self.bufm().marks.retain(|m, _| !m.is_ascii_lowercase());
+            } else if arg.is_empty() {
+                return Err("E471: Argument required".into());
+            } else {
+                self.delmarks(arg)?;
+            }
+        } else if is("marks", 5) {
+            self.list_marks(&arg)?;
         } else if is("pwd", 2) {
             let d = std::env::current_dir().map_err(|e| e.to_string())?;
             self.info(d.display().to_string());
@@ -629,6 +644,52 @@ impl Editor {
         } else {
             return Err(format!("E492: Not an editor command: {s}"));
         }
+        Ok(())
+    }
+
+    /// `:delmarks {marks}`: marks and ranges of them (`a-d`), blanks between.
+    /// Like Neovim, the marks before a bad one are deleted.
+    fn delmarks(&mut self, arg: &str) -> Result<(), String> {
+        let c: Vec<char> = arg.chars().collect();
+        let class = |m: char| (m.is_ascii_lowercase(), m.is_ascii_uppercase(), m.is_ascii_digit());
+        let mut i = 0;
+        while i < c.len() {
+            let bad = || format!("E475: Invalid argument: {}", c[i..].iter().collect::<String>());
+            let m = c[i];
+            if m.is_ascii_alphanumeric() {
+                let mut to = m;
+                if c.get(i + 1) == Some(&'-') {
+                    to = c.get(i + 2).copied().filter(|&t| t >= m && class(t) == class(m)).ok_or_else(bad)?;
+                    i += 2;
+                }
+                self.bufm().marks.retain(|k, _| !(m..=to).contains(k));
+            } else if m == '<' || m == '>' {
+                self.bufm().marks.remove(&m);
+            } else if !" ^.[]".contains(m) {
+                // Marks kiri does not keep yet are accepted, `'` is not.
+                return Err(bad());
+            }
+            i += 1;
+        }
+        Ok(())
+    }
+
+    /// `:marks [{marks}]`, in Neovim's order and columns (the column in
+    /// bytes, the text without its indent).
+    fn list_marks(&mut self, arg: &str) -> Result<(), String> {
+        let mut out = vec!["mark line  col file/text".to_string()];
+        let names = std::iter::once('\'').chain('a'..='z').chain('A'..='Z').chain(['<', '>']);
+        for m in names.filter(|m| arg.is_empty() || arg.contains(*m)) {
+            let Some(p) = self.mark(m) else { continue };
+            let line = self.buf().line_string(p.line);
+            let col: usize = line.chars().take(p.col).map(char::len_utf8).sum();
+            let text: String = line.trim_start_matches([' ', '\t']).replace('\t', "^I").chars().take(self.width.saturating_sub(20)).collect();
+            out.push(format!(" {m} {:>6} {col:>4} {text}", p.line + 1));
+        }
+        if out.len() == 1 {
+            return Err(format!("E283: No marks matching \"{arg}\""));
+        }
+        self.info(out.join("\n") + "\nPress ENTER to continue");
         Ok(())
     }
 
@@ -1162,6 +1223,23 @@ mod tests {
         e.run_ex("$");
         e.run_ex("'a");
         assert_eq!(line(&e), 1);
+    }
+
+    #[test]
+    fn marks_list() {
+        // Neovim's columns: the column in bytes, the text without its indent.
+        let mut e = ed("one\n\txé\ty\nthree");
+        e.feed_str("jlllmaj0llmB");
+        e.exec_ex("marks").unwrap();
+        let head = "mark line  col file/text\n";
+        let a = " a      2    4 xé^Iy\n";
+        let b = " B      3    2 three\n";
+        assert_eq!(e.msg.clone().unwrap().0, format!("{head} '      1    0 one\n{a}{b}Press ENTER to continue"));
+        e.exec_ex("marks Ba").unwrap();
+        assert_eq!(e.msg.clone().unwrap().0, format!("{head}{a}{b}Press ENTER to continue"));
+        assert_eq!(err(&mut e, "marks x"), "E283: No marks matching \"x\"");
+        e.exec_ex("delm a").unwrap();
+        assert_eq!(err(&mut e, "marks a"), "E283: No marks matching \"a\"");
     }
 
     #[test]

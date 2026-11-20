@@ -165,6 +165,37 @@ pub static LANGS: &[Lang] = &[
         markdown: false,
     },
     Lang {
+        name: "sql",
+        exts: &["sql"],
+        files: &[],
+        line_comment: &["--"],
+        block_comment: Some(("/*", "*/")),
+        keywords: &[
+            "select", "from", "where", "insert", "into", "values", "update", "set", "delete", "create", "alter", "drop", "table", "view", "index", "join", "inner", "left", "right", "outer", "full", "cross", "on", "using", "as", "and", "or", "not", "null", "is", "in", "exists", "between", "like", "group", "order", "by", "having", "limit", "offset", "union", "all", "distinct", "case", "when", "then", "else", "end", "primary", "key", "foreign", "references", "default", "unique", "constraint", "check", "begin", "commit", "rollback", "transaction", "with", "returning", "asc", "desc", "true", "false", "if", "cascade", "grant", "revoke",
+            "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE", "CREATE", "ALTER", "DROP", "TABLE", "VIEW", "INDEX", "JOIN", "INNER", "LEFT", "RIGHT", "OUTER", "FULL", "CROSS", "ON", "USING", "AS", "AND", "OR", "NOT", "NULL", "IS", "IN", "EXISTS", "BETWEEN", "LIKE", "GROUP", "ORDER", "BY", "HAVING", "LIMIT", "OFFSET", "UNION", "ALL", "DISTINCT", "CASE", "WHEN", "THEN", "ELSE", "END", "PRIMARY", "KEY", "FOREIGN", "REFERENCES", "DEFAULT", "UNIQUE", "CONSTRAINT", "CHECK", "BEGIN", "COMMIT", "ROLLBACK", "TRANSACTION", "WITH", "RETURNING", "ASC", "DESC", "TRUE", "FALSE", "IF", "CASCADE", "GRANT", "REVOKE",
+        ],
+        types: &[
+            "integer", "int", "smallint", "bigint", "serial", "bigserial", "decimal", "numeric", "real", "float", "double", "precision", "char", "varchar", "text", "boolean", "bool", "date", "time", "timestamp", "timestamptz", "interval", "uuid", "json", "jsonb", "blob", "bytea",
+            "INTEGER", "INT", "SMALLINT", "BIGINT", "SERIAL", "BIGSERIAL", "DECIMAL", "NUMERIC", "REAL", "FLOAT", "DOUBLE", "PRECISION", "CHAR", "VARCHAR", "TEXT", "BOOLEAN", "BOOL", "DATE", "TIME", "TIMESTAMP", "TIMESTAMPTZ", "INTERVAL", "UUID", "JSON", "JSONB", "BLOB", "BYTEA",
+        ],
+        quotes: &['\''],
+        char_literal_only: false,
+        markdown: false,
+    },
+    // Terraform is HCL with its own blocks and meta-arguments.
+    Lang {
+        name: "hcl",
+        exts: &["hcl", "tf", "tfvars"],
+        files: &[],
+        line_comment: &["#", "//"],
+        block_comment: Some(("/*", "*/")),
+        keywords: &["resource", "data", "variable", "output", "module", "provider", "locals", "terraform", "backend", "required_providers", "lifecycle", "provisioner", "connection", "moved", "import", "removed", "check", "for_each", "count", "depends_on", "dynamic", "content", "for", "in", "if", "true", "false", "null"],
+        types: &["string", "number", "bool", "list", "map", "set", "object", "tuple", "any"],
+        quotes: &['"'],
+        char_literal_only: false,
+        markdown: false,
+    },
+    Lang {
         name: "markdown",
         exts: &["md", "markdown"],
         files: &[],
@@ -203,6 +234,10 @@ pub fn filetype(path: &Path) -> Option<&'static str> {
         "ini" => "dosini",
         "cfg" => "cfg",
         "txt" => "text",
+        // Neovim calls an empty `.tf` file `tf` (TinyFugue) and looks at
+        // the text; kiri goes by the name only.
+        "tf" => "terraform",
+        "tfvars" => "terraform-vars",
         _ => return detect(path).map(|l| l.name),
     })
 }
@@ -215,6 +250,7 @@ pub fn for_filetype(ft: &str) -> Option<&'static Lang> {
         "zsh" | "bash" => "sh",
         "dosini" | "cfg" => "toml",
         "jsonc" => "json",
+        "terraform" | "terraform-vars" => "hcl",
         ft => ft,
     })
 }
@@ -224,7 +260,18 @@ pub fn commentstring(ft: &str) -> String {
     match ft {
         "markdown" => "<!-- %s -->".into(),
         "dosini" => "; %s".into(),
+        // Neovim has no ftplugin for it.
+        "terraform-vars" => String::new(),
         _ => for_filetype(ft).and_then(|l| l.line_comment.first()).map(|c| format!("{c} %s")).unwrap_or_default(),
+    }
+}
+
+/// ('tabstop', 'softtabstop', 'shiftwidth', 'expandtab') that the ftplugin
+/// of a file type sets in Neovim, for the types that set them.
+pub fn indent(ft: &str) -> Option<(usize, usize, usize, bool)> {
+    match ft {
+        "hcl" | "terraform" => Some((2, 2, 2, true)),
+        _ => None,
     }
 }
 
@@ -379,5 +426,33 @@ mod tests {
         assert!(!st);
         assert_eq!(t[0], Tok::Comment);
         assert_eq!(t[5], Tok::Normal);
+    }
+
+    #[test]
+    fn terraform() {
+        let ft = |p: &str| filetype(Path::new(p));
+        assert_eq!((ft("main.tf"), ft("prod.tfvars"), ft("a/config.hcl")), (Some("terraform"), Some("terraform-vars"), Some("hcl")));
+        assert_eq!((commentstring("terraform"), commentstring("hcl"), commentstring("terraform-vars")), ("# %s".into(), "# %s".into(), String::new()));
+        assert_eq!((indent("terraform"), indent("terraform-vars")), (Some((2, 2, 2, true)), None));
+        let lang = for_filetype("terraform-vars").unwrap();
+        let chars: Vec<char> = "resource \"x\" { count = 2 } // c".chars().collect();
+        let t = highlight(lang, &chars, &mut false);
+        assert_eq!((t[0], t[9], t[15], t[23], t[27]), (Tok::Keyword, Tok::Str, Tok::Keyword, Tok::Number, Tok::Comment));
+    }
+
+    #[test]
+    fn sql() {
+        assert_eq!(filetype(Path::new("db/schema.sql")), Some("sql"));
+        assert_eq!(filetype(Path::new("Q.SQL")), Some("sql"));
+        assert_eq!(commentstring("sql"), "-- %s");
+        let lang = for_filetype("sql").unwrap();
+        let chars: Vec<char> = "select name from users WHERE id = 'x' -- c".chars().collect();
+        let mut st = false;
+        let t = highlight(lang, &chars, &mut st);
+        assert_eq!(t[0], Tok::Keyword);
+        assert_eq!(t[23], Tok::Keyword); // WHERE
+        let s = chars.iter().position(|&c| c == '\'').unwrap();
+        assert_eq!(t[s], Tok::Str);
+        assert_eq!(*t.last().unwrap(), Tok::Comment);
     }
 }

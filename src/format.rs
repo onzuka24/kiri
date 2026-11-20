@@ -43,6 +43,8 @@ pub fn comments_for(lang: Option<&Lang>, path: Option<&Path>) -> Comments {
         Some("sh") => &[("#", "b")],
         Some("lua") => &[("---", ""), ("--", "")],
         Some("elixir" | "yaml" | "toml") => &[("#", "")],
+        // `.tfvars` (terraform-vars) has no ftplugin: the default below.
+        Some("hcl") if !path.and_then(|p| p.extension()).is_some_and(|e| e == "tfvars") => &[("//", ""), ("#", "")],
         Some("json") => &[],
         Some("markdown") => &[("*", "fb"), ("-", "fb"), ("+", "fb"), (">", "n")],
         _ if path.and_then(|p| p.extension()).is_some_and(|e| e == "txt") => &[("-", "fb"), ("*", "fb"), (">", "n")],
