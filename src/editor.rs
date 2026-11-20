@@ -1276,7 +1276,11 @@ impl Editor {
                 (Pos::new(l, b.col_for_display(l, b.want_col, ts)), Linewise)
             }
             Motion::LineStart => (Pos::new(cur.line, 0), Exclusive),
-            Motion::FirstNonBlank => (fnb(cur.line), Exclusive),
+            Motion::FirstNonBlank => {
+                // Vim: on a line of blanks, `^` stops at the last blank.
+                let len = b.line_len(cur.line);
+                (Pos::new(cur.line, b.first_non_blank(cur.line).min(len.saturating_sub(1))), Exclusive)
+            }
             Motion::LineEnd => {
                 let l = (cur.line + n - 1).min(last);
                 let end = if matches!(self.mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock) { b.line_len(l) } else { b.line_len(l).saturating_sub(1) };
