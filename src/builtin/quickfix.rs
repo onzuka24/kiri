@@ -8,15 +8,20 @@
 //! An 'errorformat' item becomes one regex (`compile`), tried on each line
 //! of the output in order; a line that no item matches is an entry with
 //! its text only (not "valid": `:cnext` passes it), as in Vim.
+//!
+//! The lines of the entries get signs in the sign column ('signcolumn'):
+//! each buffer keeps its own (`Buffer::signs`), given again whenever the
+//! list changes and when a file is opened.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 
 use regex::Regex;
 
-use crate::buffer::Pos;
-use crate::editor::Editor;
+use crate::buffer::{self, Pos};
+use crate::editor::{Editor, Mode};
 use crate::window::{View, Window};
 
 /// Neovim's default 'errorformat'.
@@ -60,6 +65,8 @@ pub struct Quickfix {
     buf: Option<usize>,
     /// The lint thread, made when 'lint' is first used.
     lint: Option<Lint>,
+    /// The signs of the entries, by the real path of their file.
+    signs: HashMap<PathBuf, Vec<buffer::Sign>>,
 }
 
 impl Quickfix {
@@ -388,6 +395,37 @@ fn window_line(e: &Entry) -> String {
     format!("{}|{}{}| {}", name(e), place(e), types(e), text(e))
 }
 
+/// The sign of an entry: one without a type is an error (as `:clist`).
+fn sign_kind(e: &Entry) -> char {
+    match e.kind {
+        '\0' | 'e' | 'E' => 'E',
+        'w' | 'W' => 'W',
+        _ => 'I',
+    }
+}
+
+/// The key the signs of a file are kept by: its real path if it has one.
+fn sign_key(p: &Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+/// The signs of the valid entries with a line, by file: one per line, an
+/// error before a warning before the rest, else the first entry.
+fn signs(entries: &[Entry]) -> HashMap<PathBuf, Vec<buffer::Sign>> {
+    let mut keys: HashMap<&Path, PathBuf> = HashMap::new();
+    let mut out: HashMap<PathBuf, Vec<buffer::Sign>> = HashMap::new();
+    for (i, e) in entries.iter().enumerate() {
+        let Some(p) = e.path.as_deref().filter(|_| e.valid && e.line > 0) else { continue };
+        let key = keys.entry(p).or_insert_with(|| sign_key(p)).clone();
+        out.entry(key).or_default().push(buffer::Sign { line: e.line - 1, kind: sign_kind(e), entry: i });
+    }
+    for v in out.values_mut() {
+        v.sort_by_key(|s| (s.line, "EWI".find(s.kind), s.entry));
+        v.dedup_by_key(|s| s.line);
+    }
+    out
+}
+
 /// The byte column `col` (from 1) of `line` as a char index.
 fn char_col(line: &str, col: usize) -> usize {
     line.char_indices().take_while(|&(b, _)| b < col.saturating_sub(1)).count()
@@ -596,10 +634,38 @@ impl Editor {
     fn qf_set(&mut self, entries: Vec<Entry>) {
         self.qf.idx = entries.iter().position(|e| e.valid).unwrap_or(0);
         self.qf.entries = entries;
+        self.qf.signs = signs(&self.qf.entries);
+        for i in 0..self.bufs.len() {
+            self.bufs[i].signs = self.qf_signs(self.bufs[i].path.as_deref());
+        }
         if let Some(bi) = self.qf_buffer_index() {
             self.qf_fill(bi);
             self.qf_show_current();
         }
+        // The sign column may have come or gone: the text is narrower or wider.
+        self.sync_layout();
+    }
+
+    /// The signs of the file `p` under the list (for a buffer being opened).
+    pub(crate) fn qf_signs(&self, p: Option<&Path>) -> Vec<buffer::Sign> {
+        if self.qf.signs.is_empty() {
+            return Vec::new();
+        }
+        p.and_then(|p| self.qf.signs.get(&sign_key(p))).cloned().unwrap_or_default()
+    }
+
+    /// With 'lint', the cursor resting in Normal mode on a line with an
+    /// entry shows the entry on the message line, unless another message
+    /// is showing (kiri's own, as ALE does). Only with a screen (#52).
+    pub(crate) fn lint_echo(&mut self) {
+        if !self.set.lint || !self.has_screen || self.msg.is_some() || self.mode != Mode::Normal || !self.pending.is_empty() {
+            return;
+        }
+        let b = self.buf();
+        let Some(e) = b.signs.iter().find(|s| s.line == b.cursor.line).and_then(|s| self.qf.entries.get(s.entry)) else { return };
+        let t = types(e);
+        let m = if t.is_empty() { text(e) } else { format!("{}: {}", t.trim_start(), text(e)) };
+        self.info(m);
     }
 
     /// The buffer the list is shown in, if it is still there.
@@ -665,7 +731,7 @@ impl Editor {
                 self.save_view();
                 let w = &self.wins[self.win_idx(self.win)];
                 let (jumps, alt) = (w.jumps.clone(), w.alt);
-                self.wins.push(Window { id, buf: bi, view: View::of(&self.bufs[bi]), jumps, alt });
+                self.wins.push(Window { id, buf: bi, view: View::of(&self.bufs[bi]), jumps, alt, opt: self.set.win, scb_pos: 0 });
                 self.prev_win = Some(self.win);
                 self.win = id;
                 self.load_view();
@@ -928,6 +994,51 @@ mod tests {
         assert_eq!(qw.view.cursor.line, 4);
         e.run_ex("cclose");
         assert_eq!(e.wins.len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The signs: per buffer, one per line (an error wins), given to a file
+    /// opened later, gone with the list. With 'lint', the entry of the
+    /// cursor's line shows on the message line.
+    #[test]
+    fn signs_and_echo() {
+        let dir = files("signs");
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        let out = format!("{0}:2:w:also two\n{0}:2:e:bad two\n{0}:4:w:four\n{0}:5:x:five\nnoise\n{1}:1:e:in b\n", a.display(), b.display());
+        std::fs::write(dir.join("errors"), out).unwrap();
+        let mut e = ed(&dir);
+        e.run_ex("set efm=%f:%l:%t:%m");
+        let signs = |e: &Editor| e.buf().signs.iter().map(|s| (s.line + 1, s.kind, s.entry)).collect::<Vec<_>>();
+        assert_eq!(e.gutter_width(), 4);
+        e.run_ex("silent make!");
+        assert_eq!(signs(&e), [(2, 'E', 1), (4, 'W', 2), (5, 'I', 3)]);
+        assert_eq!(e.gutter_width(), 6);
+        e.run_ex(&format!("e {}", b.display()));
+        assert_eq!(signs(&e), [(1, 'E', 5)]);
+        e.run_ex("e #");
+        // The message: only with 'lint' and a screen.
+        e.has_screen = true;
+        e.msg = None;
+        e.feed_str("j");
+        assert_eq!(e.msg, None);
+        e.run_ex("silent! set lint");
+        let msg = |e: &mut Editor, keys: &str| {
+            e.feed_str(keys);
+            e.msg.as_ref().map(|m| m.0.clone()).unwrap_or_default()
+        };
+        assert_eq!(msg(&mut e, "k"), "");
+        assert_eq!(msg(&mut e, "j"), "error: bad two");
+        assert_eq!(msg(&mut e, "l"), "error: bad two");
+        assert_eq!(msg(&mut e, "j"), "");
+        assert_eq!(msg(&mut e, "j"), "warning: four");
+        assert_eq!(msg(&mut e, "j"), "x: five");
+        // Another message is not covered.
+        assert_eq!(msg(&mut e, ":set lint?<CR>").trim(), "lint");
+        // A new list without entries takes the signs and the column away.
+        e.run_ex("set makeprg=true");
+        e.run_ex("silent make!");
+        assert!(e.buf().signs.is_empty());
+        assert_eq!(e.gutter_width(), 4);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

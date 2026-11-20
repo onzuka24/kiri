@@ -10,6 +10,7 @@ use crossterm::queue;
 use unicode_width::UnicodeWidthStr;
 
 use crate::buffer::{char_width, Buffer, Pos};
+use crate::builtin::diffview;
 use crate::editor::{CmdKind, Editor, Mode};
 use crate::search;
 use crate::settings::ListChars;
@@ -143,7 +144,7 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
             continue;
         }
         let (bi, view) = ed.win_state(id);
-        draw_window(&mut f, ed, &ed.bufs[bi], view, r, id == ed.win);
+        draw_window(&mut f, ed, &ed.bufs[bi], view, r, id == ed.win, diffview::shown(ed, id));
     }
 
     // Command / message line(s).
@@ -262,14 +263,31 @@ fn list_cell((first, fill, last): ListSym, k: usize, width: usize) -> char {
 /// The colour of the marks 'showmarks' shows.
 const MARK: Color = Color::Cyan;
 
+/// The colour of a sign: errors red, warnings yellow, the others blue.
+fn sign_colour(kind: char) -> Color {
+    match kind {
+        'E' => Color::Red,
+        'W' => Color::Yellow,
+        _ => Color::Blue,
+    }
+}
+
 /// The colour of text in the deep fog: grey, still readable.
 const FOG: Color = Color::AnsiValue(244);
+
+/// Diff mode: the backgrounds of added and changed lines and of the
+/// changed text in them (Neovim's DiffAdd, DiffChange, DiffText), and the
+/// filler rows (DiffDelete).
+const DIFF_ADD: Color = Color::AnsiValue(22);
+const DIFF_CHANGE: Color = Color::AnsiValue(239);
+const DIFF_TEXT: Color = Color::AnsiValue(30);
+const DIFF_DELETE: Style = Style { fg: Some(Color::Red), bg: None, bold: true, reverse: false };
 
 fn list_style(st: Style) -> Style {
     Style { fg: Some(Color::DarkGrey), ..st }
 }
 
-fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, active: bool) {
+fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, active: bool, diff: Option<diffview::Shown>) {
     let ts = b.opt.tabstop;
     let list = ed.set.list.then(|| ListChars::parse(&ed.set.listchars).unwrap_or_default());
     let (ox, oy) = (r.x, r.y);
@@ -290,6 +308,8 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
     } else {
         Vec::new()
     };
+    // The sign column (#16): 'signcolumn', and the buffer has signs.
+    let signs = window::shows_signs(b, &ed.set);
     // Deep fog: the line ranges changed from outside (few: one per edit).
     let fog: Vec<(usize, usize)> = if ed.set.deepfog { b.fog_spans() } else { Vec::new() };
     // A directory listing (#14): per line, a directory? marked?
@@ -316,8 +336,22 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
     let x0 = ox + gw;
     let nontext = Style::fg(Color::Blue);
     let (mut row, mut l) = (0, top);
+    let mut filled = None;
     while row < text_h {
         let y = oy + row;
+        // Diff mode: filler rows above the line, where the other side has
+        // lines this one has not.
+        if let Some(d) = diff.as_ref().filter(|_| filled != Some(l)) {
+            filled = Some(l);
+            let n = if l == top { d.topfill } else { d.align.fill_above(d.side, l) }.min(text_h - row);
+            for k in 0..n {
+                for x in x0..ox + text_w {
+                    f.put(x, y + k, "-", DIFF_DELETE);
+                }
+            }
+            row += n;
+            continue;
+        }
         if l >= nlines {
             f.put(ox, y, "~", nontext);
             row += 1;
@@ -325,6 +359,9 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
         }
         let is_cur = l == cursor.line;
         let line_bg = if ed.set.cursorline && is_cur { Some(Color::AnsiValue(236)) } else { None };
+        let kind = diff.as_ref().and_then(|d| d.align.kind(d.side, l));
+        let diff_bg = kind.map(|k| if k == diffview::Kind::Added { DIFF_ADD } else { DIFF_CHANGE });
+        let text_bg = diff_bg.or(line_bg);
         // Screen rows of this line in the window: all of it, less the rows
         // scrolled off the top line, cut at the bottom.
         let skip = if wrap && l == top { view.skip } else { 0 };
@@ -336,8 +373,13 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
                     f.put(ox + x, y + k, " ", Style { bg: Some(bg), ..Default::default() });
                 }
             }
+            if let Some(bg) = diff_bg {
+                for x in x0..ox + text_w {
+                    f.put(x, y + k, " ", Style { bg: Some(bg), ..Default::default() });
+                }
+            }
         }
-        let mw = if ed.set.showmarks { 2 } else { 0 };
+        let mw = if ed.set.showmarks || signs { 2 } else { 0 };
         if gw > mw && skip == 0 {
             let num = if ed.set.relativenumber && !is_cur { l.abs_diff(cursor.line) } else { l + 1 };
             let s = format!("{:>width$} ", num, width = gw - mw - 1);
@@ -345,16 +387,20 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
             f.text_until(ox + mw, y, &s, st, ox + gw);
         }
         if mw > 0 && gw >= mw && skip == 0 {
-            let m = marks.iter().find(|(ml, _)| *ml == l).map_or(' ', |&(_, c)| c);
-            f.text_until(ox, y, &format!("{m} "), Style { fg: Some(MARK), bg: line_bg, ..Default::default() }, ox + mw);
+            // A sign wins over a mark on the same line.
+            let (s, fg) = match b.signs.iter().find(|s| s.line == l).filter(|_| signs) {
+                Some(s) => (format!("{}>", s.kind), sign_colour(s.kind)),
+                None => (format!("{} ", marks.iter().find(|(ml, _)| *ml == l).map_or(' ', |&(_, c)| c)), MARK),
+            };
+            f.text_until(ox, y, &s, Style { fg: Some(fg), bg: line_bg, ..Default::default() }, ox + mw);
         }
         let len = b.line_len(l);
         let chars: Vec<char> = b.line_slice(l).chars().collect();
-        let mut styles = vec![Style { bg: line_bg, ..Default::default() }; len + 1];
+        let mut styles = vec![Style { bg: text_bg, ..Default::default() }; len + 1];
         if let Some(lang) = lang {
             if len <= MAX_HL_LEN {
                 for (i, t) in syntax::highlight(lang, &chars, &mut in_block).into_iter().enumerate() {
-                    styles[i] = Style { bg: line_bg, ..tok_style(t) };
+                    styles[i] = Style { bg: text_bg, ..tok_style(t) };
                 }
             }
         }
@@ -377,6 +423,16 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
         if ed.set.ideographicspace {
             for (i, _) in chars.iter().enumerate().filter(|(_, c)| **c == '\u{3000}') {
                 styles[i].bg = Some(Color::DarkGreen);
+            }
+        }
+        // The changed text of a changed line.
+        if let (Some(d), Some(diffview::Kind::Changed(o))) = (&diff, kind) {
+            if len <= MAX_HL_LEN {
+                for r in diffview::inline(&b.line_cow(l), &ed.bufs[d.other].line_cow(o)).0 {
+                    for st in styles.iter_mut().take(r.end.min(len)).skip(r.start) {
+                        st.bg = Some(DIFF_TEXT);
+                    }
+                }
             }
         }
         let mut mark = |s: usize, e: usize, st: Style| {
@@ -669,6 +725,8 @@ pub fn cursor_cell(ed: &Editor) -> Pos {
     if tab_end {
         dcol += char_width('\t', dcol, ts) - 1;
     }
+    // Diff mode: the filler rows above it.
+    let fill = diffview::fill_rows(ed, ed.win, b.top, cur.line);
     if ed.set.wrap {
         let tw = r.text_w().saturating_sub(gw).max(2);
         let (crow, ccol) = wrap::place(b, cur.line, cur.col, tw, ts);
@@ -678,11 +736,11 @@ pub fn cursor_cell(ed: &Editor) -> Pos {
             at += char_width('\t', d, ts) - 1;
         }
         let above: usize = (b.top..cur.line).map(|l| wrap::rows(b, l, tw, ts)).sum();
-        let y = (above + at / tw).saturating_sub(b.skip).min(r.text_h().saturating_sub(1));
+        let y = (above + fill + at / tw).saturating_sub(b.skip).min(r.text_h().saturating_sub(1));
         return Pos::new(r.y + y, r.x + gw + at % tw);
     }
     let x = (gw + dcol.saturating_sub(b.left)).min(r.text_w().saturating_sub(1));
-    let y = cur.line.saturating_sub(b.top).min(r.text_h().saturating_sub(1));
+    let y = (cur.line.saturating_sub(b.top) + fill).min(r.text_h().saturating_sub(1));
     Pos::new(r.y + y, r.x + x)
 }
 

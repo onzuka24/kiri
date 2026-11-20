@@ -54,9 +54,15 @@ pub struct Settings {
     /// After a file is written, run its 'makeprg' in the background and
     /// fill the quickfix list (#16). kiri only (`silent! set …`); off.
     pub lint: bool,
+    /// `auto` (shown when the buffer has signs), `yes` or `no`: the two
+    /// cells left of the line numbers for the signs of the quickfix
+    /// entries (#16). 'showmarks' uses the same two cells.
+    pub signcolumn: String,
     /// The global values of the options each buffer has its own copy of:
     /// what a new buffer starts with.
     pub buf: BufOpts,
+    /// The global values of the options each window has its own copy of.
+    pub win: crate::window::WinOpts,
 }
 
 /// Options that are local to a buffer. `:set` changes the buffer's copy and
@@ -207,7 +213,9 @@ impl Default for Settings {
             makeprg: "make".into(),
             errorformat: crate::builtin::quickfix::DEFAULT_EFM.into(),
             lint: false,
+            signcolumn: "auto".into(),
             buf: BufOpts::default(),
+            win: Default::default(),
         }
     }
 }
@@ -219,11 +227,11 @@ pub enum Opt<'a> {
 }
 
 /// The names shown by `:set` without arguments, in this order.
-pub const ALL: [&str; 40] = [
+pub const ALL: [&str; 41] = [
     "number", "relativenumber", "tabstop", "shiftwidth", "expandtab", "autoindent", "smartindent", "ignorecase", "smartcase", "hlsearch", "incsearch", "wrapscan", "scrolloff", "syntax",
     "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir", "timeout", "timeoutlen", "softtabstop", "smarttab", "list", "listchars", "clipboard",
     "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks", "showagents",
-    "makeprg", "errorformat", "lint",
+    "makeprg", "errorformat", "lint", "signcolumn",
 ];
 
 /// A set of options that `:set` arguments can be applied to.
@@ -263,6 +271,7 @@ pub trait Options {
                     match k {
                         "listchars" | "lcs" => drop(ListChars::parse(v)?),
                         "clipboard" | "cb" if v.split(',').any(|x| !matches!(x, "" | "unnamed" | "unnamedplus")) => return Err(format!("E474: Invalid argument: {a}")),
+                        "signcolumn" | "scl" if !matches!(v, "auto" | "yes" | "no") => return Err(format!("E474: Invalid argument: {a}")),
                         _ => {}
                     }
                     *s = v.to_string();
@@ -294,7 +303,7 @@ pub trait Options {
 
 /// Give option `name` of `to` the value it has in `from` (`:set` changes
 /// the buffer's value, then makes the global one the same).
-pub fn copy_opt(from: &mut BufOpts, to: &mut BufOpts, name: &str) {
+pub fn copy_opt(from: &mut impl Options, to: &mut impl Options, name: &str) {
     if let (Some((_, f)), Some((_, t))) = (from.opt(name), to.opt(name)) {
         match (f, t) {
             (Opt::Bool(a), Opt::Bool(b)) => *b = *a,
@@ -308,13 +317,16 @@ pub fn copy_opt(from: &mut BufOpts, to: &mut BufOpts, name: &str) {
 /// The option an argument of `:set` names (`noet`, `et!`, `ts=4`, `ts?`).
 pub fn arg_name(a: &str) -> &str {
     let k = a.split_once('=').map_or(a, |(k, _)| k).trim_end_matches(['?', '!']);
-    [k.strip_prefix("no"), k.strip_prefix("inv")].into_iter().flatten().find(|k| BufOpts::is_local(k)).unwrap_or(k)
+    [k.strip_prefix("no"), k.strip_prefix("inv")].into_iter().flatten().find(|k| BufOpts::is_local(k) || crate::window::WinOpts::is_local(k)).unwrap_or(k)
 }
 
 impl Options for Settings {
     fn opt(&mut self, name: &str) -> Option<(&'static str, Opt<'_>)> {
         if BufOpts::is_local(name) {
             return self.buf.opt(name);
+        }
+        if crate::window::WinOpts::is_local(name) {
+            return self.win.opt(name);
         }
         Some(match name {
             "number" | "nu" => ("number", Opt::Bool(&mut self.number)),
@@ -348,6 +360,7 @@ impl Options for Settings {
             "makeprg" | "mp" => ("makeprg", Opt::Str(&mut self.makeprg)),
             "errorformat" | "efm" => ("errorformat", Opt::Str(&mut self.errorformat)),
             "lint" => ("lint", Opt::Bool(&mut self.lint)),
+            "signcolumn" | "scl" => ("signcolumn", Opt::Str(&mut self.signcolumn)),
             _ => return None,
         })
     }
@@ -398,6 +411,9 @@ mod tests {
             assert!(s.apply(bad).is_err(), "{bad}");
         }
         assert_eq!(s.listchars, "eol:$,tab:>.,trail:_");
+        s.apply("scl=yes").unwrap();
+        assert_eq!(s.signcolumn, "yes");
+        assert!(s.apply("scl=sometimes").is_err());
         s.apply("tm=300 noto \" a comment").unwrap();
         assert!(s.timeoutlen == 300 && !s.timeout);
     }

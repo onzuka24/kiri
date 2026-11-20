@@ -115,7 +115,7 @@ impl Editor {
         self.stash_tab();
         self.bufs.push(self.empty_buffer());
         let bi = self.bufs.len() - 1;
-        self.open_tab(at, Window { id: self.next_win, buf: bi, view: View::of(&self.bufs[bi]), jumps, alt: None });
+        self.open_tab(at, Window { id: self.next_win, buf: bi, view: View::of(&self.bufs[bi]), jumps, alt: None, opt: self.set.win, scb_pos: 0 });
         self.next_win += 1;
         match file {
             Some(p) => self.open(p),
@@ -127,7 +127,7 @@ impl Editor {
     pub fn tab_for_buffer(&mut self, bi: usize) {
         let jumps = self.jumplist().clone();
         self.stash_tab();
-        self.open_tab(self.tab + 1, Window { id: self.next_win, buf: bi, view: View::of(&self.bufs[bi]), jumps, alt: None });
+        self.open_tab(self.tab + 1, Window { id: self.next_win, buf: bi, view: View::of(&self.bufs[bi]), jumps, alt: None, opt: self.set.win, scb_pos: 0 });
         self.next_win += 1;
     }
 

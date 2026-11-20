@@ -194,6 +194,13 @@ pub struct Editor {
     /// Wakes the screen's loop when work on another thread is done (lint);
     /// it then calls `take_background`. None without a screen.
     pub waker: Option<crate::builtin::quickfix::Waker>,
+    /// The active window, its buffer (`Buffer::id`) and top line when the
+    /// last command ended: what 'scrollbind' compares with.
+    pub(crate) scb_last: Option<(usize, usize, usize)>,
+    /// The windows of `:Git blame` (#15, `builtin::git`).
+    pub(crate) blame: Vec<crate::builtin::git::Blame>,
+    /// Diff mode (#15, `builtin::diffview`).
+    pub(crate) diff: crate::builtin::diffview::Diff,
 }
 
 /// A key (or `<Cmd>`) waiting in the typeahead.
@@ -285,7 +292,7 @@ impl Editor {
             text_height: 22,
             width: 80,
             screen: (80, 24),
-            wins: vec![Window { id: 1, buf: 0, view: View::default(), jumps: Default::default(), alt: None }],
+            wins: vec![Window { id: 1, buf: 0, view: View::default(), jumps: Default::default(), alt: None, opt: Default::default(), scb_pos: 0 }],
             win: 1,
             prev_win: None,
             layout: Layout::new(1, 80, 23),
@@ -315,6 +322,9 @@ impl Editor {
             explorer: Default::default(),
             qf: Default::default(),
             waker: None,
+            scb_last: None,
+            blame: Vec::new(),
+            diff: Default::default(),
         }
     }
 
@@ -448,6 +458,7 @@ impl Editor {
         if self.set.deepfog {
             b.fog_base = Some((b.text.clone(), b.empty));
         }
+        b.signs = self.qf_signs(b.path.as_deref());
         b
     }
 
@@ -738,7 +749,10 @@ impl Editor {
             b.want_dirty = false;
         }
         self.sync_other_views();
+        self.lint_echo();
         self.scroll_to_cursor();
+        self.check_scrollbind();
+        self.check_cursorbind();
     }
 
     pub fn clamp_cursor(&mut self) {
@@ -763,6 +777,7 @@ impl Editor {
         let mut v = View::of(b);
         v.scroll_into_view(b, h, tw, so, ts, self.set.wrap);
         v.apply(b);
+        crate::builtin::diffview::scrolled(self);
     }
 
     /// The directory of 'undodir'.
@@ -843,6 +858,10 @@ impl Editor {
         // `<CR>` in the window of the quickfix list goes to the entry.
         if key == Key::Enter && self.pending.is_empty() && self.qf_here() {
             self.qf_enter();
+            return;
+        }
+        // `<CR>` in a blame window shows the commit of the line.
+        if key == Key::Enter && self.pending.is_empty() && crate::builtin::git::blame_enter(self) {
             return;
         }
         self.pending.push(key);
@@ -1021,6 +1040,13 @@ impl Editor {
                 self.touch_undo(v);
             }
             Act::FileInfo => self.file_info(),
+            Act::DiffGetPut(put) => {
+                // The desired column stays (Vim).
+                self.want = Want::Keep;
+                if let Err(e) = crate::builtin::diffview::get_put(self, put, None) {
+                    self.error(e);
+                }
+            }
             Act::Interrupt => self.info("Type  :qa!  and press <Enter> to abandon all changes and exit"),
             Act::Record(r) => self.recording = Some((r, Vec::new())),
             Act::StopRecord => self.stop_recording(),
@@ -1303,6 +1329,10 @@ impl Editor {
                 let col = motion::find_in_line(b, b.cursor, c, fwd, till, n, true)?;
                 return Some((Pos::new(b.cursor.line, col), if fwd { Inclusive } else { Exclusive }));
             }
+            Motion::DiffChange(fwd) => {
+                let l = crate::builtin::diffview::next_change(self, fwd, n)?;
+                return Some((Pos::new(l, 0), Exclusive));
+            }
             Motion::SearchNext(rev) => {
                 let Some(pat) = self.last_search.clone() else {
                     self.error("E35: No previous regular expression");
@@ -1529,7 +1559,7 @@ impl Editor {
                 }
             }
             Motion::SearchPrompt(_) => return None,
-            Motion::Find { .. } | Motion::RepeatFind(_) | Motion::SearchNext(_) | Motion::SearchWord(_) => unreachable!(),
+            Motion::Find { .. } | Motion::RepeatFind(_) | Motion::SearchNext(_) | Motion::SearchWord(_) | Motion::DiffChange(_) => unreachable!(),
         };
         if let Some(w) = screen_want {
             let b = self.bufm();

@@ -24,6 +24,7 @@ CODE = "fn main() {\n    let x = foo(a, b);\n    if x > 1 {\n        bar(\"hi th
 INDENTED = "aaaa bbbb cccc\n      dddd eeee\n  ffff gggg hhhh\n        iiii\njjjj kkkk\n"
 NUMBERED = "".join(f"line {i}\n" for i in range(1, 16))
 LONG = ("alpha beta gamma delta " * 8).strip() + "\nshort\n" + "a" + "あいうえお" * 20 + "\nend\n"
+HUNDRED = "".join(f"{i}\n" for i in range(1, 101))
 TALL = "".join(f"{i} " + ("word " * (8 + 30 * (i % 3 == 0))).strip() + "\n" for i in range(40))
 BLK = "abcdefgh\nab\tcdefg\nあいうえお\nxy\n0123456789\n"
 ASC = "abcdefghijkl\n" * 4
@@ -136,6 +137,10 @@ CASES = [
   # H, M, L and zz / zt / zb count screen rows with 'wrap'.
   *[(TALL, ":set nonu so=0<CR>" + k) for k in ["Lx", "Mx", "Hx", "GHx", "GMx", "20jztHx", "20jzbLx", "20jzzHx", "20jzzLx",
                                                 "20jzzMx", "<C-e>Hx", "3<C-e>Lx", "G<C-y>Lx", "20Gzt<C-y>Hx"]],
+  # 'scrollbind' (#15): the other window scrolls as many lines, its cursor in view.
+  *[(HUNDRED, ":set so=0 scb<CR>:vsplit<CR>" + k) for k in ["5<C-e><C-w>wx", "G<C-w>wx", "5<C-e><C-w>w2<C-y><C-w>wx", "<C-d><C-w>wx",
+                                                              ":set so=3<CR>5<C-e><C-w>wx", ":set so=3<CR>25G<C-w>wx", ":setlocal noscb<CR>G<C-w>wx",
+                                                              ":vnew<CR>i1<CR>2<CR>3<Esc><C-w>w30<C-e><C-w>w<C-w>wx"]],
   # A count on the last line fails for doubled operators (#46); elsewhere it stops at the end.
   *[("one two\nthree four\nfive six\n", k) for k in ["G3>>", "G2>>", "G3dd", "G3gUU", "G2yyp", "G3ccx<Esc>", "G2<<", "G3g~~",
                                                      "j3>>", "j3dd", "j5dd", "Gdd", "G3dd.", "G3ddx", "G1dd"]],
@@ -312,6 +317,17 @@ CASES += [(NUMBERED, k) for k in [
     ":tab split<CR>:tabmove 0<CR>jddgtx", ":tabnew<CR>:tabmove 0<CR>gtjx", ":tabnew<CR>:tabm -1<CR>:tabnext 2<CR>x", "3G<C-w>sgg<C-w>Tddgtx", "3G<C-w>s<C-w>Tgtx",
     "<C-w>T", ":sp<CR>:tab split<CR>:tabclose<CR>jx", ":tabnew<CR>:tabnew<CR>:tabonly<CR>:tabclose<CR>", ":tab split<CR>:tab split<CR>:tabclose 1<CR>jx",
     "3G:tabnew<CR>:tabnext<CR>:tabclose $<CR>x", ":tabnew<CR>:$tabnext<CR>:tabN<CR>jx", ":tabedit<CR>:tabr<CR>:tabl<CR>:tabfir<CR>x", "qagTxq:tabnew<CR>@a", ":tabnew<CR>:close<CR>jx", "3G:tab split<CR><C-w>cx", ":tabnew<CR><C-w>qjx", ":close<CR>x",
+]]
+# Diff mode (#15): the file against a buffer typed in a window on its left
+# (one line changed, one only in the file, one only in the other). The keys
+# end in the file's window. The text is short: Neovim folds long unchanged
+# runs, and kiri has no folds.
+DIFFT = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n"
+DIFFSETUP = ":diffthis<CR>:vnew<CR>ione<CR>TWO<CR>three<CR>five<CR>six<CR>new<CR>seven<CR>eight<Esc>:diffthis<CR><C-w>l"
+CASES += [(DIFFT, DIFFSETUP + k) for k in [
+    "gg]c", "gg]c]c", "gg]c]c]c", "gg]c]c]c]c", "gg3]c", "gg9]c", "G[c", "G2[c", "G9[c", "4G[c", "ggd]c", "Gd[c", "gg]cdo", "4Gdo", "7Gdo",
+    "8Gdo", "ggdo", "gg]cdou", ":%diffget<CR>", ":2,4diffget<CR>", ":%diffget<CR>u", "<C-w>hgg]cdp<C-w>l", "<C-w>h4Gdp<C-w>l",
+    "<C-w>hGdp<C-w>l", "<C-w>h6Gdp<C-w>l", "<C-w>h6Gdpj<C-w>l", "<C-w>h6Gdpjk<C-w>l", "<C-w>h4G<C-w>lx", ":diffoff<CR>gg]cx", ":diffoff!<CR>4Gdox", "gg]c]cx", "5Gjdo",
 ]]
 # Differences from Neovim that are accepted, with the reason.
 KNOWN = {
