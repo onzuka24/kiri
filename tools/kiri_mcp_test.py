@@ -225,6 +225,18 @@ body = "\n".join(l.split("\t", 1)[1] for l in whole.split("\n\n(")[0].splitlines
 check("B rewrites the whole file", b.tool("kiri_write", path="f.py", content=body.replace("return 30", "return 31") + "\n")[1], False)
 check("B commits", b.tool("kiri_commit", message="B: 31")[1], False)
 check("only the changed line", [l for l in git("show", "--format=", "HEAD").splitlines() if l[:1] in "+-" and l[:3] not in ("+++", "---")], ["-    return 30", "+    return 31"])
+# The user undoes an agent's change in the editor: it is not committed.
+a.tool("kiri_replace", path="f.py", old_text="return 20", new_text="return 21", save=True)   # (not there: no-op)
+a.tool("kiri_replace", path="f.py", old_text="def three():", new_text="def three():  # by A")
+a.tool("kiri_replace", path="f.py", old_text="def one():", new_text="def one():  # by A")
+os.write(fd, b"u"); time.sleep(0.3)   # the user takes back the last one
+text, err = a.tool("kiri_commit", message="A: three")
+check("an undone change is left out", ("Not committed, because they were undone" in text, err), (True, False))
+check("only the change still in the editor", [l for l in git("show", "--format=", "HEAD").splitlines() if l[:1] in "+-" and l[:3] not in ("+++", "---")], ["-def three():", "+def three():  # by A"])
+check("HEAD is the editor", git("status", "--porcelain", "--untracked-files=no"), "")
+a.tool("kiri_replace", path="f.py", old_text="def three():  # by A", new_text="def three():")
+os.write(fd, b"u"); time.sleep(0.3)
+check("all undone: nothing to commit", "were undone in the editor" in a.tool("kiri_commit", message="x")[0], True)
 # Only some files; a file outside any repository.
 a.tool("kiri_insert", path="notes.txt", line=2, text="more"); a.tool("kiri_replace", path="f.py", old_text="return 10", new_text="return 11")
 check("commit one file of two", a.tool("kiri_commit", message="A: notes", paths=["notes.txt"])[1], False)

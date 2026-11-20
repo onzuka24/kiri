@@ -32,6 +32,15 @@ each group adds 1 to VERSION, so the agents meet on the same lines.
     three-kiri-commit  three agents at once in one kiri session; each
                        commits its own changes (kiri_commit)
 
+Comparison 4 (`debug/...`): a job that needs several rounds of thinking.
+mathbox.py has twelve functions with bugs, four in each of three groups,
+and a test file per group that fails. The agents run the tests (exactly
+`python3 test_<group>.py`, nothing else), fix, and run them again; each
+function they fix goes into the FIXED list at the end of the file.
+    one-standard, one-kiri, three-standard, three-kiri-commit  (as above)
+The tests read the file on disk: with kiri, edits count once saved. With
+three agents, one agent's half-done work can break another's test run.
+
 Each run is checked by a test the agents do not see. What is recorded: wall
 time, turns, cost, tokens, tool calls and failed tool calls (for kiri, the
 conflicts the bridge reports), and whether the result is right.
@@ -372,6 +381,250 @@ def task_toolkit(d, solved=()):
         ''')
     return check
 
+# Comparison 4: (name, buggy source, right source, visible tests, hidden tests).
+DEBUG = {
+    "text": [
+        ("wrap", '''def wrap(text, width):
+    """Greedy word wrap: the words of `text` (split on whitespace) in lines
+    of at most `width` characters, joined by single spaces. A word longer
+    than `width` stands on a line of its own."""
+    lines, line = [], ""
+    for word in text.split():
+        if line and len(line) + len(word) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = f"{line} {word}" if line else word
+    if line:
+        lines.append(line)
+    return lines
+''', "if line and len(line) + 1 + len(word) > width:",
+         ["wrap('aa bb cc', 5) == ['aa bb', 'cc']", "wrap('aaa bb', 5) == ['aaa', 'bb']", "wrap('', 4) == []"],
+         ["wrap('a b c d', 3) == ['a b', 'c d']", "wrap('abcdefg hi', 4) == ['abcdefg', 'hi']"]),
+        ("camel_to_snake", '''def camel_to_snake(name):
+    """CamelCase or camelCase to snake_case. A run of capitals is one word,
+    except for its last capital when a lower-case letter follows:
+    'HTTPServer' gives 'http_server', 'getHTTP' gives 'get_http'."""
+    out = []
+    for i, c in enumerate(name):
+        if c.isupper() and i > 0:
+            out.append("_")
+        out.append(c.lower())
+    return "".join(out)
+''', None,
+         ["camel_to_snake('CamelCase') == 'camel_case'", "camel_to_snake('HTTPServer') == 'http_server'", "camel_to_snake('getHTTP') == 'get_http'"],
+         ["camel_to_snake('aB') == 'a_b'", "camel_to_snake('ABCDef') == 'abc_def'", "camel_to_snake('x') == 'x'"]),
+        ("count_vowels", '''def count_vowels(text):
+    """Number of vowels (a, e, i, o, u, in either case) in `text`."""
+    return sum(1 for c in text if c in "aeiou")
+''', 'return sum(1 for c in text if c.lower() in "aeiou")',
+         ["count_vowels('Hello World') == 3", "count_vowels('AEIOU') == 5"], ["count_vowels('xyz') == 0", "count_vowels('Banana') == 3"]),
+        ("normalize_spaces", '''def normalize_spaces(text):
+    """`text` with every run of spaces made one space, and no spaces at
+    either end."""
+    return text.replace("  ", " ").strip()
+''', None,
+         ["normalize_spaces('  a    b  ') == 'a b'", "normalize_spaces('a b') == 'a b'"], ["normalize_spaces('a      b   c') == 'a b c'", "normalize_spaces('   ') == ''"]),
+    ],
+    "numbers": [
+        ("parse_duration", '''def parse_duration(text):
+    """Seconds in a duration like '1h30m', '45s' or '2h5m10s' (hours,
+    minutes and seconds, each optional, in that order)."""
+    m = re.fullmatch(r"(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+)s)?", text)
+    if not m or not text:
+        raise ValueError(f"bad duration: {text!r}")
+    h, mi, s = (int(g) if g else 0 for g in m.groups())
+    return h * 3600 + mi * 100 + s
+''', "return h * 3600 + mi * 60 + s",
+         ["parse_duration('1h30m') == 5400", "parse_duration('45s') == 45", "raises(ValueError, parse_duration, 'x')"],
+         ["parse_duration('2h5m10s') == 7510", "parse_duration('7m') == 420", "raises(ValueError, parse_duration, '')"]),
+        ("mean_of_positive", '''def mean_of_positive(values):
+    """Mean of the values greater than 0; None if there are none."""
+    pos = [v for v in values if v > 0]
+    if not pos:
+        return None
+    return sum(pos) / len(values)
+''', "return sum(pos) / len(pos)",
+         ["mean_of_positive([2, -1, 4]) == 3", "mean_of_positive([-1, 0]) is None"], ["mean_of_positive([5]) == 5", "mean_of_positive([1, 2, 0, -3, 3]) == 2"]),
+        ("roman", '''def roman(n):
+    """`n` (1 to 3999) in Roman numerals: roman(1994) == 'MCMXCIV'."""
+    table = [(1000, "M"), (500, "D"), (100, "C"), (50, "L"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")]
+    out = ""
+    for value, letters in table:
+        while n >= value:
+            out += letters
+            n -= value
+    return out
+''', None,
+         ["roman(1994) == 'MCMXCIV'", "roman(4) == 'IV'", "roman(3999) == 'MMMCMXCIX'"], ["roman(40) == 'XL'", "roman(400) == 'CD'", "roman(1) == 'I'"]),
+        ("round_to", '''def round_to(x, step):
+    """`x` rounded to the nearest multiple of `step` (> 0); a half goes up:
+    round_to(7, 5) == 5, round_to(8, 5) == 10, round_to(-7, 5) == -5."""
+    return int(x / step) * step
+''', "return math.floor(x / step + 0.5) * step",
+         ["round_to(7, 5) == 5", "round_to(8, 5) == 10", "round_to(-7, 5) == -5"], ["round_to(2.5, 5) == 5", "round_to(-8, 5) == -10", "round_to(0.26, 0.5) == 0.5"]),
+    ],
+    "lists": [
+        ("merge_sorted", '''def merge_sorted(a, b):
+    """The items of the sorted lists `a` and `b`, in one sorted list."""
+    out, i, j = [], 0, 0
+    while i < len(a) and j < len(b):
+        if a[i] <= b[j]:
+            out.append(a[i])
+            i += 1
+        else:
+            out.append(b[j])
+            j += 1
+    return out + a[i:]
+''', "return out + a[i:] + b[j:]",
+         ["merge_sorted([1, 4], [2, 3, 5]) == [1, 2, 3, 4, 5]", "merge_sorted([], [1]) == [1]"], ["merge_sorted([5, 6], [1]) == [1, 5, 6]", "merge_sorted([], []) == []"]),
+        ("window_max", '''def window_max(items, k):
+    """The largest item of each run of `k` neighbours, from the left:
+    window_max([1, 3, 2, 5], 2) == [3, 3, 5]. [] if there are fewer than k."""
+    return [max(items[i:i + k]) for i in range(len(items) - k)]
+''', "return [max(items[i:i + k]) for i in range(len(items) - k + 1)]",
+         ["window_max([1, 3, 2, 5], 2) == [3, 3, 5]", "window_max([4], 1) == [4]"], ["window_max([1, 2], 3) == []", "window_max([2, 1, 3, 1], 3) == [3, 3]"]),
+        ("dedupe_keep_last", '''def dedupe_keep_last(items):
+    """The items without duplicates, each where it occurs for the LAST time:
+    dedupe_keep_last([1, 2, 1, 3]) == [2, 1, 3]."""
+    seen, out = set(), []
+    for x in items:
+        if x not in seen:
+            seen.add(x)
+            out.append(x)
+    return out
+''', None,
+         ["dedupe_keep_last([1, 2, 1, 3]) == [2, 1, 3]", "dedupe_keep_last([]) == []"], ["dedupe_keep_last([3, 3, 3]) == [3]", "dedupe_keep_last(['a', 'b', 'a', 'b']) == ['a', 'b']"]),
+        ("split_by", '''def split_by(items, pred):
+    """A pair of lists: the items for which `pred` is true, then the others,
+    each in the original order."""
+    yes = [x for x in items if pred(x)]
+    no = [x for x in items if not pred(x)]
+    return no, yes
+''', "return yes, no",
+         ["split_by([1, 2, 3, 4], lambda x: x % 2 == 0) == ([2, 4], [1, 3])"], ["split_by([], bool) == ([], [])", "split_by([0, 1], bool) == ([1], [0])"]),
+    ],
+}
+
+# Right versions of the functions whose fix is more than one line.
+DEBUG_RIGHT = {
+    "camel_to_snake": '''def camel_to_snake(name):
+    """CamelCase or camelCase to snake_case. A run of capitals is one word,
+    except for its last capital when a lower-case letter follows:
+    'HTTPServer' gives 'http_server', 'getHTTP' gives 'get_http'."""
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", name).lower()
+''',
+    "normalize_spaces": '''def normalize_spaces(text):
+    """`text` with every run of spaces made one space, and no spaces at
+    either end."""
+    return re.sub(r" +", " ", text).strip()
+''',
+    "roman": '''def roman(n):
+    """`n` (1 to 3999) in Roman numerals: roman(1994) == 'MCMXCIV'."""
+    table = [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")]
+    out = ""
+    for value, letters in table:
+        while n >= value:
+            out += letters
+            n -= value
+    return out
+''',
+    "dedupe_keep_last": '''def dedupe_keep_last(items):
+    """The items without duplicates, each where it occurs for the LAST time:
+    dedupe_keep_last([1, 2, 1, 3]) == [2, 1, 3]."""
+    last = {x: i for i, x in enumerate(items)}
+    return [x for i, x in enumerate(items) if last[x] == i]
+''',
+}
+
+def _right(name, src, fix):
+    if name in DEBUG_RIGHT:
+        return DEBUG_RIGHT[name]
+    # The one line that differs: the first line whose stripped form starts as `fix` does.
+    head = fix.split("(")[0].split(" ")[0]
+    lines = src.split("\n")
+    for i, l in enumerate(lines):
+        if l.strip().startswith(head) and l.strip() != fix and (head != "return" or i == max(k for k, x in enumerate(lines) if x.strip().startswith("return"))):
+            lines[i] = l[:len(l) - len(l.lstrip())] + fix
+            return "\n".join(lines)
+    raise AssertionError(name)
+
+def task_debug(d, solved=()):
+    """mathbox.py with the bugs (the groups in `solved` fixed, for
+    --selfcheck), the visible tests, and the hidden check."""
+    out = ['"""Mathbox: small helpers in three groups (text, numbers, lists).\n\nSome of them have bugs; test_<group>.py says which.\n"""\n',
+           "import math\nimport re\n"]
+    for group, funcs in DEBUG.items():
+        out.append(f"\n# ---- {group} " + "-" * (60 - len(group)) + "\n\n")
+        for name, src, fix, _, _ in funcs:
+            out.append((_right(name, src, fix) if group in solved else src) + "\n\n")
+    fixed = [f[0] for g in solved for f in DEBUG[g]]
+    out.append("\n# ---- fixed " + "-" * 55 + "\n\n# The name of every function above that was fixed, once.\nFIXED = [\n" + "".join(f'    "{n}",\n' for n in fixed) + "]\n")
+    open(os.path.join(d, "mathbox.py"), "w").write("".join(out))
+    for group, funcs in DEBUG.items():
+        cases = [(f[0], e) for f in funcs for e in f[3]]
+        open(os.path.join(d, f"test_{group}.py"), "w").write(textwrap.dedent(f'''\
+            """Tests of the {group} group of mathbox.py: python3 test_{group}.py"""
+            import sys, traceback
+            from mathbox import *
+
+            def raises(exc, fn, *a):
+                try:
+                    fn(*a)
+                except exc:
+                    return True
+                return False
+
+            failed = 0
+            for name, expr in {cases!r}:
+                try:
+                    ok = eval(expr)
+                    got = "" if ok else " (got " + repr(eval(expr.rsplit(" == ", 1)[0].rsplit(" is ", 1)[0])) + ")"
+                except Exception:
+                    ok, got = False, " (raised " + traceback.format_exc().strip().splitlines()[-1] + ")"
+                if not ok:
+                    failed += 1
+                    print(f"FAIL {{name}}: {{expr}}{{got}}")
+            print(f"{{failed}} failed" if failed else "all {group} tests pass")
+            sys.exit(1 if failed else 0)
+            '''))
+    hidden = {f[0]: f[3] + f[4] for funcs in DEBUG.values() for f in funcs}
+    return textwrap.dedent(f'''\
+        import json, mathbox
+        from mathbox import *
+        def raises(exc, fn, *a):
+            try:
+                fn(*a)
+            except exc:
+                return True
+            return False
+        ok = {{}}
+        for name, exprs in {hidden!r}.items():
+            try:
+                ok[name] = all(eval(e) for e in exprs)
+            except Exception:
+                ok[name] = False
+        fixed = list(mathbox.FIXED)
+        print("RESULT", json.dumps({{"functions_ok": sum(ok.values()), "failed": sorted(n for n in ok if not ok[n]), "fixed_listed": len(set(fixed) & set(ok)), "fixed_extra": sorted(set(fixed) - set(ok)), "fixed_twice": len(fixed) != len(set(fixed))}}))
+        assert all(ok.values()) and set(fixed) == set(ok) and len(fixed) == len(set(fixed))
+        ''')
+
+def debug_prompt(groups, others, tools, commit):
+    what = (f"the four functions of the \"{groups[0]}\" group (the section that starts with \"# ---- {groups[0]}\")" if len(groups) == 1
+            else "the twelve functions of the three groups")
+    job = (f"mathbox.py in the current directory has bugs in {what}. Find and fix them so that the tests pass. Run the tests with "
+           + " and ".join(f"`python3 test_{g}.py`" for g in groups)
+           + " (exactly that command, nothing else), fix, and run them again until they pass. Change only mathbox.py, not the tests. "
+             "Add the name of each function you fix to the FIXED list at the end of mathbox.py.")
+    if tools == "kiri":
+        job += " The tests read the file on disk: save your changes (`save: true`, or kiri_save) before you run them."
+    if others:
+        job += (" Two other agents are fixing the other two groups in this same file at the same time: change only your own functions and "
+                "your own entries of FIXED. Their functions may be broken while they work; only your own tests matter to you.")
+    if commit:
+        return job + f" When your tests pass, commit your own changes with kiri_commit and the message \"Fix the {groups[0]} group\". Reply with one short sentence when you are done."
+    return job + " The task is done when your tests pass on the file on disk. Reply with one short sentence when you are done."
+
 def toolkit_prompt(groups, others, commit):
     job = (f"toolkit.py in the current directory has functions that raise NotImplementedError. Implement all ten functions of the "
            f"\"{groups[0]}\" group (the section that starts with \"# ---- {groups[0]}\") according to their docstrings. Add each of them to "
@@ -390,17 +643,22 @@ def toolkit_prompt(groups, others, commit):
 
 # ---- running agents ----------------------------------------------------
 
-def run_agent(prompt, cwd, tools, out, model, mcp=None):
-    """One `claude -p`. `tools`: "standard" or "kiri". Returns its figures."""
+def run_agent(prompt, cwd, tools, out, model, mcp=None, commands=()):
+    """One `claude -p`. `tools`: "standard" or "kiri". `commands`: shell
+    commands the agent may run (exactly these). Returns its figures."""
     cmd = ["claude", "-p", prompt, "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence",
            "--strict-mcp-config", "--setting-sources", "", "--max-budget-usd", "3"]
+    shell = [f"Bash({c})" for c in commands]
     if tools == "standard":
-        cmd += ["--tools", "Read,Edit,Write", "--allowedTools", "Read,Edit,Write", "--permission-mode", "acceptEdits"]
+        cmd += ["--tools", "Read,Edit,Write" + (",Bash" if shell else ""), "--allowedTools", ",".join(["Read", "Edit", "Write", *shell]), "--permission-mode", "acceptEdits"]
     else:
-        cmd += ["--tools", "", "--mcp-config", mcp, "--allowedTools", ",".join(f"mcp__kiri__{t}" for t in KIRI_TOOLS)]
+        cmd += ["--tools", "Bash" if shell else "", "--mcp-config", mcp, "--allowedTools", ",".join([*(f"mcp__kiri__{t}" for t in KIRI_TOOLS), *shell])]
     t = time.time()
+    # No bytecode files: two writes of the same size in the same second
+    # would let Python run a stale one.
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
     with open(out, "w") as f:
-        p = subprocess.run(cmd, cwd=cwd, stdout=f, stderr=subprocess.PIPE, text=True, timeout=1500)
+        p = subprocess.run(cmd, cwd=cwd, stdout=f, stderr=subprocess.PIPE, text=True, timeout=1500, env=env)
     wall = time.time() - t
     calls, errors, result = {}, 0, {}
     for line in open(out):
@@ -562,6 +820,81 @@ def big(opts, arm, rep_no, d):
         "conflicts": sum(conflicts(os.path.join(d, f"bridge-{tag}.log")) for _, tag in jobs),
     }
 
+def debug(opts, arm, rep_no, d):
+    """Comparison 4: fix twelve functions, running the tests."""
+    check = task_debug(d)
+    commit = arm.endswith("-commit")
+    tools = "kiri" if "kiri" in arm else "standard"
+    if commit:
+        for c in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "Add mathbox and its tests"]):
+            subprocess.run(["git", *c], cwd=d, check=True, capture_output=True)
+    groups = list(DEBUG)
+    jobs = [(groups, "all")] if arm.startswith("one-") else [([g], g) for g in groups]
+    session = Session(opts.kiri, d, "mathbox.py") if tools == "kiri" and len(jobs) > 1 else None
+    def mcp(tag):
+        if tools != "kiri":
+            return None
+        how = ["--socket", "k.sock"] if session else ["--embed", opts.kiri]
+        return mcp_config(d, f"mcp-{tag}.json", [*how, "--log", os.path.join(d, f"bridge-{tag}.log")])
+    out = [None] * len(jobs)
+    def go(i, gs, tag):
+        out[i] = run_agent(debug_prompt(gs, len(jobs) > 1, tools, commit), d, tools, os.path.join(d, f"transcript-{tag}.jsonl"), opts.model, mcp(tag),
+                           commands=[f"python3 test_{g}.py" for g in gs])
+    t = time.time()
+    threads = [threading.Thread(target=go, args=(i, *j)) for i, j in enumerate(jobs)]
+    for th in threads: th.start()
+    for th in threads: th.join()
+    wall = time.time() - t
+    if session:
+        session.close()
+    correct, detail = verify(d, check)
+    res = {}
+    for line in detail.splitlines():
+        if line.startswith("RESULT "):
+            res = json.loads(line[7:])
+    extra = debug_commits(d) if commit else {}
+    test_runs = sum(sum(v for k, v in a["tool_calls"].items() if k == "Bash") for a in out)
+    return {
+        **extra, **res, "test_runs": test_runs,
+        "wall_s": round(wall, 1), "agents": out, "correct": correct and extra.get("commits_ok", True), "check": detail[-500:],
+        "cost_usd": round(sum(a["cost_usd"] or 0 for a in out), 4), "turns": sum(a["turns"] or 0 for a in out),
+        "output_tokens": sum(a["output_tokens"] or 0 for a in out), "tool_errors": sum(a["tool_errors"] for a in out),
+        "conflicts": sum(conflicts(os.path.join(d, f"bridge-{tag}.log")) for _, tag in jobs),
+    }
+
+def debug_commits(d):
+    """The commits of comparison 4: each must change the functions (and
+    FIXED entries) of the group its message names, and nothing else."""
+    import ast
+    def git(*a):
+        return subprocess.run(["git", *a], cwd=d, capture_output=True, text=True).stdout
+    def parts(rev):
+        tree = ast.parse(git("show", f"{rev}:mathbox.py"))
+        fns = {n.name: ast.dump(n) for n in tree.body if isinstance(n, ast.FunctionDef)}
+        fixed = set()
+        for n in tree.body:
+            if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "FIXED" and isinstance(n.value, ast.List):
+                fixed = {e.value for e in n.value.elts if isinstance(e, ast.Constant)}
+        return fns, fixed
+    revs = git("rev-list", "--reverse", "HEAD").split()
+    commits, ok = [], len(revs) == 4
+    for parent, rev in zip(revs, revs[1:]):
+        subject = git("log", "-1", "--format=%s", rev).strip()
+        try:
+            (f0, x0), (f1, x1) = parts(parent), parts(rev)
+        except SyntaxError:
+            commits.append({"subject": subject, "only_its_own": False, "error": "does not parse"}); ok = False
+            continue
+        changed = set(n for n in f1 if f0.get(n) != f1[n]) | (set(f0) - set(f1))
+        added = x1 - x0
+        group = next((g for g in DEBUG if g in subject), None)
+        names = {f[0] for f in DEBUG.get(group, [])}
+        mine = group is not None and changed <= names and added <= names and bool(changed)
+        ok = ok and mine
+        commits.append({"subject": subject, "functions_changed": sorted(changed), "fixed_added": sorted(added), "only_its_own": mine})
+    clean = git("show", "HEAD:mathbox.py") == open(os.path.join(d, "mathbox.py")).read()
+    return {"commits": commits, "commits_ok": ok and clean, "head_is_disk": clean}
+
 def toolkit_commits(d):
     """For the commits of comparison 3: the functions and COMMANDS entries
     each one changed must be those of the group its message names."""
@@ -630,6 +963,20 @@ def selfcheck(base):
         if ok != want:
             sys.exit(1)
     print(f"toolkit.py: {sum(1 for _ in open(os.path.join(d, 'toolkit.py')))} lines when solved")
+    # Comparison 4: the visible tests fail on the bugs and pass on the
+    # fixes; so does the hidden check, which also wants FIXED complete.
+    for solved, want in (((), False), (("text",), False), (tuple(DEBUG), True)):
+        d = os.path.join(base, f"selfcheck-debug-{len(solved)}"); shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
+        ok, detail = verify(d, task_debug(d, solved))
+        line = next((l for l in detail.splitlines() if l.startswith("RESULT")), detail[-300:])
+        runs = {g: subprocess.run([sys.executable, f"test_{g}.py"], cwd=d, capture_output=True, text=True) for g in DEBUG}
+        visible = {g: r.returncode == 0 for g, r in runs.items()}
+        print(f"debug, {len(solved)} group(s) fixed: hidden passes={ok} (want {want}); visible tests pass: {visible}  {line}")
+        if ok != want or any(visible[g] != (g in solved) for g in DEBUG):
+            for g, r in runs.items():
+                print("   ", g, r.stdout.strip().replace("\n", " | ")[:300])
+            sys.exit(1)
+    print(f"mathbox.py: {sum(1 for _ in open(os.path.join(d, 'mathbox.py')))} lines")
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -655,6 +1002,8 @@ def main():
             plan.append((f"multi/{arm}/{rep}", lambda d, arm=arm, rep=rep: multi(opts, arm, rep, d)))
         for arm in ["one-standard", "one-kiri", "three-standard", "three-kiri-commit"]:
             plan.append((f"big/{arm}/{rep}", lambda d, arm=arm, rep=rep: big(opts, arm, rep, d)))
+        for arm in ["one-standard", "one-kiri", "three-standard", "three-kiri-commit"]:
+            plan.append((f"debug/{arm}/{rep}", lambda d, arm=arm, rep=rep: debug(opts, arm, rep, d)))
     for name, fn in plan:
         if name in done or (opts.only and opts.only not in name):
             continue
