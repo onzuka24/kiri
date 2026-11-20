@@ -13,6 +13,9 @@ pub enum Tok {
     Number,
     Function,
     Heading,
+    /// The lines a diff adds and removes.
+    Added,
+    Removed,
 }
 
 pub struct Lang {
@@ -195,6 +198,32 @@ pub static LANGS: &[Lang] = &[
         char_literal_only: false,
         markdown: false,
     },
+    // A diff, and what `:Git` shows (`git log`, `git show`): coloured line
+    // by line (`diff_line`).
+    Lang {
+        name: "diff",
+        exts: &["diff", "patch"],
+        files: &[],
+        line_comment: &["#"],
+        block_comment: None,
+        keywords: &[],
+        types: &[],
+        quotes: &[],
+        char_literal_only: false,
+        markdown: false,
+    },
+    Lang {
+        name: "git",
+        exts: &[],
+        files: &[],
+        line_comment: &[],
+        block_comment: None,
+        keywords: &[],
+        types: &[],
+        quotes: &[],
+        char_literal_only: false,
+        markdown: false,
+    },
     Lang {
         name: "markdown",
         exts: &["md", "markdown"],
@@ -296,10 +325,32 @@ pub fn advance_state(lang: &Lang, chars: &[char], in_block: &mut bool) {
     let _ = highlight(lang, chars, in_block);
 }
 
+/// The colour of a whole line of a diff, or of git's output.
+fn diff_line(chars: &[char]) -> Tok {
+    let at = |p| starts_with(chars, 0, p);
+    if at("diff ") || at("index ") || at("--- ") || at("+++ ") {
+        Tok::Heading
+    } else if at("@@") {
+        Tok::Function
+    } else if at("+") {
+        Tok::Added
+    } else if at("-") {
+        Tok::Removed
+    } else if at("commit ") {
+        Tok::Type
+    } else {
+        Tok::Normal
+    }
+}
+
 /// Tokenise one line. `in_block` carries block-comment state between lines.
 pub fn highlight(lang: &Lang, chars: &[char], in_block: &mut bool) -> Vec<Tok> {
     let n = chars.len();
     let mut out = vec![Tok::Normal; n];
+    if matches!(lang.name, "diff" | "git") {
+        out.fill(diff_line(chars));
+        return out;
+    }
     if lang.markdown {
         if chars.first() == Some(&'#') {
             out.fill(Tok::Heading);
@@ -412,6 +463,16 @@ mod tests {
         let s = chars.iter().position(|&c| c == '"').unwrap();
         assert_eq!(t[s], Tok::Str);
         assert_eq!(*t.last().unwrap(), Tok::Comment);
+    }
+
+    #[test]
+    fn diff_lines() {
+        let lang = by_name("diff").unwrap();
+        let tok = |s: &str| highlight(lang, &s.chars().collect::<Vec<_>>(), &mut false).first().copied();
+        let got: Vec<_> = ["--- a/x", "+++ b/x", "@@ -1 +1 @@", "-old", "+new", " same", "commit 1a2b", ""].map(tok).to_vec();
+        use Tok::*;
+        assert_eq!(got, [Some(Heading), Some(Heading), Some(Function), Some(Removed), Some(Added), Some(Normal), Some(Type), None]);
+        assert_eq!((filetype(Path::new("a.patch")), commentstring("diff").as_str(), commentstring("git").as_str()), (Some("diff"), "# %s", ""));
     }
 
     #[test]

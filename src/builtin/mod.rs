@@ -3,3 +3,6 @@
 //! and their keys are mappings to `<Plug>(kiri-…)` names (see `map.rs`).
 
 pub mod comment;
+pub mod explorer;
+pub mod git;
+pub mod quickfix;

@@ -461,6 +461,36 @@ impl Layout {
         Ok(())
     }
 
+    /// Add window `new` along a whole edge of the screen (Vim's `:topleft`
+    /// and `:botright`): before (left / top) or after everything else,
+    /// `size` cells wide (high), its separator or status line included. The
+    /// other windows keep their sizes as far as they can.
+    pub fn split_edge(&mut self, new: usize, vertical: bool, after: bool, size: usize) -> Result<(), String> {
+        let (w, h) = (self.w, self.h);
+        let size = size.max(if vertical { MIN_LEAF.0 } else { MIN_LEAF.1 });
+        if self.along(vertical) < size + self.min_along(vertical) {
+            return Err("E36: Not enough room".into());
+        }
+        let mut rest = self.clone();
+        let leaf = if vertical {
+            rest.resize(w - size, h);
+            Layout::new(new, size, h)
+        } else {
+            rest.resize(w, h - size);
+            Layout::new(new, w, size)
+        };
+        let kids = match rest.node {
+            Node::Split { vertical: v, mut kids } if v == vertical => {
+                kids.insert(if after { kids.len() } else { 0 }, leaf);
+                kids
+            }
+            _ if after => vec![rest, leaf],
+            _ => vec![leaf, rest],
+        };
+        *self = Layout { node: Node::Split { vertical, kids }, w, h };
+        Ok(())
+    }
+
     /// Remove window `id` (never the last one) and equalize.
     pub fn remove(&mut self, id: usize) {
         let Some(path) = self.path(id) else { return };

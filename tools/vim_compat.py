@@ -204,6 +204,14 @@ CASES = [
       "jma:delm! a<CR>'ax", "jma:delm<CR>'ax", "jmajmB:delm A-Z<CR>'ax'Bx", "jmajjmz:delm a-y<CR>'zx'ax",
       "jma:delm a \" comment<CR>'ax", "jma:delm '<CR>'ax", "jmajmb:delm a-<CR>'ax'bx", "jma:delm 0-9 ^.[]<CR>'ax",
       "jvj<Esc>gg:delm <<CR>'<x'>x", "jvj<Esc>gg:delm ><CR>'>x'<x", "jvj<Esc>gg:delm <><CR>'<x'>x", "jmajdd:delma a<CR>'ax"]],
+  # Quickfix (#16): a 'makeprg' with a fixed output about this file (`%`), with a line that is no error.
+  *[(NUMBERED, r":set makeprg=printf\ '%:3:2:\ a\\nnoise\\n%:5:\ b\\n%:9:4:c\\n'<CR>" + k) for k in [
+      ":silent make<CR>x", ":silent make<CR>:cnext<CR>x", ":silent make<CR>:cn<CR>:cn<CR>:cn<CR>x",
+      ":silent make<CR>:clast<CR>:cprev<CR>x", ":silent make<CR>:cc 2<CR>x", ":silent make!<CR>x",
+      ":silent make!<CR>:cc<CR>x", ":silent make!<CR>:3cc<CR>x", ":silent make<CR>:2cnext<CR>x",
+      ":silent make<CR>:cnext<CR><C-o>x", ":silent make<CR><C-o>x", ":silent make<CR>:cfirst<CR>:cNext<CR>x",
+      ":cnext<CR>x", ":silent make<CR>:copen<CR>jj<CR>x", ":silent make<CR>:copen<CR>:cclose<CR>x",
+      ":setlocal makeprg=printf\\ '%:7:\\ x\\\\n'<CR>:silent make<CR>x"]],
 ]
 # Mappings: the same kirirc is read by Neovim (`nvim --clean -u`) and kiri.
 MAPRC = """\" a comment

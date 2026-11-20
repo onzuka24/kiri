@@ -36,10 +36,17 @@ pub enum Builtin {
     CommentLine,
     /// `gc` after an operator: the comment lines around the cursor.
     CommentObject,
+    /// The `:Lexplore` window on the file being edited (#14).
+    ExploreHere,
 }
 
 impl Builtin {
-    const ALL: [(Builtin, &'static str); 3] = [(Builtin::Comment, "kiri-comment"), (Builtin::CommentLine, "kiri-comment-line"), (Builtin::CommentObject, "kiri-comment-object")];
+    const ALL: &[(Builtin, &'static str)] = &[
+        (Builtin::Comment, "kiri-comment"),
+        (Builtin::CommentLine, "kiri-comment-line"),
+        (Builtin::CommentObject, "kiri-comment-object"),
+        (Builtin::ExploreHere, "kiri-explore-here"),
+    ];
 
     pub fn name(self) -> &'static str {
         Builtin::ALL.iter().find(|(b, _)| *b == self).map_or("", |(_, n)| n)

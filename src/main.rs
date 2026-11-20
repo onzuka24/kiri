@@ -183,6 +183,8 @@ fn to_key(k: KeyEvent) -> Option<Key> {
 enum Msg {
     Term(Event),
     Server(server::Request),
+    /// Work on another thread is done (lint, #16).
+    Wake,
 }
 
 fn restore_terminal() {
@@ -218,6 +220,13 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
         });
     }
 
+    {
+        // Called by a thread of a feature only once that feature is used.
+        let tx = tx.clone();
+        ed.waker = Some(std::sync::Arc::new(move || {
+            let _ = tx.send(Msg::Wake);
+        }));
+    }
     let mut term = render::Terminal::default();
     let mut hub = server::Hub::default();
     let res = (|| -> io::Result<()> {
@@ -259,6 +268,7 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
                     Msg::Term(Event::Resize(..)) => term.invalidate(),
                     Msg::Term(_) => {}
                     Msg::Server(req) => hub.handle(&mut ed, req),
+                    Msg::Wake => ed.take_background(),
                 }
                 if ed.quit {
                     break;

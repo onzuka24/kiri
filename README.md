@@ -36,6 +36,8 @@ cargo test                     # 単体テスト 132 件（画面のスナップ
 ```vim
 set nonumber relativenumber
 set ts=4 sw=2
+let mapleader = " "
+nmap <leader>n <Plug>(kiri-explore-here)
 ```
 
 ## できること
@@ -47,6 +49,9 @@ set ts=4 sw=2
 - **タブページ**: ウィンドウの配置を 1 組として複数持ち、切り替える。`gt`（次へ。`{数}gt` はその番号へ）、`gT`（前へ）、`:tabnew` / `:tabedit [ファイル]`、`:tabclose`、`:tabonly`、`:tabnext` `:tabprevious` `:tabfirst` `:tablast`、`:tabmove`、`:tabs`、`:tab {コマンド}`（`:tab split` など）、`Ctrl-W T`（今のウィンドウを新しいタブページへ）。作る位置は Vim と同じく数で決める（`:-tabnew` は今の左、`:0tabnew` は先頭、`:$tabnew` は末尾）。タブページが 2 つ以上あると、画面の一番上にタブラインを出す（ウィンドウの数、変更ありの `+`、ディレクトリを 1 文字に縮めた名前）。タブページの最後のウィンドウを `:q` や `:close` で閉じると、タブページが閉じる。あるタブページでの編集は、同じバッファを映すほかのタブページのウィンドウのカーソルも動かす
 - **モーション**: `h j k l w b e W B E ge 0 ^ $ gg G f t F T ; , % { } H M L n N * # 'x` `` `x `` `+ - _`、表示行の単位の `gj gk g0 g$`、カウント付き
 - **コメントの切り替え（`gc` / `gcc`）**: Neovim の組み込みと同じ動き。`gc{モーション}`、`gcc`（カウント付き）、ビジュアルモードの `gc`、オペレータの後の `gc`（カーソルのまわりのコメント行。`dgc`、`gcgc`）。範囲の行がすべてコメントならはずし、そうでなければ付ける。印は範囲の中で一番浅いインデントの位置に入れ、空行には印だけを入れる。印は `commentstring`（ファイルタイプごとの既定値は Neovim と同じ）から取る。キーは `<Plug>(kiri-comment)` `<Plug>(kiri-comment-line)` `<Plug>(kiri-comment-object)` への既定のマッピングなので、`:nmap <leader>/ gc` のように別のキーを足せて、`:nunmap gcc` で消せる
+- **Git（`:Git` / `:G`）**: vim-fugitive の代わり。`:Git {引数}` は、今のファイルのリポジトリの最上位で `git {引数}` を実行する（ファイルがなければ作業ディレクトリのリポジトリ）。出力が 1 行ならメッセージに出し、2 行以上なら上に分割したウィンドウの一時的なバッファ（ファイルではなく、変更なし扱い）に開く。差分は `diff`、ほかは `git` のファイルタイプで色が付く。git が失敗したら、git のメッセージをエラーとして出す。引数の `%` は今のファイル。`:Gread` はバッファを索引（index）にある中身に置き換え（Undo の 1 手順。バッファは変更ありになる）、`:Gwrite` はバッファを保存して `git add` する。git がエディタを開いたりパスワードを聞いたりはしないので、`:Git commit` には `-m` を付ける
+- **ディレクトリの一覧（`:e {ディレクトリ}` / `:Explore` / `:Lexplore`）**: netrw や nvim-tree の代わり。`kiri {ディレクトリ}`、`:e {ディレクトリ}`、`:Explore`（`:Ex`。今のファイルのディレクトリを、カーソルをそのファイルに置いて開く）で、ディレクトリを先、ファイルを後にそれぞれ名前の順で並べたバッファを開く（ディレクトリは末尾に `/` を付けて青で描く）。`:Lexplore`（`:Lex`）は左端に細いウィンドウで開き、もう一度打つと閉じる。そこで開いたファイルは隣のウィンドウに出る。`<Plug>(kiri-explore-here)` は、その左のウィンドウを今のファイルの上にカーソルを置いて開く（既定のキーはない。上の kirirc の例では `<leader>n`）。一覧の中だけで効くキー: `<CR>` / `o` 開く・入る、`O` 上に分割して開く、`-` 親へ、`gh` ドットファイルを見せる / 隠す、`R` 読み直す、`a` 新しいファイル（名前が `/` で終わればディレクトリ）、`A` 新しいディレクトリ、`r` 名前を変える（開いているバッファもついていく）、`d` 消す（いつも数を示して確かめる。`y` だけが消す）、`y` コピーし `p` で貼る（カーソルの下のディレクトリ、または一覧のディレクトリへ。同じ名前があれば「 copy」を付ける）、`c` 印を付ける / はずす、`x` 印をすべてはずす、`J` / `K` 印を下 / 上へ広げる。印があれば `y` と `d` は印の付いたものに効く。名前はコマンド行で聞く。ファイルシステムの変化は見張らない（`R` で読み直す）
+- **quickfix と `:make`、保存時の lint**: ALE などの代わり。`:make [引数]` は `makeprg`（既定は `make`。`%` は今のファイル名、`$*` は引数）をシェルで実行し、出力を `errorformat`（既定値は Neovim と同じ。`%f %l %c %m %t %n`、`%*[...]`、`%E` `%C` `%Z` の複数行、`%D` `%X` のディレクトリ、`%-G` など）で読んで quickfix の一覧を作り、最初のエラーへ移る（`:make!` は移らない）。`:cnext` `:cprev`（`:cNext`）`:cc [N]` `:cfirst` `:clast` `:clist[!]` で一覧をたどり、別のファイルなら開く（ジャンプとして記録する）。`:copen [高さ]` は下端に全幅のウィンドウで一覧を出し、`<CR>` でその項目へ、`:cclose` で閉じる。動きとエラー（`E42` `E553`）は Neovim と同じ。`makeprg` と `errorformat` は Neovim と同じくバッファごとにも持てる（`:setlocal`）。`lint`（kiri だけのオプション、既定はオフ）を入れると、ファイルを書いたあと、そのバッファの `makeprg` を別のスレッドで実行し、終わったら一覧を置き換えて件数をメッセージに出す（書き込みも打鍵も待たない。スレッドは最初に使ったときに作る）。例: `autocmd FileType rust setlocal makeprg=cargo\ clippy\ -q\ --message-format=short`
 - **マークとジャンプ**: `m{a-z}` はバッファごと、`m{A-Z}` はファイルをまたぐマークで、別のファイルにあるマークへ `'A` で飛ぶと、そのファイルを開く（バッファを消していても、ファイルから開き直す）。ジャンプの履歴はウィンドウごとに 100 件まで持ち、`Ctrl-O` で戻り、`Ctrl-I`（`<Tab>`）で進む。ファイルもまたぐ。同じ行の古い記録を消すなど、記録の仕方は Neovim の既定（`jumpoptions=clean`）と同じ。`:jumps`、`:clearjumps`、`:marks`、`:delmarks`、代わりのファイル（`Ctrl-^`、`:e #`、`:b#`）。マークとジャンプの記録は、行を足したり消したりすると同じ文についていき、行ごと消えたマークは消える（Vim の `mark_adjust` と同じ）。`u` で戻すと、その変更で消えたマークも戻る。オペレータは別のファイルにあるマークまでは届かない（Vim と同じく `E20`。Neovim はそのファイルに移って実行する）。`showmarks`（kiri だけのオプション、既定はオフ）で、マークの名前を行番号の左に出す
 - **オペレータ**: `d c y > < gu gU g~ gq gw gc`。モーション、テキストオブジェクト（`iw aw iW aW i" a" i' a' i( a( i{ a{ i[ i< ip ap`）、検索（`d/foo<CR>`）を範囲にできる
 - **その他のコマンド**: `x X s S D C Y p P J gJ r ~ u Ctrl-R g- g+ . Ctrl-A Ctrl-X m{a-z} m{A-Z} q{r} @{r} @@ gv zz zt zb Ctrl-D Ctrl-U Ctrl-F Ctrl-B Ctrl-E Ctrl-Y ZZ ZQ`
@@ -59,17 +64,17 @@ set ts=4 sw=2
 - **正規表現**: Vim の magic 構文（`\(\)` `\|` `\+` `\?` `\{n,m}` `\{-}` `\<\>` `\s\d\w\a\l\u\x` `\%(\)` `\c\C`）を Rust の regex に変換して実行する。`\v` を付けると、以降を Rust の構文として扱う。`&` / `\1` / `\r` による置換に対応。`ignorecase` / `smartcase`
 - **日本語**: 全角文字の表示幅、ひらがな・カタカナ・漢字の切れ目で止まる単語移動（`w` `b` `e` `iw`）、全角空白（U+3000）の強調（背景を緑にする。`ideographicspace` オプションで、既定でオン。`:set noideographicspace` で消せる）
 - **ファイル**: 改行コード（LF / CRLF）を保持、末尾の改行の扱いは Vim と同じ（空のファイルと「空行 1 行」を区別する）、`:set fileformat=unix` / `dos` で変えられる、一時ファイルに書いてから rename する保存（シンボリックリンクの先と権限を保つ）、不正な UTF-8 は置換文字に変えて読み込む
-- **表示**: 長い行の折り返し（`wrap`、既定。全角文字が入らないセルは `>`、収まらない最後の行は `@@@`、画面より長い行の途中からの表示は `<<<` で、Neovim と同じ。`nowrap` なら横スクロール）、`list` と `listchars`（`eol` `tab` `trail` `lead` `space` `nbsp`。タブの上のカーソルは先頭のセルに置く）、行番号、相対行番号、シンタックスハイライト（Rust、C/C++、Go、JS/TS、Python、Elixir、sh、Lua、TOML、YAML、JSON、SQL、Terraform / HCL、Markdown）、検索結果の強調、インクリメンタルサーチ、カーソル行の強調、前のフレームとの差分だけを描画（synchronized update でちらつかない）、モードごとのカーソル形状、ブラケットペースト
+- **表示**: 長い行の折り返し（`wrap`、既定。全角文字が入らないセルは `>`、収まらない最後の行は `@@@`、画面より長い行の途中からの表示は `<<<` で、Neovim と同じ。`nowrap` なら横スクロール）、`list` と `listchars`（`eol` `tab` `trail` `lead` `space` `nbsp`。タブの上のカーソルは先頭のセルに置く）、行番号、相対行番号、シンタックスハイライト（Rust、C/C++、Go、JS/TS、Python、Elixir、sh、Lua、TOML、YAML、JSON、SQL、Terraform / HCL、Markdown、diff）、検索結果の強調、インクリメンタルサーチ、カーソル行の強調、前のフレームとの差分だけを描画（synchronized update でちらつかない）、モードごとのカーソル形状、ブラケットペースト
 
-`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace deepfog showmarks showagents`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` `deepfog` `showmarks` `showagents` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` のように書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
+`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace deepfog showmarks showagents makeprg errorformat lint`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` `deepfog` `showmarks` `showagents` `lint` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` のように書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
 
 ## Vim との互換性の検証
 
-[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Neovim 0.12 と kiri の結果を比べます。比べるのは、書き出したファイル（バイト単位）、カーソルの位置、レジスタの中身です。1178 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・マッピング（Neovim と kiri に同じ kirirc を読ませる）・マクロ・空のファイル・ウィンドウの分割など）。
+[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Neovim 0.12 と kiri の結果を比べます。比べるのは、書き出したファイル（バイト単位）、カーソルの位置、レジスタの中身です。1194 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・マッピング（Neovim と kiri に同じ kirirc を読ませる）・マクロ・空のファイル・ウィンドウの分割など）。
 
 ```sh
 python3 tools/vim_compat.py target/release/kiri
-# kiri == Neovim (file, cursor, registers): 1176/1178  (2 known, 0 unexpected)
+# kiri == Neovim (file, cursor, registers): 1192/1194  (2 known, 0 unexpected)
 # Vim (:normal, file only) != Neovim: 3/259
 ```
 
@@ -77,7 +82,7 @@ Vim と Neovim で挙動が違う所は Neovim に合わせる方針なので、
 
 Neovim と違うことを承知で残す差は、理由を付けてスクリプトの `KNOWN` に載せます。今は 1 件です。インデントの途中（列 0 以外）から `gc}` のように「次の行の先頭で終わるモーション」でコメントを切り替えると、Neovim は何もしませんが（組み込みの `gc` の不具合と見ています）、kiri はその行をコメントにします。
 
-Vim は参考として、キーを `:normal` で流し、書き出したファイルだけを比べます。`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されるので、335 件で Neovim と結果が分かれます（多くは Undo やマクロを使うケースと、Vim にない `gc` のケース）。
+Vim は参考として、キーを `:normal` で流し、書き出したファイルだけを比べます。`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されるので、338 件で Neovim と結果が分かれます（多くは Undo やマクロを使うケースと、Vim にない `gc` のケース）。
 
 ## 外部からの操作（RPC）
 
@@ -228,6 +233,9 @@ claude mcp add kiri -- python3 /path/to/kiri/plugin/kiri_mcp.py --embed /path/to
 - `listchars` の `extends` `precedes` `multispace`（受け付けるが描かない）。`tab:` のない `listchars` で、Neovim はタブを `^I` と表示するが、kiri は空白のまま。`list` と `eol` があり行がちょうど画面の幅で終わるとき、Neovim は `eol` のために 1 行足すが、kiri は足さない
 - タブページの `g<Tab>`（直前のタブページへ）、`:tabdo`、`showtabline` / `tabline` オプション、タブページごとの作業ディレクトリ。`:bd` で消したバッファを映していたほかのタブページのウィンドウは、閉じずに隣のバッファへ切り替える（Vim は閉じる）
 - `fileformat=mac`、`mouse`（マウスは使わない）
+- ディレクトリの一覧の木の表示（その場でディレクトリを開く）、ファイルシステムの見張り、一覧の文字を書き換えて名前を変えること
+- quickfix: ロケーションリスト（`:lmake` など）、`:cfile` `:cwindow` `:colder` `:cdo`、`]q` `[q`、`errorformat` の `%O` `%P` `%Q`、一覧の色分け。項目の行番号は、後でファイルに行を足したり消したりしても追わない（Vim は追う）
+- Git: 引数なしの `:Git` の状態の画面、`:Git blame`、`:Gdiffsplit`（`:Git` は git を実行して出力を見せるだけ）
 - ウィンドウごとのオプション（`number` `wrap` `list` などは、`:setlocal` で変えても全体に効く）。`:autocmd` のほかのイベント（`BufWritePre`、`VimEnter` など。`E216` になる）。ファイルタイプごとの設定ファイル（ftplugin）はなく、Neovim が ftplugin で入れる値（YAML の `sw=2` など）は kirirc の `:autocmd` で書く（`commentstring` と、Terraform / HCL のインデントの値 `ts=2 sts=2 sw=2 et` だけは組み込みで入る）
 - `:normal` の中でのマクロの記録、`:s` の確認フラグ `c`、バッファごとのマッピング（`<buffer>`）、式のマッピング（`<expr>`）、略語（`:abbreviate`）
 - 自分自身を呼ぶマクロは 100 段まで、自分自身を呼び続けるマッピングは 10 万回の展開で `E223` にして止める（Vim は `Ctrl-C` を押すまで続ける）

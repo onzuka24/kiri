@@ -14,7 +14,8 @@ the current branch.
 Writes <results dir>/results.json (per agent: time, turns, cost, tool
 calls, failed calls) and the transcripts beside it.
 
-With --fog, the session is in deep fog (#75): the agents get neither
+With --fog, the session is in deep fog (#75); `--set builtins` gives the
+first stages of #14, #15 and #16: the agents get neither
 kiri_commit nor kiri_fog, they do not wait for each other's work to be
 committed, and nothing is committed. When all are done the fog clears;
 its diff goes to <results dir>/fog.diff, the changed files are saved, and
@@ -54,8 +55,8 @@ tools/vim_compat.py), through the same editor session. So:
 
 # The deep fog run: three agents, two issues, the same files.
 FOG_COMMON = f"""You are working on kiri, a Vim-compatible editor in Rust (this repository; read CLAUDE.md for how it is built and checked).
-Two other agents are working on other items AT THE SAME TIME, in the same files (most likely src/syntax.rs, src/ex.rs,
-tools/vim_compat.py, README.md), through the same editor session. The session is in "deep fog": nobody commits, and the
+Two other agents are working on other items AT THE SAME TIME, in the same files (most likely src/editor.rs, src/ex.rs,
+tools/vim_compat.py, README.md, CLAUDE.md), through the same editor session. The session is in "deep fog": nobody commits, and the
 order in which the agents' changes land does not matter. When all of you are done, a person looks at the whole diff once,
 runs the checks, and commits it. So:
 
@@ -104,6 +105,63 @@ Find out the exact behaviour with nvim. Add cases to CASES in tools/vim_compat.p
 and check them with `python3 tools/vim_compat.py --no-vim -k delm target/release/kiri` after `cargo build --release`.
 Add `:delmarks` and `:marks` to the Ex command list in README.md.""",
 }
+
+BUILTINS_COMMON = """
+These are built-in features (issue #10): read in CLAUDE.md what that means before you start. In short: one feature is one
+module in src/builtin/ (see comment.rs and mod.rs), called from editor.rs / ex.rs through few hooks; nothing is set up at
+start-up (a thread or a child process is made when the feature is first used); no new crates; the keys of a feature are
+`<Plug>(kiri-...)` names with default mappings in map.rs DEFAULTS. Commands that exist in Vim / Neovim behave as in Neovim 0.12
+(find out with nvim); messages of features only kiri has are kiri's own words. Add unit tests (temporary directories under
+std::env::temp_dir(), removed at the end) and, for what is drawn, a test in tests/screen.rs. Add the feature to README.md
+(what it does; keep it short) and, where there is something a later developer must know that the code does not say, to
+CLAUDE.md. Never run git yourself (your tests may make temporary repositories).
+"""
+
+BUILTIN_ITEMS = {
+    "explorer": BUILTINS_COMMON + """
+Your item: issue #14, stages 1 to 3: a buffer that lists a directory, instead of nvim-tree. src/builtin/explorer.rs, std::fs only.
+1. `:e {directory}`, `:Explore` (`:Ex`, the directory of the current file) and `kiri {directory}` open a listing buffer:
+   directories first, then files, by name; a trailing `/` on directories. `<CR>` opens a file or enters a directory, `-` goes
+   to the parent, `gh` shows / hides dot files, `R` reads it again. No watching of the file system.
+2. `:Lexplore` (`:Lex`): the listing in a narrow window on the left; typed again, it closes. `<Plug>(kiri-explore-here)` opens
+   it with the cursor on the file being edited (the README's kirirc example maps `<leader>n` to it; no default key).
+3. In the listing: `a` new file, `A` new directory, `r` rename, `d` delete (always asks to confirm, naming how many), `y` copy
+   and `p` paste (into the directory under the cursor, or the listing's), `c` mark / unmark the entry, `x` unmark all, `J` / `K`
+   extend the marks down / up, `o` open, `O` open in a split, `<CR>` open or enter. With marks, `y` and `d` act on the marked
+   entries. Names are asked for on the command line (with a prompt). These keys act only in a listing buffer, not elsewhere.
+Other agents are building `:Git` (#15) and quickfix / `:make` (#16) at the same time.""",
+    "git": BUILTINS_COMMON + """
+Your item: issue #15, stage 1 only: Git commands instead of vim-fugitive. src/builtin/git.rs; it runs the external `git`
+(std::process), nothing more.
+- `:Git {args}` and `:G {args}`: run `git {args}` at the top of the repository of the current file (or the working directory
+  when the buffer has no file). One line of output (or none): shown as a message (an error as an error). More lines: in a
+  scratch buffer in a split (not a file, not modified; file type `git`, or `diff` when the output is a diff, so that it gets
+  colours). A failing git command shows git's message as the error.
+- `:Gread`: replace the buffer with the file as it is in the index (`git show :path`), as one undo step; the buffer is then
+  modified. `:Gwrite`: write the buffer and `git add` it.
+- Outside a repository: a clear error, in kiri's own words.
+- Not now: `:Git blame`, `:Gdiffsplit`, the status screen of `:Git` with no arguments (give a short message saying how to use it).
+Other agents are building the directory listing (#14) and quickfix / `:make` (#16) at the same time.""",
+    "quickfix": BUILTINS_COMMON + """
+Your item: issue #16, stages 1 to 3: quickfix, `:make`, and lint on save, instead of ALE. Vim's way: 'makeprg' /
+'errorformat' / quickfix.
+1. Quickfix as in Neovim: `:copen` (a window at the bottom listing the entries as Neovim shows them; `<CR>` on an entry goes
+   there), `:cclose`, `:cnext` `:cprev` (`:cNext`), `:cc [N]`, `:cfirst` `:clast`, `:clist`; their errors as Neovim's
+   (E42 No Errors, E553 No more items, ...). Going to an entry opens its file and is a jump (the jump list, #28, is in jumps.rs).
+2. `:make [args]`: run 'makeprg' (default "make"; `%` is the current file's name) through the shell, read its output with
+   'errorformat', fill the quickfix list, go to the first error (`:make!` does not). 'errorformat' handles at least
+   `%f:%l:%c: %m`, `%f:%l: %m` and `%f:%l:%c:%m` style patterns (with `%t` for the type if you can), comma-separated, the first
+   that matches a line wins; lines that match none are text-only entries as in Vim. Both options as in Neovim (global-local:
+   `:setlocal makeprg=...` for one buffer). Check `:make` and the quickfix commands against Neovim (a 'makeprg' like
+   `cat errors.txt` gives a fixed output).
+3. `silent! set lint` (kiri only, off by default): after a file is written, its buffer's 'makeprg' runs on a thread of its own
+   (made the first time); writing and typing do not wait. When it ends, the quickfix list is replaced and the number of entries
+   is shown as a message. The screen's loop (src/main.rs) has to hear about it: add what is needed there, without cost when lint
+   is off.
+Other agents are building the directory listing (#14) and `:Git` (#15) at the same time.""",
+}
+
+FOG_SETS = {"first": FOG_ITEMS, "builtins": BUILTIN_ITEMS}
 
 ITEMS = {
     "dge": """Your item: `dge` at the very start of the buffer.
@@ -281,9 +339,11 @@ def main():
     ap.add_argument("--model", default="opus")
     ap.add_argument("--only", nargs="*", default=None, help="run only these items (default: the first run's three; with --fog, all of FOG_ITEMS)")
     ap.add_argument("--fog", action="store_true", help="work in deep fog: no commits by the agents, one diff at the end")
+    ap.add_argument("--set", default="first", choices=list(FOG_SETS), help="with --fog: which items (default: first)")
     opts = ap.parse_args()
+    fog_items = FOG_SETS[opts.set]
     if opts.only is None:
-        opts.only = list(FOG_ITEMS) if opts.fog else ["dge", "count", "vp"]
+        opts.only = list(fog_items) if opts.fog else ["dge", "count", "vp"]
     if subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, capture_output=True, text=True).stdout.strip():
         sys.exit("the working tree has changes: commit or stash them first (the agents commit onto the current branch)")
     os.makedirs(opts.results, exist_ok=True)
@@ -315,7 +375,7 @@ def main():
     def log(s):
         with lock:
             print(s, flush=True)
-    items = {k: v for k, v in (FOG_ITEMS if opts.fog else ITEMS).items() if k in opts.only}
+    items = {k: v for k, v in (fog_items if opts.fog else ITEMS).items() if k in opts.only}
     out = {}
     def go(name, text):
         mcp = os.path.join(results, f"mcp-{name}.json")

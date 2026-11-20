@@ -47,6 +47,13 @@ pub struct Settings {
     /// Show on the status line how many agents are connected (#81). kiri
     /// only (`silent! set …`); on: it costs nothing without `--listen`.
     pub showagents: bool,
+    /// The global values of 'makeprg' and 'errorformat', which are
+    /// global-local: they apply where a buffer has no value of its own.
+    pub makeprg: String,
+    pub errorformat: String,
+    /// After a file is written, run its 'makeprg' in the background and
+    /// fill the quickfix list (#16). kiri only (`silent! set …`); off.
+    pub lint: bool,
     /// The global values of the options each buffer has its own copy of:
     /// what a new buffer starts with.
     pub buf: BufOpts,
@@ -70,11 +77,15 @@ pub struct BufOpts {
     pub filetype: String,
     /// How `gc` writes a comment, with `%s` for the text.
     pub commentstring: String,
+    /// The buffer's own 'makeprg' and 'errorformat' (`:setlocal`); empty
+    /// when the global value applies.
+    pub makeprg: String,
+    pub errorformat: String,
 }
 
 impl Default for BufOpts {
     fn default() -> Self {
-        BufOpts { tabstop: 8, softtabstop: 0, shiftwidth: 4, expandtab: true, autoindent: true, smartindent: true, textwidth: 0, filetype: String::new(), commentstring: String::new() }
+        BufOpts { tabstop: 8, softtabstop: 0, shiftwidth: 4, expandtab: true, autoindent: true, smartindent: true, textwidth: 0, filetype: String::new(), commentstring: String::new(), makeprg: String::new(), errorformat: String::new() }
     }
 }
 
@@ -85,6 +96,21 @@ impl BufOpts {
             name,
             "tabstop" | "ts" | "softtabstop" | "sts" | "shiftwidth" | "sw" | "expandtab" | "et" | "autoindent" | "ai" | "smartindent" | "si" | "textwidth" | "tw" | "filetype" | "ft" | "commentstring" | "cms"
         )
+    }
+
+    /// Whether `name` is a global-local option: `:set` gives the global
+    /// value and clears the buffer's, `:setlocal` gives the buffer's.
+    pub fn is_global_local(name: &str) -> bool {
+        matches!(name, "makeprg" | "mp" | "errorformat" | "efm")
+    }
+
+    /// The buffer's own value of a global-local option.
+    pub fn own(&mut self, name: &str) -> Option<&mut String> {
+        match name {
+            "makeprg" | "mp" => Some(&mut self.makeprg),
+            "errorformat" | "efm" => Some(&mut self.errorformat),
+            _ => None,
+        }
     }
 }
 
@@ -100,6 +126,8 @@ impl Options for BufOpts {
             "textwidth" | "tw" => ("textwidth", Opt::Num(&mut self.textwidth)),
             "filetype" | "ft" => ("filetype", Opt::Str(&mut self.filetype)),
             "commentstring" | "cms" => ("commentstring", Opt::Str(&mut self.commentstring)),
+            "makeprg" | "mp" => ("makeprg", Opt::Str(&mut self.makeprg)),
+            "errorformat" | "efm" => ("errorformat", Opt::Str(&mut self.errorformat)),
             _ => return None,
         })
     }
@@ -176,6 +204,9 @@ impl Default for Settings {
             deepfog: false,
             showmarks: false,
             showagents: true,
+            makeprg: "make".into(),
+            errorformat: crate::builtin::quickfix::DEFAULT_EFM.into(),
+            lint: false,
             buf: BufOpts::default(),
         }
     }
@@ -188,10 +219,11 @@ pub enum Opt<'a> {
 }
 
 /// The names shown by `:set` without arguments, in this order.
-pub const ALL: [&str; 37] = [
+pub const ALL: [&str; 40] = [
     "number", "relativenumber", "tabstop", "shiftwidth", "expandtab", "autoindent", "smartindent", "ignorecase", "smartcase", "hlsearch", "incsearch", "wrapscan", "scrolloff", "syntax",
     "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir", "timeout", "timeoutlen", "softtabstop", "smarttab", "list", "listchars", "clipboard",
     "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks", "showagents",
+    "makeprg", "errorformat", "lint",
 ];
 
 /// A set of options that `:set` arguments can be applied to.
@@ -313,6 +345,9 @@ impl Options for Settings {
             "deepfog" => ("deepfog", Opt::Bool(&mut self.deepfog)),
             "showmarks" => ("showmarks", Opt::Bool(&mut self.showmarks)),
             "showagents" => ("showagents", Opt::Bool(&mut self.showagents)),
+            "makeprg" | "mp" => ("makeprg", Opt::Str(&mut self.makeprg)),
+            "errorformat" | "efm" => ("errorformat", Opt::Str(&mut self.errorformat)),
+            "lint" => ("lint", Opt::Bool(&mut self.lint)),
             _ => return None,
         })
     }

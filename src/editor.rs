@@ -51,6 +51,8 @@ impl Mode {
 pub enum CmdKind {
     Ex,
     Search(bool),
+    /// A question from the directory listing (its text: `Explorer::prompt`).
+    Prompt,
 }
 
 /// An operator range: `[start, end)` char indices, or an inclusive line span.
@@ -185,6 +187,13 @@ pub struct Editor {
     /// The last key failed (Vim's beep): what is left of a mapping or a
     /// macro is dropped.
     pub(crate) beeped: bool,
+    /// The directory listings (#14, `builtin::explorer`).
+    pub explorer: crate::builtin::explorer::Explorer,
+    /// The quickfix list (#16, `builtin::quickfix`).
+    pub(crate) qf: crate::builtin::quickfix::Quickfix,
+    /// Wakes the screen's loop when work on another thread is done (lint);
+    /// it then calls `take_background`. None without a screen.
+    pub waker: Option<crate::builtin::quickfix::Waker>,
 }
 
 /// A key (or `<Cmd>`) waiting in the typeahead.
@@ -303,6 +312,9 @@ impl Editor {
             filetype_events: 0,
             typeahead: VecDeque::new(),
             beeped: false,
+            explorer: Default::default(),
+            qf: Default::default(),
+            waker: None,
         }
     }
 
@@ -368,6 +380,9 @@ impl Editor {
     // ---- files / buffers --------------------------------------------------
 
     pub fn open(&mut self, path: &Path) -> Result<(), String> {
+        if path.is_dir() {
+            return self.explore(path, None);
+        }
         if let Some(i) = self
             .bufs
             .iter()
@@ -760,6 +775,7 @@ impl Editor {
     /// tree goes to disk. Failing to write the undo file is reported, but
     /// the file itself is written (`:wq` still quits).
     pub(crate) fn written(&mut self, i: usize) {
+        self.lint_written(i);
         let dir = self.undo_dir();
         let undofile = self.set.undofile;
         let b = &mut self.bufs[i];
@@ -819,6 +835,14 @@ impl Editor {
         }
         if key == Key::Char('q') && self.pending.is_empty() && self.recording.is_some() {
             self.stop_recording();
+            return;
+        }
+        if self.explorer_key(key) {
+            return;
+        }
+        // `<CR>` in the window of the quickfix list goes to the entry.
+        if key == Key::Enter && self.pending.is_empty() && self.qf_here() {
+            self.qf_enter();
             return;
         }
         self.pending.push(key);
@@ -2897,6 +2921,9 @@ impl Editor {
 
     fn cmdline_key(&mut self, key: Key) {
         self.want = Want::Keep;
+        if self.cmd_kind == CmdKind::Prompt && self.explorer_prompt_key(key) {
+            return;
+        }
         if let Some(r) = &mut self.dot_rec {
             r.push(key);
         }
@@ -2956,6 +2983,7 @@ impl Editor {
         self.inc_match = None;
         self.cmdline.clear();
         self.mode = Mode::Normal;
+        self.explorer_cancel();
         match self.search_pending.take() {
             Some(SearchPending::Op { .. }) => {
                 self.dot_rec = None;
@@ -2973,6 +3001,7 @@ impl Editor {
         let hist = match self.cmd_kind {
             CmdKind::Ex => &mut self.cmd_hist,
             CmdKind::Search(_) => &mut self.search_hist,
+            CmdKind::Prompt => return self.explorer_answer(&text),
         };
         if !text.is_empty() {
             hist.retain(|h| *h != text);
@@ -2984,6 +3013,7 @@ impl Editor {
                 self.run_ex(&text);
             }
             CmdKind::Search(fwd) => self.do_search(&text, fwd),
+            CmdKind::Prompt => {}
         }
     }
 
@@ -3101,6 +3131,7 @@ impl Editor {
         let hist = match self.cmd_kind {
             CmdKind::Ex => &self.cmd_hist,
             CmdKind::Search(_) => &self.search_hist,
+            CmdKind::Prompt => return,
         };
         if hist.is_empty() {
             return;

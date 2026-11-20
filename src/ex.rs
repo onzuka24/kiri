@@ -280,6 +280,10 @@ impl Editor {
                 return res;
             }
         }
+        // So do the quickfix commands (`:3cnext`, `:2cc`).
+        if let Some(res) = self.ex_quickfix(count, word, after) {
+            return res;
+        }
         let c: Vec<char> = s.chars().collect();
         let mut i = 0;
         let range = self.parse_range(&c, &mut i)?;
@@ -329,6 +333,9 @@ impl Editor {
                 Kind::Clear => self.maps.clear(&modes),
             }
             return Ok(());
+        }
+        if let Some(res) = crate::builtin::git::ex(self, &name, &arg) {
+            return res;
         }
         if is("silent", 3) {
             // `:silent! {cmd}`: no message, and no error either (what the
@@ -458,6 +465,10 @@ impl Editor {
             self.switch_buffer(self.bufs.len() - 1);
         } else if is("edit", 1) {
             self.edit(&arg, bang)?;
+        } else if is("Explore", 2) {
+            self.ex_explore(&arg)?;
+        } else if is("Lexplore", 3) {
+            self.ex_lexplore(&arg)?;
         } else if is("bnext", 2) {
             let n = self.bufs.len();
             self.switch_buffer((self.cur + 1) % n);
@@ -967,6 +978,25 @@ impl Editor {
                     Some("dos") => self.bufm().crlf = true,
                     Some(_) => return Err(format!("E474: Invalid argument: {a}")),
                     None => shown.push(format!("  fileformat={}", if self.buf().crlf { "dos" } else { "unix" })),
+                }
+            } else if BufOpts::is_global_local(name) {
+                // 'makeprg', 'errorformat': the buffer's own value (empty
+                // unless `:setlocal` gave one) wins; `:set` clears it.
+                let own = self.bufs[cur].opt.own(name).is_some_and(|v| !v.is_empty());
+                if !a.contains('=') && (scope == Scope::Local || (scope == Scope::Both && own)) {
+                    shown.extend(self.bufs[cur].opt.set_arg(a)?);
+                    continue;
+                }
+                match scope {
+                    Scope::Local => shown.extend(self.bufs[cur].opt.set_arg(a)?),
+                    Scope::Global => shown.extend(self.set.set_arg(a)?),
+                    Scope::Both => {
+                        let out = self.set.set_arg(a)?;
+                        if let Some(v) = self.bufs[cur].opt.own(name).filter(|_| out.is_none()) {
+                            v.clear();
+                        }
+                        shown.extend(out);
+                    }
                 }
             } else if !BufOpts::is_local(name) {
                 // (Options that Vim keeps per window are global here.)
