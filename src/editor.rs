@@ -1129,6 +1129,10 @@ impl Editor {
         let p = match b.marks.get(&c) {
             Some(p) => *p,
             None if c == '\'' => Pos::default(),
+            // With one end of the selection deleted (`:delmarks <`), both
+            // marks are the other end (Neovim).
+            None if c == '<' => *b.marks.get(&'>')?,
+            None if c == '>' => *b.marks.get(&'<')?,
             None => return None,
         };
         let l = p.line.min(b.last_line());
@@ -3496,10 +3500,11 @@ mod tests {
         assert_eq!(o(&e), pack((2, 2, 2, true, 70), s("yaml", "# %s")));
         e.open(&dir.join("b.rs")).unwrap();
         assert_eq!(o(&e), pack((4, 4, 4, false, 0), s("rust", "// %s")));
-        // A `BufRead` autocommand sets the type: `FileType` runs for it.
+        // A `BufRead` autocommand sets the type: `FileType` runs for it,
+        // after the indent options that come with the type.
         e.open(&dir.join("c.tf")).unwrap();
-        assert_eq!(o(&e), pack((4, 4, 4, false, 0), s("terraform", "")));
-        assert!(e.buf().lang.is_none());
+        assert_eq!(o(&e), pack((2, 2, 2, false, 0), s("terraform", "# %s")));
+        assert_eq!(e.buf().lang.map(|l| l.name), Some("hcl"));
         // `\ ` is a blank in a value; a later argument wins over the
         // default that came with the type.
         e.open(&dir.join("d.sql")).unwrap();

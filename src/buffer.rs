@@ -347,10 +347,13 @@ impl Buffer {
     }
 
     /// Set 'filetype', and what follows from it: the language for the
-    /// colours and 'commentstring'.
+    /// colours, 'commentstring' and the indent options of some types.
     pub fn set_filetype(&mut self, ft: &str) {
         self.opt.filetype = ft.to_string();
         self.opt.commentstring = syntax::commentstring(ft);
+        if let Some((ts, sts, sw, et)) = syntax::indent(ft) {
+            (self.opt.tabstop, self.opt.softtabstop, self.opt.shiftwidth, self.opt.expandtab) = (ts, sts, sw, et);
+        }
         self.lang = syntax::for_filetype(ft);
     }
 

@@ -13,6 +13,12 @@ the current branch.
 
 Writes <results dir>/results.json (per agent: time, turns, cost, tool
 calls, failed calls) and the transcripts beside it.
+
+With --fog, the session is in deep fog (#75): the agents get neither
+kiri_commit nor kiri_fog, they do not wait for each other's work to be
+committed, and nothing is committed. When all are done the fog clears;
+its diff goes to <results dir>/fog.diff, the changed files are saved, and
+the change is left in the working tree for a person to check and commit.
 """
 import argparse, json, os, pty, select, shutil, subprocess, sys, threading, time
 
@@ -21,7 +27,8 @@ BRIDGE = os.path.join(ROOT, "tools", "kiri_mcp.py")
 KIRI_TOOLS = ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_write",
               "kiri_search", "kiri_save", "kiri_commit", "kiri_wait_changes"]
 # Prefix rules: the command must start with this.
-COMMANDS = ["cargo build --release", "cargo test", "cargo clippy --all-targets", "python3 tools/vim_compat.py", "grep -n", "grep -rn"]
+COMMANDS = ["cargo build --release", "cargo test", "cargo clippy --all-targets", "python3 tools/vim_compat.py", "grep -n", "grep -rn",
+            "nvim --clean --headless"]
 ATTRIBUTION = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 COMMON = f"""You are working on kiri, a Vim-compatible editor in Rust (this repository; read CLAUDE.md for how it is built and checked).
@@ -44,6 +51,59 @@ tools/vim_compat.py), through the same editor session. So:
 - When it all passes, commit your own changes with kiri_commit (wait_seconds 180), with the message given below. Never use git
   yourself. Then reply with two or three sentences: what was wrong and what you changed.
 """
+
+# The deep fog run: three agents, two issues, the same files.
+FOG_COMMON = f"""You are working on kiri, a Vim-compatible editor in Rust (this repository; read CLAUDE.md for how it is built and checked).
+Two other agents are working on other items AT THE SAME TIME, in the same files (most likely src/syntax.rs, src/ex.rs,
+tools/vim_compat.py, README.md), through the same editor session. The session is in "deep fog": nobody commits, and the
+order in which the agents' changes land does not matter. When all of you are done, a person looks at the whole diff once,
+runs the checks, and commits it. So:
+
+- Read and change files ONLY with the kiri tools (kiri_read, kiri_search, kiri_replace, kiri_write, ...). Do not use any other
+  way to edit files. `grep -n` / `grep -rn` may help to find things, but they read the disk, which can lag the editor.
+- Change only what your item needs. Make each change complete in one call when you can, and save it (`save: true`): the
+  build and the tests read the disk, and the other agents build the same files. Never leave a saved file that does not compile.
+- If the build or a test fails in code you did not touch, someone else is in the middle of a change: call
+  kiri_wait_changes (timeout_seconds 60) and try again. Do not "fix" their code.
+- An edit can be refused because the text changed under you: read again and redo it.
+- You may run only these commands: {", ".join(f"`{c} ...`" for c in COMMANDS)}. The build is shared: it may wait for a lock.
+  `nvim --clean --headless` is the real Neovim 0.12, for finding out how it behaves (e.g.
+  `nvim --clean --headless -c "echo &filetype &commentstring &shiftwidth" -c "qa!" /tmp/x.tf` prints to stderr). Always end
+  with `-c "qa!"`: without it nvim waits for keys forever. nvim takes at most 10 `-c` arguments.
+- Run each command on its own (no `;`, `&&` or pipes into other programs: they are refused). The fuzz test is run after
+  you are done; do not run it.
+- Run `cargo test` and `cargo clippy --all-targets` (no warnings) when you are done. Never use git. Then reply with two or
+  three sentences: what you changed and how you checked it.
+"""
+
+FOG_ITEMS = {
+    "terraform": """Your item: issue #18, the Terraform / HCL part (the SQL part is another agent's).
+
+Add the file types `terraform` (`.tf`, `.tfvars` as Neovim names them; find out what Neovim 0.12 calls each) and `hcl`
+(`.hcl`) to src/syntax.rs: detection from the file name (`filetype`), syntax colours (a `Lang` with Terraform's keywords
+and types: resource, data, variable, output, module, provider, locals, terraform, for_each, count, depends_on, dynamic,
+string, number, bool, list, map, object, true, false, null ...; comments `#`, `//` and `/* */`; strings in double quotes),
+and 'commentstring' and the indent options that Neovim's ftplugin sets for them (find out with nvim). Add a unit test
+in syntax.rs for the detection and the commentstring, and a line to README.md where the languages with colours are listed.
+Mention in README.md that `terraform fmt` can be used as `:%!terraform fmt -` (no command of its own).""",
+    "sql": """Your item: issue #18, the SQL part (the Terraform / HCL part is another agent's).
+
+Add the file type `sql` (`.sql`) to src/syntax.rs: detection from the file name (`filetype`), syntax colours (a `Lang`
+with the common SQL keywords, both upper and lower case: select, from, where, insert, update, delete, create, table, join,
+group, order, by, ...; types such as integer, varchar, text, boolean, timestamp ...; comments `--` and `/* */`; strings in
+single quotes), and 'commentstring' as Neovim's ftplugin sets it (find out with nvim). Add a unit test in syntax.rs for
+the detection and the commentstring, and a line to README.md where the languages with colours are listed.""",
+    "marks": """Your item: issue #28, part 3 only: the Ex commands `:delmarks` and `:marks` (not the jump list, not marks across files).
+
+- `:delmarks {marks}` deletes the named marks of the current buffer: `:delmarks a`, `:delmarks a b`, `:delmarks a-d`,
+  `:delmarks!` (all lowercase marks). Bad arguments give Neovim's error. Abbreviations as in Neovim (`:delm`).
+- `:marks` lists the marks like Neovim (`mark line  col file/text`), shown the way `:ls` / `:reg` show their lists in
+  kiri. `:marks aB` lists only those.
+Find out the exact behaviour with nvim. Add cases to CASES in tools/vim_compat.py that show the deletion through its effect
+(e.g. `ma` then `:delmarks a<CR>` then `'a` fails, so the keys after it still run: compare text, cursor and registers),
+and check them with `python3 tools/vim_compat.py --no-vim -k delm target/release/kiri` after `cargo build --release`.
+Add `:delmarks` and `:marks` to the Ex command list in README.md.""",
+}
 
 ITEMS = {
     "dge": """Your item: `dge` at the very start of the buffer.
@@ -150,9 +210,26 @@ def run_agent(name, prompt, mcp, out, model, log):
     cmd = ["claude", "-p", prompt, "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence",
            "--strict-mcp-config", "--mcp-config", mcp, "--tools", "Bash", "--allowedTools", ",".join(allowed), "--max-budget-usd", "10"]
     t = time.time()
-    with open(out, "w") as f:
-        p = subprocess.run(cmd, cwd=ROOT, stdout=f, stderr=subprocess.PIPE, text=True, timeout=3600)
-    wall = time.time() - t
+    with open(out, "w") as f, open(out + ".stderr", "w+") as err:
+        # A process the agent left running (an nvim that was never told to
+        # quit) keeps `claude` from exiting after its answer: once the
+        # answer is in, give it a little while, then stop the lot.
+        p = subprocess.Popen(cmd, cwd=ROOT, stdout=f, stderr=err, text=True, start_new_session=True)
+        answered = None
+        while p.poll() is None and time.time() - t < 3600:
+            time.sleep(1)
+            if answered is None and '"type":"result"' in open(out).read():
+                answered = time.time()
+            if answered and time.time() - answered > 15:
+                log(f"{time.strftime('%H:%M:%S')} {name} answered but did not exit: stopping what it left running")
+                os.killpg(p.pid, 9)
+                break
+        if p.poll() is None:
+            os.killpg(p.pid, 9)
+        p.wait()
+        err.seek(0)
+        stderr = err.read()
+    wall = (answered or time.time()) - t
     calls, failed, result = {}, [], {}
     names = {}
     for line in open(out):
@@ -176,17 +253,37 @@ def run_agent(name, prompt, mcp, out, model, log):
             result = ev
     r = {"agent": name, "wall_s": round(wall, 1), "turns": result.get("num_turns"), "cost_usd": result.get("total_cost_usd"),
          "tool_calls": calls, "failed": failed, "reply": (result.get("result") or "")[:800], "exit": p.returncode,
-         "stderr": p.stderr[-400:] if p.returncode else ""}
+         "stderr": stderr[-400:] if p.returncode else ""}
     log(f"{time.strftime('%H:%M:%S')} {name} done: {r['wall_s']} s, {r['turns']} turns, ${r['cost_usd']}, {len(failed)} failed calls")
     return r
+
+
+def rpc(sock, method, **params):
+    """One call to the session's RPC."""
+    import socket
+    s = socket.socket(socket.AF_UNIX)
+    s.connect(sock)
+    f = s.makefile("rw", encoding="utf-8")
+    f.write(json.dumps({"id": 1, "method": method, "params": params}) + "\n")
+    f.flush()
+    while True:
+        msg = json.loads(f.readline())
+        if msg.get("id") == 1:
+            s.close()
+            if "error" in msg:
+                raise RuntimeError(f"{method}: {msg['error']}")
+            return msg["result"]
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("results")
     ap.add_argument("--model", default="opus")
-    ap.add_argument("--only", nargs="*", default=["dge", "count", "vp"], help="run only these items (default: the first run's three)")
+    ap.add_argument("--only", nargs="*", default=None, help="run only these items (default: the first run's three; with --fog, all of FOG_ITEMS)")
+    ap.add_argument("--fog", action="store_true", help="work in deep fog: no commits by the agents, one diff at the end")
     opts = ap.parse_args()
+    if opts.only is None:
+        opts.only = list(FOG_ITEMS) if opts.fog else ["dge", "count", "vp"]
     if subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, capture_output=True, text=True).stdout.strip():
         sys.exit("the working tree has changes: commit or stash them first (the agents commit onto the current branch)")
     os.makedirs(opts.results, exist_ok=True)
@@ -211,16 +308,22 @@ def main():
         if os.path.exists(sock):
             break
         time.sleep(0.05)
+    if opts.fog:
+        rpc(sock, "fog", enter=True)
 
     lock = threading.Lock()
     def log(s):
         with lock:
             print(s, flush=True)
-    items = {k: v for k, v in ITEMS.items() if not opts.only or k in opts.only}
+    items = {k: v for k, v in (FOG_ITEMS if opts.fog else ITEMS).items() if k in opts.only}
     out = {}
     def go(name, text):
         mcp = os.path.join(results, f"mcp-{name}.json")
-        json.dump({"mcpServers": {"kiri": {"command": sys.executable, "args": [BRIDGE, "--socket", sock, "--log", os.path.join(results, f"bridge-{name}.log")]}}}, open(mcp, "w"))
+        only = ["--tools", ",".join(t for t in KIRI_TOOLS if t != "kiri_commit")] if opts.fog else []
+        json.dump({"mcpServers": {"kiri": {"command": sys.executable, "args": [BRIDGE, "--socket", sock, *only, "--log", os.path.join(results, f"bridge-{name}.log")]}}}, open(mcp, "w"))
+        if opts.fog:
+            out[name] = run_agent(name, FOG_COMMON + "\n" + text, mcp, os.path.join(results, f"transcript-{name}.jsonl"), opts.model, log)
+            return
         prompt = COMMON + "\n" + text.replace("Commit message: \"", "Commit message (then a blank line and \"" + ATTRIBUTION + "\"): \"")
         out[name] = run_agent(name, prompt, mcp, os.path.join(results, f"transcript-{name}.jsonl"), opts.model, log)
     log(f"{time.strftime('%H:%M:%S')} starting {', '.join(items)} with {opts.model}")
@@ -231,6 +334,14 @@ def main():
     for th in threads:
         th.join()
     wall = time.time() - t
+    fog = None
+    if opts.fog:
+        # The fog clears: the diff for a person to look at, the files saved.
+        fog = rpc(sock, "fog", clear=True)
+        for f in fog["files"]:
+            rpc(sock, "save", path=f["path"])
+        open(os.path.join(results, "fog.diff"), "w").write(fog.get("diff") or "")
+        log(f"{time.strftime('%H:%M:%S')} the fog cleared: " + ", ".join(f"{f['path']} +{f['added']} -{f['removed']}" for f in fog["files"]))
     try:
         os.write(fd, b"\x1b:qa!\r")
     except OSError:
@@ -244,7 +355,7 @@ def main():
     commits = subprocess.run(["git", "log", "--format=%h %s", f"{head}..HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.splitlines()
     dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, capture_output=True, text=True).stdout
     summary = {"wall_s": round(wall, 1), "cost_usd": round(sum(r["cost_usd"] or 0 for r in out.values()), 2), "commits": commits,
-               "left_uncommitted": dirty.splitlines(), "agents": out}
+               "left_uncommitted": dirty.splitlines(), "fog_files": fog and fog["files"], "agents": out}
     json.dump(summary, open(os.path.join(results, "results.json"), "w"), ensure_ascii=False, indent=1)
     log(json.dumps({k: summary[k] for k in ("wall_s", "cost_usd", "commits", "left_uncommitted")}, ensure_ascii=False, indent=1))
 

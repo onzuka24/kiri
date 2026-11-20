@@ -21,6 +21,17 @@ pub struct FogFile {
     pub removed: usize,
 }
 
+/// A buffer's name in what the fog shows: relative to the working
+/// directory when it is under it, as `git diff` names files. Agents open
+/// files by absolute paths as often as by relative ones.
+fn fog_name(b: &crate::buffer::Buffer) -> String {
+    let cwd = std::env::current_dir().ok();
+    match (&b.path, cwd) {
+        (Some(p), Some(cwd)) if p.is_absolute() => p.strip_prefix(&cwd).map(|r| r.display().to_string()).unwrap_or_else(|_| p.display().to_string()),
+        _ => b.display_name(),
+    }
+}
+
 fn lines(text: &str, empty: bool) -> Vec<&str> {
     if empty {
         Vec::new()
@@ -49,7 +60,7 @@ impl Editor {
             }
             let (old, new) = (base.to_string(), b.text.to_string());
             let (added, removed) = diff::stats(&diff::diff(&lines(&old, *empty), &lines(&new, b.empty)));
-            out.push(FogFile { buffer: i, name: b.display_name(), added, removed });
+            out.push(FogFile { buffer: i, name: fog_name(b), added, removed });
         }
         out
     }
@@ -58,7 +69,7 @@ impl Editor {
     pub fn fog_diff(&self, i: usize) -> String {
         let b = &self.bufs[i];
         let Some((base, empty)) = &b.fog_base else { return String::new() };
-        let name = b.display_name();
+        let name = fog_name(b);
         diff::unified(&format!("a/{name}"), &format!("b/{name}"), &lines(&base.to_string(), *empty), &lines(&b.text.to_string(), b.empty), 3)
     }
 
@@ -101,5 +112,28 @@ impl Editor {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::buffer::Buffer;
+
+    #[test]
+    fn names_relative_to_the_working_directory() {
+        let name = |p: std::path::PathBuf| {
+            let mut b = Buffer::empty();
+            b.path = Some(p);
+            fog_name(&b)
+        };
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(name(cwd.join("src").join("x.rs")), format!("src{}x.rs", std::path::MAIN_SEPARATOR));
+        assert_eq!(name("src/x.rs".into()), "src/x.rs");
+        let outside = std::env::temp_dir().join("elsewhere.txt");
+        if !outside.starts_with(&cwd) {
+            assert_eq!(name(outside.clone()), outside.display().to_string());
+        }
+        assert_eq!(fog_name(&Buffer::empty()), "[No Name]");
     }
 }

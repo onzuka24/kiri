@@ -177,6 +177,13 @@ CASES = [
       "ixx<Esc>jxu<C-r>", "ixx<Esc>jxu<C-r>u", "ixx<Esc>jxuix<Esc>u", "ixx<Esc>jxg-", "ixx<Esc>jxg-g-", "ixx<Esc>jxg-g+g+",
       "ixx<Esc>jx:undo 1<CR>", "ixx<Esc>jx:earlier 1<CR>", "ixx<Esc>jxix<Esc>g-g-", "ixx<Esc>jxix<Esc>:earlier 2<CR>",
       "ixx<Esc>jxix<Esc>uu", "ixx<Esc>jxix<Esc>uuu", "ixx<Esc>jxix<Esc>:undo 2<CR>u", "ixx<Esc>jxix<Esc>uu:later 1<CR>"]],
+  # `:delmarks`: a deleted mark fails as a motion, so the keys after it still run (#28).
+  *[("one\ntwo\nthree\nfour\nfive\n", k) for k in [
+      "jmajjmb:delmarks a<CR>'ax'bx", "jmajmbjmc:delm a-b<CR>'ax'cx'bx", "jmajmbjmc:delm a c<CR>'ax'bx'cx",
+      "jmajmb:delm ab<CR>'ax'bx", "jmAjmb:delm!<CR>'bx'Ax", "jmajmb:delm b-a<CR>'ax'bx", "jmajmb:delm a,b<CR>'ax'bx",
+      "jma:delm! a<CR>'ax", "jma:delm<CR>'ax", "jmajmB:delm A-Z<CR>'ax'Bx", "jmajjmz:delm a-y<CR>'zx'ax",
+      "jma:delm a \" comment<CR>'ax", "jma:delm '<CR>'ax", "jmajmb:delm a-<CR>'ax'bx", "jma:delm 0-9 ^.[]<CR>'ax",
+      "jvj<Esc>gg:delm <<CR>'<x'>x", "jvj<Esc>gg:delm ><CR>'>x'<x", "jvj<Esc>gg:delm <><CR>'<x'>x", "jmajdd:delma a<CR>'ax"]],
 ]
 # Mappings: the same kirirc is read by Neovim (`nvim --clean -u`) and kiri.
 MAPRC = """\" a comment
@@ -260,6 +267,14 @@ CASES += [(COMM, k, "rs") for k in GC]
 CASES += [(COMM.replace("//", "#"), k, "py") for k in GC[:24]]
 CASES += [(COMM.replace("// top", "<!-- top -->").replace("//no space", "<!--no space-->  "), k, "md") for k in ["gcc", "jgcj", "9Ggcc", "10Ggcc", "9Ggcgc", "jgccgcc", "Vjgc", "gcGgcG"]]
 CASES += [(COMM, k, "txt") for k in ["gcc", "jgcj", "11Ggcc", "4Ggcgc", "gcG"]]
+# Terraform and HCL: `#` comments, and the ftplugin's indent options (`:e!`
+# reads them again). Neovim calls a `.tf` file terraform only when a line
+# starts with something else than `;` or `/`.
+CASES += [(COMM.replace("//", "#"), k, ext) for ext in ["tf", "hcl"] for k in ["gcc", "jgcj", "9Ggcc", "gcG", ":e!<CR>jI<Tab>x<Esc>>>", ":e!<CR>Gi<Tab><Tab><BS>x<Esc>"]]
+CASES += [(COMM, k, "tfvars") for k in ["gcc", "jgcj"]]
+# SQL: `--` comments, also for gq.
+SQLC = "-- one two three four five six seven eight nine ten eleven twelve\n-- thirteen\nselect 1; -- a comment at the end that is long enough to wrap around\n\n// other\n// lines\n"
+CASES += [(SQLC, k, "sql") for k in ["gcc", "jgcj", ":set nonu<CR>gqip", ":set tw=30<CR>gqip", ":set tw=30<CR>jjgqq", ":set tw=20<CR>Ggqk", "Gkgcc"]]
 # Tab pages. The keys end in a window on the file that is compared; an
 # edit made in one tab page moves the cursors of the others.
 CASES += [(NUMBERED, k) for k in [
