@@ -141,6 +141,8 @@ CASES = [
                                                      "j3>>", "j3dd", "j5dd", "Gdd", "G3dd.", "G3ddx", "G1dd"]],
   # ge fails on the first character of the buffer (#46).
   *[("one two\nthree four\nfive six\n", k) for k in ["dge", "dgex", "wdge", "lldge", "gex", "wd2ge", "wd3ge", "w3gex", "jdge", "dgE", "w3gEx"]],
+  # After a change in Visual mode, `u` puts the cursor at the start of the text changed (#46).
+  *[("one two\nthree four\nfive six\n", k) for k in ["wviwdu", "wvbdu", "jllVdu", "jllVkdu", "jllVjdu", "kllVjdu", "wvjdu", "lvjJu", "wvlrxu", "wvj>u", "jwvkyjviwpu"]],
 ]
 # Mappings: the same kirirc is read by Neovim (`nvim --clean -u`) and kiri.
 MAPRC = """\" a comment

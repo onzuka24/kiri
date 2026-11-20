@@ -2513,7 +2513,19 @@ impl Editor {
         };
         let keys = std::mem::take(&mut self.pending);
         let n = cmd.count.unwrap_or(1).max(1);
-        let snap = self.buf().snapshot();
+        let mut snap = self.buf().snapshot();
+        // Vim saves the undo state with the cursor at the start of the
+        // operated text, where `u` brings it back. With `V` that keeps the
+        // cursor's column when the cursor is on the first line and the
+        // anchor below it, and is column 0 otherwise (Neovim).
+        if matches!(cmd.act, VAct::Op(op, _) if op != Op::Yank) || matches!(cmd.act, VAct::ReplaceChar(_) | VAct::Join(_) | VAct::Put(_)) {
+            let (s, _) = self.visual_bounds();
+            match self.mode {
+                Mode::Visual => snap.cursor = s,
+                Mode::VisualLine if self.buf().cursor.line >= self.vanchor.line => snap.cursor = Pos::new(s.line, 0),
+                _ => {}
+            }
+        }
         let bid = self.buf().id;
         // Changes are repeated by `.` on as much text as now (`:h visual-repeat`).
         let repeatable = match cmd.act {
