@@ -949,6 +949,7 @@ impl Editor {
     /// them all, the remaining one switches to a neighbouring buffer.
     pub(crate) fn delete_buffer(&mut self, i: usize) {
         self.save_view();
+        crate::builtin::brainfog::closed(self, &[i]);
         let showing: Vec<usize> = self.wins.iter().filter(|w| w.buf == i).map(|w| w.id).collect();
         for id in showing {
             if self.wins.len() > 1 {

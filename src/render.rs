@@ -10,7 +10,7 @@ use crossterm::queue;
 use unicode_width::UnicodeWidthStr;
 
 use crate::buffer::{char_width, Buffer, Pos};
-use crate::builtin::diffview;
+use crate::builtin::{diffview, fogofwar};
 use crate::builtin::highlight::{Hl, Palette};
 use crate::editor::{CmdKind, Editor, Mode};
 use crate::search;
@@ -172,7 +172,7 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
                 CmdKind::Ex => ":",
                 CmdKind::Search(true) => "/",
                 CmdKind::Search(false) => "?",
-                CmdKind::Prompt => ed.explorer.prompt(),
+                CmdKind::Prompt => ed.gaslight.prompt().unwrap_or(ed.explorer.prompt()),
             };
             let s = format!("{prefix}{}", ed.cmdline);
             let sw = s.width();
@@ -313,6 +313,8 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
     let signs = window::shows_signs(b, &ed.set);
     // Deep fog: the line ranges changed from outside (few: one per edit).
     let fog: Vec<(usize, usize)> = if ed.set.deepfog { b.fog_spans() } else { Vec::new() };
+    // `:Fog` and `:FogOfWar` (#41).
+    let shade = fogofwar::shade(ed, b, view.cursor.line, view.top, text_h);
     // A directory listing (#14): per line, a directory? marked?
     let entries = ed.explorer.line_kinds(b.id);
     let visual = (active && matches!(ed.mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock)).then(|| ed.visual_bounds());
@@ -414,7 +416,7 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
         }
         // Deep fog: lines changed from outside are in fog, their text still
         // readable. Search matches and the selection still show over it.
-        if fog.iter().any(|&(a, z)| a <= l && l <= z) {
+        if fog.iter().any(|&(a, z)| a <= l && l <= z) || shade.as_ref().is_some_and(|s| s.fogged(l)) {
             let top = pal.get(Hl::KiriFog);
             for st in styles.iter_mut() {
                 *st = st.over(top);
@@ -611,7 +613,7 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
         Some(m) => format!(" [fog {}]", m.len()),
         None => " [fog]".to_string(),
     };
-    let flag = format!("{}{fog}", if b.modified() { " [+]" } else { "" });
+    let flag = format!("{}{fog}{}", if b.modified() { " [+]" } else { "" }, fogofwar::status(ed, b));
     // The agents working in this session now (#81), on the active window.
     let flag = if active && ed.set.showagents && ed.agents > 0 { format!("{flag} 霧 {}", ed.agents) } else { flag };
     let mut name = b.display_name();

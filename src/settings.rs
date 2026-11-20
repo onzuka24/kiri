@@ -74,6 +74,20 @@ pub struct Settings {
     /// A shell command run instead of the macOS API; `%s` in it is the id
     /// of the source to switch to. Empty: the API.
     pub imecmd: String,
+    /// A file changed outside and the buffer has no changes: read it again
+    /// (#39). On, as in Neovim.
+    pub autoread: bool,
+    /// Playful words in the messages of kiri's own fog features (#39-#41);
+    /// off, plain ones. Vim's own messages never change. kiri only; on.
+    /// Pick the text with `Settings::humor`.
+    pub humor: bool,
+    /// Look at the open files again when a buffer is shown and when the
+    /// terminal gets the focus back (#39, `builtin::gaslight`). kiri only
+    /// (Vim always does); on. `:checktime` works either way.
+    pub gaslight: bool,
+    /// Opening a file goes back to where its cursor was when it was last
+    /// closed (#40, `builtin::brainfog`). kiri only; on.
+    pub brainfog: bool,
     /// The global values of the options each buffer has its own copy of:
     /// what a new buffer starts with.
     pub buf: BufOpts,
@@ -235,6 +249,10 @@ impl Default for Settings {
             imerestore: false,
             imeabc: "com.apple.keylayout.ABC".into(),
             imecmd: String::new(),
+            autoread: true,
+            humor: true,
+            gaslight: true,
+            brainfog: true,
             buf: BufOpts::default(),
             win: Default::default(),
         }
@@ -253,6 +271,7 @@ pub const ALL: &[&str] = &[
     "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir", "timeout", "timeoutlen", "softtabstop", "smarttab", "list", "listchars", "clipboard",
     "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks", "showagents",
     "makeprg", "errorformat", "lint", "signcolumn", "termguicolors", "imeauto", "imerestore", "imeabc", "imecmd",
+    "autoread", "humor", "gaslight", "brainfog",
 ];
 
 /// A set of options that `:set` arguments can be applied to.
@@ -387,6 +406,10 @@ impl Options for Settings {
             "imerestore" => ("imerestore", Opt::Bool(&mut self.imerestore)),
             "imeabc" => ("imeabc", Opt::Str(&mut self.imeabc)),
             "imecmd" => ("imecmd", Opt::Str(&mut self.imecmd)),
+            "autoread" | "ar" => ("autoread", Opt::Bool(&mut self.autoread)),
+            "humor" => ("humor", Opt::Bool(&mut self.humor)),
+            "gaslight" => ("gaslight", Opt::Bool(&mut self.gaslight)),
+            "brainfog" => ("brainfog", Opt::Bool(&mut self.brainfog)),
             _ => return None,
         })
     }
@@ -394,6 +417,12 @@ impl Options for Settings {
 }
 
 impl Settings {
+    /// One of two texts of a kiri message: `playful` with 'humor', `plain`
+    /// without (#39-#41).
+    pub fn humor<T>(&self, playful: T, plain: T) -> T {
+        if self.humor { playful } else { plain }
+    }
+
     /// Apply `:set` arguments to the global values. Returns text to display
     /// (for `opt?`, or all options when there are no arguments).
     pub fn apply(&mut self, args: &str) -> Result<Option<String>, String> {

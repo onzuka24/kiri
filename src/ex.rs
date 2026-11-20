@@ -337,10 +337,19 @@ impl Editor {
         if let Some(res) = crate::builtin::git::ex(self, &name, &arg) {
             return res;
         }
+        if let Some(res) = crate::builtin::gaslight::ex(self, &name, &arg) {
+            return res;
+        }
         if let Some(res) = crate::builtin::diffview::ex(self, &name, bang, range, &arg) {
             return res;
         }
         if let Some(res) = crate::builtin::highlight::ex(self, &name, bang, &arg) {
+            return res;
+        }
+        if let Some(res) = crate::builtin::fogofwar::ex(self, &name, range, &arg) {
+            return res;
+        }
+        if let Some(res) = crate::builtin::brainfog::ex(self, &name) {
             return res;
         }
         if is("silent", 3) {
@@ -750,6 +759,9 @@ impl Editor {
         }
         let last = self.buf().last_line();
         let partial = range.filter(|&r| r != (0, last));
+        if is_own && partial.is_none() && !bang {
+            crate::builtin::gaslight::may_write(self, self.cur)?;
+        }
         let (nlines, nbytes) = match partial {
             Some((a, z)) => {
                 let mut tmp = Buffer::from_text(&self.range_reg(Range::Lines(a, z)).text);
@@ -779,6 +791,7 @@ impl Editor {
             if !self.bufs[i].modified() {
                 continue;
             }
+            crate::builtin::gaslight::may_write(self, i)?;
             let b = &mut self.bufs[i];
             let p = b.path.clone().ok_or("E141: No file name for buffer")?;
             b.write_to(&p).map_err(|e| format!("E212: Can't open file for writing: {e}"))?;
@@ -803,6 +816,7 @@ impl Editor {
         let (nb, msg) = Buffer::open(&p).map_err(|e| e.to_string())?;
         let b = self.bufm();
         b.crlf = nb.crlf;
+        b.disk = nb.disk;
         b.set_rope(nb.text);
         b.empty = nb.empty;
         b.mark_saved();

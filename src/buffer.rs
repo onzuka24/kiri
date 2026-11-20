@@ -176,6 +176,14 @@ pub struct Buffer {
     /// The lines with a sign (#16), in order of line, one per line. Set
     /// from the quickfix list when it changes; they do not follow edits.
     pub signs: Vec<Sign>,
+    /// `:FogOfWar` (#41): the lines that have been on the screen. They
+    /// follow the edits, and a line that changes is unseen again.
+    pub war: Option<crate::builtin::fogofwar::Seen>,
+    /// What is known of the file as read or written, to tell when it
+    /// changed outside (#39, `builtin::gaslight`). None without a file.
+    pub disk: Option<crate::builtin::gaslight::Disk>,
+    /// The change list (`g;`, #40, `builtin::brainfog`).
+    pub changelist: crate::builtin::brainfog::ChangeList,
 }
 
 /// A sign in the sign column: a line with a quickfix entry.
@@ -297,6 +305,9 @@ impl Buffer {
             fog: Vec::new(),
             scratch_name: None,
             signs: Vec::new(),
+            changelist: Default::default(),
+            war: None,
+            disk: None,
         }
     }
 
@@ -355,6 +366,8 @@ impl Buffer {
     /// Returns the buffer and an informational message.
     pub fn open(path: &Path) -> io::Result<(Buffer, String)> {
         let name = path.display().to_string();
+        // Before reading: a change made while it is read is seen later.
+        let stamp = crate::builtin::gaslight::stamp(path);
         let streamed = match Buffer::stream_load(path) {
             Ok(r) => r,
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -367,6 +380,7 @@ impl Buffer {
             }
             b.set_filetype(syntax::filetype(path).unwrap_or(""));
             b.path = Some(path.to_path_buf());
+            b.disk = Some(crate::builtin::gaslight::Disk::new(stamp, b.text.clone()));
             return Ok((b, msg));
         }
         let (mut buf, msg) = match fs::read(path) {
@@ -393,6 +407,7 @@ impl Buffer {
         };
         buf.set_filetype(syntax::filetype(path).unwrap_or(""));
         buf.path = Some(path.to_path_buf());
+        buf.disk = Some(crate::builtin::gaslight::Disk::new(stamp, buf.text.clone()));
         Ok((buf, msg))
     }
 
@@ -571,11 +586,25 @@ impl Buffer {
     /// Record replacing chars `r` with `s` (call before changing the text),
     /// and move the marks with it.
     fn log_change(&mut self, r: &Range<usize>, s: &str) {
-        if self.changes.is_none() && self.marks.is_empty() {
-            return;
-        }
         let start = self.idx_to_pos(r.start);
         let end = if r.end == r.start { start } else { self.idx_to_pos(r.end) };
+        // The change list (#40) gets its entry after the marks moved (Vim).
+        let (at, typed) = crate::builtin::brainfog::place(self, r, start, end, s);
+        self.log_moves(r, s, start, end);
+        let cols = self.same_place();
+        self.changelist.note(at, typed, cols);
+    }
+
+    /// How far along a line a change is at the same place in the change
+    /// list: 'textwidth', else 79 (Vim).
+    fn same_place(&self) -> usize {
+        if self.opt.textwidth > 0 { self.opt.textwidth } else { 79 }
+    }
+
+    fn log_moves(&mut self, r: &Range<usize>, s: &str, start: Pos, end: Pos) {
+        if self.changes.is_none() && self.marks.is_empty() && self.war.is_none() && self.changelist.list.is_empty() {
+            return;
+        }
         let new_end = match s.rfind('\n') {
             None => Pos::new(start.line, start.col + s.chars().count()),
             Some(i) => Pos::new(start.line + s.bytes().filter(|&c| c == b'\n').count(), s[i + 1..].chars().count()),
@@ -589,10 +618,17 @@ impl Buffer {
         let first_survives = start.col > 0 || (end.col > 0 && end.col == self.line_len(end.line));
         let gone = if first_survives { start.line + 1 } else { start.line };
         let split = std::mem::take(&mut self.breaking);
+        // Lines put after the end of the first one leave it as it was.
+        let lead = self.war.is_some() && r.is_empty() && s.starts_with('\n') && start.col == self.line_len(start.line);
+        if let Some(w) = &mut self.war {
+            let (at, old, new) = crate::builtin::fogofwar::touched((start.line, start.col), (end.line, end.col), (new_end.line, new_end.col), lead);
+            w.changed(at, old, new);
+        }
         self.log(Change { start, end, new_end, gone, ngone, split });
     }
 
     fn log(&mut self, c: Change) {
+        self.changelist.shift(&c);
         self.marks.retain(|&m, p| match c.shift_mark(*p, mark_deletes(m)) {
             Some(q) => {
                 *p = q;
@@ -610,10 +646,13 @@ impl Buffer {
     /// in Vim, and runs of lines that grew or shrank are taken as removed
     /// and added. A large difference is one run.
     fn log_whole(&mut self, new: &Rope) {
-        if self.changes.is_none() && self.marks.is_empty() {
+        if self.changes.is_none() && self.marks.is_empty() && self.war.is_none() && self.changelist.list.is_empty() {
             return;
         }
         for (a0, a1, b0, b1) in line_changes(&self.text, new, 200) {
+            if let Some(w) = &mut self.war {
+                w.changed(b0, a1 - a0, b1 - b0);
+            }
             if a1 - a0 == b1 - b0 {
                 continue;
             }
@@ -708,16 +747,19 @@ impl Buffer {
         let s = s.replace("\r\n", "\n");
         let s = s.strip_suffix('\n').unwrap_or(&s);
         self.empty = s.is_empty();
-        let r = Rope::from_str(s);
-        self.log_whole(&r);
-        self.text = r;
-        self.bump();
+        self.set_rope(Rope::from_str(s));
     }
 
     pub fn set_rope(&mut self, r: Rope) {
+        let first = first_diff_line(&self.text, &r);
         self.log_whole(&r);
         self.text = r;
         self.bump();
+        // Neovim's `:s` and the like report the first line they changed.
+        if let Some(l) = first {
+            let cols = self.same_place();
+            self.changelist.note(Pos::new(l, 0), None, cols);
+        }
     }
 
     // ---- undo -----------------------------------------------------------
@@ -737,6 +779,7 @@ impl Buffer {
     pub fn push_undo(&mut self, before: Snapshot) {
         let after = self.snapshot();
         self.undo.push(before, after);
+        self.changelist.ended();
     }
 
     pub fn undo(&mut self) -> bool {
@@ -807,7 +850,12 @@ impl Buffer {
     }
 
     fn restore(&mut self, s: Snapshot) {
+        let first = first_diff_line(&self.text, &s.text);
         self.log_whole(&s.text);
+        if let Some(l) = first {
+            let cols = self.same_place();
+            self.changelist.undone(l, cols);
+        }
         // The marks the undone (or redone) change began with come back.
         for (c, p) in s.marks {
             self.marks.insert(c, p);

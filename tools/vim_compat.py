@@ -195,6 +195,15 @@ CASES = [
       "5Gmaddu<C-r>'ax", "5GmaGo<Esc>u'ax", "5Gma3Gi<CR><Esc>'ax", "5Glllma0i<CR><Esc>`ax", "5Gllmai<CR><Esc>`ax",
       "5GmA10Gmagg:4,6d<CR>'Ax'ax", "3GmAjjmB'A'Bx", "3GmA:delm!<CR>'Ax", "3GmA:delm A<CR>'Ax",
       "5GmaO<Esc>'ax", "5Gmao<Esc>'ax", "5GmayyP'ax", "5Gmayyp'ax", "5GllmakJ`ax", "jj''x", "jj``x", "5GggdG''x"]],
+  # The change list (g; g,, #40): where entries go, how they merge and follow the lines, and its errors.
+  *[(NUMBERED, k) for k in [
+      "g;x", "g,x", "3Gx7Gxggg;x", "3Gx7Gxggg;g;x", "3Gx7Gxgg2g;x", "3Gx7Gxgg9g;x", "3Gx7Gxggg;g;g;x", "3Gx7Gxggg,x",
+      "3Gx7Gxggg;g,x", "3Gx7Gxgg2g;g,x", "3Gx7Gxgg2g;5g,x", "3Gdd7Gddggg;x", "3GddGddggg;x", "3GddGddggg;g;x", "Gddggg;g;x",
+      "3Gox<Esc>ggg;x", "3GOx<Esc>ggg;x", "3Goabc<Esc>ggg;x", "3GA xyz<Esc>ggg;x", "3Gwcwnew<Esc>ggg;x", "3GA<CR>ab<Esc>ggg;x",
+      "3GyyGpggg;x", "3GyyPggg;x", "5GyyGpggg;x", "3GJggg;x", "3G3>>ggg;x", ":4,6s/l/L/<CR>ggg;x", "3GxuGg;x",
+      "3Gx7GxuGg;x", "3Gx7GxuGg;g;x", "3Gx7Gxu<C-r>ggg;x", "5Gx3Gddggg;x", "3Gx5Gx3Gdd9Gx4g;x", "5Gx3GOnew<Esc>Gg;g;x",
+      "3Gllx$xggg;x", "3G$x0xggg;g;x", "3Gx5G.ggg;g;x", "3Gciwfoo<Esc>6G.ggg;g;x", "3Gihello<Esc>7G.ggg;x",
+      "qa3Gxq5G@aggg;g;x", "3GVjdggg;x", "3Gvlldggg;x", "3Gxggdg;x", "3Gx5Gx7Gxgg3g;g,g,x", "3Gx5Gx7Gx5g,x"]],
   # Into other files: the case ends in the file it began with.
   *[(NUMBERED, k) for k in [
       "3G:e b.txt<CR><C-o>x", "3G:e b.txt<CR><C-o><Tab><C-o>x", "3G:e b.txt<CR>:e #<CR>x", "3G:e b.txt<CR>:bp<CR>x",

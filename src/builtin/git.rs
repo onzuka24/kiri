@@ -529,7 +529,9 @@ mod tests {
         let mut e = r.editor();
         std::fs::write(r.0.join("a.txt"), "staged\n").unwrap();
         r.git(&["add", "a.txt"]);
-        e.feed_str(":Gread<CR>");
+        // The file as it was, and seen so (#39): `:Gwrite` does not ask.
+        std::fs::write(r.0.join("a.txt"), "one\ntwo\n").unwrap();
+        e.feed_str(":checktime<CR>:Gread<CR>");
         assert_eq!((e.buf().text.to_string().as_str(), e.buf().modified()), ("staged", true));
         e.feed_str("u");
         assert_eq!(e.buf().text.to_string(), "one\ntwo");

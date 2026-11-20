@@ -165,6 +165,26 @@ fn deep_fog() {
     check(&e, &[" + [No Name]  [deep fog]", "--- a/[No Name]", "+++ b/[No Name]", "@@ -1,4 +1,5 @@", " one", "-two", " NORMAL  [deep fog]", "deep fog cleared: 1 file(s) ch"], (0, 1));
 }
 
+/// `:Fog` (#41): outside the paragraph of the cursor is in fog, syntax
+/// colours too. `:FogOfWar`: a line an agent changes on the screen is in
+/// fog until the person's next key; the status line has the share read.
+#[test]
+fn fog() {
+    let mut e = ed("fn a() {}\n\nfn b() {}\nfn c() {}", 40, 7, ":set nonu<CR>:Fog<CR>");
+    e.bufs[0].set_filetype("rust");
+    let f = check(&e, &["fn a() {}", "", "fn b() {}", "fn c() {}", "~", " NORMAL  [No Name] rust  unix  1:1  All", "the fog rolls in"], (0, 0));
+    let fogged = "f".repeat(9) + &".".repeat(31);
+    assert_eq!((styles(&f, 0), styles(&f, 2), styles(&f, 3)), ("cc.c".to_string() + &".".repeat(36), fogged.clone(), fogged.clone()));
+    e.feed_str(":Fog<CR>:FogOfWar<CR>");
+    kiri::builtin::fogofwar::seen(&mut e);
+    kiri::rpc::handle_line(&mut e, r#"{"id":1,"method":"set_lines","params":{"start":2,"end":3,"lines":["fn B() {}"]}}"#);
+    let f = check(&e, &["fn a() {}", "", "fn B() {}", "fn c() {}", "~", " NORMAL  [No Name] [+] [read 75%]", "the fog of war rolls in"], (0, 0));
+    assert_eq!((styles(&f, 0), styles(&f, 2)), ("cc.c".to_string() + &".".repeat(36), fogged));
+    kiri::builtin::fogofwar::seen(&mut e);
+    let f = build(&e, 40, 7);
+    assert_eq!(styles(&f, 2), "cc.c".to_string() + &".".repeat(36));
+}
+
 /// `:Git diff` (#15): the output opens in a split above, as a diff with
 /// its colours.
 #[test]
@@ -765,3 +785,42 @@ fn colours() {
     assert_eq!(text(&build(&e, 20, 5)).lines().last(), Some("E185: Cannot find co"));
 }
 
+
+/// Gaslight (#39): the question before writing over a file changed
+/// outside, and the warning of a check (Vim's line, then kiri's).
+#[test]
+fn gaslight() {
+    let dir = std::env::temp_dir().join(format!("kiri-screen-gaslight-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("a.txt");
+    std::fs::write(&p, "one\n").unwrap();
+    let mut e = ed("", 100, 6, "");
+    e.has_screen = true;
+    e.open(&p).unwrap();
+    std::fs::write(&p, "outside\n").unwrap();
+    e.feed_str("x:w<CR>");
+    let f = build(&e, 100, 6);
+    assert_eq!(text(&f).lines().last(), Some("WARNING: The file has been changed since reading it!!! Do you really want to write to it (y/n)?"));
+    assert_eq!(f.cursor, (95, 5));
+    e.feed_str("n:set noar<CR>:checktime<CR>");
+    let f = build(&e, 200, 6);
+    let (t, w12) = (text(&f), format!("W12: Warning: File \"{}\" has changed and the buffer was changed in Vim as well", p.display()));
+    assert_eq!(t.lines().skip(3).collect::<Vec<_>>(), [w12.as_str(), "your memory and the file disagree (1 line): :Gaslight shows how", "Press ENTER to continue"]);
+    assert_eq!(styles(&f, 3).chars().next(), Some('e'));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+
+/// `:BrainFog` (#40): where things stand, in a split above, its first line
+/// saying how much is waiting.
+#[test]
+fn brain_fog() {
+    let e = ed("one\ntwo\nthree", 50, 14, ":set nonu<CR>2Gx:BrainFog<CR>");
+    let f = build(&e, 50, 14);
+    let t = text(&f);
+    let rows: Vec<&str> = t.lines().collect();
+    assert_eq!(rows[..6], ["1 thing is waiting for you behind the fog", "Last edits", "  [No Name]:2  wo", "Unsaved", "  [No Name]", "Where you were"]);
+    assert!(rows[6].starts_with(" NORMAL  [brain fog]"));
+    assert_eq!((rows[7], rows[13]), ("one", "1 thing is waiting for you behind the fog"));
+    assert_eq!(f.cursor, (0, 0));
+}
