@@ -113,6 +113,8 @@ fn tok_style(t: Tok) -> Style {
         Tok::Number => Style::fg(Color::Cyan),
         Tok::Function => Style::fg(Color::Blue),
         Tok::Heading => Style { fg: Some(Color::Magenta), bold: true, ..Default::default() },
+        Tok::Added => Style::fg(Color::Green),
+        Tok::Removed => Style::fg(Color::Red),
     }
 }
 
@@ -152,6 +154,7 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
                 CmdKind::Ex => ":",
                 CmdKind::Search(true) => "/",
                 CmdKind::Search(false) => "?",
+                CmdKind::Prompt => ed.explorer.prompt(),
             };
             let s = format!("{prefix}{}", ed.cmdline);
             let sw = s.width();
@@ -289,6 +292,8 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
     };
     // Deep fog: the line ranges changed from outside (few: one per edit).
     let fog: Vec<(usize, usize)> = if ed.set.deepfog { b.fog_spans() } else { Vec::new() };
+    // A directory listing (#14): per line, a directory? marked?
+    let entries = ed.explorer.line_kinds(b.id);
     let visual = (active && matches!(ed.mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock)).then(|| ed.visual_bounds());
     let block = (active && ed.mode == Mode::VisualBlock).then(|| ed.block());
     let inc_match = if active { ed.inc_match } else { None };
@@ -358,6 +363,13 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
         if fog.iter().any(|&(a, z)| a <= l && l <= z) {
             for st in styles.iter_mut() {
                 st.fg = Some(FOG);
+            }
+        }
+        // Directories in blue, marked entries in bold yellow.
+        if let Some(&(_, marked)) = entries.get(l).filter(|&&(d, m)| d || m) {
+            for st in styles.iter_mut() {
+                st.fg = Some(if marked { Color::Yellow } else { Color::Blue });
+                st.bold = marked;
             }
         }
         // Full-width spaces stand out ('ideographicspace'); a search match

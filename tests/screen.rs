@@ -161,6 +161,52 @@ fn deep_fog() {
     check(&e, &[" + [No Name]  [deep fog]", "--- a/[No Name]", "+++ b/[No Name]", "@@ -1,4 +1,5 @@", " one", "-two", " NORMAL  [deep fog]", "deep fog cleared: 1 file(s) ch"], (0, 1));
 }
 
+/// `:Git diff` (#15): the output opens in a split above, as a diff with
+/// its colours.
+#[test]
+fn git_diff() {
+    let dir = std::env::temp_dir().join(format!("kiri-screen-git-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=kiri", "-c", "user.email=kiri@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&dir)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "a.txt"]);
+    git(&["commit", "-q", "-m", "first"]);
+    std::fs::write(dir.join("a.txt"), "one\n2\n").unwrap();
+    let mut e = ed("", 30, 18, ":set nonu<CR>");
+    e.open(&dir.join("a.txt")).unwrap();
+    e.feed_str(":Git diff<CR>");
+    let f = build(&e, 30, 18);
+    let _ = std::fs::remove_dir_all(&dir);
+    let rows: Vec<String> = text(&f).lines().take(9).map(String::from).collect();
+    let styles: Vec<String> = (0..8).map(|y| styles(&f, y)).collect();
+    assert_eq!(rows, ["diff --git a/a.txt b/a.txt", "index 814f4a4..99b356d 100644", "--- a/a.txt", "+++ b/a.txt", "@@ -1,2 +1,2 @@", " one", "-two", "+2", " NORMAL  [git diff]"]);
+    assert_eq!(styles, ["c".repeat(26) + "....", "c".repeat(29) + ".", "c".repeat(11) + &".".repeat(19), "c".repeat(11) + &".".repeat(19), "c".repeat(15) + &".".repeat(15), ".".repeat(30), "cccc".to_string() + &".".repeat(26), "cc".to_string() + &".".repeat(28)]);
+    // Removed in red, added in green.
+    assert_eq!((f.cells[6 * 30].style.fg, f.cells[7 * 30].style.fg), (Some(Color::Red), Some(Color::Green)));
+    assert_eq!(f.cursor, (0, 0));
+}
+
+/// `:copen` (#16): the quickfix list in a window across the bottom, its
+/// lines as Neovim writes them (a line that is no error has no place).
+#[test]
+fn quickfix() {
+    let mut e = ed("one\ntwo\nthree", 30, 10, ":set nonu<CR>:vs<CR>");
+    e.feed_str(r":set makeprg=printf\ 'x.rs:2:3:\ bad\\nnoise\\ny.rs:4:\ w\\n'<CR>:silent make!<CR>:copen 3<CR>");
+    let f = check(&e, &["one            │one", "two            │two", "three          │three", "~              │~", " [No Name]     │ [No Name]", "x.rs|2 col 3| bad", "|| noise", "y.rs|4| w", " NORMAL  [Quickfix List]", ""], (0, 5));
+    assert_eq!(styles(&f, 4), "n".repeat(15) + "c" + &"n".repeat(14));
+}
+
 /// The agents connected now (#81): their number on the status line of the
 /// active window, none when there are none or with 'noshowagents'.
 #[test]
@@ -174,6 +220,35 @@ fn agents() {
     e.agents = 0;
     check(&e, &["one", "~", " NORMAL  [No Name]", ""], (0, 0));
 }
+/// A directory listing (#14): directories first and in blue, a marked
+/// entry in bold yellow, a question on the command line, and `:Lexplore`
+/// along the left edge.
+#[test]
+fn explorer() {
+    let dir = std::env::temp_dir().join(format!("kiri-screen-explorer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    let mut e = ed("", 36, 6, ":set nonu<CR>");
+    e.open(&dir).unwrap();
+    e.feed_str("jcd");
+    let f = build(&e, 36, 6);
+    let rows: Vec<String> = text(&f).lines().map(String::from).collect();
+    assert_eq!((&rows[..3], rows[5].as_str()), (&["sub/".to_string(), "a.txt".into(), "b.txt".into()][..], "Delete 1 entry (a.txt)? [y/N]"));
+    assert_eq!(f.cursor, (30, 5));
+    assert_eq!((styles(&f, 0), styles(&f, 2)), ("cccc".to_string() + &".".repeat(32), ".".repeat(36)));
+    assert_eq!((f.cells[0].style.fg, f.cells[36].style), (Some(Color::Blue), Style { fg: Some(Color::Yellow), bold: true, ..Default::default() }));
+    e.feed_str("n<CR>");
+    e.feed_str(&format!(":Lexplore {}<CR>", dir.display()));
+    let f = build(&e, 36, 6);
+    let _ = std::fs::remove_dir_all(&dir);
+    let rows: Vec<String> = text(&f).lines().take(3).map(String::from).collect();
+    assert_eq!(rows, ["sub/        │a", "a.txt       │~", "b.txt       │~"]);
+    assert_eq!(f.cursor, (0, 0));
+}
+
+
 
 /// 'showmarks': two more columns before the numbers, with the first mark
 /// of each line (lowercase first, then the file marks of this buffer).
