@@ -122,6 +122,12 @@ pub fn place(b: &Buffer, r: &Range<usize>, start: Pos, end: Pos, s: &str) -> (Po
     (start, typed)
 }
 
+/// How far along a line a change is at the same place in the change list:
+/// 'textwidth', else 79 (Vim).
+pub(crate) fn cols(b: &Buffer) -> usize {
+    if b.opt.textwidth > 0 { b.opt.textwidth } else { 79 }
+}
+
 /// Where `:BrainFog`'s line goes with `<CR>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Place {
@@ -240,9 +246,13 @@ fn todos(b: &Buffer) -> Vec<usize> {
 }
 
 /// The files changed outside kiri and not taken in since (#39): one stat
-/// each, through gaslight.
+/// each, through gaslight (none in a build without it).
 fn outside(ed: &Editor) -> Vec<PathBuf> {
-    ed.bufs.iter().filter(|b| crate::builtin::gaslight::changed_outside(b)).filter_map(|b| b.path.clone()).collect()
+    #[cfg(feature = "gaslight")]
+    let changed = crate::builtin::gaslight::changed_outside;
+    #[cfg(not(feature = "gaslight"))]
+    let changed = |_: &Buffer| false;
+    ed.bufs.iter().filter(|b| changed(b)).filter_map(|b| b.path.clone()).collect()
 }
 
 /// `:BrainFog`: where things stand, in a split above; `<CR>` on a line

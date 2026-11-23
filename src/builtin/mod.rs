@@ -1,14 +1,157 @@
 //! Features built into the editor that Neovim leaves to plugins or to its
 //! Lua runtime. One module each; `editor.rs` calls them through a few hooks,
 //! and their keys are mappings to `<Plug>(kiri-…)` names (see `map.rs`).
+//! Most are Cargo features a build can leave out (`Cargo.toml`, #10).
 
+#[cfg(feature = "brainfog")]
 pub mod brainfog;
 pub mod comment;
+#[cfg(feature = "diff")]
 pub mod diffview;
+#[cfg(feature = "explorer")]
 pub mod explorer;
+#[cfg(feature = "fogofwar")]
 pub mod fogofwar;
+#[cfg(feature = "gaslight")]
 pub mod gaslight;
+#[cfg(feature = "git")]
 pub mod git;
 pub mod highlight;
+#[cfg(feature = "ime")]
 pub mod ime;
+#[cfg(feature = "quickfix")]
 pub mod quickfix;
+
+/// The Ex commands of the features a build can leave out: the feature,
+/// whether it is built, Vim's commands (name, shortest abbreviation) and
+/// kiri's (whole names). A feature that can be left out adds its line.
+type Gated = (&'static str, bool, &'static [(&'static str, usize)], &'static [&'static str]);
+const GATED: &[Gated] = &[
+    ("brainfog", cfg!(feature = "brainfog"), &[("changes", 7)], &["BrainFog"]),
+    ("fogofwar", cfg!(feature = "fogofwar"), &[], &["Fog", "FogOfWar"]),
+    ("diff", cfg!(feature = "diff"), &[("diffthis", 5), ("diffoff", 5), ("diffupdate", 3), ("diffget", 5), ("diffput", 6)], &[]),
+    ("git", cfg!(feature = "git"), &[], &["Git", "G", "Gread", "Gwrite", "Gdiffsplit", "Gvdiffsplit"]),
+    ("gaslight", cfg!(feature = "gaslight"), &[("checktime", 6)], &["Gaslight"]),
+    ("explorer", cfg!(feature = "explorer"), &[], &["Explore", "Lexplore"]),
+    ("quickfix", cfg!(feature = "quickfix"), &[("cc", 2), ("cnext", 2), ("cNext", 2), ("cprevious", 2), ("crewind", 2), ("clist", 2), ("cfirst", 4), ("clast", 3), ("copen", 4), ("cclose", 3), ("make", 3)], &[]),
+];
+
+/// The error of a command whose feature this build left out: Vim's E319
+/// for a Vim command (as a Vim built without it), kiri's own words for
+/// kiri's commands.
+pub fn missing(name: &str) -> Option<String> {
+    for &(feature, _, vim, kiri) in GATED.iter().filter(|g| !g.1) {
+        if vim.iter().any(|&(full, min)| name.len() >= min && full.starts_with(name)) {
+            return Some("E319: Sorry, the command is not available in this version".into());
+        }
+        if kiri.contains(&name) {
+            return Some(format!("{name} is not in this build of kiri (feature {feature})"));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn missing() {
+        // Commands of every feature built, and commands of no feature.
+        assert_eq!(super::missing("write"), None);
+        #[cfg(feature = "brainfog")]
+        assert_eq!(super::missing("changes"), None);
+        #[cfg(not(feature = "brainfog"))]
+        assert_eq!(super::missing("changes").as_deref(), Some("E319: Sorry, the command is not available in this version"));
+        #[cfg(not(feature = "fogofwar"))]
+        assert_eq!(super::missing("FogOfWar").as_deref(), Some("FogOfWar is not in this build of kiri (feature fogofwar)"));
+        #[cfg(not(feature = "quickfix"))]
+        assert_eq!(super::missing("cn").as_deref(), Some("E319: Sorry, the command is not available in this version"));
+        #[cfg(not(feature = "explorer"))]
+        assert_eq!(super::missing("Explore").as_deref(), Some("Explore is not in this build of kiri (feature explorer)"));
+    }
+
+    /// Without the change list, `g;` fails as an unknown key does, and
+    /// 'brainfog' is still an option.
+    #[cfg(not(feature = "brainfog"))]
+    #[test]
+    fn without_brainfog() {
+        let mut e = crate::editor::Editor::new();
+        e.feed_str("ix<Esc>g;");
+        assert!(e.beeped);
+        assert_eq!(e.exec_ex("set nobrainfog"), Ok(()));
+        assert_eq!(e.exec_ex("BrainFog"), Err("BrainFog is not in this build of kiri (feature brainfog)".into()));
+    }
+
+    #[cfg(not(feature = "fogofwar"))]
+    #[test]
+    fn without_fogofwar() {
+        let mut e = crate::editor::Editor::new();
+        assert_eq!(e.exec_ex("Fog"), Err("Fog is not in this build of kiri (feature fogofwar)".into()));
+        assert_eq!(e.exec_ex("FogOfWar"), Err("FogOfWar is not in this build of kiri (feature fogofwar)".into()));
+    }
+
+    /// Without diff mode, `do` is an unknown key (it deletes nothing) and
+    /// 'diff' is still an option.
+    #[cfg(not(feature = "diff"))]
+    #[test]
+    fn without_diff() {
+        let mut e = crate::editor::Editor::new();
+        e.feed_str("ione<CR>two<Esc>gg");
+        assert_eq!(e.exec_ex("set diff"), Ok(()));
+        e.feed_str("do");
+        assert!(e.beeped);
+        assert_eq!(e.buf().text.to_string(), "one\ntwo");
+        for cmd in ["diffthis", "dif", "diffput"] {
+            assert_eq!(e.exec_ex(cmd), Err("E319: Sorry, the command is not available in this version".into()), "{cmd}");
+        }
+    }
+
+    #[cfg(not(feature = "git"))]
+    #[test]
+    fn without_git() {
+        let mut e = crate::editor::Editor::new();
+        assert_eq!(e.exec_ex("G status"), Err("G is not in this build of kiri (feature git)".into()));
+        assert_eq!(e.exec_ex("Gdiffsplit"), Err("Gdiffsplit is not in this build of kiri (feature git)".into()));
+    }
+
+    #[cfg(not(feature = "gaslight"))]
+    #[test]
+    fn without_gaslight() {
+        let mut e = crate::editor::Editor::new();
+        assert_eq!(e.exec_ex("set noautoread nogaslight"), Ok(()));
+        assert_eq!(e.exec_ex("checkt"), Err("E319: Sorry, the command is not available in this version".into()));
+        assert_eq!(e.exec_ex("Gaslight"), Err("Gaslight is not in this build of kiri (feature gaslight)".into()));
+    }
+
+    /// Without quickfix, its commands fail and its options do nothing: no
+    /// sign column even with 'signcolumn=yes'.
+    #[cfg(not(feature = "quickfix"))]
+    #[test]
+    fn without_quickfix() {
+        let mut e = crate::editor::Editor::new();
+        for cmd in ["make", "3cnext", "cc", "copen", "clast"] {
+            assert_eq!(e.exec_ex(cmd), Err("E319: Sorry, the command is not available in this version".into()), "{cmd}");
+        }
+        assert_eq!(e.exec_ex("set lint signcolumn=yes efm=%f:%l:%m makeprg=true"), Ok(()));
+        assert!(!crate::window::shows_signs(e.buf(), &e.set));
+    }
+
+    /// Without the explorer, a directory is not listed.
+    #[cfg(not(feature = "explorer"))]
+    #[test]
+    fn without_explorer() {
+        let mut e = crate::editor::Editor::new();
+        assert_eq!(e.exec_ex("Lexplore"), Err("Lexplore is not in this build of kiri (feature explorer)".into()));
+        let dir = std::env::temp_dir();
+        assert_eq!(e.open(&dir), Err(format!("\"{}\" is a directory", dir.display())));
+        e.run_ex("nmap <Space>n <Plug>(kiri-explore-here)");
+        e.feed_str("<Space>n");
+        assert!(e.beeped);
+    }
+
+    #[cfg(not(feature = "ime"))]
+    #[test]
+    fn without_ime() {
+        let mut e = crate::editor::Editor::new();
+        assert_eq!(e.exec_ex("set imeauto imerestore imecmd=true"), Ok(()));
+    }
+}

@@ -37,6 +37,7 @@ pub enum Builtin {
     /// `gc` after an operator: the comment lines around the cursor.
     CommentObject,
     /// The `:Lexplore` window on the file being edited (#14).
+    #[cfg(feature = "explorer")]
     ExploreHere,
 }
 
@@ -45,6 +46,7 @@ impl Builtin {
         (Builtin::Comment, "kiri-comment"),
         (Builtin::CommentLine, "kiri-comment-line"),
         (Builtin::CommentObject, "kiri-comment-object"),
+        #[cfg(feature = "explorer")]
         (Builtin::ExploreHere, "kiri-explore-here"),
     ];
 

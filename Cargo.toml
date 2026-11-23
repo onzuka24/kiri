@@ -16,6 +16,22 @@ regex = "1"
 unicode-width = "0.2"
 serde_json = "1"
 
+# Built-in features that a build can leave out (#10). All of them are in the
+# default build; `cargo build --release --no-default-features` gives the
+# smallest kiri. A Vim command of a feature left out fails with E319, as in a
+# Vim built without it; options are still accepted, so one kirirc fits any
+# build.
+[features]
+default = ["explorer", "git", "diff", "quickfix", "gaslight", "brainfog", "fogofwar", "ime"]
+explorer = []          # #14 directory listings (:Explore, :Lexplore)
+git = ["diff"]         # #15 :Git, :Gread, :Gwrite, :Git blame, :Gdiffsplit
+diff = []              # #15 diff mode (:diffthis, ]c, do, dp)
+quickfix = []          # #16 quickfix, :make, 'lint', the sign column
+gaslight = ["diff"]    # #39 files changed outside (:checktime, W11), :Gaslight
+brainfog = []          # #40 the change list (g;), :BrainFog, back where you were
+fogofwar = []          # #41 :Fog, :FogOfWar
+ime = []               # #57 'imeauto'
+
 [profile.release]
 lto = true
 codegen-units = 1

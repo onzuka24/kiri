@@ -18,6 +18,8 @@ cargo build --release          # target/release/kiri（約 2MB、依存は cross
 cargo test                     # 単体テスト 132 件（画面のスナップショット、ランダムな入力を含む）
 ```
 
+組み込みの機能の多くは Cargo の feature で、既定のビルドにはすべて入っています（`explorer` `git` `diff` `quickfix` `gaslight` `brainfog` `fogofwar` `ime`。中身は [Cargo.toml](Cargo.toml)）。`cargo build --release --no-default-features` で全部を外した一番小さい kiri になり、`--no-default-features --features git,quickfix` のように要るものだけを入れられます。外した機能のコマンドは、Vim にもあるもの（`:make` など）は Vim と同じ `E319` で、kiri だけのもの（`:Git` など）はどの feature がないかを言って失敗します。オプションは `:set` で受け付けて何もしないので、同じ kirirc をどのビルドでも使えます。
+
 | オプション | 内容 |
 |---|---|
 | `+N` | N 行目から開く |

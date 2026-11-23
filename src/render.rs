@@ -10,7 +10,8 @@ use crossterm::queue;
 use unicode_width::UnicodeWidthStr;
 
 use crate::buffer::{char_width, Buffer, Pos};
-use crate::builtin::{diffview, fogofwar};
+#[cfg(feature = "diff")]
+use crate::builtin::diffview;
 use crate::builtin::highlight::{Hl, Palette};
 use crate::editor::{CmdKind, Editor, Mode};
 use crate::search;
@@ -161,7 +162,7 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
             continue;
         }
         let (bi, view) = ed.win_state(id);
-        draw_window(&mut f, ed, &ed.bufs[bi], view, r, id == ed.win, diffview::shown(ed, id));
+        draw_window(&mut f, ed, &ed.bufs[bi], view, r, id);
     }
 
     // Command / message line(s).
@@ -172,7 +173,7 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
                 CmdKind::Ex => ":",
                 CmdKind::Search(true) => "/",
                 CmdKind::Search(false) => "?",
-                CmdKind::Prompt => ed.gaslight.prompt().unwrap_or(ed.explorer.prompt()),
+                CmdKind::Prompt => prompt(ed),
             };
             let s = format!("{prefix}{}", ed.cmdline);
             let sw = s.width();
@@ -277,6 +278,19 @@ fn list_cell((first, fill, last): ListSym, k: usize, width: usize) -> char {
     }
 }
 
+/// The question of whichever feature asks on the command line (#39, #14).
+/// The features may be left out of the build: hence the allows.
+#[allow(unreachable_code, unused_variables)]
+fn prompt(ed: &Editor) -> &str {
+    #[cfg(feature = "gaslight")]
+    if let Some(p) = ed.gaslight.prompt() {
+        return p;
+    }
+    #[cfg(feature = "explorer")]
+    return ed.explorer.prompt();
+    ""
+}
+
 /// The group of a sign: errors, warnings, the others.
 fn sign_hl(kind: char) -> Hl {
     match kind {
@@ -286,7 +300,11 @@ fn sign_hl(kind: char) -> Hl {
     }
 }
 
-fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, active: bool, diff: Option<diffview::Shown>) {
+fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: usize) {
+    let active = id == ed.win;
+    // Diff mode (#15): shown against another window.
+    #[cfg(feature = "diff")]
+    let diff = diffview::shown(ed, id);
     let pal = ed.hl.palette(ed.set.termguicolors);
     let normal = pal.get(Hl::Normal);
     let ts = b.opt.tabstop;
@@ -314,9 +332,18 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
     // Deep fog: the line ranges changed from outside (few: one per edit).
     let fog: Vec<(usize, usize)> = if ed.set.deepfog { b.fog_spans() } else { Vec::new() };
     // `:Fog` and `:FogOfWar` (#41).
-    let shade = fogofwar::shade(ed, b, view.cursor.line, view.top, text_h);
+    #[cfg(feature = "fogofwar")]
+    let shaded = {
+        let shade = crate::builtin::fogofwar::shade(ed, b, view.cursor.line, view.top, text_h);
+        move |l: usize| shade.as_ref().is_some_and(|s| s.fogged(l))
+    };
+    #[cfg(not(feature = "fogofwar"))]
+    let shaded = |_: usize| false;
     // A directory listing (#14): per line, a directory? marked?
+    #[cfg(feature = "explorer")]
     let entries = ed.explorer.line_kinds(b.id);
+    #[cfg(not(feature = "explorer"))]
+    let entries: Vec<(bool, bool)> = Vec::new();
     let visual = (active && matches!(ed.mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock)).then(|| ed.visual_bounds());
     let block = (active && ed.mode == Mode::VisualBlock).then(|| ed.block());
     let inc_match = if active { ed.inc_match } else { None };
@@ -339,11 +366,13 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
     let x0 = ox + gw;
     let nontext = pal.full(Hl::NonText);
     let (mut row, mut l) = (0, top);
+    #[cfg(feature = "diff")]
     let mut filled = None;
     while row < text_h {
         let y = oy + row;
         // Diff mode: filler rows above the line, where the other side has
         // lines this one has not.
+        #[cfg(feature = "diff")]
         if let Some(d) = diff.as_ref().filter(|_| filled != Some(l)) {
             filled = Some(l);
             let n = if l == top { d.topfill } else { d.align.fill_above(d.side, l) }.min(text_h - row);
@@ -365,8 +394,12 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
         // Under the text: Normal, the cursor line, then (over the syntax
         // colours, as in Vim) the colour of a diff line.
         let line_st = if cul { normal.over(pal.get(Hl::CursorLine)) } else { normal };
+        #[cfg(feature = "diff")]
         let kind = diff.as_ref().and_then(|d| d.align.kind(d.side, l));
+        #[cfg(feature = "diff")]
         let diff_top = kind.map(|k| pal.get(if k == diffview::Kind::Added { Hl::DiffAdd } else { Hl::DiffChange }));
+        #[cfg(not(feature = "diff"))]
+        let diff_top: Option<Style> = None;
         let text_st = diff_top.map_or(line_st, |d| line_st.over(d));
         // Screen rows of this line in the window: all of it, less the rows
         // scrolled off the top line, cut at the bottom.
@@ -394,8 +427,8 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
         }
         if mw > 0 && gw >= mw && skip == 0 {
             // A sign wins over a mark on the same line.
-            let (s, h) = match b.signs.iter().find(|s| s.line == l).filter(|_| signs) {
-                Some(s) => (format!("{}>", s.kind), sign_hl(s.kind)),
+            let (s, h) = match window::sign_at(b, l).filter(|_| signs) {
+                Some(k) => (format!("{k}>"), sign_hl(k)),
                 None => (format!("{} ", marks.iter().find(|(ml, _)| *ml == l).map_or(' ', |&(_, c)| c)), Hl::KiriMark),
             };
             let under = if cul { line_st } else { normal.over(pal.get(Hl::SignColumn)) };
@@ -416,7 +449,7 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
         }
         // Deep fog: lines changed from outside are in fog, their text still
         // readable. Search matches and the selection still show over it.
-        if fog.iter().any(|&(a, z)| a <= l && l <= z) || shade.as_ref().is_some_and(|s| s.fogged(l)) {
+        if fog.iter().any(|&(a, z)| a <= l && l <= z) || shaded(l) {
             let top = pal.get(Hl::KiriFog);
             for st in styles.iter_mut() {
                 *st = st.over(top);
@@ -437,6 +470,7 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
             }
         }
         // The changed text of a changed line.
+        #[cfg(feature = "diff")]
         if let (Some(d), Some(diffview::Kind::Changed(o))) = (&diff, kind) {
             if len <= MAX_HL_LEN {
                 for r in diffview::inline(&b.line_cow(l), &ed.bufs[d.other].line_cow(o)).0 {
@@ -613,7 +647,11 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, acti
         Some(m) => format!(" [fog {}]", m.len()),
         None => " [fog]".to_string(),
     };
-    let flag = format!("{}{fog}{}", if b.modified() { " [+]" } else { "" }, fogofwar::status(ed, b));
+    #[cfg(feature = "fogofwar")]
+    let war = crate::builtin::fogofwar::status(ed, b);
+    #[cfg(not(feature = "fogofwar"))]
+    let war = "";
+    let flag = format!("{}{fog}{war}", if b.modified() { " [+]" } else { "" });
     // The agents working in this session now (#81), on the active window.
     let flag = if active && ed.set.showagents && ed.agents > 0 { format!("{flag} 霧 {}", ed.agents) } else { flag };
     let mut name = b.display_name();
@@ -742,7 +780,10 @@ pub fn cursor_cell(ed: &Editor) -> Pos {
         dcol += char_width('\t', dcol, ts) - 1;
     }
     // Diff mode: the filler rows above it.
+    #[cfg(feature = "diff")]
     let fill = diffview::fill_rows(ed, ed.win, b.top, cur.line);
+    #[cfg(not(feature = "diff"))]
+    let fill = 0;
     if ed.set.wrap {
         let tw = r.text_w().saturating_sub(gw).max(2);
         let (crow, ccol) = wrap::place(b, cur.line, cur.col, tw, ts);

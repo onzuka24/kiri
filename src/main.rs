@@ -8,7 +8,7 @@ use crossterm::event::{self, DisableBracketedPaste, DisableFocusChange, EnableBr
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{cursor::SetCursorStyle, execute};
 
-use kiri::builtin::fogofwar;
+#[cfg(feature = "ime")]
 use kiri::builtin::ime::Ime;
 use kiri::editor::Editor;
 use kiri::key::Key;
@@ -186,7 +186,19 @@ enum Msg {
     Term(Event),
     Server(server::Request),
     /// Work on another thread is done (lint, #16).
+    #[cfg(feature = "quickfix")]
     Wake,
+}
+
+/// A build without the ime feature (#57) switches nothing.
+#[cfg(not(feature = "ime"))]
+#[derive(Default)]
+struct Ime {}
+
+#[cfg(not(feature = "ime"))]
+impl Ime {
+    fn refresh(&mut self, _: &kiri::settings::Settings, _: kiri::editor::Mode) {}
+    fn mode_changed(&mut self, _: &kiri::settings::Settings, _: kiri::editor::Mode, _: kiri::editor::Mode) {}
 }
 
 fn restore_terminal() {
@@ -222,6 +234,7 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
         });
     }
 
+    #[cfg(feature = "quickfix")]
     {
         // Called by a thread of a feature only once that feature is used.
         let tx = tx.clone();
@@ -246,7 +259,7 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
             if ed.quit {
                 return Ok(());
             }
-            if (ed.set.imeauto || ed.set.gaslight) != focus {
+            if ((cfg!(feature = "ime") && ed.set.imeauto) || (cfg!(feature = "gaslight") && ed.set.gaslight)) != focus {
                 focus = !focus;
                 if focus {
                     execute!(out, EnableFocusChange)?;
@@ -266,7 +279,8 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         let before = ed.mode;
                         ed.flush_keys();
-                        fogofwar::seen(&mut ed);
+                        #[cfg(feature = "fogofwar")]
+                        kiri::builtin::fogofwar::seen(&mut ed);
                         ime.mode_changed(&ed.set, before, ed.mode);
                         hub.notify(&ed);
                         continue;
@@ -282,6 +296,7 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
             for m in batch {
                 let before = ed.mode;
                 // What the person does, as opposed to agents (#41).
+                #[cfg(feature = "fogofwar")]
                 let person = matches!(m, Msg::Term(_));
                 match m {
                     Msg::Term(Event::Key(k)) => {
@@ -293,14 +308,17 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
                     Msg::Term(Event::Resize(..)) => term.invalidate(),
                     Msg::Term(Event::FocusGained) => {
                         ime.refresh(&ed.set, ed.mode);
+                        #[cfg(feature = "gaslight")]
                         kiri::builtin::gaslight::focus(&mut ed);
                     }
                     Msg::Term(_) => {}
                     Msg::Server(req) => hub.handle(&mut ed, req),
+                    #[cfg(feature = "quickfix")]
                     Msg::Wake => ed.take_background(),
                 }
+                #[cfg(feature = "fogofwar")]
                 if person {
-                    fogofwar::seen(&mut ed);
+                    kiri::builtin::fogofwar::seen(&mut ed);
                 }
                 ime.mode_changed(&ed.set, before, ed.mode);
                 if ed.quit {
@@ -311,6 +329,7 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
         }
     })();
     restore_terminal();
+    #[cfg(feature = "brainfog")]
     kiri::builtin::brainfog::quit(&mut ed);
     if let Some(p) = &listen {
         let _ = std::fs::remove_file(p);
@@ -355,6 +374,7 @@ fn main() {
     let mut ed = Editor::new();
     // Where the files were left (#40): only for the person at the screen,
     // and not with `--clean` (as Neovim's ShaDa).
+    #[cfg(feature = "brainfog")]
     if !args.clean && !args.headless && !args.embed {
         ed.brainfog.dir = Some(kiri::undo::state_dir());
     }
