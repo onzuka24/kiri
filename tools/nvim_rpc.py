@@ -88,3 +88,32 @@ class Nvim:
         try: self.p.wait(timeout=5)
         except subprocess.TimeoutExpired:
             self.p.kill(); self.p.wait()
+
+
+def screen(path, keys, width=40, height=12, rc=None):
+    """Neovim's screen after `keys` (typed, as nvim_input takes them) on
+    `path`: the rows as text, and the cursor's (row, column) on the screen."""
+    nv = Nvim(["nvim", "--clean", "--embed"] + (["-u", rc] if rc else []) + [path])
+    try:
+        nv.request("nvim_ui_attach", width, height, {})
+        nv.request("nvim_input", keys)
+        ev = lambda e: nv.request("nvim_eval", e)
+        rows = ["".join(ev(f"screenstring({r}, {c})") or " " for c in range(1, width + 1)) for r in range(1, height + 1)]
+        return rows, (ev("screenrow()"), ev("screencol()"))
+    finally:
+        nv.close()
+
+
+if __name__ == "__main__":
+    # python3 tools/nvim_rpc.py FILE KEYS [WIDTHxHEIGHT] [KIRIRC]: print Neovim's
+    # screen (to compare kiri's drawing with), e.g. KEYS "zMjzo" with a kirirc
+    # that sets 'foldmethod'.
+    import sys
+    a = sys.argv[1:]
+    if len(a) < 2:
+        sys.exit("usage: nvim_rpc.py FILE KEYS [WIDTHxHEIGHT] [KIRIRC]")
+    w, h = (int(x) for x in (a[2] if len(a) > 2 else "40x12").split("x"))
+    rows, cur = screen(a[0], a[1], w, h, a[3] if len(a) > 3 else None)
+    for r in rows:
+        print("|" + r + "|")
+    print("cursor", cur)
