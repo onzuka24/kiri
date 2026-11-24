@@ -18,8 +18,12 @@ pub mod finder;
 pub mod fogofwar;
 #[cfg(feature = "gaslight")]
 pub mod gaslight;
+#[cfg(feature = "ghostty")]
+pub mod ghostty;
 #[cfg(feature = "git")]
 pub mod git;
+#[cfg(feature = "help")]
+pub mod help;
 pub mod highlight;
 #[cfg(feature = "image")]
 pub mod image;
@@ -27,6 +31,9 @@ pub mod image;
 pub mod imagefile;
 #[cfg(feature = "ime")]
 pub mod ime;
+// Shared with the shell panel of #27, which is to add its feature here.
+#[cfg(feature = "ghostty")]
+pub mod inputline;
 #[cfg(feature = "image")]
 pub mod picture;
 #[cfg(feature = "preview")]
@@ -48,6 +55,8 @@ const GATED: &[Gated] = &[
     ("finder", cfg!(feature = "finder"), &[], &["Files", "Buffers"]),
     ("diagram", cfg!(feature = "diagram"), &[], &["Diagram"]),
     ("preview", cfg!(feature = "preview"), &[], &["Preview"]),
+    ("ghostty", cfg!(feature = "ghostty"), &[], &["Ghostty", "GhosttyRun", "GhosttyLog", "Claude"]),
+    ("help", cfg!(feature = "help"), &[("help", 1)], &[]),
     ("quickfix", cfg!(feature = "quickfix"), &[("cc", 2), ("cnext", 2), ("cNext", 2), ("cprevious", 2), ("crewind", 2), ("clist", 2), ("cfirst", 4), ("clast", 3), ("copen", 4), ("cclose", 3), ("make", 3)], &[]),
 ];
 
@@ -64,6 +73,12 @@ pub fn missing(name: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The Ex commands of `GATED`, every build's: `(name, shortest)`, kiri's
+/// with their whole name (for the help's tests, #94).
+pub fn gated() -> impl Iterator<Item = (&'static str, usize)> {
+    GATED.iter().flat_map(|g| g.2.iter().copied().chain(g.3.iter().map(|n| (*n, n.len()))))
 }
 
 /// Open `path` in another application with 'openprg' (its words, then the
@@ -224,6 +239,31 @@ mod tests {
         assert_eq!(e.exec_ex("set openprg=code"), Ok(()));
         e.run_ex("nmap <Space>p <Plug>(kiri-preview)");
         e.feed_str("<Space>p");
+        assert!(e.beeped);
+    }
+
+    #[cfg(not(feature = "ghostty"))]
+    #[test]
+    fn without_ghostty() {
+        let mut e = crate::editor::Editor::new();
+        assert_eq!(e.exec_ex("Ghostty"), Err("Ghostty is not in this build of kiri (feature ghostty)".into()));
+        assert_eq!(e.exec_ex("Claude"), Err("Claude is not in this build of kiri (feature ghostty)".into()));
+        e.run_ex("nmap <Space>r <Plug>(kiri-ghostty-run)");
+        e.feed_str("<Space>r");
+        assert!(e.beeped);
+    }
+
+    /// Without the help, `:help` fails as in a Vim without it, `<C-]>` is
+    /// an unknown key, and 'helplang' is still an option.
+    #[cfg(not(feature = "help"))]
+    #[test]
+    fn without_help() {
+        let mut e = crate::editor::Editor::new();
+        assert_eq!(e.exec_ex("set helplang=ja,en"), Ok(()));
+        for cmd in ["help", "h gc", "help @en"] {
+            assert_eq!(e.exec_ex(cmd), Err("E319: Sorry, the command is not available in this version".into()), "{cmd}");
+        }
+        e.feed_str("<C-]>");
         assert!(e.beeped);
     }
 

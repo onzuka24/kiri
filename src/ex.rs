@@ -13,15 +13,33 @@ use crate::settings::{self, BufOpts, Options};
 use crate::search;
 use crate::undo::Step;
 
-pub const HELP: &str = "kiri — a Vim-compatible editor in Rust
-  Modes: i a I A o O (insert)  v V (visual)  R (replace)  : / ? (command line)
-  Motions: h j k l w b e W B E ge 0 ^ $ gg G f t F T ; , % { } H M L n N * # 'x `x
-  Operators: d c y > < gu gU g~  + motion | text object (iw aw i\" a\" i( a( i{ ip ...)
-  Other: x X s S D C Y p P J gJ r ~ u ^R . ^A ^X m{a-z} q{r} @{r} @@ zz zt zb ^D ^U ^F ^B ^E ^Y
-  Ex: :w :q :wq :x :e :bn :bp :ls :b N :bd :s :g :v :d :y :j :> :< :t :m :sort :norm
-      :r :! :{range}!filter :set :noh :reg :cd :pwd   (regex = Vim magic; \\v = Rust syntax)
-  Windows: :sp :vs :new :vnew :close :only :res N :vert {cmd}  ^W s v n c q o w W p t b h j k l = + - < > _ |
-Press ENTER to continue";
+/// Every Ex command kiri takes, as the help names it (#94): the shortest
+/// abbreviation, then the rest in brackets. Those of the features a build
+/// leaves out are here too (the help is the same in every build).
+/// `builtin::help`'s tests keep this list the same as the names the code
+/// matches (`is("…", n)`, `builtin::GATED`, the mappings' commands) and
+/// check that the help has a topic for each, in both languages.
+pub const COMMANDS: &[&str] = &[
+    "!", "&", "<", ">", "aug[roup]", "au[tocmd]", "b[uffer]", "bN[ext]", "bd[elete]", "bn[ext]", "bp[revious]", "buffers",
+    "bw[ipeout]", "cc", "ccl[ose]", "cd", "cfir[st]", "changes", "checkt[ime]", "cla[st]", "cle[arjumps]", "cl[ist]",
+    "clo[se]", "cN[ext]", "cn[ext]", "colo[rscheme]", "cope[n]", "co[py]", "cp[revious]", "cr[ewind]", "d[elete]",
+    "delm[arks]", "diffg[et]", "diffo[ff]", "diffpu[t]", "difft[his]", "dif[fupdate]", "di[splay]", "ea[rlier]", "e[dit]",
+    "ene[w]", "exi[t]", "f[ile]", "files", "filet[ype]", "fo[ld]", "foldc[lose]", "foldo[pen]", "g[lobal]", "h[elp]",
+    "hi[ghlight]", "j[oin]", "ju[mps]", "lat[er]", "let", "ls", "mak[e]", "marks", "m[ove]", "new", "noh[lsearch]",
+    "norm[al]", "on[ly]", "pw[d]", "qa[ll]", "q[uit]", "quita[ll]", "r[ead]", "red[o]", "reg[isters]", "res[ize]",
+    "sav[eas]", "se[t]", "setg[lobal]", "setl[ocal]", "sil[ent]", "sor[t]", "so[urce]", "sp[lit]", "s[ubstitute]",
+    "sy[ntax]", "t", "tab", "tabN[ext]", "tabc[lose]", "tabe[dit]", "tabfir[st]", "tabl[ast]", "tabm[ove]", "tabnew",
+    "tabn[ext]", "tabo[nly]", "tabp[revious]", "tabr[ewind]", "tabs", "u[ndo]", "up[date]", "vert[ical]", "v[global]",
+    "vne[w]", "vs[plit]", "wa[ll]", "winc[md]", "wq", "wqa[ll]", "w[rite]", "xa[ll]", "x[it]", "y[ank]",
+    // Mappings.
+    "map", "no[remap]", "unm[ap]", "mapc[lear]", "nm[ap]", "nn[oremap]", "nun[map]", "nmapc[lear]", "vm[ap]", "vn[oremap]",
+    "vu[nmap]", "vmapc[lear]", "xm[ap]", "xn[oremap]", "xu[nmap]", "xmapc[lear]", "om[ap]", "ono[remap]", "ou[nmap]",
+    "omapc[lear]", "im[ap]", "ino[remap]", "iu[nmap]", "imapc[lear]", "cm[ap]", "cno[remap]", "cu[nmap]", "cmapc[lear]",
+    // kiri's own.
+    "BrainFog", "Buffers", "Claude", "Diagram", "Ex[plore]", "Files", "Fog", "FogOfWar", "G", "Gaslight", "Gdiffsplit", "Ghostty",
+    "GhosttyLog", "GhosttyRun", "Git", "Gread",
+    "Gvdiffsplit", "Gwrite", "Lex[plore]", "Preview",
+];
 
 pub fn expand_tilde(s: &str) -> String {
     if let Some(rest) = s.strip_prefix('~') {
@@ -382,6 +400,10 @@ impl Editor {
         if let Some(res) = crate::builtin::preview::ex(self, &name, &arg) {
             return res;
         }
+        #[cfg(feature = "ghostty")]
+        if let Some(res) = crate::builtin::ghostty::ex(self, &name, range, &arg) {
+            return res;
+        }
         if is("silent", 3) {
             // `:silent! {cmd}`: no message, and no error either (what the
             // kirirc uses for options only one of kiri and Neovim knows).
@@ -660,7 +682,9 @@ impl Editor {
             let target = if arg.is_empty() { std::env::var("HOME").unwrap_or_default() } else { expand_tilde(&arg) };
             std::env::set_current_dir(&target).map_err(|e| format!("E344: Can't find directory \"{target}\": {e}"))?;
         } else if is("help", 1) {
-            self.info(HELP);
+            // (Without the feature, `builtin::missing` said so before.)
+            #[cfg(feature = "help")]
+            crate::builtin::help::ex(self, &arg)?;
         } else if is("syntax", 2) {
             match arg.as_str() {
                 "on" | "enable" | "" => self.set.syntax = true,

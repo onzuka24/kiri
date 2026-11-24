@@ -94,6 +94,8 @@ flowchart TD
 ```mermaid
 flowchart LR
     subgraph hooks["本体のフック"]
+        hk["handle_key（マッピングより先）"]
+        xk["exec_key（モードより先）"]
         nk["normal_key（パーサより先）"]
         fk["finish_key（キー 1 つの終わり）"]
         wr["written（書いた後）"]
@@ -102,12 +104,14 @@ flowchart LR
         rb["render::build（描くとき）"]
         loop["run_tui（フレームの前、フォーカス）"]
     end
-    nk --> b1["explorer、brainfog、quickfix、git、preview、image"]
-    fk --> b2["image::guard、lint_echo（quickfix）"]
+    hk --> b8["inputline::typed（素通しモード）"]
+    xk --> b9["inputline::key（入力欄の #lt;CR#gt;）"]
+    nk --> b1["explorer、brainfog、quickfix、git、preview、help、image、ghostty"]
+    fk --> b2["image::guard、help::guard、inputline::unmodified、lint_echo（quickfix）"]
     wr --> b3["lint_written、gaslight::written、diagram_written"]
     sb --> b4["gaslight::entered"]
-    ee --> b5["git::ex、gaslight::ex、builtin::missing（外した機能）"]
-    rb --> b6["highlight（Palette）、fogofwar::shade、preview::doc"]
+    ee --> b5["git::ex、gaslight::ex、ghostty::ex、help::ex、builtin::missing（外した機能）"]
+    rb --> b6["highlight（Palette）、fogofwar::shade、preview::doc、inputline::label"]
     loop --> b7["preview::refresh、picture::prepare、fogofwar::seen、gaslight::focus、ime"]
 ```
 

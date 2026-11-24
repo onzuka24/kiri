@@ -1,0 +1,195 @@
+# kiri for programs and AI agents
+
+kiri can be driven by other programs: an AI agent, a test, a window in the
+browser. They talk to it in JSON lines (one request per line, one answer per
+line). Several agents and a person can work in one session at once. Three
+things hold whatever they do: no edit is lost (an edit is refused when its
+text changed under it), no file breaks (the edits of one call go in
+together), and the person can undo (`u` takes back agents' edits too, in
+time order).
+
+## Starting kiri for programs
+
+### `--embed`
+
+`kiri --embed` reads requests on its standard input and answers on its
+standard output; there is no screen. One program owns it. Automatic features
+meant for a person (lint on save, checking files changed outside) do not run.
+
+### `--listen`
+
+`kiri --listen {socket}` opens the screen as usual and also listens on a Unix
+socket, so that agents can join the session the person is in. Each
+connection is one agent. kiri writes the session to
+`$XDG_STATE_HOME/kiri/sessions/` so that the MCP bridge can find it.
+
+### `--headless`
+
+`kiri --headless` runs without a screen and without RPC: for `-c` commands
+and `--keys` in scripts.
+
+### `--keys`
+
+`kiri --keys {keys}` types the keys (in `<Esc>` notation) after start-up, as
+if typed.
+
+### `--clean`
+
+`kiri --clean` starts without reading the kirirc, as `-u NONE` does.
+
+## The RPC
+
+A request is `{"id": 1, "method": "edit", "params": {...}}`; the answer is
+`{"id": 1, "result": ...}` or `{"id": 1, "error": {"code": ..., "message":
+...}}`. Positions are `{"line", "col"}` from 0, `col` in characters. Every
+call that changes text is one undo step. A position out of range is an
+error (400): kiri never quietly clamps it, so an agent with an old view
+finds out.
+
+Calls that read or write take `path`: the buffer of that file, opened in the
+background if it is not open (the windows stay as they are). Without `path`
+the call is for the buffer on the screen.
+
+### `rpc-state`
+
+The editor now: mode, buffers (path, version, modified), windows, cursor.
+
+### `rpc-keys`
+
+`{"keys": "dd"}` types keys. The user's mappings are not used unless
+`"remap": true`: an agent's `J` means `J`.
+
+### `rpc-ex`
+
+`{"cmd": "%s/a/b/g"}` runs an Ex command. An error message is an error.
+
+### `rpc-get_lines` `rpc-get_text`
+
+Read lines `start` to `end` (not included), or the whole text, with the
+buffer's version.
+
+### `rpc-set_lines`
+
+Replace lines `start` to `end` with `lines`. With `expect`, only if those
+lines are still what the caller read.
+
+### `rpc-edit` `rpc-insert`
+
+`edit` replaces the text from `start` to `end` with `text`; `insert` puts
+`text` at `at`. `expect` (on `edit`) is what the caller read in that range:
+if the range holds something else now, the answer is 409 with what it holds
+(`data`), and nothing changes. Changes elsewhere do not matter. `if_version`
+is stricter: 409 if anything in the buffer changed.
+
+### `rpc-edits`
+
+Several edits in one call, positions as before any of them. If one is out
+of range, does not hold its `expect`, or overlaps another, none goes in
+(`data.index` says which). One undo step.
+
+### `rpc-search`
+
+`{"pattern": "..."}`: the matches, as `/` finds them (`\v` for Rust's regular
+expressions).
+
+### `rpc-open` `rpc-save`
+
+Open a file (in the background with `"background": true`); write a buffer
+(`"as"` for another name).
+
+### `rpc-set_cursor` `rpc-registers`
+
+Move the cursor; read the registers.
+
+### `rpc-quit`
+
+Quit (`"force": true` drops changes).
+
+### `rpc-subscribe`
+
+On a `--listen` socket: from now on, a `changed` notification with the state
+after each change.
+
+### `rpc-hello` `rpc-agents`
+
+`hello` tells the session who is connected (`name`, `role`: `agent`, or
+`viewer` for a window that only looks). `agents` lists the connections now:
+name, seconds since its last request, the file it was last at. kiri keeps no
+record of who changed what.
+
+### `rpc-fog`
+
+The deep fog ([fog.md](fog.md)): `{"enter": true}` brings it, `{}` says
+which files changed since (with `path`, that file's diff), `{"clear": true}`
+clears it and answers the diff. `{"join": true}` and `{"leave": true}` are for
+sessions working as equals: the first to join brings the fog, the last to
+leave clears it and gets the diff (`last: true`). A fog brought by `enter`
+or `:set deepfog` stays after the last `leave`, for whoever brought it. A
+session that ends without leaving drops out, but the fog does not clear even
+if it was the last (nobody would get the diff): the status line shows
+`[fog 0]`, and the person clears it with `:set nodeepfog`, or the next session
+to join carries on with it.
+
+### `rpc-help`
+
+`{"topic": "gc", "lang": "en"}`: the topic's Markdown from this help. Several
+matches give their names (`matches`); no topic gives the contents. English
+unless `lang` says otherwise (the user's `'helplang'` is not read).
+
+## The MCP tools
+
+`plugin/kiri_mcp.py` is a bridge between an MCP client (Claude Code) and
+kiri: `--socket {path}` joins a `--listen` session, `--embed` starts a kiri of
+its own. Without either, it finds the session of the working directory, or
+starts one. It is also a Claude Code plugin. Lines are numbered from 1 in the
+tools. What takes an agent's time is the number of calls, so one call can
+carry many changes and save too (`save`).
+
+### `kiri_read` `kiri_list_buffers`
+
+Read a file (or some of its lines) as it is in the editor, unsaved changes
+included; list the open files with their versions.
+
+### `kiri_replace`
+
+Replace pieces of text that each occur once (`edits` for several at once).
+The place is found by the text, so lines added above by someone else do not
+matter. A change whose text is gone is refused.
+
+### `kiri_substitute`
+
+Replace every match of a Python regular expression; `count` says how many you
+expect.
+
+### `kiri_edit` `kiri_insert`
+
+Replace lines saying what they hold (`expect`); insert lines before a line.
+
+### `kiri_write`
+
+Write a whole file: a new one, or one you have read whole and nobody changed
+since.
+
+### `kiri_search` `kiri_save`
+
+Find a regular expression in a file; write a file to disk.
+
+### `kiri_commit`
+
+Commit to git only the changes this agent made through its bridge, applied to
+`HEAD`. A change on top of someone else's uncommitted change is refused
+(`wait_seconds` waits for their commit). Not offered in the deep fog.
+
+### `kiri_fog`
+
+The deep fog, for whoever runs the agents: `enter`, `status`, `clear`; for
+sessions working as equals, `join` and `leave`.
+
+### `kiri_agents` `kiri_wait_changes`
+
+Who is connected now; wait until someone changes a file.
+
+### `kiri_help`
+
+This help: a topic by name (`gc`, `:s`, `'deepfog'`, `kiri_fog`) or a word.
+English unless `lang` is `ja`.

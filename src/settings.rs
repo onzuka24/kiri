@@ -105,6 +105,9 @@ pub struct Settings {
     /// `auto` (kitty when the environment says Ghostty or Kitty). kiri only;
     /// `auto`.
     pub imageprotocol: String,
+    /// The languages of `:help`, the first first (#94): `ja,en` when the
+    /// locale's variables say Japanese, else `en,ja`.
+    pub helplang: String,
     /// The global values of the options each buffer has its own copy of:
     /// what a new buffer starts with.
     pub buf: BufOpts,
@@ -286,10 +289,18 @@ impl Default for Settings {
             diagramprg: "mmdc -i %i -o %o".into(),
             diagramtext: String::new(),
             imageprotocol: "auto".into(),
+            helplang: helplang_default(),
             buf: BufOpts::default(),
             win: Default::default(),
         }
     }
+}
+
+/// 'helplang' from the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is
+/// set, as the locale is chosen.
+fn helplang_default() -> String {
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().filter_map(|v| std::env::var(v).ok()).find(|v| !v.is_empty()).unwrap_or_default();
+    if locale.starts_with("ja") { "ja,en" } else { "en,ja" }.into()
 }
 
 pub enum Opt<'a> {
@@ -305,6 +316,7 @@ pub const ALL: &[&str] = &[
     "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks", "showagents",
     "makeprg", "errorformat", "lint", "signcolumn", "termguicolors", "imeauto", "imerestore", "imeabc", "imecmd",
     "autoread", "humor", "gaslight", "brainfog", "openprg", "diagramprg", "diagramtext", "imageprotocol",
+    "helplang",
 ];
 
 /// A set of options that `:set` arguments can be applied to.
@@ -448,6 +460,7 @@ impl Options for Settings {
             "diagramprg" => ("diagramprg", Opt::Str(&mut self.diagramprg)),
             "diagramtext" => ("diagramtext", Opt::Str(&mut self.diagramtext)),
             "imageprotocol" => ("imageprotocol", Opt::Str(&mut self.imageprotocol)),
+            "helplang" | "hlg" => ("helplang", Opt::Str(&mut self.helplang)),
             _ => return None,
         })
     }

@@ -57,7 +57,7 @@ check("initialize", (r["result"]["protocolVersion"], r["result"]["serverInfo"]["
 check("initialized is a notification", c.send("notifications/initialized", notify=True), None)
 check("ping", c.send("ping")["result"], {})
 tools = c.send("tools/list")["result"]["tools"]
-check("tools/list", [t["name"] for t in tools], ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_search", "kiri_write", "kiri_save", "kiri_commit", "kiri_agents", "kiri_fog", "kiri_wait_changes"])
+check("tools/list", [t["name"] for t in tools], ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_search", "kiri_write", "kiri_save", "kiri_commit", "kiri_agents", "kiri_fog", "kiri_wait_changes", "kiri_help"])
 check("every tool has a schema", all(t["inputSchema"]["type"] == "object" and t["description"] for t in tools), True)
 check("unknown method", c.send("nope")["error"]["code"], -32601)
 check("unknown tool", c.send("tools/call", {"name": "rm", "arguments": {}})["error"]["code"], -32602)
@@ -130,6 +130,14 @@ check("edit and save at once", (c.tool("kiri_edit", path="m.py", start_line=1, e
 listing = c.tool("kiri_list_buffers")[0]
 check("list buffers", (os.path.realpath("a.py") in listing, "b.txt\tversion" in listing and "(unsaved changes)" in listing), (True, True))
 check("wait needs a shared session", c.tool("kiri_wait_changes", timeout_seconds=0.1)[1], True)
+# The help (#94): English unless asked, a topic by name, a list for several.
+text, err = c.tool("kiri_help")
+check("help: the contents", (text.startswith("# kiri help"), err), (True, False))
+text, err = c.tool("kiri_help", topic="'helplang'")
+check("help: a topic", (text.startswith("### ") and "'helplang'" in text.splitlines()[0], err), (True, False))
+check("help: in Japanese", c.tool("kiri_help", topic="'helplang'", lang="ja")[0] != text, True)
+check("help: several", "topics match" in c.tool("kiri_help", topic="help")[0], True)
+check("help: none", c.tool("kiri_help", topic="no-such-topic-anywhere")[1], True)
 c.close()
 
 # ---- 2. two agents in one session that has a screen ----------------------

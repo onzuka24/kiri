@@ -4,6 +4,10 @@
 //! binary. Without git (a tarball, or no `git` on the PATH), `KIRI_COMMIT` is
 //! empty and the version stands alone. No crates: only `std` and `git`.
 //!
+//! It also lists the help's files (#94, `doc/{ja,en}/*.md`) for
+//! `builtin::help` to `include_str!`: a file added there is in the next
+//! build without a list to keep.
+//!
 //! Cargo runs this again only when HEAD moves (a commit, a checkout, a pull)
 //! or a file of the binary changes (which rebuilds kiri anyway), not on every
 //! build.
@@ -13,7 +17,7 @@ use std::process::Command;
 
 /// The files and directories that make the binary: `-dirty` looks only at
 /// these, and a change in them runs this again.
-const SOURCES: [&str; 4] = ["src", "build.rs", "Cargo.toml", "Cargo.lock"];
+const SOURCES: [&str; 5] = ["src", "doc", "build.rs", "Cargo.toml", "Cargo.lock"];
 
 /// The first line of what `git {args}` prints, if it succeeds.
 fn git(args: &[&str]) -> Option<String> {
@@ -24,10 +28,34 @@ fn git(args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("").to_string())
 }
 
+/// `$OUT_DIR/help_docs.rs`: `(language, file, text)` of each help file, in
+/// the order of their names.
+fn help_docs() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut items = Vec::new();
+    for lang in ["en", "ja"] {
+        let Ok(dir) = std::fs::read_dir(root.join("doc").join(lang)) else { continue };
+        let mut files: Vec<_> = dir.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "md")).collect();
+        files.sort();
+        for f in files {
+            let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            items.push(format!("    ({lang:?}, {name:?}, include_str!({:?})),\n", f.display().to_string()));
+        }
+    }
+    let out = Path::new(&std::env::var("OUT_DIR").unwrap_or_default()).join("help_docs.rs");
+    let text = format!("&[\n{}]\n", items.concat());
+    if std::fs::read_to_string(&out).ok().as_deref() != Some(&text) {
+        std::fs::write(&out, text).expect("OUT_DIR is writable");
+    }
+}
+
 fn main() {
     for s in SOURCES {
-        println!("cargo:rerun-if-changed={s}");
+        if Path::new(s).exists() {
+            println!("cargo:rerun-if-changed={s}");
+        }
     }
+    help_docs();
     // Only the repository whose top is this package: a tarball unpacked in
     // another repository must not show that repository's commit.
     let commit = match git(&["rev-parse", "--show-prefix"]) {

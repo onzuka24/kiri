@@ -743,6 +743,49 @@ pub fn parse_visual(keys: &[Key]) -> Parsed<VCmd> {
     done(act)
 }
 
+/// Every key kiri takes, by the name of its help topic (#94): Normal mode
+/// bare (`dd`, `<C-w>s`), Visual mode with `v_`, Insert mode with `i_`, the
+/// command line with `c_`; text objects bare (`iw`); `{…}` stands for one
+/// key of any kind (`f{char}`). The keys of `map.rs`'s default mappings are
+/// not here (they are mappings). `builtin::help`'s tests keep this list the
+/// same as what `parse_normal`, `parse_visual`, Insert mode and the command
+/// line take, and check that the help has a topic for each, in both
+/// languages: a key added here (or to the parser) needs its topic too.
+pub const KEYS: &[&str] = &[
+    // Motions.
+    "h", "<Left>", "<BS>", "<C-h>", "l", "<Right>", "<Space>", "j", "<Down>", "<C-n>", "<C-j>", "k", "<Up>", "<C-p>",
+    "0", "<Home>", "^", "$", "<End>", "w", "W", "b", "B", "e", "E", "ge", "gE", "G", "gg", "%", "{", "}", "H", "M", "L",
+    "n", "N", "*", "#", "+", "<CR>", "-", "_", "/", "?", ";", ",", "f{char}", "F{char}", "t{char}", "T{char}",
+    "'{mark}", "`{mark}", "]c", "[c", "]z", "[z", "zj", "zk", "gj", "g<Down>", "gk", "g<Up>", "g0", "g<Home>", "g$", "g<End>",
+    // Operators, and the same on whole lines.
+    "d", "c", "y", ">", "<", "gu", "gU", "g~", "gq", "gw", "zf", "dd", "cc", "yy", ">>", "<<", "zF",
+    // Text objects (after an operator, or in Visual mode).
+    "iw", "aw", "iW", "aW", "i\"", "a\"", "i'", "a'", "i`", "a`", "i(", "a(", "i)", "a)", "ib", "ab",
+    "i{", "a{", "i}", "a}", "iB", "aB", "i[", "a[", "i]", "a]", "i<", "a<", "i>", "a>", "ip", "ap",
+    // Changes and other commands.
+    "i", "a", "I", "A", "o", "O", "gI", "x", "<Del>", "X", "s", "S", "D", "C", "Y", "r{char}", "R", "~", "p", "P",
+    "J", "gJ", "u", "<C-r>", "g-", "g+", "g;", "g,", ".", "v", "V", "<C-v>", "gv", ":", "<C-a>", "<C-x>", "<C-g>",
+    "<C-c>", "<C-o>", "<C-i>", "<Tab>", "<C-^>", "gt", "gT", "q{reg}", "@{reg}", "m{mark}", "\"{reg}", "ZZ", "ZQ", "do", "dp",
+    // Scrolling.
+    "<C-d>", "<C-u>", "<C-f>", "<PageDown>", "<C-b>", "<PageUp>", "<C-e>", "<C-y>", "zz", "z.", "zt", "z<CR>", "zb", "z-",
+    // Folds.
+    "zo", "zO", "zc", "zC", "za", "zA", "zv", "zM", "zR", "zm", "zr", "zi", "zn", "zN", "zx", "zX", "zd", "zD", "zE",
+    // Windows.
+    "<C-w>s", "<C-w>S", "<C-w>v", "<C-w>n", "<C-w>c", "<C-w>q", "<C-w>o", "<C-w>w", "<C-w>W", "<C-w>t", "<C-w>b",
+    "<C-w>T", "<C-w>p", "<C-w>h", "<C-w>j", "<C-w>k", "<C-w>l", "<C-w>=", "<C-w>+", "<C-w>-", "<C-w>>", "<C-w><",
+    "<C-w>_", "<C-w>|",
+    // Visual mode.
+    "v_<Esc>", "v_<C-c>", "v_d", "v_x", "v_<Del>", "v_X", "v_D", "v_y", "v_Y", "v_c", "v_s", "v_C", "v_S", "v_R",
+    "v_>", "v_<", "v_~", "v_u", "v_U", "v_J", "v_gJ", "v_o", "v_O", "v_v", "v_V", "v_<C-v>", "v_I", "v_A", "v_p",
+    "v_P", "v_:", "v_r{char}", "v_gv", "v_gu", "v_gU", "v_g~", "v_gq", "v_gw", "v_zf", "v_zF", "v_zd", "v_zD",
+    // Insert mode.
+    "i_<Esc>", "i_<C-c>", "i_<CR>", "i_<C-j>", "i_<C-m>", "i_<Tab>", "i_<C-i>", "i_<BS>", "i_<C-h>", "i_<Del>",
+    "i_<C-w>", "i_<C-u>", "i_<C-t>", "i_<C-d>", "i_<C-r>", "i_<Left>", "i_<Right>", "i_<Up>", "i_<Down>", "i_<Home>", "i_<End>",
+    // The command line.
+    "c_<Esc>", "c_<C-c>", "c_<CR>", "c_<C-m>", "c_<C-j>", "c_<BS>", "c_<C-h>", "c_<C-u>", "c_<C-w>", "c_<Up>", "c_<Down>",
+    "c_<Tab>", "c_<C-r>",
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

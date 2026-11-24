@@ -110,11 +110,11 @@ pub struct Editor {
     pub(crate) last_sub: Option<(String, String, String)>,
     dot: Vec<Key>,
     dot_rec: Option<Vec<Key>>,
-    replaying: bool,
+    pub(crate) replaying: bool,
     insert_count: usize,
     insert_keys: Vec<Key>,
     insert_prefix: Option<Key>,
-    insert_ctrl_r: bool,
+    pub(crate) insert_ctrl_r: bool,
     /// A space was typed in this Insert mode: `<BS>` then takes spaces one
     /// by one, even with 'softtabstop' (Vim's `inserted_space`).
     typed_space: bool,
@@ -239,6 +239,15 @@ pub struct Editor {
     /// The pictures the terminal has (#34, `builtin::picture`).
     #[cfg(feature = "image")]
     pub pictures: crate::builtin::picture::Pictures,
+    /// The Ghostty split things are sent to (#91, `builtin::ghostty`).
+    #[cfg(feature = "ghostty")]
+    pub ghostty: crate::builtin::ghostty::Ghostty,
+    /// The input line and its pass-through mode (#91, `builtin::inputline`).
+    #[cfg(feature = "ghostty")]
+    pub input_line: crate::builtin::inputline::InputLine,
+    /// The help's buffers (#94, `builtin::help`).
+    #[cfg(feature = "help")]
+    pub help: crate::builtin::help::Help,
 }
 
 /// A key (or `<Cmd>`) waiting in the typeahead.
@@ -384,6 +393,12 @@ impl Editor {
             diagrams: Default::default(),
             #[cfg(feature = "image")]
             pictures: Default::default(),
+            #[cfg(feature = "ghostty")]
+            ghostty: Default::default(),
+            #[cfg(feature = "ghostty")]
+            input_line: Default::default(),
+            #[cfg(feature = "help")]
+            help: Default::default(),
         }
     }
 
@@ -639,6 +654,11 @@ impl Editor {
         if self.popup.is_some() {
             return self.popup_key(key);
         }
+        // The pass-through mode of the input line (#91): keys go on as typed.
+        #[cfg(feature = "ghostty")]
+        if crate::builtin::inputline::typed(self, key) {
+            return;
+        }
         if !self.replaying {
             if let Some((_, keys)) = &mut self.recording {
                 keys.push(key);
@@ -793,6 +813,12 @@ impl Editor {
         self.want = Want::Update;
         #[cfg(feature = "brainfog")]
         self.bufm().changelist.next_key();
+        // `<CR>`, `<C-p>`, `<C-n>` in the input line (#91).
+        #[cfg(feature = "ghostty")]
+        if crate::builtin::inputline::key(self, key) {
+            self.finish_key();
+            return;
+        }
         match self.mode {
             Mode::Normal => self.normal_key(key),
             Mode::Insert | Mode::Replace => self.insert_key(key),
@@ -804,6 +830,8 @@ impl Editor {
 
     pub(crate) fn finish_key(&mut self) {
         self.clamp_cursor();
+        #[cfg(feature = "explorer")]
+        self.explorer_cursor();
         if self.undo_suspend > 0 {
             // Batch execution (`:normal`, `:g`): viewport is fixed up once at the end.
             match self.want {
@@ -833,6 +861,10 @@ impl Editor {
         }
         #[cfg(feature = "image")]
         crate::builtin::image::guard(self);
+        #[cfg(feature = "help")]
+        crate::builtin::help::guard(self);
+        #[cfg(feature = "ghostty")]
+        crate::builtin::inputline::unmodified(self);
         self.sync_other_views();
         #[cfg(feature = "quickfix")]
         self.lint_echo();
@@ -989,9 +1021,20 @@ impl Editor {
         if key == Key::Enter && self.pending.is_empty() && crate::builtin::preview::enter(self) {
             return;
         }
+        // `CTRL-]` in the help: to the topic under the cursor.
+        #[cfg(feature = "help")]
+        if key == Key::Builtin(crate::key::Builtin::HelpFollow) {
+            self.pending.clear();
+            crate::builtin::help::follow(self);
+            return;
+        }
         // `gx`, and `<CR>` in an image buffer.
         #[cfg(feature = "image")]
         if crate::builtin::image::normal_key(self, key) {
+            return;
+        }
+        #[cfg(feature = "ghostty")]
+        if crate::builtin::ghostty::key(self, key) {
             return;
         }
         self.pending.push(key);
@@ -2975,6 +3018,10 @@ impl Editor {
             crate::builtin::image::visual_gx(self);
             return;
         }
+        #[cfg(feature = "ghostty")]
+        if crate::builtin::ghostty::key(self, key) {
+            return;
+        }
         self.pending.push(key);
         // As in `normal_key`: no command, no change to the desired column.
         let cmd = match parse_visual(&self.pending) {
@@ -3386,6 +3433,8 @@ impl Editor {
         self.undo_managed = false;
         #[cfg(feature = "image")]
         crate::builtin::image::guard(self);
+        #[cfg(feature = "help")]
+        crate::builtin::help::guard(self);
     }
 
     fn do_search(&mut self, text: &str, fwd: bool) {

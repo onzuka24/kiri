@@ -363,6 +363,30 @@ fn quickfix() {
     assert_eq!(styles(&f, 4), "n".repeat(15) + "c" + &"n".repeat(14));
 }
 
+/// `:Ghostty` (#91): the input line across the top of kiri, and the
+/// pass-through mode on the last row. `osascript` is a stand-in.
+#[cfg(feature = "ghostty")]
+#[test]
+fn ghostty_input_line() {
+    let dir = std::env::temp_dir().join(format!("kiri-screen-ghostty-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fake = dir.join("osascript");
+    std::fs::write(&fake, "#!/bin/sh\ncat > /dev/null\necho term-1\n").unwrap();
+    let mut perm = std::fs::metadata(&fake).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
+    std::fs::set_permissions(&fake, perm).unwrap();
+    let mut e = ed("one", 40, 10, ":set nonu<CR>");
+    (e.ghostty.term, e.ghostty.tty, e.ghostty.osascript) = (Some("ghostty".into()), Some("/dev/ttys999".into()), fake);
+    e.feed_str(":Ghostty<CR>ils");
+    let f = check(&e, &["ls", "~", "~", " INSERT  <y input] text  unix  1:3  All", "one", "~", "~", "~", " [No Name]         text  unix  1:1  All", "-- INSERT --"], (2, 0));
+    assert_eq!(styles(&f, 8), "n".repeat(40));
+    e.feed_str("<CR><Esc>:nmap <Space>p <lt>Plug>(kiri-ghostty-passthrough)<CR><Space>p");
+    let f = check(&e, &["", "~", "~", " NORMAL  <y input] text  unix  1:1  All", "one", "~", "~", "~", " [No Name]         text  unix  1:1  All", "-- PASS-THROUGH -- (<C-\\><C-n> to leave)"], (0, 0));
+    // In bold, as the mode is.
+    assert!(f.cells[9 * 40].style.bold);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The agents connected now (#81): their number on the status line of the
 /// active window, none when there are none or with 'noshowagents'.
 #[test]
@@ -392,32 +416,48 @@ fn fog_members() {
     check(&e, &["one", "~", " NORMAL  [No Name]", "deep fog cleared: nothing chan"], (0, 0));
 }
 /// A directory listing (#14): directories first and in blue, a marked
-/// entry in bold yellow, a question on the command line, and `:Lexplore`
-/// along the left edge.
+/// entry in bold yellow, the cursor line always in `CursorLine` (#99), a
+/// question on the command line, and the tree of `:Lexplore` along the
+/// left edge, its cursor line kept when another window is active.
 #[cfg(feature = "explorer")]
 #[test]
 fn explorer() {
     let dir = std::env::temp_dir().join(format!("kiri-screen-explorer-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::create_dir_all(dir.join("sub/deep")).unwrap();
+    std::fs::write(dir.join("sub/c.txt"), "c\n").unwrap();
     std::fs::write(dir.join("b.txt"), "b\n").unwrap();
     std::fs::write(dir.join("a.txt"), "a\n").unwrap();
-    let mut e = ed("", 36, 6, ":set nonu<CR>");
+    let mut e = ed("", 36, 8, ":set nonu<CR>");
     e.open(&dir).unwrap();
     e.feed_str("jcd");
-    let f = build(&e, 36, 6);
+    let f = build(&e, 36, 8);
     let rows: Vec<String> = text(&f).lines().map(String::from).collect();
-    assert_eq!((&rows[..3], rows[5].as_str()), (&["sub/".to_string(), "a.txt".into(), "b.txt".into()][..], "Delete 1 entry (a.txt)? [y/N]"));
-    assert_eq!(f.cursor, (30, 5));
+    assert_eq!((&rows[..3], rows[7].as_str()), (&["sub/".to_string(), "a.txt".into(), "b.txt".into()][..], "Delete 1 entry (a.txt)? [y/N]"));
+    assert_eq!(f.cursor, (30, 7));
     assert_eq!((styles(&f, 0), styles(&f, 2)), ("cccc".to_string() + &".".repeat(32), ".".repeat(36)));
-    assert_eq!((f.cells[0].style.fg, f.cells[36].style), (Some(Color::Blue), Style { fg: Some(Color::Yellow), bold: true, ..Default::default() }));
+    let cul = Some(Color::AnsiValue(236));
+    assert_eq!((f.cells[0].style.fg, f.cells[36].style), (Some(Color::Blue), Style { fg: Some(Color::Yellow), bg: cul, bold: true, ..Default::default() }));
+    // The cursor line, the whole width, without 'cursorline'.
+    assert!(f.cells[36..72].iter().all(|c| c.style.bg == cul) && f.cells[72..108].iter().all(|c| c.style.bg != cul));
     e.feed_str("n<CR>");
+    // The tree: the root's line, two cells of indent a level, `+` / `-`;
+    // the current file shown, the cursor on its name.
+    e.feed_str(&format!(":set nowrap<CR>:e {}/sub/c.txt<CR>", dir.display()));
     e.feed_str(&format!(":Lexplore {}<CR>", dir.display()));
-    let f = build(&e, 36, 6);
+    let f = build(&e, 36, 8);
+    let rows: Vec<String> = text(&f).lines().skip(1).take(5).map(String::from).collect();
+    assert_eq!(rows, ["- sub/      │~", "  + deep/   │~", "    c.txt   │~", "  a.txt     │~", "  b.txt     │~"]);
+    assert_eq!(f.cursor, (4, 3));
+    assert_eq!(f.cells[0].style.fg, Some(Color::Blue));
+    assert!(f.cells[3 * 36..3 * 36 + 12].iter().all(|c| c.style.bg == cul));
+    // In the file's window, the tree keeps its cursor line.
+    e.feed_str("<C-w>l");
+    let f = build(&e, 36, 8);
     let _ = std::fs::remove_dir_all(&dir);
-    let rows: Vec<String> = text(&f).lines().take(3).map(String::from).collect();
-    assert_eq!(rows, ["sub/        │a", "a.txt       │~", "b.txt       │~"]);
-    assert_eq!(f.cursor, (0, 0));
+    assert_eq!(f.cursor, (13, 0));
+    assert!(f.cells[3 * 36..3 * 36 + 12].iter().all(|c| c.style.bg == cul));
+    assert!(f.cells[13..36].iter().all(|c| c.style.bg != cul));
 }
 
 
@@ -1100,4 +1140,27 @@ fn pictures() {
     assert_eq!(f.row_text(n).trim_end(), "~");
     assert_eq!(picture::quit(&mut e), "");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `:help` (#94): the contents in a window above, named by its language
+/// and file, with Markdown's colours.
+#[cfg(feature = "help")]
+#[test]
+fn help() {
+    let e = ed("one", 40, 8, ":set helplang=en,ja nonumber<CR>:help<CR>");
+    let f = check(
+        &e,
+        &[
+            "# kiri help",
+            "",
+            "kiri is an editor of its own that you@@@",
+            " NORMAL  [help en/index.md]",
+            "one",
+            "~",
+            " [No Name]         text  unix  1:1  All",
+            "",
+        ],
+        (0, 0),
+    );
+    assert!(styles(&f, 0).starts_with("ccccccccccc"), "{}", styles(&f, 0));
 }
