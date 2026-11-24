@@ -188,6 +188,10 @@ pub struct Buffer {
     /// The change list (`g;`, #40, `builtin::brainfog`).
     #[cfg(feature = "brainfog")]
     pub changelist: crate::builtin::brainfog::ChangeList,
+    /// An image file (#34, `builtin::image`): the text is lines about it,
+    /// and the buffer is never changed or written.
+    #[cfg(feature = "image")]
+    pub image: Option<crate::builtin::image::Image>,
 }
 
 /// A sign in the sign column: a line with a quickfix entry.
@@ -317,6 +321,8 @@ impl Buffer {
             war: None,
             #[cfg(feature = "gaslight")]
             disk: None,
+            #[cfg(feature = "image")]
+            image: None,
         }
     }
 
@@ -374,6 +380,10 @@ impl Buffer {
     /// Open a file. A missing file yields an empty buffer bound to that path.
     /// Returns the buffer and an informational message.
     pub fn open(path: &Path) -> io::Result<(Buffer, String)> {
+        #[cfg(feature = "image")]
+        if let Some(opened) = crate::builtin::image::open(path) {
+            return Ok(opened);
+        }
         let name = path.display().to_string();
         // Before reading: a change made while it is read is seen later.
         #[cfg(feature = "gaslight")]

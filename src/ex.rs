@@ -785,6 +785,10 @@ impl Editor {
 
     fn write(&mut self, range: Option<(usize, usize)>, arg: &str, bang: bool) -> Result<(), String> {
         let path = if arg.is_empty() { self.buf().path.clone().ok_or("E32: No file name")? } else { expand_path(arg) };
+        #[cfg(feature = "image")]
+        if let Some(res) = crate::builtin::image::write(self.buf(), &path) {
+            return res.map(|m| self.info(m));
+        }
         let mut is_own = self.buf().path.as_ref().is_some_and(|p| same_file(p, &path));
         if !arg.is_empty() && !is_own && path.exists() && !bang {
             return Err("E13: File exists (add ! to override)".into());
@@ -853,6 +857,10 @@ impl Editor {
         #[cfg(feature = "gaslight")]
         {
             b.disk = nb.disk;
+        }
+        #[cfg(feature = "image")]
+        {
+            b.image = nb.image;
         }
         b.set_rope(nb.text);
         b.empty = nb.empty;

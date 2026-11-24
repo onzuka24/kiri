@@ -61,6 +61,8 @@ const DEFAULTS: &[(&str, &str, &str)] = &[
     ("nx", "gc", "<Plug>(kiri-comment)"),
     ("n", "gcc", "<Plug>(kiri-comment-line)"),
     ("o", "gc", "<Plug>(kiri-comment-object)"),
+    #[cfg(feature = "image")]
+    ("nx", "gx", "<Plug>(kiri-open-external)"),
 ];
 
 pub struct Maps {

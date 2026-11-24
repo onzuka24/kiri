@@ -100,6 +100,11 @@ pub struct Settings {
     /// input (`mermaid-ascii`), for the Markdown preview (#36). kiri only;
     /// empty: none.
     pub diagramtext: String,
+    /// How pictures are shown in the terminal (#34, `builtin::picture`):
+    /// `kitty` (the Kitty graphics protocol: Ghostty, Kitty), `none`, or
+    /// `auto` (kitty when the environment says Ghostty or Kitty). kiri only;
+    /// `auto`.
+    pub imageprotocol: String,
     /// The global values of the options each buffer has its own copy of:
     /// what a new buffer starts with.
     pub buf: BufOpts,
@@ -280,6 +285,7 @@ impl Default for Settings {
             openprg: if cfg!(target_os = "macos") { "open" } else { "xdg-open" }.into(),
             diagramprg: "mmdc -i %i -o %o".into(),
             diagramtext: String::new(),
+            imageprotocol: "auto".into(),
             buf: BufOpts::default(),
             win: Default::default(),
         }
@@ -298,7 +304,7 @@ pub const ALL: &[&str] = &[
     "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir", "timeout", "timeoutlen", "softtabstop", "smarttab", "list", "listchars", "clipboard",
     "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks", "showagents",
     "makeprg", "errorformat", "lint", "signcolumn", "termguicolors", "imeauto", "imerestore", "imeabc", "imecmd",
-    "autoread", "humor", "gaslight", "brainfog", "openprg", "diagramprg", "diagramtext",
+    "autoread", "humor", "gaslight", "brainfog", "openprg", "diagramprg", "diagramtext", "imageprotocol",
 ];
 
 /// A set of options that `:set` arguments can be applied to.
@@ -339,6 +345,7 @@ pub trait Options {
                         "listchars" | "lcs" => drop(ListChars::parse(v)?),
                         "clipboard" | "cb" if v.split(',').any(|x| !matches!(x, "" | "unnamed" | "unnamedplus")) => return Err(format!("E474: Invalid argument: {a}")),
                         "signcolumn" | "scl" if !matches!(v, "auto" | "yes" | "no") => return Err(format!("E474: Invalid argument: {a}")),
+                        "imageprotocol" if !matches!(v, "auto" | "kitty" | "none") => return Err(format!("E474: Invalid argument: {a}")),
                         _ => {}
                     }
                     *s = v.to_string();
@@ -440,6 +447,7 @@ impl Options for Settings {
             "openprg" => ("openprg", Opt::Str(&mut self.openprg)),
             "diagramprg" => ("diagramprg", Opt::Str(&mut self.diagramprg)),
             "diagramtext" => ("diagramtext", Opt::Str(&mut self.diagramtext)),
+            "imageprotocol" => ("imageprotocol", Opt::Str(&mut self.imageprotocol)),
             _ => return None,
         })
     }

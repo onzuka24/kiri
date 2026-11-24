@@ -236,6 +236,9 @@ pub struct Editor {
     /// `builtin::diagram`).
     #[cfg(feature = "diagram")]
     pub diagrams: crate::builtin::diagram::Diagrams,
+    /// The pictures the terminal has (#34, `builtin::picture`).
+    #[cfg(feature = "image")]
+    pub pictures: crate::builtin::picture::Pictures,
 }
 
 /// A key (or `<Cmd>`) waiting in the typeahead.
@@ -379,6 +382,8 @@ impl Editor {
             preview: Default::default(),
             #[cfg(feature = "diagram")]
             diagrams: Default::default(),
+            #[cfg(feature = "image")]
+            pictures: Default::default(),
         }
     }
 
@@ -820,6 +825,8 @@ impl Editor {
             }
             b.want_dirty = false;
         }
+        #[cfg(feature = "image")]
+        crate::builtin::image::guard(self);
         self.sync_other_views();
         #[cfg(feature = "quickfix")]
         self.lint_echo();
@@ -973,6 +980,11 @@ impl Editor {
         }
         #[cfg(feature = "preview")]
         if key == Key::Enter && self.pending.is_empty() && crate::builtin::preview::enter(self) {
+            return;
+        }
+        // `gx`, and `<CR>` in an image buffer.
+        #[cfg(feature = "image")]
+        if crate::builtin::image::normal_key(self, key) {
             return;
         }
         self.pending.push(key);
@@ -2628,7 +2640,7 @@ impl Editor {
         }
     }
 
-    fn finish_insert(&mut self) {
+    pub(crate) fn finish_insert(&mut self) {
         self.insert_ctrl_r = false;
         let block_home = self.finish_block_insert();
         if self.insert_count > 1 {
@@ -2779,7 +2791,7 @@ impl Editor {
         self.mode = Mode::Normal;
     }
 
-    fn visual_range(&self, force_line: bool) -> Range {
+    pub(crate) fn visual_range(&self, force_line: bool) -> Range {
         let (s, e) = self.visual_bounds();
         let b = self.buf();
         if self.mode == Mode::VisualLine || force_line {
@@ -2793,6 +2805,12 @@ impl Editor {
     }
 
     fn visual_key(&mut self, key: Key) {
+        #[cfg(feature = "image")]
+        if key == Key::Builtin(Builtin::OpenExternal) {
+            self.pending.clear();
+            crate::builtin::image::visual_gx(self);
+            return;
+        }
         self.pending.push(key);
         // As in `normal_key`: no command, no change to the desired column.
         let cmd = match parse_visual(&self.pending) {
@@ -3196,6 +3214,8 @@ impl Editor {
             self.commit_undo(bid, snap);
         }
         self.undo_managed = false;
+        #[cfg(feature = "image")]
+        crate::builtin::image::guard(self);
     }
 
     fn do_search(&mut self, text: &str, fwd: bool) {

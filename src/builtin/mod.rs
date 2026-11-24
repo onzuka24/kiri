@@ -21,8 +21,14 @@ pub mod gaslight;
 #[cfg(feature = "git")]
 pub mod git;
 pub mod highlight;
+#[cfg(feature = "image")]
+pub mod image;
+#[cfg(any(feature = "image", feature = "preview"))]
+pub mod imagefile;
 #[cfg(feature = "ime")]
 pub mod ime;
+#[cfg(feature = "image")]
+pub mod picture;
 #[cfg(feature = "preview")]
 pub mod preview;
 #[cfg(feature = "quickfix")]

@@ -48,6 +48,10 @@ pub enum Builtin {
     /// The Markdown preview of the window, opened or closed (#35).
     #[cfg(feature = "preview")]
     Preview,
+    /// `gx`: the path or URL under the cursor (or selected), the image of
+    /// an image buffer, opened with 'openprg' (#34).
+    #[cfg(feature = "image")]
+    OpenExternal,
 }
 
 impl Builtin {
@@ -63,6 +67,8 @@ impl Builtin {
         (Builtin::FindBuffers, "kiri-find-buffers"),
         #[cfg(feature = "preview")]
         (Builtin::Preview, "kiri-preview"),
+        #[cfg(feature = "image")]
+        (Builtin::OpenExternal, "kiri-open-external"),
     ];
 
     pub fn name(self) -> &'static str {

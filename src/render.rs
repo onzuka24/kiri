@@ -427,6 +427,11 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
     // A Markdown preview (#35): its colours, per line.
     #[cfg(feature = "preview")]
     let preview = crate::builtin::preview::doc(ed, b.id);
+    // Pictures (#34): their lines are placeholder cells.
+    #[cfg(feature = "image")]
+    let pictures = crate::builtin::picture::placed(ed, b, r);
+    #[cfg(feature = "image")]
+    let mut past_end = 0;
     let visual = (active && matches!(ed.mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock)).then(|| ed.visual_bounds());
     let block = (active && ed.mode == Mode::VisualBlock).then(|| ed.block());
     let inc_match = if active { ed.inc_match } else { None };
@@ -468,6 +473,17 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
             continue;
         }
         if l >= nlines {
+            // An image buffer's picture is in the rows under its text.
+            #[cfg(feature = "image")]
+            {
+                let at = l + past_end;
+                past_end += 1;
+                if let Some(p) = pictures.iter().find(|p| p.row(at).is_some()) {
+                    draw_picture_row(f, p, at, x0, y, if wrap { 0 } else { view.left }, tw, normal.bg);
+                    row += 1;
+                    continue;
+                }
+            }
             f.put(ox, y, "~", pal.full(Hl::EndOfBuffer));
             row += 1;
             continue;
@@ -516,6 +532,14 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
             };
             let under = if cul { line_st } else { normal.over(pal.get(Hl::SignColumn)) };
             f.text_until(ox, y, &s, under.over(pal.get(h)), ox + mw);
+        }
+        // A picture's line (blank) is a row of it.
+        #[cfg(feature = "image")]
+        if let Some(p) = pictures.iter().find(|p| p.row(l).is_some()) {
+            draw_picture_row(f, p, l, x0, y, if wrap { 0 } else { view.left }, tw, normal.bg);
+            row += 1;
+            l += 1;
+            continue;
         }
         let len = b.line_len(l);
         let chars: Vec<char> = b.line_slice(l).chars().collect();
@@ -763,6 +787,20 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
     x = f.text_until(x, sy, &format!(" {name}{flag}"), bar, end);
     if show_right && x + rw < end {
         f.text_until(end - rw, sy, &right, bar, end);
+    }
+}
+
+/// Line `l` of picture `p` (#34) at row `y`, from column `from`: the cell of
+/// each column, in the colour that is the image's id (nothing over it, so
+/// that the colour reaches the terminal as it is).
+#[cfg(feature = "image")]
+#[allow(clippy::too_many_arguments)]
+fn draw_picture_row(f: &mut Frame, p: &crate::builtin::picture::Placed, l: usize, x0: usize, y: usize, from: usize, tw: usize, bg: Option<Color>) {
+    use crate::builtin::picture;
+    let st = Style { fg: Some(picture::color(p.id)), bg, ..Style::default() };
+    let row = l - p.line;
+    for c in from..p.cols.min(from + tw) {
+        f.put(x0 + c - from, y, &picture::cell(row, c), st);
     }
 }
 

@@ -15,10 +15,10 @@
 //! the first preview line it went to (`Doc::map`, never going back), and
 //! the preview's top follows the source window's top through it.
 
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use crate::buffer::{char_width, Pos};
+use crate::builtin::imagefile::image_size;
 use crate::builtin::highlight::Hl;
 use crate::editor::{Editor, Mode};
 use crate::syntax::{self, Lang};
@@ -47,6 +47,9 @@ pub struct Doc {
     pub map: Vec<usize>,
     /// The lines that open something with `<CR>`.
     pub targets: Vec<(usize, Target)>,
+    /// The pictures drawn in the terminal (#34, `builtin::picture`): the
+    /// first of their blank lines, the PNG, and the columns and rows.
+    pub pictures: Vec<(usize, PathBuf, usize, usize)>,
 }
 
 /// What formatting needs besides the text.
@@ -59,6 +62,9 @@ pub struct Ctx<'a> {
     pub dir: Option<&'a Path>,
     /// A Mermaid source drawn as text; None shows the source.
     pub diagram: &'a dyn Fn(&str) -> Option<Vec<String>>,
+    /// The columns and rows an image file takes as a picture under its
+    /// line; None draws none.
+    pub picture: &'a dyn Fn(&Path) -> Option<(usize, usize)>,
 }
 
 /// The headings' groups, by level.
@@ -469,50 +475,6 @@ fn code_lang(name: &str) -> Option<&'static Lang> {
     syntax::for_filetype(n).or_else(|| syntax::detect(Path::new(&format!("x.{n}"))))
 }
 
-/// The width and height of a PNG, GIF or JPEG file, from its header.
-pub fn image_size(path: &Path) -> Option<(u32, u32)> {
-    let mut f = std::fs::File::open(path).ok()?;
-    let mut h = [0u8; 26];
-    let mut n = 0;
-    while n < h.len() {
-        match f.read(&mut h[n..]) {
-            Ok(0) | Err(_) => break,
-            Ok(k) => n += k,
-        }
-    }
-    let be = |b: &[u8]| b.iter().fold(0u32, |a, &x| a << 8 | x as u32);
-    if n >= 24 && h[..8] == *b"\x89PNG\r\n\x1a\n" {
-        return Some((be(&h[16..20]), be(&h[20..24])));
-    }
-    if n >= 10 && (h[..6] == *b"GIF87a" || h[..6] == *b"GIF89a") {
-        return Some((u16::from_le_bytes([h[6], h[7]]) as u32, u16::from_le_bytes([h[8], h[9]]) as u32));
-    }
-    if n < 4 || h[..2] != [0xff, 0xd8] {
-        return None;
-    }
-    // JPEG: the segments up to a start of frame, which has the size.
-    let mut at = 2u64;
-    for _ in 0..1000 {
-        f.seek(SeekFrom::Start(at)).ok()?;
-        let mut m = [0u8; 4];
-        f.read_exact(&mut m).ok()?;
-        if m[0] != 0xff {
-            return None;
-        }
-        match m[1] {
-            0xff => at += 1,
-            0x01 | 0xd0..=0xd8 => at += 2,
-            0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
-                let mut s = [0u8; 5];
-                f.read_exact(&mut s).ok()?;
-                return Some((be(&s[3..5]), be(&s[1..3])));
-            }
-            _ => at += 2 + be(&m[2..4]) as u64,
-        }
-    }
-    None
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Plain,
@@ -800,10 +762,23 @@ impl Fmt<'_> {
         if !alt.is_empty() {
             l.push(&format!("  {alt}"), Some(Hl::KiriPreviewMarker));
         }
+        let picture = match &target {
+            Some(Target::File(p)) => (self.ctx.picture)(p).map(|(c, r)| (p.clone(), c, r)),
+            _ => None,
+        };
         if let Some(t) = target {
             self.doc.targets.push((self.doc.lines.len(), t));
         }
         self.emit(l);
+        // The picture under it: blank lines (that `<CR>` opens too).
+        if let Some((p, cols, rows)) = picture {
+            let first = self.doc.lines.len();
+            for k in first..first + rows {
+                self.doc.targets.push((k, Target::File(p.clone())));
+                self.emit(Line::default());
+            }
+            self.doc.pictures.push((first, p, cols, rows));
+        }
     }
 
     /// A fenced code block from line `i`: its language on a line of its
@@ -968,7 +943,7 @@ struct Preview {
     /// What it was made from: the source (`Buffer::id`), its version, the
     /// width, and the number of mermaid text drawings finished (one that
     /// comes in makes it again).
-    made: Option<(usize, u64, usize, u64)>,
+    made: Option<(usize, u64, usize, u64, Pics)>,
     /// The preview buffer's version once made: another one means it was
     /// changed.
     own: u64,
@@ -1067,11 +1042,12 @@ pub fn refresh(ed: &mut Editor) {
         }
         let r = ed.win_rect(win);
         let width = r.text_w().saturating_sub(crate::window::gutter_width(&ed.bufs[pbi], &ed.set));
-        let made = (ed.bufs[sbi].id, ed.bufs[sbi].version, width, diagram_gen(ed));
+        let pics = pics(ed, r.text_h());
+        let made = (ed.bufs[sbi].id, ed.bufs[sbi].version, width, diagram_gen(ed), pics);
         let p = &ed.preview.0[k - 1];
         let stale = p.made != Some(made) || ed.bufs[pbi].version != p.own;
         if stale {
-            build(ed, k - 1, sbi, pbi, width);
+            build(ed, k - 1, sbi, pbi, width, pics);
         }
         if stale || ed.preview.0[k - 1].top != Some(view.top) {
             ed.preview.0[k - 1].top = Some(view.top);
@@ -1080,8 +1056,22 @@ pub fn refresh(ed: &mut Editor) {
     }
 }
 
+/// How the pictures are drawn (#34): the most rows one takes (0: none are)
+/// and the size of a cell in pixels.
+type Pics = (usize, (u32, u32));
+
+/// A picture takes at most half of the window's height.
+fn pics(ed: &Editor, height: usize) -> Pics {
+    #[cfg(feature = "image")]
+    if crate::builtin::picture::enabled(ed) {
+        return ((height / 2).max(1), crate::builtin::picture::cell_px());
+    }
+    let _ = (ed, height);
+    (0, (0, 0))
+}
+
 /// Make preview `k` of buffer `sbi` into buffer `pbi`.
-fn build(ed: &mut Editor, k: usize, sbi: usize, pbi: usize, width: usize) {
+fn build(ed: &mut Editor, k: usize, sbi: usize, pbi: usize, width: usize, pics: Pics) {
     let src = &ed.bufs[sbi];
     let whole = src.text.to_string();
     let lines: Vec<&str> = whole.split('\n').collect();
@@ -1090,9 +1080,17 @@ fn build(ed: &mut Editor, k: usize, sbi: usize, pbi: usize, width: usize) {
     let diagram = |s: &str| ed.diagram_text(s);
     #[cfg(not(feature = "diagram"))]
     let diagram = |_: &str| None;
-    let ctx = Ctx { width, tabstop: src.opt.tabstop, dir: dir.as_deref(), diagram: &diagram };
+    #[cfg(feature = "image")]
+    let picture = |p: &Path| {
+        let size = crate::builtin::picture::png_size(p).filter(|_| pics.0 > 0)?;
+        let (c, r) = crate::builtin::picture::fit(size, pics.1, (width, pics.0));
+        (c > 0 && r > 0).then_some((c, r))
+    };
+    #[cfg(not(feature = "image"))]
+    let picture = |_: &Path| None;
+    let ctx = Ctx { width, tabstop: src.opt.tabstop, dir: dir.as_deref(), diagram: &diagram, picture: &picture };
     let mut doc = format(&lines, &ctx);
-    let made = (src.id, src.version, width, diagram_gen(ed));
+    let made = (src.id, src.version, width, diagram_gen(ed), pics);
     let b = &mut ed.bufs[pbi];
     // Not edits for the other windows to follow: its window is scrolled
     // here.
@@ -1192,10 +1190,14 @@ mod tests {
     use super::*;
     use crate::buffer::Buffer;
 
+    fn no_picture(_: &Path) -> Option<(usize, usize)> {
+        None
+    }
+
     fn fmt_in(src: &str, dir: Option<&Path>) -> Doc {
         let lines: Vec<String> = src.lines().map(String::from).collect();
         let none = |_: &str| None;
-        let d = format(&lines, &Ctx { width: 20, tabstop: 8, dir, diagram: &none });
+        let d = format(&lines, &Ctx { width: 20, tabstop: 8, dir, diagram: &none, picture: &no_picture });
         assert_eq!(d.map.len(), lines.len(), "a place for every source line");
         assert!(d.map.windows(2).all(|w| w[0] <= w[1]), "the map never goes back: {:?}", d.map);
         assert!(d.map.iter().all(|&l| l <= d.lines.len()));
@@ -1302,10 +1304,10 @@ mod tests {
     fn mermaid_drawn_as_text_or_shown() {
         let src: Vec<String> = "```mermaid\ngraph TD\nA-->B\n```".lines().map(String::from).collect();
         let none = |_: &str| None;
-        let d = format(&src, &Ctx { width: 40, tabstop: 8, dir: None, diagram: &none });
+        let d = format(&src, &Ctx { width: 40, tabstop: 8, dir: None, diagram: &none, picture: &no_picture });
         assert_eq!(d.lines[1].trim_end(), "  graph TD");
         let drawn = |s: &str| (s == "graph TD\nA-->B").then(|| vec!["┌─┐".to_string(), "│A│".into(), "└─┘".into()]);
-        let d = format(&src, &Ctx { width: 40, tabstop: 8, dir: None, diagram: &drawn });
+        let d = format(&src, &Ctx { width: 40, tabstop: 8, dir: None, diagram: &drawn, picture: &no_picture });
         assert_eq!(d.lines.iter().map(|l| l.trim_end()).collect::<Vec<_>>(), ["  mermaid", "  ┌─┐", "  │A│", "  └─┘"]);
         assert_eq!(d.map, [0, 1, 2, 4]);
         #[cfg(feature = "diagram")]
@@ -1345,6 +1347,28 @@ mod tests {
         );
         assert!(has(&d, 0, "image: a.png", Hl::KiriPreviewImage));
         assert_eq!(d.targets, [(0, Target::File(dir.join("a.png"))), (3, Target::File(dir.join("b b.gif"))), (5, Target::File(dir.join("c.jpg"))), (11, Target::File(dir.join("d.txt")))]);
+        assert!(d.pictures.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A picture (#34): blank lines under the image's line, which `<CR>`
+    /// opens too; the source lines after it still map to their lines.
+    #[test]
+    fn picture_lines() {
+        let dir = tmp("pictures");
+        images(&dir);
+        let src = "# T\n\n![a](a.png)\n\n![](c.jpg)\n\nafter";
+        let lines: Vec<String> = src.lines().map(String::from).collect();
+        let none = |_: &str| None;
+        let png = |p: &Path| (p.extension().is_some_and(|e| e == "png")).then_some((4, 2));
+        let d = format(&lines, &Ctx { width: 20, tabstop: 8, dir: Some(&dir), diagram: &none, picture: &png });
+        let i = d.lines.iter().position(|l| l.starts_with("image: a.png")).unwrap();
+        assert_eq!(d.lines[i + 1..i + 3], ["", ""]);
+        assert_eq!(d.pictures, [(i + 1, dir.join("a.png"), 4, 2)]);
+        assert!((i..i + 3).all(|l| d.targets.contains(&(l, Target::File(dir.join("a.png"))))));
+        assert_eq!(d.lines[d.map[4]], "image: c.jpg (9×7)");
+        assert_eq!(d.lines[d.map[6]], "after");
+        assert_eq!(d.map.len(), lines.len());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1483,7 +1507,7 @@ mod tests {
         let lines: Vec<String> = src.lines().map(String::from).collect();
         let none = |_: &str| None;
         let t = std::time::Instant::now();
-        let d = format(&lines, &Ctx { width: 60, tabstop: 8, dir: None, diagram: &none });
+        let d = format(&lines, &Ctx { width: 60, tabstop: 8, dir: None, diagram: &none, picture: &no_picture });
         eprintln!("preview of 10,000 lines: {each:?} per key, of which formatting {:?}", t.elapsed());
         assert_eq!(d.map.len(), 10_000);
         assert!(each < std::time::Duration::from_secs(1), "{each:?}");

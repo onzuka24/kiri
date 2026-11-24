@@ -188,7 +188,7 @@ impl Editor {
 
     /// The entry under the cursor, as a full path, and whether it is a
     /// directory.
-    fn entry_here(&self) -> Option<(PathBuf, bool)> {
+    pub(crate) fn entry_here(&self) -> Option<(PathBuf, bool)> {
         let l = self.listing()?;
         let e = l.entries.get(self.buf().cursor.line)?;
         Some((l.dir.join(&e.name), e.dir))

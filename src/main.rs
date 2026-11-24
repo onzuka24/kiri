@@ -254,6 +254,10 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
             ed.resize(w, h);
             #[cfg(feature = "preview")]
             kiri::builtin::preview::refresh(&mut ed);
+            // Pictures (#34): the terminal gets them before the frame that
+            // draws their placeholders.
+            #[cfg(feature = "image")]
+            io::Write::write_all(&mut out, kiri::builtin::picture::prepare(&mut ed).as_bytes())?;
             let frame = render::build(&ed, w, h);
             term.draw(&mut out, &frame)?;
             if ed.quit {
@@ -327,6 +331,11 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
             hub.notify(&ed);
         }
     })();
+    #[cfg(feature = "image")]
+    {
+        let _ = io::Write::write_all(&mut out, kiri::builtin::picture::quit(&mut ed).as_bytes());
+        let _ = io::Write::flush(&mut out);
+    }
     restore_terminal();
     #[cfg(feature = "brainfog")]
     kiri::builtin::brainfog::quit(&mut ed);
