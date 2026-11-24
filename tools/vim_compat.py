@@ -326,7 +326,43 @@ CASES += [(FOLDS, k, "txt", "set foldmethod=indent\n") for k in [
     "jix<Esc>", "jox<Esc>", "jOx<Esc>", "jAx<Esc>", "jlx", "j$x", "jwx", "/f<CR>x", "6Gzvx", "jzajjx", "jzajzax", "5GzAjx", "5GzOzcjx", "5GzOzCjx",
     "zijjx", "zizijx", "jVd", "3GVd", "jVjd", "jvjd", ":set fdl=1<CR>jjjjx", ":4<CR>jx", "Gzkzkx", "dzj", "jdw", "jD", "jywP", "jddu", "jddujx",
     "Mx", "Lx", "Hjx", "jgjx", "Ggkgkx", ":set fml=3<CR>jjjjx", ":set fdn=1<CR>4Gjjx", "jzcx", "4Gzc", "2zojx", "jzo2zcjx", "jjjzojzcx",
+    # zn zN zx zX, and zo zc za in Visual mode (stage 3).
+    "znjx", "znzNjx", "zRzxjjx", "zR6GzXx", "zR6Gzxx", "jzozXjx", "zNjx", "VGzojx", "VGzOjx", "zRVGzcjx", "zRVGzCjx", "zR3GVjzcx",
+    "jVjjzojx", "4GVjjzojx", "Vzox", "jvjzojx", "zRjVjzajx", "zRjvjzajx", "4G<C-v>jzojx", "zRGVggzcjx", "zRjVzxjx", "3G$x", "3G$hx", "zR3G$x",
 ]]
+# Folds by markers (stage 3): with and without levels, a `{{{1` after a
+# fold of level 2 ends both; edits that add or remove markers.
+MARKERS = "a {{{\nb\nc {{{\nd\ne }}}\nf\ng }}}\nh\ni {{{1\nj\nk {{{2\nl\nm\nn {{{1\no\np }}}1\nq\n"
+CASES += [(MARKERS, k, "txt", "set foldmethod=marker\n") for k in [
+    "jx", "jdd", "zojx", "zojjx", "zojjjx", "zRjjjx", "8Gjx", "8Gjjx", "8Gjjjx", "9Gzojjx", "9Gzojjjx", "zjx", "2zjx", "3zjx", "Gzkx", "G2zkx",
+    "zRzMjx", "zrjjjx", "zr8Gjjx", "zr10Gjjx", "zRzx3Gzcjx", "zR5Gzcjx", "9GzOjjjjx", "9GzojzCx", "]zx", "zo]zx", "zo3G[zx",
+    "A}}}<Esc>jx", "8GA {{{<Esc>jx", "zojA}}}<Esc>jx", "5G$xxxggjx", "zR3G$xxxggjjjx", "9G$x9Gjx", "zR14G$xggGkx", "zRzM:2<CR>A {{{<Esc>jx",
+    ":set fmr=[[,]]<CR>jx", ":set fdm=indent<CR>jx", ":set fdm=indent<CR>:set fdm=marker<CR>jx", ":set fdl=1<CR>jjjx", ":set fdl=1<CR>10Gjjx",
+]]
+# `zf` / `zd` / `zE` add and remove markers, in 'commentstring' unless the
+# line ends in a comment.
+CASES += [(MARKERS, k, "txt", "set foldmethod=marker\n") for k in [
+    "8Gzfj", "8GzfjGx", "8GzfjjzfjGx", "zR3Gzd", "zR3GzdGx", "9GzD", "zR9GzD", "zR11GzD", "zE", "zR10GzdGx", "8GVjzf", "zRVGzd", "zRVGzD", "Gzfk", "zd", "8Gzd",
+]]
+CASES += [("a\nb\n// c\nd\ne\nf -> g\n", k, ext, "set foldmethod=marker\n") for ext in ["c", "txt", "foo"] for k in ["zfj", "jjzfj", "zfjzd", "zfGzE", "zfjjjzfjzRzE", "5Gzfj"]]
+CASES += [("a [[\nb\nc [[2\nd\ne ]]\nf ]]1\ng\n", k, "txt", "set foldmethod=marker foldmarker=[[,]]\n") for k in ["jx", "zojx", "zojjx", "zRzMjjx", "Gkx"]]
+# Manual folds (stage 2): made with `zf`, `zF`, `:fold`, nested, deleted,
+# and moved with the edits as Vim's `foldMarkAdjust` (also by undo, and in
+# the other window); a closed fold puts the desired column in column 0.
+CASES += [(NUMBERED, k) for k in [
+    "jzfjjx", "jzfjx", "jzfjzojx", "jjjzfkjx", "jzf2jzojjx", "3zFjx", "3zFzojjjx", "jVjzfjx", "jvjzfjx", "jzfzfjx", "jzffjx", "jzfapjx",
+    "jlllzfjzojx", "3Glllzfkzojx", "jzfjggOnew<Esc>jjx", "jzfjjjddggjx", "jjjzfjggddjx", "jzfjddujx", "jzfjzojddkzcjx", "jzfjzojA<CR>y<Esc>zcjx",
+    "jzfjzojox<Esc>zcjx", "jzfjzoOx<Esc>zcjx", "jzfjzokJzcjx", "jzfjzfjzojx", "jzfjzfjzOjx", "jzfjzfjzojjx", "jzfjzdjx", "jzfjzfjzdjx",
+    "jzfjzfjzDjx", "jzfjjzfjzEx", "zdx", "zDx", "zEx", "jzfjzojVjzdjx", "jzfjjjzfjggVGzdx", ":2,4fold<CR>jx", ":2,4fo<CR>:3foldopen<CR>jx",
+    ":2,3fold<CR>:4,5fold<CR>:%foldopen<CR>jjx", ":2,3fold<CR>:4,5fold<CR>:%foldopen<CR>:%foldc<CR>jx", ":2,3fold<CR>:2,5fold<CR>:2foldopen!<CR>jx",
+    ":2,3fold<CR>:2,5fold<CR>:2foldopen<CR>jx", ":2,3fold<CR>:2,5fold<CR>:%foldo!<CR>:2foldclose<CR>jx", ":2,3fold<CR>:2,5fold<CR>:%foldo!<CR>:2foldc!<CR>jx",
+    ":foldopen<CR>x", "jzfj:sp<CR>jx", "jzfj:sp<CR>ggOx<Esc><C-w>wjx", "jzfjzoggOx<Esc><C-w>w:q<CR>jjx", "xjzfjj.x", "jzfjzojddzcjx", "jzf2jzojdduzcjx",
+    "jzf3jzojjddkzcjx", "jzfj:set fdl=1<CR>jx", "jzfjzfjzo:set fdl=1<CR>jx", "jjzfjzokkzf3jzojx", "jzfjjjzfjzo2Gzojx", "jzfjzijx", "jzfjzizijx",
+    "jzfjjyyPggjx", "jzfjGpggjx", "jzfjzoGp2Gzcjx", ":3,4fold<CR>:2,5fold<CR>:%foldo!<CR>2Gdd3Gzcjx", ":3,4fold<CR>:2,5fold<CR>:%foldo!<CR>4G2ddggjx",
+    ":3,4fold<CR>:%foldo<CR>:g/4/d<CR>ggjx", "jzfjzo:2s/line/a\\rb/<CR>2Gzcjx", "jzfjzoyyp2Gzcjx", "jzfjzojyypu2Gzcjx", "jzf4jzojjddu2Gzcjx",
+]]
+CASES += [(FOLDS, k, "txt", "set foldmethod=indent\n") for k in ["zfjx", "jzdx", "jzDx", "zEx", ":fold<CR>jx", "jVjzfx", "3zFx", "jzfzfx"]]
+
 # Tab pages. The keys end in a window on the file that is compared; an
 # edit made in one tab page moves the cursors of the others.
 CASES += [(NUMBERED, k) for k in [
@@ -352,6 +388,8 @@ CASES += [(DIFFT, DIFFSETUP + k) for k in [
 KNOWN = {
     (NUMBERED, "3GmA:e b.txt<CR>d'A:e #<CR>x"): "An operator to a file mark in another file: Vim fails (E20), and so does kiri; "
                                                "Neovim goes into that file and applies the operator from the same line there",
+    (NUMBERED, "jzf2jzojdduzcjx"): "Undoing `dd` of the middle line of a 3-line manual fold: Neovim leaves a 1-line fold, kiri "
+                                   "makes it 3 lines again as Vim's `foldMarkAdjust` does for undo (Neovim does too for a 5-line fold)",
     (COMM, "jwgc}"): "Neovim's `gc` does nothing when an exclusive motion ends in column 0 and the cursor is in the indent but not in "
                      "column 0 (its `g@` function sees the start mark after the end mark); kiri comments the lines",
 }

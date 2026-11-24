@@ -18,8 +18,13 @@
 //! `foldMoveTo` on that tree. Motions, operators, scrolling and drawing ask
 //! for the closed folds (`closed_at`, `closed_list`): a closed fold is one
 //! row.
+//!
+//! Stage 3: folds by markers ('foldmethod' "marker", 'foldmarker'), made
+//! the same way from a level per line and the number of folds that start
+//! on it (Vim's `foldlevelMarker`), `zf` / `zd` that add and remove the
+//! markers, and 'foldcolumn' (`column_width`, `Folds::column`).
 
-use crate::buffer::{Buffer, Pos};
+use crate::buffer::{Buffer, Change, Pos};
 use crate::editor::Editor;
 use crate::window::WinOpts;
 use ropey::Rope;
@@ -44,6 +49,8 @@ pub struct Fold {
 /// What the folds were made from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Made {
+    method: String,
+    marker: String,
     buf: usize,
     version: u64,
     sw: usize,
@@ -57,30 +64,40 @@ pub struct Folds {
     made: Option<Made>,
     /// The text they were made from (shares the rope).
     text: Option<Rope>,
+    /// Manual folds ('foldmethod' "manual", stage 2): of this buffer id.
+    manual: Option<usize>,
     pub list: Vec<Fold>,
 }
 
 /// Whether the window makes folds at all.
 pub fn makes_folds(opt: &WinOpts) -> bool {
-    opt.foldmethod == "indent"
+    matches!(opt.foldmethod.as_str(), "indent" | "marker")
 }
 
 impl Folds {
     /// Make the folds again if the text or the options changed.
     pub fn update(&mut self, b: &Buffer, opt: &WinOpts) {
         if !makes_folds(opt) {
-            if self.made.is_some() {
+            if opt.foldmethod == "manual" {
+                self.update_manual(b);
+            } else if self.made.is_some() || self.manual.is_some() {
                 *self = Folds::default();
             }
             return;
         }
+        self.manual = None;
         let ts = b.opt.tabstop.max(1);
-        let made = Made { buf: b.id, version: b.version, sw: if b.opt.shiftwidth == 0 { ts } else { b.opt.shiftwidth }, ts, ignore: opt.foldignore.clone(), nestmax: opt.foldnestmax };
+        let made = Made { method: opt.foldmethod.clone(), marker: opt.foldmarker.clone(), buf: b.id, version: b.version, sw: if b.opt.shiftwidth == 0 { ts } else { b.opt.shiftwidth }, ts, ignore: opt.foldignore.clone(), nestmax: opt.foldnestmax };
         if self.made.as_ref() == Some(&made) {
             return;
         }
-        let levels = levels(b, &made);
-        let mut list = build(&levels, 0, levels.len(), 1);
+        let mut list = match made.method.as_str() {
+            "marker" => marker_folds(b, &made.marker),
+            _ => {
+                let levels = levels(b, &made);
+                build(&levels, 0, levels.len(), 1)
+            }
+        };
         match (&self.made, &self.text) {
             (Some(m), Some(old)) if m.buf == b.id => {
                 // Lines from the first changed one on moved by `delta`.
@@ -127,6 +144,45 @@ impl Folds {
             l.iter().map(|f| 1 + d(&f.nested)).max().unwrap_or(0)
         }
         d(&self.list)
+    }
+
+    /// The `fdc` cells of 'foldcolumn' on the row of line `l` (the first
+    /// line of a closed fold for its row), as Neovim's `fill_foldcolumn`
+    /// draws them with the default 'fillchars': `-` where a fold starts,
+    /// `+` for a closed one, `│` in a fold, and the depths when the column
+    /// is too narrow for them.
+    pub fn column(&self, opt: &WinOpts, l: usize, fdc: usize) -> String {
+        // The depth at `l`, the lowest depth of a fold that starts there,
+        // and the start of the innermost fold (or the closed one).
+        let (mut list, mut level, mut use_level) = (&self.list, 0, false);
+        let (mut low, mut top, mut closed) = (0, l, false);
+        while let Some(f) = find(list, l) {
+            if f.start == l && low == 0 {
+                low = level + 1;
+            }
+            top = f.start;
+            closed = opt.foldenable && is_closed(f, opt, level, &mut use_level);
+            level += 1;
+            if closed {
+                break;
+            }
+            list = &f.nested;
+        }
+        if low == 0 {
+            low = level;
+        }
+        let first = (level + 1).saturating_sub(fdc + usize::from(closed)).max(1);
+        let closed_col = fdc.min(level);
+        (0..fdc)
+            .map(|i| match first + i {
+                _ if i >= level => ' ',
+                _ if closed && i + 1 == closed_col => '+',
+                d if top == l && d >= low => '-',
+                _ if first == 1 => '│',
+                d if d <= 9 => char::from(b'0' + d as u8),
+                _ => '>',
+            })
+            .collect()
     }
 
     /// 'foldlevel' changed: every fold follows it again (Vim's
@@ -365,6 +421,202 @@ fn carry(old: &[Fold], new: &mut [Fold], map: &dyn Fn(usize) -> usize, top: Flag
     }
 }
 
+/// Whether the fold options of a window have valid values (`:set`); the
+/// error otherwise.
+pub fn check_opts(opt: &WinOpts) -> Result<(), &'static str> {
+    if !matches!(opt.foldmethod.as_str(), "manual" | "indent" | "expr" | "marker" | "syntax" | "diff") {
+        return Err("E474: Invalid argument");
+    }
+    match opt.foldmarker.split_once(',') {
+        None => return Err("E536: Comma required"),
+        Some((a, z)) if a.is_empty() || z.is_empty() => return Err("E474: Invalid argument"),
+        _ => {}
+    }
+    column_spec(&opt.foldcolumn).map(|_| ()).ok_or("E474: Invalid argument")
+}
+
+/// 'foldcolumn': "0" to "9" cells, or "auto" / "auto:1" to "auto:9" (as
+/// many as the deepest fold needs, at most that many). (auto, cells)
+fn column_spec(s: &str) -> Option<(bool, usize)> {
+    let digit = |d: &str, min: u8| match d.as_bytes() {
+        &[c] if (b'0' + min..=b'9').contains(&c) => Some(usize::from(c - b'0')),
+        _ => None,
+    };
+    match s {
+        "auto" => Some((true, 1)),
+        _ => match s.strip_prefix("auto:") {
+            Some(n) => digit(n, 1).map(|n| (true, n)),
+            None => digit(s, 0).map(|n| (false, n)),
+        },
+    }
+}
+
+/// The cells of the window's 'foldcolumn' (Neovim's `win_fdccol_count`).
+pub fn column_width(opt: &WinOpts, folds: &Folds) -> usize {
+    match column_spec(&opt.foldcolumn) {
+        Some((false, n)) => n,
+        Some((true, n)) => n.min(folds.deepest()),
+        None => 0,
+    }
+}
+
+/// The lines of a rope, without the line breaks (a line at a time through
+/// ropey is slow: over the chunks, copying only the lines cut by one).
+fn for_lines(text: &Rope, mut f: impl FnMut(&str)) {
+    let mut carry = String::new();
+    for chunk in text.chunks() {
+        let mut rest = chunk;
+        while let Some(i) = rest.find('\n') {
+            if carry.is_empty() {
+                f(&rest[..i]);
+            } else {
+                carry.push_str(&rest[..i]);
+                f(&carry);
+                carry.clear();
+            }
+            rest = &rest[i + 1..];
+        }
+        carry.push_str(rest);
+    }
+    f(&carry);
+}
+
+/// Folds by markers ('foldmethod' "marker"): every line gets a level and
+/// the number of folds that start on it, so that a `{{{1` after a fold of
+/// level 1 ends it and starts another.
+fn marker_folds(b: &Buffer, fmr: &str) -> Vec<Fold> {
+    let (start, end) = fmr.split_once(',').unwrap_or(("{{{", "}}}"));
+    let (mut levels, mut starts) = (Vec::with_capacity(b.line_count()), Vec::with_capacity(b.line_count()));
+    let mut next = 0;
+    for_lines(&b.text, |line| {
+        let (l, s, n) = marker_level(line, start, end, next);
+        levels.push(l);
+        starts.push(s);
+        next = n;
+    });
+    build_marked(&levels, &starts, 0, levels.len(), 1)
+}
+
+/// The deepest level a marker gives (Vim has none; this keeps the folds
+/// from being too deep to make).
+const MAX_MARKER_LEVEL: usize = 100;
+
+/// Vim's `foldlevelMarker`: the level of a line, the number of folds that
+/// start on it, and the level of the next line, from the level `prev` the
+/// line before gave it. A marker with a number (`{{{2`, `}}}2`) sets the
+/// level; `}}}2` makes its own line level 2.
+fn marker_level(line: &str, start: &str, end: &str, prev: usize) -> (usize, usize, usize) {
+    let (mut lvl, mut next, mut starts) = (prev, prev as isize, 0);
+    let mut s = line;
+    loop {
+        // The first marker, the start one if both are there.
+        let (at, is_start) = match (s.find(start), s.find(end)) {
+            (Some(a), Some(z)) if z < a => (z, false),
+            (Some(a), _) => (a, true),
+            (None, Some(z)) => (z, false),
+            (None, None) => break,
+        };
+        s = &s[at + if is_start { start.len() } else { end.len() }..];
+        let digits = s.len() - s.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let n = s[..digits].parse::<usize>().map_or(if digits > 0 { MAX_MARKER_LEVEL } else { 0 }, |n| n.min(MAX_MARKER_LEVEL));
+        match (is_start, n) {
+            (true, 0) if digits == 0 => {
+                lvl = (lvl + 1).min(MAX_MARKER_LEVEL);
+                next += 1;
+                starts += 1;
+            }
+            (true, n) if n > 0 => {
+                lvl = n;
+                next = n as isize;
+                starts = if n <= prev { 1 } else { n - prev };
+            }
+            (false, 0) if digits == 0 => next -= 1,
+            (false, n) if n > 0 => {
+                lvl = n;
+                // A fold never starts at an end marker.
+                next = (n as isize - 1).min(prev as isize);
+            }
+            _ => {}
+        }
+    }
+    (lvl, starts.min(lvl), next.clamp(0, MAX_MARKER_LEVEL as isize) as usize)
+}
+
+/// `build` with the folds that start on a line: a line with level `l` and
+/// `n` starts begins new folds of depths `l - n + 1` to `l`.
+fn build_marked(levels: &[usize], starts: &[usize], lo: usize, hi: usize, depth: usize) -> Vec<Fold> {
+    let mut out = Vec::new();
+    let mut i = lo;
+    while i < hi {
+        if levels[i] < depth {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        i += 1;
+        while i < hi && levels[i] >= depth && depth + starts[i] <= levels[i] {
+            i += 1;
+        }
+        out.push(Fold { start, end: i - 1, flag: Flag::Level, nested: build_marked(levels, starts, start, i, depth + 1) });
+    }
+    out
+}
+
+/// Whether `line` ends in a comment: has a leader of 'comments' (a 'b' one
+/// followed by a blank or the end) anywhere in it (Vim's `skip_comment`;
+/// the three-part comments are not handled, as in `format.rs`).
+fn ends_in_comment(line: &str, comments: crate::format::Comments) -> bool {
+    comments.iter().any(|&(s, flags)| {
+        line.match_indices(s).any(|(i, _)| !flags.contains('b') || line[i + s.len()..].chars().next().is_none_or(|c| c == ' ' || c == '\t'))
+    })
+}
+
+/// Vim's `foldDelMarker`: remove the first `marker` of line `l`, with a
+/// digit after it and the 'commentstring' around it.
+fn delete_marker(b: &mut Buffer, l: usize, marker: &str, cms: &str) {
+    let line = b.line_cow(l).into_owned();
+    let Some(mut from) = line.find(marker) else { return };
+    let mut to = from + marker.len();
+    if line[to..].starts_with(|c: char| c.is_ascii_digit()) {
+        to += 1;
+    }
+    if let Some((a, z)) = cms.split_once("%s") {
+        if line[..from].ends_with(a) && line[to..].starts_with(z) {
+            from -= a.len();
+            to += z.len();
+        }
+    }
+    let s = b.line_start(l);
+    let (f, t) = (line[..from].chars().count(), line[..to].chars().count());
+    b.replace(s + f..s + t, "");
+}
+
+/// The innermost fold at line `l`, or the closed one that holds it.
+fn innermost<'a>(list: &'a [Fold], opt: &WinOpts, l: usize) -> Option<&'a Fold> {
+    let (mut list, mut level, mut use_level, mut found) = (list, 0, false, None);
+    while let Some(f) = find(list, l) {
+        found = Some(f);
+        if opt.foldenable && is_closed(f, opt, level, &mut use_level) {
+            break;
+        }
+        list = &f.nested;
+        level += 1;
+    }
+    found
+}
+
+/// The lines of the markers of fold `f` (`recursive`: and of all in it),
+/// the start marker (true) or the end one, in Vim's order.
+fn markers_of(f: &Fold, recursive: bool, out: &mut Vec<(usize, bool)>) {
+    if recursive {
+        for n in &f.nested {
+            markers_of(n, true, out);
+        }
+    }
+    out.push((f.start, true));
+    out.push((f.end, false));
+}
+
 /// Vim's default 'foldtext' and the fill of 'fillchars' "fold": the text of
 /// the row of a closed fold at depth `level` (from 1), `width` cells.
 pub fn text(b: &Buffer, s: usize, e: usize, level: usize) -> String {
@@ -405,6 +657,13 @@ impl Editor {
     /// Make the active window's folds up to date with its buffer.
     pub(crate) fn fold_sync(&mut self) {
         let i = self.win_idx(self.win);
+        // Manual folds follow the edits in `sync_other_views`, which runs
+        // when a key is done: inside `:normal` or a macro, the edits of the
+        // keys before must be applied first (else the second `dd` of
+        // `:2,3normal dd` took a fold past the end of the buffer).
+        if self.wins[i].folds.follows() && self.bufs[self.cur].changes.as_ref().is_some_and(|c| !c.is_empty()) {
+            self.sync_other_views();
+        }
         let w = &mut self.wins[i];
         w.folds.update(&self.bufs[self.cur], &w.opt);
     }
@@ -510,6 +769,19 @@ impl Editor {
                 w.opt.foldenable = !w.opt.foldenable;
                 true
             }
+            'n' | 'N' => {
+                w.opt.foldenable = c == 'N';
+                true
+            }
+            // 'foldlevel' again for every fold (`zx`: then open the cursor's).
+            'x' | 'X' => {
+                w.opt.foldenable = true;
+                w.folds.reset();
+                if c == 'x' {
+                    self.fold_open_cursor();
+                }
+                true
+            }
             _ => true,
         };
         if !found {
@@ -613,9 +885,381 @@ impl Editor {
     }
 }
 
+impl Editor {
+    /// `zo` `zO` `zc` `zC` in Visual mode: on the selected lines, as
+    /// `:foldopen` / `:foldclose` (`fold_open_range`), then Normal mode at
+    /// the start of the area. The other fold commands keep Visual mode
+    /// (`fold_cmd`).
+    pub(crate) fn fold_visual(&mut self, c: char) {
+        let (s, e) = self.visual_bounds();
+        let start = match self.mode {
+            crate::editor::Mode::VisualLine => Pos::new(s.line, 0),
+            crate::editor::Mode::VisualBlock => Pos::new(s.line, s.col.min(e.col)),
+            _ => s,
+        };
+        self.exit_visual();
+        self.bufm().cursor = start;
+        let opening = c == 'o' || c == 'O';
+        if !opening {
+            let i = self.win_idx(self.win);
+            self.wins[i].opt.foldenable = true;
+        }
+        self.fold_open_range(s.line, e.line, opening, c == 'O' || c == 'C');
+    }
+
+    /// `zf` with 'foldmethod' "marker": a start marker at the end of line
+    /// `s` and an end marker at the end of line `e`, in 'commentstring'
+    /// unless the line ends in a comment (Vim's `foldCreateMarkers`). The
+    /// markers then make the fold.
+    pub(crate) fn fold_add_markers(&mut self, s: usize, e: usize) {
+        let fmr = self.wins[self.win_idx(self.win)].opt.foldmarker.clone();
+        let (start, end) = fmr.split_once(',').unwrap_or(("{{{", "}}}"));
+        let b = self.bufm();
+        let comments = crate::format::comments_for(b.lang, b.path.as_deref());
+        let cms = b.opt.commentstring.clone();
+        for (l, m) in [(s.min(e), start), (s.max(e), end)] {
+            let text = match cms.split_once("%s") {
+                Some((a, z)) if !ends_in_comment(&b.line_cow(l), comments) => format!("{a}{m}{z}"),
+                _ => m.to_string(),
+            };
+            b.insert(b.line_end(l), &text);
+        }
+    }
+
+    /// `zd` / `zD` / `zE` with 'foldmethod' "marker": remove the markers of
+    /// the folds at lines `s..=e` (the innermost fold at a line, or the
+    /// closed one; `recursive`: and the folds in it), and the
+    /// 'commentstring' around them (Vim's `deleteFold`). False when there
+    /// was no fold.
+    pub(crate) fn fold_delete_markers(&mut self, s: usize, e: usize, recursive: bool) -> bool {
+        self.fold_sync();
+        let w = &self.wins[self.win_idx(self.win)];
+        let mut marks = Vec::new();
+        let mut l = s;
+        while l <= e {
+            match innermost(&w.folds.list, &w.opt, l) {
+                Some(f) => {
+                    markers_of(f, recursive, &mut marks);
+                    l = f.end + 1;
+                }
+                None => l += 1,
+            }
+        }
+        let fmr = w.opt.foldmarker.clone();
+        let (start, end) = fmr.split_once(',').unwrap_or(("{{{", "}}}"));
+        let cms = self.buf().opt.commentstring.clone();
+        let b = self.bufm();
+        for &(l, is_start) in &marks {
+            delete_marker(b, l, if is_start { start } else { end }, &cms);
+        }
+        let c = b.cursor;
+        b.cursor.col = c.col.min(b.line_len(c.line).saturating_sub(1));
+        !marks.is_empty()
+    }
+}
+
+// Manual folds (stage 2, 'foldmethod' "manual"): made by hand (`zf`,
+// `:fold`), kept per window, and moved with the edits as Vim's
+// `foldMarkAdjust` moves them (`Folds::follow`, fed with the buffer's
+// `Change`s by `sync_other_views`, for the active window too).
+
+impl Folds {
+    /// 'foldmethod' "manual": the folds are kept, not made. Folds made by
+    /// another method stay, as manual ones (as in Vim); a window that shows
+    /// another buffer starts without folds.
+    fn update_manual(&mut self, b: &Buffer) {
+        if self.manual == Some(b.id) {
+            return;
+        }
+        if !self.made.as_ref().is_some_and(|m| m.buf == b.id) {
+            self.list.clear();
+        }
+        (self.made, self.text, self.manual) = (None, None, Some(b.id));
+    }
+
+    /// Manual folds of a buffer other than `id` are dropped.
+    pub fn forget_other(&mut self, id: usize) {
+        if self.manual.is_some_and(|m| m != id) {
+            *self = Folds::default();
+        }
+    }
+
+    /// There are manual folds, which follow the edits.
+    pub fn follows(&self) -> bool {
+        self.manual.is_some() && !self.list.is_empty()
+    }
+
+    /// Move the manual folds with an edit, as Vim's `foldMarkAdjust`: lines
+    /// added above a fold move it, lines added inside it make it longer
+    /// (a line added just below it in Insert mode too), deleted lines make
+    /// it shorter, and a fold whose lines are all deleted goes.
+    pub fn follow(&mut self, c: &Change) {
+        if !self.follows() {
+            return;
+        }
+        let (s, e, n) = (c.start, c.end, c.new_end);
+        if s.line == e.line && e.line == n.line {
+            return;
+        }
+        let (sl, el, nl) = (s.line as isize, e.line as isize, n.line as isize);
+        if c.whole {
+            // Lines replaced by others (undo, `:s`): as Vim's undo does.
+            mark_adjust(&mut self.list, sl, el - 1, None, nl - el, false);
+            return;
+        }
+        if c.ngone > 0 {
+            let (g, k) = (c.gone as isize, c.ngone as isize);
+            mark_adjust(&mut self.list, g, g + k - 1, None, -k, false);
+        }
+        if nl > sl {
+            // Whole lines put before line `sl` (`P`, `O`), else after it.
+            let at = if !c.split && s.col == 0 && e.col == 0 && n.col == 0 { sl } else { sl + 1 };
+            mark_adjust(&mut self.list, at, isize::MAX, Some(nl - sl), 0, c.split);
+        }
+    }
+
+    /// Vim's `foldCreate`: a new closed fold of lines `start..=end`, inside
+    /// the folds that hold all of it. The folds it overlaps go into it, and
+    /// it grows to hold them whole.
+    pub fn create(&mut self, mut start: usize, mut end: usize, fdl: usize) {
+        let (mut path, mut level, mut use_level, mut closed) = (Vec::new(), 0, false, false);
+        loop {
+            let list = if path.is_empty() { &mut self.list } else { &mut at(&mut self.list, &path).nested };
+            let i = list.partition_point(|f| f.end < start);
+            let Some(f) = list.get_mut(i).filter(|f| f.start <= start && f.end >= end) else { break };
+            if use_level || f.flag == Flag::Level {
+                use_level = true;
+                f.flag = if level >= fdl { Flag::Closed } else { Flag::Open };
+            } else if f.flag == Flag::Closed {
+                closed = true;
+            }
+            path.push(i);
+            level += 1;
+        }
+        let list = if path.is_empty() { &mut self.list } else { &mut at(&mut self.list, &path).nested };
+        let i = list.partition_point(|f| f.end < start);
+        let n = list[i..].iter().take_while(|f| f.start <= end).count();
+        if n > 0 {
+            start = start.min(list[i].start);
+            end = end.max(list[i + n - 1].end);
+        }
+        let nested = list.drain(i..i + n).collect();
+        list.insert(i, Fold { start, end, flag: Flag::Open, nested });
+        path.push(i);
+        // Closed even where 'foldlevel' would open it.
+        if use_level && !closed && level < fdl {
+            self.set_manual(start, false, false, fdl);
+        }
+        at(&mut self.list, &path).flag = Flag::Closed;
+    }
+
+    /// Vim's `deleteFold` of manual folds: at each line of `start..=end`,
+    /// the innermost fold, or the closed one there. Without `recursive`,
+    /// the folds in it take its place. False when there was none.
+    pub fn delete(&mut self, opt: &WinOpts, start: usize, end: usize, recursive: bool) -> bool {
+        let (mut l, mut did) = (start, false);
+        while l <= end {
+            let (mut path, mut level, mut use_level) = (Vec::new(), 0, false);
+            let mut list = &self.list;
+            while let Some(f) = find(list, l) {
+                path.push(list.partition_point(|g| g.end < l));
+                if is_closed(f, opt, level, &mut use_level) {
+                    break;
+                }
+                list = &f.nested;
+                level += 1;
+            }
+            let Some((&i, up)) = path.split_last() else {
+                l += 1;
+                continue;
+            };
+            let list = if up.is_empty() { &mut self.list } else { &mut at(&mut self.list, up).nested };
+            let f = list.remove(i);
+            l = f.end + 1;
+            if !recursive {
+                let by_level = f.flag == Flag::Level;
+                for (k, mut n) in f.nested.into_iter().enumerate() {
+                    if by_level {
+                        n.flag = Flag::Level;
+                    }
+                    list.insert(i + k, n);
+                }
+            }
+            did = true;
+        }
+        did
+    }
+}
+
+/// Vim's `foldMarkAdjust`, lines from 0: lines `line1..=line2` were
+/// deleted (`amount` None) or moved by `amount`, and the lines after
+/// `line2` moved by `after`. `insert`: a line added in Insert mode, which
+/// joins the fold of the line above it.
+fn mark_adjust(list: &mut Vec<Fold>, mut line1: isize, mut line2: isize, amount: Option<isize>, after: isize, insert: bool) {
+    // When only some of the lines go, only those lose their folds.
+    if amount.is_none() && line2 >= line1 && line2 - line1 >= -after {
+        line2 = line1 - after - 1;
+    }
+    let insert = insert && amount == Some(1) && line2 == isize::MAX;
+    if insert {
+        line1 -= 1;
+    }
+    adjust(list, line1, line2, amount, after, if insert { line1 + 1 } else { line1 });
+}
+
+/// Vim's `foldMarkAdjustRecurse`, with the lines of nested folds counted
+/// from the top of the buffer (Vim counts them from the fold's start).
+fn adjust(list: &mut Vec<Fold>, line1: isize, line2: isize, amount: Option<isize>, after: isize, top: isize) {
+    let mut i = 0;
+    while i < list.len() {
+        let f = &mut list[i];
+        let (s, e) = (f.start as isize, f.end as isize);
+        if e < line1 {
+            // Above the lines.
+        } else if s > line2 {
+            if after == 0 {
+                break;
+            }
+            shift(f, after);
+        } else if s >= top && e <= line2 {
+            // All in the lines.
+            match amount {
+                None => {
+                    list.remove(i);
+                    continue;
+                }
+                Some(a) => shift(f, a),
+            }
+        } else if s < top {
+            // Holds the first line.
+            adjust(&mut f.nested, line1, line2, amount, after, top);
+            f.end = if e > line2 { e + after } else { amount.map_or(line1 - 1, |a| e + a) } as usize;
+        } else {
+            // Holds the last line, starts in the lines.
+            adjust(&mut f.nested, line1, line2, amount, after, top);
+            f.start = amount.map_or(line1, |a| s + a) as usize;
+            f.end = (e + after) as usize;
+        }
+        i += 1;
+    }
+}
+
+fn shift(f: &mut Fold, d: isize) {
+    f.start = (f.start as isize + d) as usize;
+    f.end = (f.end as isize + d) as usize;
+    for n in &mut f.nested {
+        shift(n, d);
+    }
+}
+
+impl Editor {
+    /// The active window's folds, up to date (manual ones with the edits
+    /// made so far, as in the middle of `:normal`).
+    fn manual_folds(&mut self) -> &mut crate::window::Window {
+        self.fold_sync();
+        let i = self.win_idx(self.win);
+        if self.wins[i].folds.follows() && self.buf().changes.as_ref().is_some_and(|c| !c.is_empty()) {
+            self.sync_other_views();
+        }
+        &mut self.wins[i]
+    }
+
+    /// 'foldmethod' lets `zf` and `zd` make and delete folds (Vim's
+    /// `foldManualAllowed`).
+    pub(crate) fn folds_by_hand(&self) -> bool {
+        matches!(self.wins[self.win_idx(self.win)].opt.foldmethod.as_str(), "manual" | "marker")
+    }
+
+    /// `zf`, `zF`, `:fold`: a fold of lines `a..=z` (Vim's E350 when
+    /// 'foldmethod' makes the folds).
+    pub(crate) fn fold_create(&mut self, a: usize, z: usize) {
+        match self.manual_folds().opt.foldmethod.clone().as_str() {
+            "manual" => {
+                let w = self.manual_folds();
+                let fdl = w.opt.foldlevel;
+                w.folds.create(a.min(z), a.max(z), fdl);
+                // From now on the folds follow the edits.
+                self.bufm().changes.get_or_insert_with(Vec::new);
+            }
+            "marker" => self.fold_add_markers(a, z),
+            _ => self.error("E350: Cannot create fold with current 'foldmethod'"),
+        }
+    }
+
+    /// `zd`, `zD` (`recursive`), in Visual mode over lines `a..=z`.
+    pub(crate) fn fold_delete(&mut self, a: usize, z: usize, recursive: bool) {
+        let found = match self.manual_folds().opt.foldmethod.clone().as_str() {
+            "manual" => {
+                let w = self.manual_folds();
+                let opt = w.opt.clone();
+                w.folds.delete(&opt, a, z, recursive)
+            }
+            "marker" => self.fold_delete_markers(a, z, recursive),
+            _ => return self.error("E351: Cannot delete fold with current 'foldmethod'"),
+        };
+        if !found {
+            self.error("E490: No fold found");
+        }
+    }
+
+    /// `zE`: no folds left.
+    pub(crate) fn fold_erase(&mut self) {
+        match self.manual_folds().opt.foldmethod.clone().as_str() {
+            "manual" => self.manual_folds().folds.list.clear(),
+            "marker" => {
+                let last = self.buf().last_line();
+                self.fold_delete_markers(0, last, true);
+            }
+            _ => self.error("E352: Cannot erase folds with current 'foldmethod'"),
+        }
+    }
+
+    /// `:foldopen[!]`, `:foldclose[!]` (`recurse`) over lines `a..=z`:
+    /// Vim's `opFoldRange`, one fold a line.
+    pub(crate) fn fold_open_range(&mut self, a: usize, z: usize, opening: bool, recurse: bool) {
+        let w = self.manual_folds();
+        let fdl = w.opt.foldlevel;
+        let (mut l, mut found) = (a, false);
+        while l <= z {
+            let mut next = l;
+            if opening && !recurse {
+                next = w.folds.closed_at(&w.opt, l).map_or(l, |f| f.1);
+            }
+            found |= w.folds.set_manual(l, opening, recurse, fdl).0;
+            if !opening && !recurse {
+                next = w.folds.closed_at(&w.opt, l).map_or(l, |f| f.1);
+            }
+            l = next + 1;
+        }
+        if !found {
+            self.error("E490: No fold found");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markers() {
+        let b = Buffer::from_text("a {{{\nb\nc {{{\nd\ne }}}\nf\ng }}}\nh\ni {{{1\nj\nk {{{2\nl\nm\nn {{{1\no\np }}}1\nq");
+        let mut opt = WinOpts { foldmethod: "marker".into(), ..WinOpts::default() };
+        let mut f = Folds::default();
+        f.update(&b, &opt);
+        // `{{{1` after a fold of level 2 ends both.
+        let tops: Vec<_> = f.list.iter().map(|x| (x.start, x.end, x.nested.iter().map(|n| (n.start, n.end)).collect::<Vec<_>>())).collect();
+        assert_eq!(tops, [(0, 6, vec![(2, 4)]), (8, 12, vec![(10, 12)]), (13, 15, vec![])]);
+        assert_eq!(marker_level("x }}}2 {{{", "{{{", "}}}", 3), (3, 1, 2));
+        assert_eq!(f.column(&opt, 0, 2), "+ ");
+        assert_eq!(f.column(&opt, 7, 2), "  ");
+        opt.foldlevel = 2;
+        assert_eq!((f.column(&opt, 2, 2), f.column(&opt, 3, 1), f.column(&opt, 3, 2)), ("│-".into(), "2".into(), "││".into()));
+        for (fmr, fdc, ok) in [("[,]", "auto:3", true), ("[", "0", false), ("[,", "0", false), ("{{{,}}}", "10", false), ("{{{,}}}", "auto:0", false)] {
+            let o = WinOpts { foldmarker: fmr.into(), foldcolumn: fdc.into(), ..WinOpts::default() };
+            assert_eq!(check_opts(&o).is_ok(), ok, "{fmr} {fdc}");
+        }
+    }
 
     fn folds(text: &str) -> (Buffer, Folds, WinOpts) {
         let mut b = Buffer::from_text(text);
@@ -624,6 +1268,28 @@ mod tests {
         let mut f = Folds::default();
         f.update(&b, &opt);
         (b, f, opt)
+    }
+
+    /// Manual folds (stage 2): made, nested, deleted, and moved with edits.
+    #[test]
+    fn manual_folds() {
+        let text: String = (1..=15).map(|i| format!("line {i}\n")).collect();
+        let run = |keys: &str| {
+            let mut e = Editor::new();
+            e.bufs[0] = Buffer::from_text(&text);
+            e.feed_str(keys);
+            e.closed_folds()
+        };
+        assert_eq!(run("jzfj"), [(1, 2)]);
+        assert_eq!(run("jzfjggOx<Esc>"), [(2, 3)]);
+        assert_eq!(run("jzfjzojyyp:%foldc<CR>"), [(1, 2)]);
+        assert_eq!(run("jzfjzojyypu:%foldc<CR>"), [(1, 2)]);
+        assert_eq!(run("jzfjzojA<CR>x<Esc>zc"), [(1, 3)]);
+        assert_eq!(run("jzfjzfjzo"), [(1, 2)]);
+        assert_eq!(run("jzfjzfjzd"), [(1, 2)]);
+        assert_eq!(run("jzfjjjzfjzE"), []);
+        assert_eq!(run("jzf3jzojjdd:%foldc<CR>"), [(1, 3)]);
+        assert_eq!(run("jzfjdd"), []);
     }
 
     #[test]

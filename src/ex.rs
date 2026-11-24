@@ -600,6 +600,10 @@ impl Editor {
             // Unlike `J`, `:join` leaves the cursor on the first non-blank.
             let b = self.bufm();
             b.cursor = Pos::new(a, b.first_non_blank(a));
+        } else if is("fold", 2) {
+            self.fold_create(lines.0, lines.1);
+        } else if is("foldopen", 5) || is("foldclose", 5) {
+            self.fold_open_range(lines.0, lines.1, name.starts_with("foldo"), bang);
         } else if name.starts_with('>') || name.starts_with('<') {
             self.set_pcmark();
             let v = self.buf().version;
@@ -1073,9 +1077,9 @@ impl Editor {
                 }
                 let before = self.wins[i].opt.clone();
                 let out = self.wins[i].opt.set_arg(a)?;
-                if !matches!(self.wins[i].opt.foldmethod.as_str(), "manual" | "indent" | "expr" | "marker" | "syntax" | "diff") {
+                if let Err(e) = crate::fold::check_opts(&self.wins[i].opt) {
                     self.wins[i].opt = before;
-                    return Err(format!("E474: Invalid argument: {a}"));
+                    return Err(format!("{e}: {a}"));
                 }
                 if out.is_none() && matches!(name, "foldlevel" | "fdl") {
                     self.fold_level_set();

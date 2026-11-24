@@ -15,7 +15,7 @@ Writes <results dir>/results.json (per agent: time, turns, cost, tool
 calls, failed calls) and the transcripts beside it.
 
 With --fog, the session is in deep fog (#75); `--set builtins` gives the
-first stages of #14, #15 and #16, `--set builtins2` the rest of #15 and #16, `--set batch3` #88, #57 and #62, `--set fogs` #39, #40 and #41, `--set gates` the build features, `--set previews` #35, #36 and #71, `--set images` #61 and #34, `--set fold` #61 alone: the agents get neither
+first stages of #14, #15 and #16, `--set builtins2` the rest of #15 and #16, `--set batch3` #88, #57 and #62, `--set fogs` #39, #40 and #41, `--set gates` the build features, `--set previews` #35, #36 and #71, `--set images` #61 and #34, `--set fold` #61 alone, `--set folds2` the rest of #61 with #30 and #66: the agents get neither
 kiri_commit nor kiri_fog, they do not wait for each other's work to be
 committed, and nothing is committed. When all are done the fog clears;
 its diff goes to <results dir>/fog.diff, the changed files are saved, and
@@ -595,6 +595,75 @@ FOG_SETS["fold"] = {"fold": IMAGE_ITEMS["fold"].replace(
     "Other agents are building images (#34) in src/builtin/ at the same time; you may meet them in src/render.rs.",
     "A first try at this item ran out of time while reading the code; images (#34) are done and committed (src/render.rs draws\n"
     "pictures in blank lines; leave them working). Build in steps that each compile and pass, and save as you go.")}
+
+
+FOLD2_COMMON = FOLD_ITEMS_COMMON + """
+Stage 1 (folds by indent) is done: read src/fold.rs (its notes at the top), CLAUDE.md's bullet on folding and the cases of
+#61 in tools/vim_compat.py first. Another agent builds the other stage now, in the same src/fold.rs: keep your part in
+functions of its own, and `Folds::update` a small switch on 'foldmethod'.
+"""
+
+FOLDS2_ITEMS = {
+    "manual": FOLD2_COMMON + """
+Your item: issue #61, stage 2: manual folds ('foldmethod' manual, the default).
+- `zf{motion}`, `zf` in Visual mode, `{count}zF`, `:{range}fo[ld]`, `zd`, `zD`, `zE`, `:{range}foldo[pen][!]`,
+  `:{range}foldc[lose][!]`, as in Neovim; with 'foldmethod' indent (and marker), `zf` / `zd` / `zE` give Neovim's E350 / E351.
+  A new fold is closed; folds nest; `zf` over folds puts them inside the new one, as Vim does.
+- Manual folds are not made from the text: they are kept, per window, and follow the edits as Vim's `foldMarkAdjust` makes
+  them (lines added above move them, lines deleted shrink or remove them, a fold whose lines are all deleted goes). kiri
+  already moves marks and the jump list with `Change` (`Change::shift_mark`, `sync_other_views`, CLAUDE.md's bullet on marks):
+  use that, for the active window and the others.
+- Undo: in Vim manual folds are not undone with the text, but they follow the lines; check `u` after `dd` over a fold in
+  Neovim and match it.
+- Splitting a window copies its folds (as Vim does); `:e` of another buffer in the window starts without folds.
+Another agent builds marker folds and 'foldcolumn' (#61 stage 3) and another the documents (#30, #66) at the same time.""",
+    "marker": FOLD2_COMMON + """
+Your item: issue #61, stage 3: marker folds, 'foldcolumn', and the fold commands still missing.
+- 'foldmethod' marker with 'foldmarker' (`{{{,}}}`; per window as the other fold options): markers with a level (`{{{1`,
+  `}}}1`) and without, in comments or not, as Vim makes the folds; recomputed when the text changes, as indent folds are
+  (same cache), and the open / closed state carried over the same way. `zf` / `zd` with marker add and remove markers in Vim
+  (with 'commentstring'): build that too if you can, else E350 as for indent (another agent builds `zf` / `zd` for manual
+  folds now; agree in the code).
+- 'foldcolumn' (0 by default; a number of cells, `auto` values optional): drawn as Neovim draws it (`-` / `+` / `|` and the
+  depth, 'fillchars' foldopen / foldclose / foldsep defaults of Neovim 0.12: look at nvim's screen), in the `FoldColumn`
+  highlight group, left of the sign column; window::gutter_width is the one place the width comes from (the cursor, scrolling
+  and wrapping follow it). Screen tests.
+- `zn`, `zN`, `zx`, `zX`, and `zo` / `zc` / `za` in Visual mode on the selected lines, as in Neovim.
+Another agent builds manual folds (#61 stage 2) and another the documents (#30, #66) at the same time.""",
+    "docs": """
+Your items: issue #30 (documents with diagrams) and issue #66 (installing). Read both issues as they are quoted here, CLAUDE.md
+and README.md first. Never run git yourself, except `git rev-parse` inside build.rs. Do not change other source files than
+build.rs and src/main.rs (for the version).
+
+#66, as the person decided in the issue's comments:
+- Installing is `cargo build --release` and putting target/release/kiri on the PATH (no `cargo install`); write the steps for
+  a usual environment (e.g. a symbolic link in ~/.local/bin, and how to add that directory to the PATH for zsh and bash),
+  updating (git pull and build again), removing. Rust's version from mise.toml (or rustup).
+- `kiri --version` shows the commit too: a build.rs (no crates) that runs `git rev-parse --short HEAD` and `git status
+  --porcelain` (dirty) and passes them in an environment variable; without git (a tarball), the version alone. Make cargo
+  run build.rs again when HEAD moves (rerun-if-changed on the right files under .git), and not on every build otherwise
+  (CI time: check the build stays as fast). Test what you can (main.rs has tests of the arguments).
+- README: a section "インストール" (above or in place of "ビルドと起動"); the Claude Code plugin (#80, plugin/ and
+  .claude-plugin/marketplace.json: `/plugin`, user scope; it needs `kiri` on the PATH); short hints for coming from Neovim
+  (EDITOR / VISUAL, an alias), and that as git's editor it needs `:cq`, issue #98 (not built yet). The MCP bridge is not put
+  on the PATH.
+
+#30: docs/README.md (the contents), docs/architecture.md (the structure and how it works, with the diagrams),
+docs/history.md (as the issue says: the first motive, the two layers and why the Elixir layer is on hold (#7, #51), what the
+performance work taught (move README's "わかったこと" there, and link to it from README), the built-in features of #10, the
+deep fog runs in short). Mermaid diagrams, all six the issue asks for, drawn from the code AS IT IS NOW (grep every module and
+function name you put in a diagram; mark planned parts as planned: Claude Code's connection #17 and language servers #19 are
+not built, the browser view tools/kiri_view.py and the MCP bridge plugin/kiri_mcp.py are). Keep each diagram readable (a
+dozen or two nodes; split rather than cram). Mermaid syntax that GitHub renders: no HTML, quote labels with punctuation,
+`flowchart`, `stateDiagram-v2`, `sequenceDiagram`. Japanese prose in the same style as README.md and CLAUDE.md (short
+sentences, plain words). README: a section "ドキュメント" linking docs/README.md. CLAUDE.md: in the verification steps, keep
+the diagrams in step with the modules (the issue says how).
+Issue #30's text: """ + "\n" + "## 目的\n\nkiri の構造と設計の判断を、コードを読まなくても追えるドキュメントにまとめる。**構成図を必ず付ける。**\n\n今のドキュメントは 2 つだけで、どちらも構造を説明するものではない。\n\n- `README.md`: 使う人向け\n- `CLAUDE.md`: 開発の引き継ぎのメモ（不変条件と検証の手順）\n\n組み込み機能（#13 から #19、#27、#28）を足していく前に、土台の構造を図で残しておく。\n\n## 作るもの\n\nvscode-extension-v の `docs/` と同じ形にする。\n\n| ファイル | 内容 |\n|---|---|\n| `docs/README.md` | ドキュメントの目次 |\n| `docs/architecture.md` | 構造と動作の仕組み（構成図はここに入れる） |\n| `docs/history.md` | 経緯。言語を置き換えた効果を見るという最初の動機、二層構成（Rust の本体と Elixir の協働層）に決めた理由と、#51 の結果を見て Elixir の層を保留にした経緯（#7）、性能の改善で分かったこと（README の「わかったこと」から移す）、#10 でプラグインを組み込みにした判断 |\n\nREADME には「ドキュメント」の節を足し、`docs/README.md` へリンクする。\n\n## 構成図（必須）\n\n図は Mermaid で描く。GitHub 上でそのまま表示され、テキストなので差分も追える。少なくとも次の図を入れる。\n\n1. **全体の構成図**: 次のものと、そのつながり方（標準入出力 / Unix ソケット / WebSocket）を描く\n   - 端末（TUI）\n   - エディタの本体\n   - RPC（`--embed` / `--listen`）と、それにつながるエージェント\n   - エディタの外側のプログラム: MCP のブリッジ（#50）、ブラウザで霧を見る窓（#71）\n   - Claude Code（#17）\n   - 言語サーバー（#19）\n\n   Cargo の feature で外せる部分（`claude`、`lsp`）は、点線などで既定のビルドに入っていないことが分かるようにする\n2. **モジュールの依存図**: `main.rs`、`editor.rs`、`parser.rs`、`motion.rs`、`ex.rs`、`search.rs`、`buffer.rs`、`window.rs`、`render.rs`、`rpc.rs`、`settings.rs`、`register.rs`、`syntax.rs`、`key.rs` の依存の向き。組み込み機能を入れる予定の `src/builtin/` と、そこへのフックの位置も描く\n3. **キー 1 打が処理される流れ**: 次の順に、キーが画面に反映されるまでを描く\n   - キーの入力\n   - マッピングの展開（#9。`<Plug>(kiri-…)` を含む）\n   - `parser.rs`（`Incomplete` / `Invalid` / `Done`）\n   - `editor.rs`（スナップショット、Undo の積み方、`.` の記録）\n   - `Buffer`（Rope）の変更\n   - `render.rs` の差分の出力\n4. **モードの状態遷移図**: ノーマル、挿入、ビジュアル（文字・行）、コマンド行、オペレータ待ち、検索の入力\n5. **Undo と `.` の仕組み**: `snapshot()`、`undo_snap`、`undo_suspend`、`dot_rec` / `dot` が、いつ作られ、いつ確定するか。CLAUDE.md の「守っている不変条件」を、図で補う\n6. **組み込み機能の分類**: #10 の種類 1 / 2 / 3 と、それぞれのオンオフの仕方（実行時のスイッチがない / `:set` / Cargo の feature）。キーは `<Plug>` の名前への既定のマッピングで、リマップで変えることも描く\n\n図は、いまのコードに合わせて描く（予定のものは「予定」と分かるように描く）。\n\n## 図をコードと合わせ続ける\n\n- モジュールを足したり、依存の向きを変えたりしたときは、同じ PR で構成図を直す\n- CLAUDE.md の「検証の手順」に、この確認を足す\n\n## 確かめ方\n\n- GitHub 上で、すべての Mermaid の図が表示されること\n- 図に出てくるモジュール名と関数名が、`src/` に実際にあること（`grep` で確かめる）\n- 図と本文だけで、キー 1 打の処理の流れと Undo のまとめ方を追えること\n\n## 関連\n\n#7、#9、#10、#17、#19\n\n" + """
+Issue #66's text and the person's comment: """ + "\n" + "## 目的\n\n端末（Ghostty が前提。ターミナル.app でも使える）から `kiri file` だけで起動できるように、kiri を PATH の通った場所に入れる手順を決め、README に書く。今は `cargo build --release` の後に `./target/release/kiri` を直接呼んでいる。\n\nNeovim にない価値: なし（日常で使い始めるための準備）。\n\n## 現状\n\n- README の「ビルドと起動」は `cargo build --release` と `./target/release/kiri` だけで、インストールの手順はない\n- `kiri --version` は `kiri 0.1.0` を出す（`Cargo.toml` の版だけ）\n- 実行に要るファイルはバイナリだけ。設定は `~/.config/kiri/kirirc`、Undo ファイルは `$XDG_STATE_HOME/kiri/undo`（どちらも `XDG_*` があればそちらを使う）\n- 手元では `~/.cargo/bin` が PATH に入っている（rustup が入れたもの）\n- MCP のブリッジ（`tools/kiri_mcp.py`）はリポジトリの中にあり、`claude mcp add` には絶対パスで渡している\n- `:cq`（失敗の終了コードで終わる）はない\n\n## たたき台\n\n1. **入れ方は `cargo install --path . --locked`** にする。`~/.cargo/bin/kiri` に入り、`Cargo.toml` の `[profile.release]`（lto、strip）でビルドされる。`--locked` で `Cargo.lock` の版をそのまま使う\n   - 更新は、`git pull` の後に同じコマンドをもう一度打つ（パスから入れたものは毎回入れ直される）\n   - 消すときは `cargo uninstall kiri`\n   - Cargo の feature（#10 の種類 3）を入れるときは `--features claude` などを足す\n   - Rust の版は `mise.toml` の版を使う（`mise install` 済みなら、リポジトリの中で打てばその版になる）\n2. **入っている版が分かるようにする**。main から何度も入れ直すので、`kiri --version` にコミットのハッシュ（と変更が残っていたか）を出す。crate は足さず、`build.rs` で `git rev-parse` を呼んで環境変数に入れる。git がない場所でビルドしたときは版だけを出す\n3. **README に「インストール」の節を足す**。上の手順と、PATH に `~/.cargo/bin` がない場合の足し方を書く\n4. **Claude Code のプラグインを入れる**（#80 ができてから）。Claude が kiri を道具として使うためのもので、MCP のブリッジもプラグインに入っている\n   - Claude Code の `/plugin` で、このリポジトリを配布元として足し、kiri のプラグインを範囲「ユーザー」で入れる。以後、どのディレクトリで `claude` を起動しても読み込まれた状態で始まる\n   - プラグインは道具を呼んだときに初めて kiri を起動するので、1 の `kiri` が PATH にあることが前提\n   - 更新は、`git pull` の後に `/plugin` で配布元とプラグインを更新する。kiri 本体の更新（1）と合わせて行う\n   - プラグインを開発しているときは、入れずに `claude --plugin-dir ~/github/tools/kiri/plugin` で起動する（#80）\n\n## 決めたいこと\n\n- `mise run install` のような短い呼び方（mise のタスク）を足すか。足すなら中身は 1 のコマンドだけにする\n- Neovim から乗り換えるときの設定をどこまで書くか（`EDITOR` / `VISUAL`、`git config core.editor kiri`、`alias vi=kiri` など）。書くのは README の案内だけにし、kiri からは何も変えない\n  - git のエディタにするなら、コミットを取りやめる `:cq` が要る。この Issue で足すか、別の Issue にするか\n- （決めた）MCP のブリッジは PATH に入れず、Claude Code のプラグイン（#80）に入れて配る。`claude mcp add` の手作業もなくなる\n\n## やらないこと（今は）\n\n- Homebrew の tap、GitHub Releases でのバイナリの配布（リポジトリが非公開のため。公開するときに考える）\n- Windows / Linux 向けの手順（手元で確かめられるのは macOS だけ）\n\n## 確かめ方\n\n- 新しい Ghostty のウィンドウで `which kiri` が `~/.cargo/bin/kiri` を指し、`kiri --version` にハッシュが出ること\n- `kiri file` で起動し、`~/.config/kiri/kirirc` が読まれていること\n- `cargo test`、`cargo clippy --all-targets` が今の基準を保つこと（`build.rs` を足すため）\n- release バイナリの大きさが #10 の基準（3MB まで）に収まること\n- プラグインを入れた後、新しいディレクトリで `claude` を起動し、kiri の道具が使えること\n\n## 関連\n\n#9（Neovim の設定に合わせる）、#10（feature とビルドの決まり）、#30（ドキュメント）、#50（MCP のブリッジ）、#80（Claude Code のプラグイン）\n\n\n\n--- comment: cargo build だけで良い。ただし、一般の環境を想定した手順を書く。\n\nNeovim から乗り換えるときの設定をどこまで書くか（EDITOR / VISUAL、git config core.editor kiri、alias vi=kiri など）。書くのは README の案内だけにし、kiri からは何も変えない\n　git のエディタにするなら、コミットを取りやめる :cq が要る。別の Issue にしてください。\n\nMCP のブリッジはPATHに入れなくて良いと思っていますが、AIからの使用においてあった方がよければ入れてください。入れなければ、今と同じくリポジトリの中のパスを claude mcp add に渡す" + """
+Other agents are building folds (#61) in src/ at the same time; they change README.md and CLAUDE.md too.""",
+}
+
+FOG_SETS["folds2"] = FOLDS2_ITEMS
 
 
 

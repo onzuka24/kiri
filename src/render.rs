@@ -392,7 +392,9 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
     let (ox, oy) = (r.x, r.y);
     let text_h = r.text_h();
     let text_w = r.text_w();
-    let gw = window::gutter_width(b, &ed.set).min(text_w);
+    // 'foldcolumn' (#61): the leftmost cells of the gutter.
+    let fdc = ed.wins[ed.win_idx(id)].fold_width().min(text_w);
+    let gw = window::gutter_width(b, &ed.set, fdc).min(text_w);
     let tw = text_w - gw;
     let nlines = b.line_count();
     let hl = ed.highlight_regex();
@@ -429,7 +431,7 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
     let preview = crate::builtin::preview::doc(ed, b.id);
     // Pictures (#34): their lines are placeholder cells.
     #[cfg(feature = "image")]
-    let pictures = crate::builtin::picture::placed(ed, b, r);
+    let pictures = crate::builtin::picture::placed(ed, id, b, r);
     #[cfg(feature = "image")]
     let mut past_end = 0;
     let visual = (active && matches!(ed.mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock)).then(|| ed.visual_bounds());
@@ -442,7 +444,7 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
     // since the window's were, as by an edit from outside.)
     let folds = {
         let w = &ed.wins[ed.win_idx(id)];
-        crate::fold::makes_folds(&w.opt).then(|| {
+        (crate::fold::makes_folds(&w.opt) || !w.folds.list.is_empty()).then(|| {
             let mut f = w.folds.clone();
             f.update(b, &w.opt);
             let closed = f.closed_list(&w.opt);
@@ -450,6 +452,11 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
         })
     };
     let closed: &[(usize, usize)] = folds.as_ref().map_or(&[], |f| &f.1);
+    let fold_column = |l: usize| {
+        let w = &ed.wins[ed.win_idx(id)];
+        folds.as_ref().map_or(&w.folds, |f| &f.0).column(&w.opt, l, fdc)
+    };
+    let fold_st = normal.over(pal.get(Hl::FoldColumn));
 
     // Recover block-comment state from a bounded window above the viewport.
     let mut in_block = false;
@@ -502,9 +509,12 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
         }
         if let Some((s, e)) = crate::fold::lookup(closed, l) {
             // Neovim's default 'foldtext', then 'fillchars' "fold".
-            if gw > 0 {
-                let num = format!("{:>width$} ", s + 1, width = gw - 1);
-                f.text_until(ox, y, &num, normal.over(pal.get(Hl::LineNr)), ox + gw);
+            if fdc > 0 {
+                f.text_until(ox, y, &fold_column(s), fold_st, ox + fdc);
+            }
+            if gw > fdc {
+                let num = format!("{:>width$} ", s + 1, width = gw - fdc - 1);
+                f.text_until(ox + fdc, y, &num, normal.over(pal.get(Hl::LineNr)), ox + gw);
             }
             let st = pal.full(Hl::Folded);
             let depth = folds.as_ref().map_or(1, |(fs, _)| crate::fold::depth_at(fs, s));
@@ -546,21 +556,31 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
                 }
             }
         }
-        let mw = if ed.set.showmarks || signs { 2 } else { 0 };
-        if gw > mw && skip == 0 {
-            let num = if ed.set.relativenumber && !is_cur { l.abs_diff(cursor.line) } else { l + 1 };
-            let s = format!("{:>width$} ", num, width = gw - mw - 1);
-            let st = if is_cur { line_st.over(pal.get(Hl::CursorLineNr)) } else { normal.over(pal.get(Hl::LineNr)) };
-            f.text_until(ox + mw, y, &s, st, ox + gw);
+        // On every row of the line, as Neovim draws it.
+        if fdc > 0 {
+            let cells = fold_column(l);
+            let st = if cul { line_st } else { fold_st };
+            for k in 0..shown {
+                f.text_until(ox, y + k, &cells, st, ox + fdc);
+            }
         }
-        if mw > 0 && gw >= mw && skip == 0 {
+        // The sign column after it.
+        let sx = ox + fdc;
+        let mw = if ed.set.showmarks || signs { 2 } else { 0 };
+        if gw > fdc + mw && skip == 0 {
+            let num = if ed.set.relativenumber && !is_cur { l.abs_diff(cursor.line) } else { l + 1 };
+            let s = format!("{:>width$} ", num, width = gw - fdc - mw - 1);
+            let st = if is_cur { line_st.over(pal.get(Hl::CursorLineNr)) } else { normal.over(pal.get(Hl::LineNr)) };
+            f.text_until(sx + mw, y, &s, st, ox + gw);
+        }
+        if mw > 0 && gw >= fdc + mw && skip == 0 {
             // A sign wins over a mark on the same line.
             let (s, h) = match window::sign_at(b, l).filter(|_| signs) {
                 Some(k) => (format!("{k}>"), sign_hl(k)),
                 None => (format!("{} ", marks.iter().find(|(ml, _)| *ml == l).map_or(' ', |&(_, c)| c)), Hl::KiriMark),
             };
             let under = if cul { line_st } else { normal.over(pal.get(Hl::SignColumn)) };
-            f.text_until(ox, y, &s, under.over(pal.get(h)), ox + mw);
+            f.text_until(sx, y, &s, under.over(pal.get(h)), sx + mw);
         }
         // A picture's line (blank) is a row of it.
         #[cfg(feature = "image")]

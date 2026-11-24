@@ -140,10 +140,10 @@ pub struct Picture {
     pub rows: usize,
 }
 
-/// The pictures of buffer `b` in a window of `r`, from the features that
+/// The pictures of buffer `b` in window `win` of `r`, from the features that
 /// make them: the lines of the Markdown preview, and an image buffer's
 /// rows under its text (as large as the window lets them be).
-fn sources(ed: &Editor, b: &Buffer, r: Rect) -> Vec<Picture> {
+fn sources(ed: &Editor, win: usize, b: &Buffer, r: Rect) -> Vec<Picture> {
     let mut v = Vec::new();
     #[cfg(feature = "preview")]
     if let Some(d) = crate::builtin::preview::doc(ed, b.id) {
@@ -152,7 +152,7 @@ fn sources(ed: &Editor, b: &Buffer, r: Rect) -> Vec<Picture> {
     let png = b.image.as_ref().filter(|i| i.info.format == Format::Png).and_then(|i| i.info.size);
     if let (Some(size), Some(path)) = (png, &b.path) {
         let n = b.line_count();
-        let w = r.text_w().saturating_sub(crate::window::gutter_width(b, &ed.set));
+        let w = r.text_w().saturating_sub(crate::window::gutter_width(b, &ed.set, ed.wins[ed.win_idx(win)].fold_width()));
         let (cols, rows) = fit(size, cell_px(), (w, r.text_h().saturating_sub(n)));
         if cols > 0 && rows > 0 {
             v.push(Picture { line: n, path: path.clone(), cols, rows });
@@ -199,13 +199,14 @@ impl Placed {
     }
 }
 
-/// The pictures of buffer `b` in a window of `r` the terminal has, for the
-/// renderer (empty when nothing was sent: then the lines stay as they are).
-pub fn placed(ed: &Editor, b: &Buffer, r: Rect) -> Vec<Placed> {
+/// The pictures of buffer `b` in window `win` of `r` the terminal has, for
+/// the renderer (empty when nothing was sent: then the lines stay as they
+/// are).
+pub fn placed(ed: &Editor, win: usize, b: &Buffer, r: Rect) -> Vec<Placed> {
     if ed.pictures.sent.is_empty() {
         return Vec::new();
     }
-    sources(ed, b, r)
+    sources(ed, win, b, r)
         .into_iter()
         .filter_map(|p| {
             let s = ed.pictures.sent.iter().find(|s| s.path == p.path && s.cols == p.cols && s.rows == p.rows)?;
@@ -271,7 +272,7 @@ pub fn prepare(ed: &mut Editor) -> String {
         for (win, r) in ed.rects() {
             let (bi, view) = ed.win_state(win);
             let (top, bot) = (view.top, view.top + r.text_h());
-            for p in sources(ed, &ed.bufs[bi], r) {
+            for p in sources(ed, win, &ed.bufs[bi], r) {
                 if p.line < bot && p.line + p.rows > top && !want.contains(&p) {
                     want.push(p);
                 }

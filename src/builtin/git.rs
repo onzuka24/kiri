@@ -108,7 +108,9 @@ fn blame(ed: &mut Editor, top: &Path, extra: &[String]) -> Result<(), String> {
     b.scratch_name = Some(format!("[git blame {name}]"));
     let mut b = ed.adopt(b);
     b.cursor = Pos::new(line.min(b.last_line()), 0);
-    let width = rows.iter().map(|r| r.width()).max().unwrap_or(0).max(1) + crate::window::gutter_width(&b, &ed.set);
+    // (The new window has the global options and no folds yet.)
+    let fdc = crate::fold::column_width(&ed.set.win, &Default::default());
+    let width = rows.iter().map(|r| r.width()).max().unwrap_or(0).max(1) + crate::window::gutter_width(&b, &ed.set, fdc);
     let id = b.id;
     ed.bufs.push(b);
     // On the left, whatever 'splitright' says.
@@ -574,7 +576,7 @@ mod tests {
         // same line; both scroll together.
         assert_eq!(b.cursor.line, 2);
         let (id, rect) = e.layout.rects()[0];
-        assert_eq!((id, rect.x, rect.text_w()), (e.win, 0, row.len() + crate::window::gutter_width(b, &e.set)));
+        assert_eq!((id, rect.x, rect.text_w()), (e.win, 0, row.len() + crate::window::gutter_width(b, &e.set, 0)));
         assert!(e.wins.iter().all(|w| w.opt.scrollbind));
         // `<CR>`: the commit of the line, in a split of the file's window.
         e.feed_str("<CR>");

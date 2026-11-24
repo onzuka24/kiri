@@ -46,6 +46,10 @@ impl Attr {
     fn gui_set(&self) -> bool {
         self.gui != 0 || self.guifg.is_some() || self.guibg.is_some()
     }
+
+    fn colors(&self, gui: bool) -> bool {
+        if gui { self.guifg.is_some() || self.guibg.is_some() } else { self.ctermfg.is_some() || self.ctermbg.is_some() }
+    }
 }
 
 /// A group in a static table: cterm colours (-1: none), gui colours (-1:
@@ -121,6 +125,7 @@ groups! {
     IncSearch = c(0, 0, 3),
     Visual = c(REVERSE, -1, -1),
     Folded = c(0, 8, 236),
+    FoldColumn = link("SignColumn"),
     NonText = c(0, 12, -1),
     EndOfBuffer = link("NonText"),
     Whitespace = c(0, 8, -1),
@@ -200,6 +205,7 @@ const DESERT: &[Entry] = &[
     ("IncSearch", both(0, 186, 172, 0xf0e68c, 0xcd853f).0, ""),
     ("Visual", both(0, 186, 64, 0xf0e68c, 0x6b8e24).0, ""),
     ("Folded", both(0, 226, 239, 0xeeee00, 0x4d4d4d).0, ""),
+    ("FoldColumn", both(0, 226, 239, 0xeeee00, 0x4d4d4d).0, ""),
     ("NonText", both(0, 81, 239, 0x6dceeb, 0x4d4d4d).0, ""),
     ("Whitespace", NONE.0, "NonText"),
     ("SpecialKey", both(0, 112, -1, 0x9acd32, -1).0, ""),
@@ -551,9 +557,13 @@ pub fn nearest(c: u32) -> u8 {
 }
 
 /// A group's attributes as a terminal style, from the side 'termguicolors'
-/// says (or the other side, when that one sets nothing).
+/// says (or the other side, when that one sets nothing). With
+/// 'termguicolors', a gui side with attributes but no colours gives way to
+/// a cterm side with colours: the `default` scheme has cterm colours only,
+/// and `bold` on both sides (as Neovim lists them), so `ErrorMsg` lost its
+/// red in Ghostty (COLORTERM=truecolor) and stayed only bold.
 fn style(a: Attr, tgc: bool) -> Style {
-    let gui = if tgc { a.gui_set() || !a.cterm_set() } else { !a.cterm_set() && a.gui_set() };
+    let gui = if tgc { (a.gui_set() && (a.colors(true) || !a.colors(false))) || !a.cterm_set() } else { !a.cterm_set() && a.gui_set() };
     let (bits, fg, bg) = if gui {
         let col = |c: Option<u32>| c.map(|c| if tgc { rgb(c) } else { ansi(nearest(c)) });
         (a.gui, col(a.guifg), col(a.guibg))
@@ -605,8 +615,15 @@ mod tests {
         assert_eq!(p.get(Hl::Function).fg, Some(Color::Blue));
         assert_eq!(p.get(Hl::CursorLine).bg, Some(Color::AnsiValue(236)));
         assert_eq!(p.get(Hl::Normal), Style::default());
-        // 'termguicolors' does not change a scheme of cterm colours.
+        // 'termguicolors' does not change a scheme of cterm colours, nor
+        // groups with attributes on both sides (`ErrorMsg` stayed bold
+        // without its red in Ghostty).
         assert_eq!(h.palette(true).get(Hl::Comment), p.get(Hl::Comment));
+        for e in DEFAULT {
+            let a = h.resolve(e.0);
+            assert_eq!(style(a, true), style(a, false), "{}", e.0);
+        }
+        assert_eq!(h.palette(true).get(Hl::ErrorMsg).fg, Some(Color::Red));
     }
 
     #[test]

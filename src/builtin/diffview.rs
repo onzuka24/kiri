@@ -355,7 +355,7 @@ pub fn scrolled(ed: &mut Editor) {
             v.top = t;
             v.skip = 0;
             // Its cursor stays in what it shows.
-            let tw = r.text_w().saturating_sub(crate::window::gutter_width(b, &ed.set));
+            let tw = r.text_w().saturating_sub(crate::window::gutter_width(b, &ed.set, ed.wins[i].fold_width()));
             let rows = |l: usize| line_rows(ed, b, l, tw);
             let s = Shown { topfill: f, align: o.align.clone(), ..o };
             let mut last = t;
