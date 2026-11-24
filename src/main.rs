@@ -185,8 +185,7 @@ fn to_key(k: KeyEvent) -> Option<Key> {
 enum Msg {
     Term(Event),
     Server(server::Request),
-    /// Work on another thread is done (lint, #16).
-    #[cfg(feature = "quickfix")]
+    /// Work on another thread is done (lint #16, the file finder #33).
     Wake,
 }
 
@@ -234,7 +233,6 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
         });
     }
 
-    #[cfg(feature = "quickfix")]
     {
         // Called by a thread of a feature only once that feature is used.
         let tx = tx.clone();
@@ -313,7 +311,6 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
                     }
                     Msg::Term(_) => {}
                     Msg::Server(req) => hub.handle(&mut ed, req),
-                    #[cfg(feature = "quickfix")]
                     Msg::Wake => ed.take_background(),
                 }
                 #[cfg(feature = "fogofwar")]

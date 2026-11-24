@@ -39,6 +39,12 @@ pub enum Builtin {
     /// The `:Lexplore` window on the file being edited (#14).
     #[cfg(feature = "explorer")]
     ExploreHere,
+    /// The files under the working directory, and the buffers, in a popup
+    /// to narrow down (#33).
+    #[cfg(feature = "finder")]
+    FindFiles,
+    #[cfg(feature = "finder")]
+    FindBuffers,
 }
 
 impl Builtin {
@@ -48,6 +54,10 @@ impl Builtin {
         (Builtin::CommentObject, "kiri-comment-object"),
         #[cfg(feature = "explorer")]
         (Builtin::ExploreHere, "kiri-explore-here"),
+        #[cfg(feature = "finder")]
+        (Builtin::FindFiles, "kiri-find-files"),
+        #[cfg(feature = "finder")]
+        (Builtin::FindBuffers, "kiri-find-buffers"),
     ];
 
     pub fn name(self) -> &'static str {

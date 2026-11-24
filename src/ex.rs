@@ -338,6 +338,19 @@ impl Editor {
         if let Some(e) = crate::builtin::missing(&name) {
             return Err(e);
         }
+        #[cfg(feature = "finder")]
+        match name.as_str() {
+            "Files" => {
+                let d = std::env::current_dir().map_err(|e| e.to_string())?;
+                self.find_files(&d);
+                return Ok(());
+            }
+            "Buffers" => {
+                self.find_buffers();
+                return Ok(());
+            }
+            _ => {}
+        }
         #[cfg(feature = "git")]
         if let Some(res) = crate::builtin::git::ex(self, &name, &arg) {
             return res;

@@ -240,7 +240,87 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
         Mode::Replace => Shape::Underline,
         _ => Shape::Block,
     };
+    if let Some(p) = &ed.popup {
+        draw_popup(&mut f, &pal, p);
+    }
     f
+}
+
+/// A popup (#33): a box in the middle of the screen, above the last row.
+/// The title is on the top border, what is typed on the first row (the
+/// cursor there), then the items with the chosen one marked, and the
+/// count on the bottom border (`…` while the list is still coming).
+fn draw_popup(f: &mut Frame, pal: &Palette, p: &crate::popup::Popup) {
+    let (w, h) = (f.w, f.h);
+    let bw = (w * 6 / 10).max(40).min(w.saturating_sub(4)).max(10).min(w);
+    let rows = p.shown.len().clamp(1, (h * 6 / 10).max(1));
+    let bh = (rows + 3).min(h.saturating_sub(1));
+    if bw < 6 || bh < 4 {
+        return;
+    }
+    let rows = bh - 3;
+    let (x0, y0) = ((w - bw) / 2, (h - 1 - bh) / 2);
+    let (body, border, title, sel) = (pal.full(Hl::Pmenu), pal.full(Hl::FloatBorder), pal.full(Hl::FloatTitle), pal.full(Hl::PmenuSel));
+    // A wide character half under the box would be cut in two: blank it.
+    for y in y0..y0 + bh {
+        if x0 > 0 && f.cells[y * w + x0].sym.is_empty() {
+            f.put(x0 - 1, y, " ", f.cells[y * w + x0 - 1].style);
+        }
+        if x0 + bw < w && f.cells[y * w + x0 + bw].sym.is_empty() {
+            f.put(x0 + bw, y, " ", f.cells[y * w + x0 + bw].style);
+        }
+    }
+    let line = |f: &mut Frame, y: usize, l: &str, mid: &str, r: &str| {
+        f.put(x0, y, l, border);
+        for x in x0 + 1..x0 + bw - 1 {
+            f.put(x, y, mid, if mid == " " { body } else { border });
+        }
+        f.put(x0 + bw - 1, y, r, border);
+    };
+    line(f, y0, "┌", "─", "┐");
+    f.text_until(x0 + 2, y0, &format!(" {} ", p.title), title, x0 + bw - 2);
+    line(f, y0 + 1, "│", " ", "│");
+    let qx = f.text_until(x0 + 2, y0 + 1, &format!("> {}", fit_tail(&p.query, bw.saturating_sub(6))), body, x0 + bw - 1);
+    let top = if p.sel < rows { 0 } else { p.sel + 1 - rows };
+    for k in 0..rows {
+        let y = y0 + 2 + k;
+        line(f, y, "│", " ", "│");
+        let Some(&i) = p.shown.get(top + k) else { continue };
+        let st = if top + k == p.sel { sel } else { body };
+        if st == sel {
+            for x in x0 + 1..x0 + bw - 1 {
+                f.put(x, y, " ", sel);
+            }
+        }
+        f.text_until(x0 + 2, y, &fit_tail(&p.items[i], bw - 4), st, x0 + bw - 1);
+    }
+    let yb = y0 + bh - 1;
+    line(f, yb, "└", "─", "┘");
+    let count = format!(" {}/{}{} ", p.shown.len(), p.items.len(), if p.loading { "…" } else { "" });
+    if count.width() + 4 < bw {
+        f.text_until(x0 + bw - 2 - count.width(), yb, &count, border, x0 + bw - 1);
+    }
+    f.cursor = (qx.min(x0 + bw - 2), y0 + 1);
+    f.shape = Shape::Bar;
+}
+
+/// `s` in `width` columns: whole if it fits, else `…` and its end (a path
+/// keeps its file name).
+fn fit_tail(s: &str, width: usize) -> String {
+    if s.width() <= width {
+        return s.to_string();
+    }
+    let mut out: Vec<char> = Vec::new();
+    let mut used = 1;
+    for c in s.chars().rev() {
+        let cw = char_width(c, 0, 1).max(1);
+        if used + cw > width {
+            break;
+        }
+        used += cw;
+        out.push(c);
+    }
+    std::iter::once('…').chain(out.into_iter().rev()).collect()
 }
 
 /// Draw one window (text, status line, separator) into its rectangle.

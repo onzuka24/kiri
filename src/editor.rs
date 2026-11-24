@@ -4,6 +4,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::sync::Arc;
+
+/// Wakes the screen's loop from another thread (`Editor::waker`).
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
@@ -197,10 +201,15 @@ pub struct Editor {
     /// The quickfix list (#16, `builtin::quickfix`).
     #[cfg(feature = "quickfix")]
     pub(crate) qf: crate::builtin::quickfix::Quickfix,
-    /// Wakes the screen's loop when work on another thread is done (lint);
-    /// it then calls `take_background`. None without a screen.
-    #[cfg(feature = "quickfix")]
-    pub waker: Option<crate::builtin::quickfix::Waker>,
+    /// Wakes the screen's loop when work on another thread is done (lint,
+    /// the file finder); it then calls `take_background`. None without a
+    /// screen.
+    pub waker: Option<Waker>,
+    /// The popup over the windows (#33, `popup.rs`): it takes the keys.
+    pub popup: Option<crate::popup::Popup>,
+    /// The file list being made for the finder (#33).
+    #[cfg(feature = "finder")]
+    pub(crate) finder: crate::builtin::finder::Finder,
     /// The active window, its buffer (`Buffer::id`) and top line when the
     /// last command ended: what 'scrollbind' compares with.
     pub(crate) scb_last: Option<(usize, usize, usize)>,
@@ -344,8 +353,10 @@ impl Editor {
             hl: Default::default(),
             #[cfg(feature = "quickfix")]
             qf: Default::default(),
-            #[cfg(feature = "quickfix")]
             waker: None,
+            popup: None,
+            #[cfg(feature = "finder")]
+            finder: Default::default(),
             scb_last: None,
             #[cfg(feature = "git")]
             blame: Vec::new(),
@@ -606,6 +617,9 @@ impl Editor {
     /// A typed key. Mappings apply, so it may wait for the keys after it
     /// (`keys_waiting`).
     pub fn handle_key(&mut self, key: Key) {
+        if self.popup.is_some() {
+            return self.popup_key(key);
+        }
         if !self.replaying {
             if let Some((_, keys)) = &mut self.recording {
                 keys.push(key);
@@ -906,6 +920,18 @@ impl Editor {
         }
         #[cfg(feature = "explorer")]
         if self.explorer_key(key) {
+            return;
+        }
+        #[cfg(feature = "finder")]
+        if let Key::Builtin(b @ (crate::key::Builtin::FindFiles | crate::key::Builtin::FindBuffers)) = key {
+            self.pending.clear();
+            match b {
+                crate::key::Builtin::FindFiles => match std::env::current_dir() {
+                    Ok(d) => self.find_files(&d),
+                    Err(e) => self.error(e.to_string()),
+                },
+                _ => self.find_buffers(),
+            }
             return;
         }
         #[cfg(feature = "brainfog")]
