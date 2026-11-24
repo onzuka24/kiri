@@ -205,12 +205,7 @@ fn link(s: &[char], i: usize) -> Option<(&[char], String, usize)> {
         k += 1;
     };
     let inside: String = s[close + 2..end].iter().collect();
-    let inside = inside.trim();
-    // `<url with spaces>`, or the URL up to the title.
-    let url = match inside.strip_prefix('<').and_then(|t| t.split_once('>')) {
-        Some((u, _)) => u.to_string(),
-        None => inside.split_whitespace().next().unwrap_or("").to_string(),
-    };
+    let url = crate::builtin::imagefile::md_dest(&inside);
     Some((&s[i + 1..close], url, end + 1))
 }
 
@@ -745,12 +740,7 @@ impl Fmt<'_> {
         let mut l = prefix.clone();
         let mut text = format!("image: {url}");
         let mut target = None;
-        if !url.contains("://") && !url.starts_with("data:") && !url.is_empty() {
-            let p = PathBuf::from(url.replace("%20", " "));
-            let p = match self.ctx.dir {
-                Some(d) if p.is_relative() => d.join(p),
-                _ => p,
-            };
+        if let Some(p) = crate::builtin::imagefile::local_path(url, self.ctx.dir) {
             match image_size(&p) {
                 Some((w, h)) => text.push_str(&format!(" ({w}×{h})")),
                 None if !p.exists() => text.push_str(" (not found)"),
@@ -1348,6 +1338,32 @@ mod tests {
         assert!(has(&d, 0, "image: a.png", Hl::KiriPreviewImage));
         assert_eq!(d.targets, [(0, Target::File(dir.join("a.png"))), (3, Target::File(dir.join("b b.gif"))), (5, Target::File(dir.join("c.jpg"))), (11, Target::File(dir.join("d.txt")))]);
         assert!(d.pictures.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// File names as people paste them: with spaces (macOS's screenshots),
+    /// with `%XX` for each byte (as VS Code pastes them), with a title.
+    #[test]
+    fn image_names() {
+        let dir = tmp("image-names");
+        images(&dir);
+        std::fs::copy(dir.join("a.png"), dir.join("スクリーンショット 2026-11-24 14.02.31.png")).unwrap();
+        let d = fmt_in(
+            "![](スクリーンショット 2026-11-24 14.02.31.png)\n\n![](%E3%82%B9%E3%82%AF%E3%83%AA%E3%83%BC%E3%83%B3%E3%82%B7%E3%83%A7%E3%83%83%E3%83%88%202026-11-24%2014.02.31.png)\n\n![x](<a.png> \"t\")\n\n![](a.png \"title\")",
+            Some(&dir),
+        );
+        assert_eq!(
+            d.lines,
+            [
+                "image: スクリーンショット 2026-11-24 14.02.31.png (258×3)",
+                "",
+                "image: %E3%82%B9%E3%82%AF%E3%83%AA%E3%83%BC%E3%83%B3%E3%82%B7%E3%83%A7%E3%83%83%E3%83%88%202026-11-24%2014.02.31.png (258×3)",
+                "",
+                "image: a.png (258×3)  x",
+                "",
+                "image: a.png (258×3)"
+            ]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

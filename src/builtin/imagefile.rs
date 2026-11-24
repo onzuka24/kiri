@@ -26,6 +26,67 @@ impl Format {
     }
 }
 
+/// The destination inside the parentheses of a Markdown link or image,
+/// `inside`: `<…>` as it is, else without a title (`"…"`, `'…'`, `(…)`
+/// after a space). Spaces are kept: CommonMark wants them written as `%20`
+/// or inside `<…>`, but a file name with spaces pasted as it is (macOS's
+/// screenshots: "スクリーンショット 2026-11-24 14.02.31.png") is meant as one.
+pub fn md_dest(inside: &str) -> String {
+    let t = inside.trim();
+    if let Some((u, _)) = t.strip_prefix('<').and_then(|t| t.split_once('>')) {
+        return u.to_string();
+    }
+    for (open, close) in [('"', '"'), ('\'', '\''), ('(', ')')] {
+        if let Some(body) = t.strip_suffix(close) {
+            if let Some(k) = body.rfind(open) {
+                if k > 0 && body[..k].ends_with(char::is_whitespace) {
+                    return body[..k].trim_end().to_string();
+                }
+            }
+        }
+    }
+    t.to_string()
+}
+
+/// `%XX` in `s` decoded (as UTF-8; `s` as it is when that is not text).
+pub fn percent_decode(s: &str) -> String {
+    if !s.contains('%') {
+        return s.to_string();
+    }
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        match (b[i], b.get(i + 1).copied().and_then(hex), b.get(i + 2).copied().and_then(hex)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, _, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+/// The file a Markdown destination `url` names, from directory `dir`:
+/// `%XX` decoded, `~` expanded, `file://` taken off; None for a URL
+/// (`https://…`, `data:`).
+pub fn local_path(url: &str, dir: Option<&Path>) -> Option<std::path::PathBuf> {
+    let url = url.strip_prefix("file://").map_or_else(|| url.to_string(), percent_decode);
+    if url.is_empty() || url.contains("://") || url.starts_with("data:") {
+        return None;
+    }
+    let p = std::path::PathBuf::from(crate::ex::expand_tilde(&percent_decode(&url)));
+    Some(match dir {
+        Some(d) if p.is_relative() => d.join(p),
+        _ => p,
+    })
+}
+
 /// An image file as its header tells: the size is None when the header is
 /// cut short or not understood (the format is still known).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +182,30 @@ pub(crate) mod tests {
 
     /// Tiny files of each format, made by hand: `(name, bytes, format,
     /// width and height)`.
+    #[test]
+    fn markdown_destinations() {
+        assert_eq!(md_dest("a.png"), "a.png");
+        assert_eq!(md_dest(" a.png \"title\" "), "a.png");
+        assert_eq!(md_dest("a.png 'title'"), "a.png");
+        assert_eq!(md_dest("a.png (title)"), "a.png");
+        assert_eq!(md_dest("<my file.png> \"t\""), "my file.png");
+        assert_eq!(md_dest("スクリーンショット 2026-11-24 14.02.31.png"), "スクリーンショット 2026-11-24 14.02.31.png");
+        assert_eq!(md_dest("a b.png \"t\""), "a b.png");
+        assert_eq!(percent_decode("b%20b.gif"), "b b.gif");
+        assert_eq!(percent_decode("%E3%82%B9%E3%82%AF.png"), "スク.png");
+        assert_eq!(percent_decode("100%.png"), "100%.png");
+        assert_eq!(percent_decode("%FF.png"), "%FF.png");
+        let d = Path::new("/d");
+        assert_eq!(local_path("a b.png", Some(d)), Some(PathBuf::from("/d/a b.png")));
+        assert_eq!(local_path("/x/a.png", Some(d)), Some(PathBuf::from("/x/a.png")));
+        assert_eq!(local_path("file:///x/a%20b.png", Some(d)), Some(PathBuf::from("/x/a b.png")));
+        assert_eq!(local_path("https://x/a.png", Some(d)), None);
+        assert_eq!(local_path("data:image/png;base64,AA", Some(d)), None);
+        assert_eq!(local_path("", Some(d)), None);
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(local_path("~/Desktop/a.png", Some(d)), Some(PathBuf::from(format!("{home}/Desktop/a.png"))));
+    }
+
     pub(crate) type Sample = (&'static str, Vec<u8>, Format, Option<(u32, u32)>);
 
     pub(crate) fn samples() -> Vec<Sample> {

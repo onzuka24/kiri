@@ -137,7 +137,7 @@ pub fn normal_key(ed: &mut Editor, key: Key) -> bool {
     let b = ed.buf();
     let line = b.line_string(b.cursor.line);
     let col = b.cursor.col;
-    let link = if b.opt.filetype == "markdown" { md_link(&line, col).map(|t| t.replace("%20", " ")) } else { None };
+    let link = if b.opt.filetype == "markdown" { md_link(&line, col).map(|t| crate::builtin::imagefile::percent_decode(t.strip_prefix("file://").unwrap_or(&t))) } else { None };
     let target = link.or_else(|| cfile(&line, col)).ok_or_else(|| "gx: no file name or URL under the cursor".to_string());
     let found = target.and_then(|t| resolve(&t, dir_of(ed.buf())));
     open_target(ed, found);
@@ -257,14 +257,9 @@ pub(crate) fn md_link(line: &str, col: usize) -> Option<String> {
         if col < start || col > k || best.as_ref().is_some_and(|(n, _)| *n <= k - start) {
             continue;
         }
-        let dest: String = c[j + 2..k].iter().collect();
-        let dest = dest.trim();
-        let dest = match dest.strip_prefix('<') {
-            Some(d) => d.split('>').next().unwrap_or(""),
-            None => dest.split_whitespace().next().unwrap_or(""),
-        };
+        let dest = crate::builtin::imagefile::md_dest(&c[j + 2..k].iter().collect::<String>());
         if !dest.is_empty() {
-            best = Some((k - start, dest.to_string()));
+            best = Some((k - start, dest));
         }
     }
     best.map(|(_, d)| d)
