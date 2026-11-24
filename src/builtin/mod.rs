@@ -10,6 +10,8 @@ pub mod comment;
 pub mod diffview;
 #[cfg(feature = "explorer")]
 pub mod explorer;
+#[cfg(feature = "finder")]
+pub mod finder;
 #[cfg(feature = "fogofwar")]
 pub mod fogofwar;
 #[cfg(feature = "gaslight")]
@@ -33,6 +35,7 @@ const GATED: &[Gated] = &[
     ("git", cfg!(feature = "git"), &[], &["Git", "G", "Gread", "Gwrite", "Gdiffsplit", "Gvdiffsplit"]),
     ("gaslight", cfg!(feature = "gaslight"), &[("checktime", 6)], &["Gaslight"]),
     ("explorer", cfg!(feature = "explorer"), &[], &["Explore", "Lexplore"]),
+    ("finder", cfg!(feature = "finder"), &[], &["Files", "Buffers"]),
     ("quickfix", cfg!(feature = "quickfix"), &[("cc", 2), ("cnext", 2), ("cNext", 2), ("cprevious", 2), ("crewind", 2), ("clist", 2), ("cfirst", 4), ("clast", 3), ("copen", 4), ("cclose", 3), ("make", 3)], &[]),
 ];
 

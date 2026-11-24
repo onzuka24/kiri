@@ -424,6 +424,47 @@ fn sign_column() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A popup (#33): a box over the windows, the query with the cursor, the
+/// chosen item marked; a wide character half under its edge is blanked.
+#[test]
+fn popup() {
+    let row = format!("a{}", "日本語のテキスト".repeat(3));
+    let mut e = ed(&format!("{row}\n{row}\n{row}\n{row}\n{row}\n{row}"), 30, 10, ":set nonu<CR>");
+    e.open_popup(kiri::popup::Popup::new("Pick", kiri::popup::Owner::Info, ["apple", "banana", "a/very/long/path/to/a/file.rs"].map(String::from).to_vec()));
+    e.feed_str("<C-n>");
+    // The box starts at column 2: the 日 under its left edge is blanked
+    // (column 1), so is the half after its right edge (column 28).
+    let f = check(&e, &[
+        "a日本語のテキスト日本語のテキ>",
+        "ス┌─ Pick ─────────────────┐",
+        "a │ >                      │ >",
+        "ス│ apple                  │",
+        "a │ banana                 │ >",
+        "ス│ …ong/path/to/a/file.rs │",
+        "a └────────────────── 3/3 ─┘ >",
+        "スト日本語のテキスト",
+        " NORMAL  [No Name]",
+        "",
+    ], (6, 2));
+    // The chosen item is marked across the box.
+    assert_eq!(&styles(&f, 4)[3..27], "c".repeat(24));
+    // Narrowed: "apple" first (a run of two), the box only as high as
+    // the items.
+    e.feed_str("ap");
+    check(&e, &[
+        "a日本語のテキスト日本語のテキ>",
+        "スト日本語のテキスト",
+        "a ┌─ Pick ─────────────────┐ >",
+        "ス│ > ap                   │",
+        "a │ apple                  │ >",
+        "ス│ …ong/path/to/a/file.rs │",
+        "a └────────────────── 2/3 ─┘ >",
+        "スト日本語のテキスト",
+        " NORMAL  [No Name]",
+        "",
+    ], (8, 3));
+}
+
 /// Tab pages: the tab line appears with the second one, and the windows
 /// move down a row. The label has the number of windows, `+` for a modified
 /// buffer, and the name with its directories cut short.

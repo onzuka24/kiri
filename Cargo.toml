@@ -22,8 +22,9 @@ serde_json = "1"
 # Vim built without it; options are still accepted, so one kirirc fits any
 # build.
 [features]
-default = ["explorer", "git", "diff", "quickfix", "gaslight", "brainfog", "fogofwar", "ime"]
+default = ["explorer", "finder", "git", "diff", "quickfix", "gaslight", "brainfog", "fogofwar", "ime"]
 explorer = []          # #14 directory listings (:Explore, :Lexplore)
+finder = []            # #33 finding files and buffers in a popup (:Files, :Buffers)
 git = ["diff"]         # #15 :Git, :Gread, :Gwrite, :Git blame, :Gdiffsplit
 diff = []              # #15 diff mode (:diffthis, ]c, do, dp)
 quickfix = []          # #16 quickfix, :make, 'lint', the sign column

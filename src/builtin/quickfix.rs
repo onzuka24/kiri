@@ -16,7 +16,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
 
 use regex::Regex;
 
@@ -27,7 +26,7 @@ use crate::window::{View, Window};
 pub use crate::settings::DEFAULT_EFM;
 
 /// Wakes the screen's loop when a result is ready on another thread.
-pub type Waker = Arc<dyn Fn() + Send + Sync>;
+pub use crate::editor::Waker;
 
 /// One entry of the list.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -785,7 +784,7 @@ impl Editor {
 
     /// Take what work on other threads has finished (the screen's loop
     /// calls it when woken): a lint result replaces the list.
-    pub fn take_background(&mut self) {
+    pub(crate) fn lint_take(&mut self) {
         let Some(res) = self.qf.lint.as_ref().and_then(|l| l.done.try_iter().last()) else { return };
         match res {
             Ok(entries) => {
@@ -1041,7 +1040,7 @@ mod tests {
         let mut e = ed(&dir);
         e.has_screen = true;
         let (tx, rx) = mpsc::channel();
-        e.waker = Some(Arc::new(move || {
+        e.waker = Some(std::sync::Arc::new(move || {
             let _ = tx.send(());
         }));
         // Off by default: nothing runs.

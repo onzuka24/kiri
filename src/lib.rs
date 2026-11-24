@@ -16,6 +16,7 @@ pub mod key;
 pub mod map;
 pub mod motion;
 pub mod parser;
+pub mod popup;
 pub mod register;
 pub mod render;
 pub mod rpc;

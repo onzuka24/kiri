@@ -181,6 +181,8 @@ fn command(r: &mut Rng) -> String {
                 ":tabnew<CR>", ":tabnew<CR>", ":-tabnew<CR>", ":0tabnew<CR>", ":tab split<CR>", "gt", "gt", "gT", "2gt", "9gt", "3gT", "<C-w>T", ":tabclose<CR>",
                 ":tabonly<CR>", ":tabmove<CR>", ":tabmove 0<CR>", ":tabm -1<CR>", ":tabfirst<CR>", ":tablast<CR>", ":2tabnext<CR>", ":tabp 2<CR>", ":tabs<CR>",
                 ":tabclose 1<CR>", ":$tabclose<CR>", ":tab new<CR>",
+                // A popup takes the keys until <CR> or <Esc> (#33).
+                ":Buffers<CR>", ":Buffers<CR>x<CR>", ":Buffers<CR><C-n><CR>",
             ])
             .to_string(),
         14 => {
