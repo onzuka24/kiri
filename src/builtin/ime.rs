@@ -141,6 +141,10 @@ mod source {
         count: unsafe extern "C" fn(Ref) -> c_long,
         at: unsafe extern "C" fn(Ref, c_long) -> Ref,
         release: unsafe extern "C" fn(Ref),
+        /// `CFRunLoopRunInMode`: see `current`.
+        run_loop: unsafe extern "C" fn(Ref, f64, u8) -> i32,
+        /// `kCFRunLoopDefaultMode`.
+        default_mode: Ref,
     }
 
     // Functions and constants of system frameworks, never unloaded.
@@ -188,6 +192,8 @@ mod source {
             count: func!(cf, c"CFArrayGetCount", unsafe extern "C" fn(Ref) -> c_long),
             at: func!(cf, c"CFArrayGetValueAtIndex", unsafe extern "C" fn(Ref, c_long) -> Ref),
             release: func!(cf, c"CFRelease", unsafe extern "C" fn(Ref)),
+            run_loop: func!(cf, c"CFRunLoopRunInMode", unsafe extern "C" fn(Ref, f64, u8) -> i32),
+            default_mode: *(sym(cf, c"kCFRunLoopDefaultMode")? as *const Ref),
         })
     }
 
@@ -197,9 +203,16 @@ mod source {
         unsafe { load() }.is_some()
     }
 
+    /// The source in use now. The framework keeps what it last knew and
+    /// hears of changes made elsewhere (the person switching in the menu
+    /// bar, Kotoeri's keys) only through the run loop, which a terminal
+    /// program never runs: without a turn of it here, kiri saw the source it
+    /// had selected itself, thought it still in use, and did not switch
+    /// again (found in Ghostty, 2026-11-24).
     pub fn current() -> Option<String> {
         let t = tis()?;
         unsafe {
+            (t.run_loop)(t.default_mode, 0.0, 0);
             let src = (t.copy_current)();
             if src.is_null() {
                 return None;
