@@ -15,7 +15,7 @@ Writes <results dir>/results.json (per agent: time, turns, cost, tool
 calls, failed calls) and the transcripts beside it.
 
 With --fog, the session is in deep fog (#75); `--set builtins` gives the
-first stages of #14, #15 and #16, `--set builtins2` the rest of #15 and #16, `--set batch3` #88, #57 and #62, `--set fogs` #39, #40 and #41, `--set gates` the build features: the agents get neither
+first stages of #14, #15 and #16, `--set builtins2` the rest of #15 and #16, `--set batch3` #88, #57 and #62, `--set fogs` #39, #40 and #41, `--set gates` the build features, `--set previews` #35, #36 and #71: the agents get neither
 kiri_commit nor kiri_fog, they do not wait for each other's work to be
 committed, and nothing is committed. When all are done the fog clears;
 its diff goes to <results dir>/fog.diff, the changed files are saved, and
@@ -29,7 +29,7 @@ KIRI_TOOLS = ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute
               "kiri_search", "kiri_save", "kiri_commit", "kiri_wait_changes"]
 # Prefix rules: the command must start with this.
 COMMANDS = ["cargo build --release", "cargo test", "cargo clippy --all-targets", "python3 tools/vim_compat.py", "grep -n", "grep -rn",
-            "nvim --clean --headless", "python3 tools/kiri_mcp_test.py"]
+            "nvim --clean --headless", "python3 tools/kiri_mcp_test.py", "python3 tools/kiri_view_test.py"]
 ATTRIBUTION = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 COMMON = f"""You are working on kiri, a Vim-compatible editor in Rust (this repository; read CLAUDE.md for how it is built and checked).
@@ -414,6 +414,85 @@ Other agents gate explorer / quickfix / ime and git / diff / gaslight at the sam
 }
 
 FOG_SETS["gates"] = GATES_ITEMS
+
+PREVIEW_COMMON = """
+Each feature is a Cargo feature already declared in Cargo.toml (preview, diagram; in the default build): gate the module,
+its fields and hooks with `#[cfg(feature = "...")]` as CLAUDE.md's section on the build features says, add its commands to
+`builtin::missing`, and check the default build, `--no-default-features` and the feature alone (`cargo clippy --all-targets
+--no-default-features --features X -- -D warnings`, `cargo test --no-default-features --features X`). kiri is used from
+Ghostty and Terminal.app; Terminal.app shows no images in the terminal, so images and diagrams open in an external
+application (the person decides with an option). Install nothing (no npm, no brew): `mmdc` is not on this machine; test with a
+small stand-in command (a shell line that writes a file).
+"""
+
+PREVIEW_ITEMS = {
+    "preview": BUILTINS_COMMON + PREVIEW_COMMON + """
+Your item: issue #35, the Markdown preview. src/builtin/preview.rs (feature preview).
+- `<Plug>(kiri-preview)` / `:Preview`: a read-only window to the right of the current buffer showing it formatted; typed
+  again, it closes. Rebuilt when `Buffer::version` changes (the whole document is fine at first; make sure typing in a
+  10,000-line Markdown file is not slowed: measure with a unit test or `--headless`, and say what you found).
+- Formatting, with what a terminal can draw: headings (bold, colours by level, the level visible), emphasis, inline code,
+  links (the text, and the URL apart), lists (nested, numbered), quotes, horizontal rules, fenced code blocks coloured with
+  src/syntax.rs, tables with columns aligned by display width (full-width characters included). Colours from the highlight
+  table (src/builtin/highlight.rs): add groups as needed (e.g. KiriPreviewHeading1..). Wrapping as the windows wrap.
+- Images: `![alt](path)` shows a line "image: path (W×H)" (read the width and height from the PNG / JPEG / GIF header
+  yourself); `<CR>` on it opens the file in an external application. For that, build the option 'openprg' (kiri only; default
+  `open` on macOS, `xdg-open` elsewhere; e.g. `qlmanage -p`, `code`) and a small function that opens a path with it without
+  waiting (a thread, or spawn and forget), in the core (src/builtin/mod.rs or a small core module), not inside preview: issue
+  #36 (another agent, now) opens diagrams with it too. Build it first.
+- Mermaid blocks (```` ```mermaid ````): another agent builds diagrams (#36) now and will offer a function for the preview
+  (check src/builtin/diagram.rs when you get there; kiri_wait_changes if it is not there yet). Without the diagram feature,
+  show the block's source as code.
+- Scrolling follows the source: the preview's top follows the edited window's top, through a map from source lines to
+  preview rows kept when formatting.
+- Screen tests: headings, lists, a table with full-width characters, a code block. Open README.md and CLAUDE.md of this
+  repository in a test and check that nothing panics and the map is monotonic.
+Other agents are building diagrams (#36) and the browser view (#71) at the same time.""",
+    "diagram": BUILTINS_COMMON + PREVIEW_COMMON + """
+Your item: issue #36, Mermaid diagrams. src/builtin/diagram.rs (feature diagram).
+- `:Diagram`: draw the Mermaid source of the current buffer (a `.mmd` file, file type `mermaid`: add it to syntax.rs) or of
+  the ```` ```mermaid ```` block under the cursor (in Markdown) to an image with 'diagramprg' (kiri only; default
+  `mmdc -i %i -o %o`, `%i` the source file, `%o` the image), and open the image in an external application with 'openprg'
+  and the function that opens a path. Another agent (the Markdown preview, #35) builds 'openprg' and that function now, in
+  the core: use them (kiri_wait_changes if they are not there yet); do not build your own.
+- Cache: the image's name is a hash of the source (and the program), under `$XDG_CACHE_HOME/kiri/diagrams` (else
+  `~/.cache/kiri/diagrams`); a diagram drawn before is opened at once. Drawing runs on a thread; "drawing…" shows meanwhile,
+  and the result comes back through `Editor::waker` / `take_background` (now in the core, see src/popup.rs). Writing a `.mmd`
+  file that was drawn before draws it again (the same image file, so a viewer that reloads follows).
+- No 'diagramprg' program: no error box; show the source and a message saying how to get mmdc (npm i -g
+  @mermaid-js/mermaid-cli). Check this in a test with a 'diagramprg' that does not exist.
+- Text: 'diagramtext' (kiri only, empty by default): a program that draws a diagram as text (e.g. mermaid-ascii) from its
+  standard input. Offer the Markdown preview a function that gives the lines for a mermaid block: the text drawing when
+  'diagramtext' is set and works (cached too), else None (the preview then shows the source and "<CR> opens the diagram").
+- Tests with a stand-in 'diagramprg' (a shell line that copies the source to the output) and 'diagramtext' (e.g. `cat`).
+Other agents are building the Markdown preview (#35) and the browser view (#71) at the same time.""",
+    "view": BUILTINS_COMMON + """
+Your item: issue #71, a window in the browser that shows the fog: tools/kiri_view.py, a program OUTSIDE kiri (as
+plugin/kiri_mcp.py is), Python standard library only, nothing added to kiri itself. Read plugin/kiri_mcp.py (how it reaches a
+session: --socket, the session files under <state>/kiri/sessions) and src/rpc.rs / src/server.rs (state, get_text with
+path, subscribe and the `changed` / `agents_changed` notifications, `hello` with role viewer, `fog`).
+- `python3 tools/kiri_view.py [--socket SOCK]` (without --socket: find the session for the working directory as the bridge
+  does): an HTTP server on 127.0.0.1 (a free port, or --port), printing its URL; `--open` opens it in the browser. Every start
+  makes a token that must be in the URL, and the Host header must be 127.0.0.1 / localhost (the page streams file contents).
+  It says `hello` as a `viewer` (not counted as an agent).
+- One HTML page (no build step, little JavaScript) and SSE (`text/event-stream`) from the server to the page.
+- The fog map: the session's files, each a column of its lines, lines changed recently drawn denser, fading over 30 seconds
+  (say why if you choose otherwise). Who changed them is not shown (#49). On `changed`, compare the buffers' versions and read
+  again (get_text with path) only the ones that changed; diff in Python (difflib) to find the changed lines.
+- The live diff: per file, since the view joined (or since the file was last saved, if you can tell), as `:Gaslight` does.
+  The deep fog (`fog` status) and the agents connected (`agents`) shown at the top.
+- Mermaid: diagrams in ```` ```mermaid ```` blocks of Markdown files and `.mmd` files drawn in the page with mermaid.js,
+  loaded from a CDN with a pinned version only when there is a diagram to draw (`--mermaid PATH` to use a local copy instead).
+- tools/kiri_view_test.py: start a kiri with a screen (a PTY; read its output all the time, CLAUDE.md says why) and
+  `--listen`, the view on it; check the token and Host checks (403), the page, and over SSE that an edit through RPC arrives
+  (fog map and diff). Fast (a few seconds). Add it to .github/workflows/ci.yml next to the MCP bridge test. README: a short
+  section; CLAUDE.md: what a later developer must know.
+- Check that the RPC round trip of the session does not get slower with the view connected (#52): measure as you can and say.
+Other agents are building the Markdown preview (#35) and diagrams (#36) in kiri at the same time.""",
+}
+
+FOG_SETS["previews"] = PREVIEW_ITEMS
+
 
 
 
