@@ -90,7 +90,7 @@ fn typed(r: &mut Rng) -> String {
 const MOTIONS: &[&str] = &[
     "h", "j", "k", "l", "w", "b", "e", "W", "B", "E", "ge", "0", "^", "$", "gg", "G", "fa", "tx", "Fa", "T(", ";", ",", "%",
     "{", "}", "H", "M", "L", "n", "N", "*", "#", "'a", "`a", "+", "-", "_", "<C-d>", "<C-u>", "<C-f>", "<C-b>", "<C-e>",
-    "<C-y>", "zz", "zt", "zb", "gj", "gk", "g0", "g$",
+    "<C-y>", "zz", "zt", "zb", "gj", "gk", "g0", "g$", "zj", "zk", "[z", "]z",
 ];
 const OBJECTS: &[&str] = &["iw", "aw", "iW", "aW", "i\"", "a\"", "i'", "a'", "i(", "a(", "i{", "a{", "i[", "i<lt>", "ip", "ap"];
 const OPS: &[&str] = &["d", "c", "y", ">", "<lt>", "gu", "gU", "g~", "gq", "gw"];
@@ -132,7 +132,9 @@ fn command(r: &mut Rng) -> String {
             reg(r),
             r.pick(&["x", "X", "D", "Y", "p", "P", "J", "gJ", "rx", "r<CR>", "~", "u", "<C-r>", ".", "<C-a>", "<C-x>", "ma", "gv<Esc>", "g-", "g+", "u", "g-", " d", ",x", "Q", "gz", "K", "gcc", "gcj", "gcip", "gcgc", "dgc", "gcG", "gck", "gcc.",
                 // Marks and the jump list (#28).
-                "mb", "'a", "`b", "mA", "'A", "`A", "m'", "''", "<C-o>", "<C-o>", "<Tab>", "<C-^>", "d'a", "y`A"])
+                "mb", "'a", "`b", "mA", "'A", "`A", "m'", "''", "<C-o>", "<C-o>", "<Tab>", "<C-^>", "d'a", "y`A",
+                // Folds (#61).
+                "zo", "zO", "zc", "zC", "za", "zA", "zv", "zR", "zM", "zr", "zm", "zi", "zM", "zM"])
         ),
         9 | 10 => {
             let mode = r.pick(&["v", "V", "<C-v>", "<C-v>"]);
@@ -160,6 +162,8 @@ fn command(r: &mut Rng) -> String {
                 "nnoremap dd <Nop>", "nnoremap gq :noh", "cnoremap a b", "noremap l <Cmd>normal l<CR>", "nmap u u.", "nmap . .j", "nmap @ @a",
                 "nunmap J", "nmapclear", "mapclear", "imapclear", "cmapclear", "nmap", "silent! nunmap zz", "let mapleader = ','", "nnoremap <Leader>x x",
                 "normal! Jx", "normal vj", "2,3normal dd",
+                // Folds by indent (#61).
+                "set fdm=indent sw=2", "set fdm=indent sw=1", "setlocal fdm=indent", "set fdm=manual", "set fdl=1", "set fml=0", "set fdn=1", "set nofen",
                 // Insert-mode <Tab> / <BS>, 'list', 'fileformat'.
                 "set sts=4", "set sts=0", "set sts=3 sw=2", "set noet", "set et", "set nosta", "set sta", "set ts=4", "set ts=8", "set list",
                 "set nolist", "set lcs=eol:$,tab:>.,trail:_,lead:~", "set lcs=tab:<->,space:.,nbsp:+", "set ff=dos", "set ff=unix", "set ff?",

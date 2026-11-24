@@ -93,6 +93,29 @@ fn basic() {
     );
     assert_eq!(styles(&f, 5), "mmmmmmmmrrrrrrrrrrrrrrrr");
 }
+/// Closed folds (#61): one row each, Neovim's default 'foldtext' filled
+/// with `·`; the cursor inside one is on its row; `zo` opens it.
+#[test]
+fn folds() {
+    let text = "a\n    b\n    c\nd\n    e\n        f\n    g\nh";
+    let mut e = ed(text, 30, 8, ":set fdm=indent sw=4<CR>6G");
+    check(
+        &e,
+        &["  1 a", "  2 +--  2 lines: b···········", "  4 d", "  5 +--  3 lines: e···········", "  8 h", "~", " NORMAL  [No Name]", ""],
+        (4, 3),
+    );
+    e.feed_str("zo");
+    // ('scrolloff' keeps a line under the cursor.)
+    check(&e, &["  2 +--  2 lines: b···········", "  4 d", "  5     e", "  6         f", "  7     g", "  8 h", " NORMAL  [No Name]", ""], (4, 3));
+    // Scrolling counts the fold as one row.
+    e.feed_str("zcgg<C-e>");
+    check(
+        &e,
+        &["  2 +--  2 lines: b···········", "  4 d", "  5 +--  3 lines: e···········", "  8 h", "~", "~", " NORMAL  [No Name]", ""],
+        (4, 2),
+    );
+}
+
 
 /// 'list': tabs, leading and trailing blanks and line ends as 'listchars'
 /// says, wrapped and not; the cursor on a tab is on its first cell.

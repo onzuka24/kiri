@@ -9,6 +9,7 @@ pub mod deepfog;
 pub mod diff;
 pub mod builtin;
 pub mod editor;
+pub mod fold;
 pub mod format;
 pub mod jumps;
 pub mod ex;

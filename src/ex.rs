@@ -1071,7 +1071,15 @@ impl Editor {
                     shown.extend(self.set.win.set_arg(a)?);
                     continue;
                 }
+                let before = self.wins[i].opt.clone();
                 let out = self.wins[i].opt.set_arg(a)?;
+                if !matches!(self.wins[i].opt.foldmethod.as_str(), "manual" | "indent" | "expr" | "marker" | "syntax" | "diff") {
+                    self.wins[i].opt = before;
+                    return Err(format!("E474: Invalid argument: {a}"));
+                }
+                if out.is_none() && matches!(name, "foldlevel" | "fdl") {
+                    self.fold_level_set();
+                }
                 if out.is_none() && scope == Scope::Both {
                     settings::copy_opt(&mut self.wins[i].opt, &mut self.set.win, name);
                 }

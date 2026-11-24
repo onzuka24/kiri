@@ -438,6 +438,18 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
     // Another window may have shortened the buffer since this view was fixed.
     let top = view.top.min(b.last_line());
     let cursor = view.cursor;
+    // Closed folds (#61): one row each. (Made here if the text changed
+    // since the window's were, as by an edit from outside.)
+    let folds = {
+        let w = &ed.wins[ed.win_idx(id)];
+        crate::fold::makes_folds(&w.opt).then(|| {
+            let mut f = w.folds.clone();
+            f.update(b, &w.opt);
+            let closed = f.closed_list(&w.opt);
+            (f, closed)
+        })
+    };
+    let closed: &[(usize, usize)] = folds.as_ref().map_or(&[], |f| &f.1);
 
     // Recover block-comment state from a bounded window above the viewport.
     let mut in_block = false;
@@ -486,6 +498,23 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
             }
             f.put(ox, y, "~", pal.full(Hl::EndOfBuffer));
             row += 1;
+            continue;
+        }
+        if let Some((s, e)) = crate::fold::lookup(closed, l) {
+            // Neovim's default 'foldtext', then 'fillchars' "fold".
+            if gw > 0 {
+                let num = format!("{:>width$} ", s + 1, width = gw - 1);
+                f.text_until(ox, y, &num, normal.over(pal.get(Hl::LineNr)), ox + gw);
+            }
+            let st = pal.full(Hl::Folded);
+            let depth = folds.as_ref().map_or(1, |(fs, _)| crate::fold::depth_at(fs, s));
+            let mut x = f.text_until(x0, y, &crate::fold::text(b, s, e, depth), st, ox + text_w);
+            while x < ox + text_w {
+                f.put(x, y, "·", st);
+                x += 1;
+            }
+            row += 1;
+            l = e + 1;
             continue;
         }
         let is_cur = l == cursor.line;
@@ -912,6 +941,25 @@ pub fn cursor_cell(ed: &Editor) -> Pos {
     let fill = diffview::fill_rows(ed, ed.win, b.top, cur.line);
     #[cfg(not(feature = "diff"))]
     let fill = 0;
+    // Closed folds (#61): a row each; the cursor in one is at its start.
+    let w = &ed.wins[ed.win_idx(ed.win)];
+    let closed = if w.folds.list.is_empty() { Vec::new() } else { w.folds.closed_list(&w.opt) };
+    if !closed.is_empty() {
+        let tw = r.text_w().saturating_sub(gw).max(2);
+        let wrap = ed.set.wrap;
+        let rows = |l: usize| crate::fold::rows(&closed, l, |l| if wrap { wrap::rows(b, l, tw, ts) } else { 1 });
+        let (line, at) = match crate::fold::lookup(&closed, cur.line) {
+            Some((s, _)) => (s, 0),
+            None if wrap => {
+                let (crow, ccol) = wrap::place(b, cur.line, cur.col, tw, ts);
+                (cur.line, crow * tw + ccol)
+            }
+            None => (cur.line, dcol.saturating_sub(b.left)),
+        };
+        let above: usize = (b.top.min(line)..line).map(rows).sum();
+        let y = (above + fill + at / tw).saturating_sub(b.skip).min(r.text_h().saturating_sub(1));
+        return Pos::new(r.y + y, r.x + (gw + at % tw).min(r.text_w().saturating_sub(1)));
+    }
     if ed.set.wrap {
         let tw = r.text_w().saturating_sub(gw).max(2);
         let (crow, ccol) = wrap::place(b, cur.line, cur.col, tw, ts);

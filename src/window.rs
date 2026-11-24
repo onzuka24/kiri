@@ -53,25 +53,32 @@ impl View {
 
     /// Scroll so the cursor is visible in a text area of `h` rows and `tw`
     /// columns (gutter excluded), keeping `scrolloff` lines of context.
-    pub fn scroll_into_view(&mut self, b: &Buffer, h: usize, tw: usize, scrolloff: usize, ts: usize, wrap: bool) {
+    /// `closed`: the window's closed folds (#61), each one row.
+    #[allow(clippy::too_many_arguments)]
+    pub fn scroll_into_view(&mut self, b: &Buffer, h: usize, tw: usize, scrolloff: usize, ts: usize, wrap: bool, closed: &[(usize, usize)]) {
         if wrap {
             self.left = 0;
-            return self.scroll_wrapped(b, h.max(1), tw.max(2), scrolloff, ts);
+            return self.scroll_wrapped(b, h.max(1), tw.max(2), scrolloff, ts, closed, true);
         }
-        self.skip = 0;
         let h = h.max(1);
         let tw = tw.max(1);
-        let so = scrolloff.min((h - 1) / 2);
         let line = self.cursor.line;
-        let last = b.last_line();
-        if line < self.top + so {
-            self.top = line.saturating_sub(so);
+        if closed.is_empty() {
+            self.skip = 0;
+            let so = scrolloff.min((h - 1) / 2);
+            let last = b.last_line();
+            if line < self.top + so {
+                self.top = line.saturating_sub(so);
+            }
+            let want_bottom = (line + so).min(last);
+            if want_bottom >= self.top + h {
+                self.top = want_bottom + 1 - h;
+            }
+            self.top = self.top.min(last);
+        } else {
+            // Counted in rows, as with 'wrap', a row a line.
+            self.scroll_wrapped(b, h, tw.max(2), scrolloff, ts, closed, false);
         }
-        let want_bottom = (line + so).min(last);
-        if want_bottom >= self.top + h {
-            self.top = want_bottom + 1 - h;
-        }
-        self.top = self.top.min(last);
         let d = b.display_col(line, self.cursor.col, ts);
         let cw = b.char_at(self.cursor).map_or(1, |c| char_width(c, d, ts).max(1));
         if d < self.left {
@@ -117,7 +124,7 @@ impl View {
 /// others, such as 'number' and 'wrap', are still global in `Settings`).
 /// `Settings::win` has the global values: what a window starts with when
 /// it does not copy the window it was split from.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WinOpts {
     /// Scroll together with the other windows of the tab page that have it.
     pub scrollbind: bool,
@@ -126,12 +133,39 @@ pub struct WinOpts {
     /// Diff mode (#15, `builtin::diffview`): shown against the other
     /// window of the tab page that has it.
     pub diff: bool,
+    /// Folding (#61, `fold.rs`): "indent" makes folds; the other values
+    /// are taken and make none yet.
+    pub foldmethod: String,
+    pub foldenable: bool,
+    pub foldlevel: usize,
+    pub foldignore: String,
+    pub foldminlines: usize,
+    pub foldnestmax: usize,
+}
+
+impl Default for WinOpts {
+    fn default() -> Self {
+        WinOpts {
+            scrollbind: false,
+            cursorbind: false,
+            diff: false,
+            foldmethod: "manual".into(),
+            foldenable: true,
+            foldlevel: 0,
+            foldignore: "#".into(),
+            foldminlines: 1,
+            foldnestmax: 20,
+        }
+    }
 }
 
 impl WinOpts {
     /// Whether `name` (full or short) is one of these.
     pub fn is_local(name: &str) -> bool {
-        matches!(name, "scrollbind" | "scb" | "cursorbind" | "crb" | "diff")
+        matches!(
+            name,
+            "scrollbind" | "scb" | "cursorbind" | "crb" | "diff" | "foldmethod" | "fdm" | "foldenable" | "fen" | "foldlevel" | "fdl" | "foldignore" | "fdi" | "foldminlines" | "fml" | "foldnestmax" | "fdn"
+        )
     }
 }
 
@@ -141,6 +175,12 @@ impl Options for WinOpts {
             "scrollbind" | "scb" => ("scrollbind", Opt::Bool(&mut self.scrollbind)),
             "cursorbind" | "crb" => ("cursorbind", Opt::Bool(&mut self.cursorbind)),
             "diff" => ("diff", Opt::Bool(&mut self.diff)),
+            "foldmethod" | "fdm" => ("foldmethod", Opt::Str(&mut self.foldmethod)),
+            "foldenable" | "fen" => ("foldenable", Opt::Bool(&mut self.foldenable)),
+            "foldlevel" | "fdl" => ("foldlevel", Opt::Num(&mut self.foldlevel)),
+            "foldignore" | "fdi" => ("foldignore", Opt::Str(&mut self.foldignore)),
+            "foldminlines" | "fml" => ("foldminlines", Opt::Num(&mut self.foldminlines)),
+            "foldnestmax" | "fdn" => ("foldnestmax", Opt::Num(&mut self.foldnestmax)),
             _ => return None,
         })
     }
@@ -150,12 +190,21 @@ impl View {
     /// `scroll_into_view` with 'wrap': the same, counted in screen rows. The
     /// window starts at the beginning of line `top`, except that a line
     /// taller than the window may be shown from row `skip` (Vim's skipcol).
-    fn scroll_wrapped(&mut self, b: &Buffer, h: usize, w: usize, scrolloff: usize, ts: usize) {
+    /// Without `wrap`, a line is a row; a closed fold is always one.
+    #[allow(clippy::too_many_arguments)]
+    fn scroll_wrapped(&mut self, b: &Buffer, h: usize, w: usize, scrolloff: usize, ts: usize, closed: &[(usize, usize)], wrap: bool) {
         let so = scrolloff.min((h - 1) / 2);
         let last = b.last_line();
-        let rows = |l: usize| wrap::rows(b, l, w, ts);
-        let cl = self.cursor.line;
-        let crow = wrap::place(b, cl, self.cursor.col, w, ts).0;
+        let rows = |l: usize| crate::fold::rows(closed, l, |l| if wrap { wrap::rows(b, l, w, ts) } else { 1 });
+        let fold = |l: usize| crate::fold::lookup(closed, l);
+        let (cl, crow) = match fold(self.cursor.line) {
+            Some((s, _)) => (s, 0),
+            None if wrap => (self.cursor.line, wrap::place(b, self.cursor.line, self.cursor.col, w, ts).0),
+            None => (self.cursor.line, 0),
+        };
+        if let Some((s, _)) = fold(self.top.min(last)) {
+            self.top = s;
+        }
         // Context that exists: rows above the cursor row, and below it.
         let need_above = {
             let (mut n, mut l) = (crow, cl);
@@ -186,10 +235,17 @@ impl View {
         // window without counting (`G` in a long file).
         let dist = if cl < self.top {
             None
-        } else if cl - self.top > h {
+        } else if cl - self.top > h && closed.is_empty() {
             Some(usize::MAX / 2)
         } else {
-            let before: usize = (self.top..cl).map(rows).sum();
+            // (With folds, counted only as far as the window goes.)
+            let mut before = 0;
+            for l in self.top..cl {
+                before += rows(l);
+                if before > h {
+                    break;
+                }
+            }
             (before + crow).checked_sub(self.skip)
         };
         // A cursor line taller than the window is shown from the window's top
@@ -209,6 +265,10 @@ impl View {
                 while top > 0 && acc + rows(top - 1) + 1 + need_below <= h {
                     top -= 1;
                     acc += rows(top);
+                }
+                // Not inside a closed fold: past it, which takes no row.
+                if let Some((s, e)) = fold(top).filter(|&(s, _)| s != top) {
+                    top = if e < cl { e + 1 } else { s };
                 }
                 self.top = top;
                 self.skip = 0;
@@ -255,6 +315,8 @@ pub struct Window {
     /// Where 'scrollbind' wants this window's top line, which can be past
     /// either end of its buffer (Vim's `w_scbind_pos`).
     pub scb_pos: isize,
+    /// Its folds (#61), live for the active one too.
+    pub folds: crate::fold::Folds,
 }
 
 /// Screen rectangle of a window, including its status line and separator.
@@ -782,7 +844,7 @@ impl Editor {
             let b = &self.bufs[self.wins[i].buf];
             let mut v = self.wins[i].view;
             v.clamp(b);
-            v.scroll_into_view(b, r.text_h(), r.text_w().saturating_sub(gutter_width(b, &self.set)), so, b.opt.tabstop, self.set.wrap);
+            v.scroll_into_view(b, r.text_h(), r.text_w().saturating_sub(gutter_width(b, &self.set)), so, b.opt.tabstop, self.set.wrap, &self.wins[i].folds.closed_list(&self.wins[i].opt));
             self.wins[i].view = v;
         }
         self.scroll_to_cursor();
@@ -823,8 +885,10 @@ impl Editor {
         // the options when it shows the same buffer (others get the global
         // values, as `:new` does in Neovim).
         let (jumps, alt) = (cur.jumps.clone(), cur.alt);
-        let opt = if bi == cur.buf { cur.opt } else { self.set.win };
-        self.wins.push(Window { id, buf: bi, view, jumps, alt, opt, scb_pos: view.top as isize });
+        let opt = if bi == cur.buf { cur.opt.clone() } else { self.set.win.clone() };
+        // The folds too, open and closed as they are (Vim's `copyFoldingState`).
+        let folds = if bi == cur.buf { cur.folds.clone() } else { Default::default() };
+        self.wins.push(Window { id, buf: bi, view, jumps, alt, opt, scb_pos: view.top as isize, folds });
         self.prev_win = Some(self.win);
         self.win = id;
         self.load_view();
@@ -942,7 +1006,7 @@ impl Editor {
             // Only scroll when 'scrollbind' has not done it.
             if !self.wins[i].opt.scrollbind {
                 let r = self.win_rect(id);
-                v.scroll_into_view(b, r.text_h(), r.text_w().saturating_sub(gutter_width(b, &self.set)), self.set.scrolloff, b.opt.tabstop, self.set.wrap);
+                v.scroll_into_view(b, r.text_h(), r.text_w().saturating_sub(gutter_width(b, &self.set)), self.set.scrolloff, b.opt.tabstop, self.set.wrap, &self.wins[i].folds.closed_list(&self.wins[i].opt));
             }
             self.wins[i].view = v;
         }

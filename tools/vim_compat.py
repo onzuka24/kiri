@@ -317,6 +317,16 @@ CASES += [(COMM, k, "tfvars") for k in ["gcc", "jgcj"]]
 # SQL: `--` comments, also for gq.
 SQLC = "-- one two three four five six seven eight nine ten eleven twelve\n-- thirteen\nselect 1; -- a comment at the end that is long enough to wrap around\n\n// other\n// lines\n"
 CASES += [(SQLC, k, "sql") for k in ["gcc", "jgcj", ":set nonu<CR>gqip", ":set tw=30<CR>gqip", ":set tw=30<CR>jjgqq", ":set tw=20<CR>Ggqk", "Gkgcc"]]
+# Folds by indent (#61): a closed fold is one line for moving and is taken
+# whole by operators; 'foldopen' opens it for some motions, Insert mode too.
+FOLDS = "a\n    b\n    c\nd\n    e\n        f\n        g\n    h\ni\n    j\n\n    k\nl\n"
+CASES += [(FOLDS, k, "txt", "set foldmethod=indent\n") for k in [
+    "jx", "jdd", "j2dd", "jyyp", "jyyP", "j>>", "jccx<Esc>", "jdj", "jdk", "jjjdd", "jjjjx", "4Gjjx", "Gkkx", "6Gx", "6Gdd", "6Gjx", "6Gkx", "3Gkx",
+    "jzojx", "jzojjx", "4Gzojjx", "4GzOjjx", "zRjjjx", "zRzMjjx", "zrjjjjjx", "zr2zmjjx", "zjx", "2zjx", "Gzkx", "G2zkx", "5Gzo7G[zx", "5Gzo6G]zx",
+    "jix<Esc>", "jox<Esc>", "jOx<Esc>", "jAx<Esc>", "jlx", "j$x", "jwx", "/f<CR>x", "6Gzvx", "jzajjx", "jzajzax", "5GzAjx", "5GzOzcjx", "5GzOzCjx",
+    "zijjx", "zizijx", "jVd", "3GVd", "jVjd", "jvjd", ":set fdl=1<CR>jjjjx", ":4<CR>jx", "Gzkzkx", "dzj", "jdw", "jD", "jywP", "jddu", "jddujx",
+    "Mx", "Lx", "Hjx", "jgjx", "Ggkgkx", ":set fml=3<CR>jjjjx", ":set fdn=1<CR>4Gjjx", "jzcx", "4Gzc", "2zojx", "jzo2zcjx", "jjjzojzcx",
+]]
 # Tab pages. The keys end in a window on the file that is compared; an
 # edit made in one tab page moves the cursors of the others.
 CASES += [(NUMBERED, k) for k in [
