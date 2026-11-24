@@ -271,6 +271,13 @@ mod tests {
             serde_json::from_str(&line).unwrap()
         }
 
+        /// The next message, or None if none comes in the read timeout.
+        fn try_recv(&mut self) -> Option<Value> {
+            let mut line = String::new();
+            self.r.read_line(&mut line).ok().filter(|&n| n > 0)?;
+            serde_json::from_str(&line).ok()
+        }
+
         /// The next message that is not about who is connected (those
         /// come whenever someone comes or goes).
         fn recv_no_agents(&mut self) -> Value {
@@ -390,16 +397,17 @@ mod tests {
         assert_eq!(names, vec![json!("browser"), json!("worker-1"), Value::Null]);
         assert_eq!(list[2]["file"], "/tmp/kiri-presence-x.txt");
         assert_eq!(list[0]["role"], "viewer");
-        // The viewer heard of them; a bad role is refused.
-        let mut heard = false;
-        for _ in 0..6 {
-            let n = view.recv();
-            if n["method"] == "agents_changed" && n["params"]["agents"].as_array().unwrap().len() == 3 {
-                heard = true;
-                break;
+        // The viewer heard of them; a bad role is refused. (It once timed
+        // out on CI and never locally: on failure, say what came.)
+        let mut got = Vec::new();
+        let heard = loop {
+            let Some(n) = view.try_recv() else { break false };
+            if n["method"] == "agents_changed" && n["params"]["agents"].as_array().is_some_and(|a| a.len() == 3) {
+                break true;
             }
-        }
-        assert!(heard);
+            got.push(n);
+        };
+        assert!(heard, "the viewer heard only: {got:?}");
         a.send(json!({"id": 3, "method": "hello", "params": {"role": "boss"}}));
         assert_eq!(a.recv()["error"]["code"], 400);
         // One goes: it is forgotten.
