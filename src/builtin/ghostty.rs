@@ -27,6 +27,8 @@ enum Job {
     Send(Vec<Act>),
     /// Write the scrollback to a file and say where.
     Log,
+    /// Close the split (its input line was closed, or kiri quits).
+    Close,
 }
 
 /// One thing sent to the terminal.
@@ -46,6 +48,7 @@ enum Done {
     Gone,
     Log(String),
     Failed { err: String, open: bool },
+    Closed,
 }
 
 /// The words of the error a script stops with when the terminal it looks
@@ -130,6 +133,11 @@ pub fn send_script(id: &str, acts: &[Act]) -> String {
     }
     s.push_str("end tell\n");
     s
+}
+
+/// Close the terminal `id` (the split).
+pub fn close_script(id: &str) -> String {
+    format!("tell application \"Ghostty\"\n{}\tclose t\nend tell\n", find("id", id))
 }
 
 /// Have Ghostty write the scrollback of terminal `id` to a file and print
@@ -254,6 +262,13 @@ fn work(prg: &Path, target: &mut Option<String>, job: Job) -> Done {
             }
             Err(e) => Done::Failed { err: failure(&e), open: false },
         },
+        // Closed by hand already: nothing to do.
+        Job::Close => {
+            if let Some(id) = target.take() {
+                let _ = osascript(prg, &close_script(&id));
+            }
+            Done::Closed
+        }
         Job::Log => match osascript(prg, &log_script(target.as_deref().unwrap_or_default())) {
             Ok(p) if !p.is_empty() => Done::Log(p),
             Ok(_) => Done::Failed { err: "Ghostty: no scrollback file came back".into(), open: false },
@@ -338,7 +353,7 @@ pub fn take(ed: &mut Editor) {
 fn done(ed: &mut Editor, d: Done) {
     match d {
         Done::Opened(id) => ed.ghostty.target = Some(id),
-        Done::Sent => {}
+        Done::Sent | Done::Closed => {}
         Done::Gone => {
             (ed.ghostty.target, ed.ghostty.open) = (None, false);
             ed.input_line.passthrough = None;
@@ -426,6 +441,37 @@ pub fn run(ed: &mut Editor, text: &str) -> Result<(), String> {
     split(ed, false)?;
     submit(ed, Job::Send(line(text)));
     Ok(())
+}
+
+/// The input line was closed: the split goes too (asked for, 2026-11-24:
+/// the two are one panel).
+pub fn close(ed: &mut Editor) {
+    if !ed.ghostty.open {
+        return;
+    }
+    (ed.ghostty.open, ed.ghostty.target) = (false, None);
+    ed.input_line.passthrough = None;
+    submit(ed, Job::Close);
+}
+
+/// On quit: close the split and wait for it (a little), as the thread
+/// ends with kiri.
+pub fn quit(ed: &mut Editor) {
+    if !ed.ghostty.open {
+        return;
+    }
+    ed.ghostty.open = false;
+    let Some((jobs, done)) = &ed.ghostty.thread else { return };
+    if jobs.send(Job::Close).is_err() {
+        return;
+    }
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+        match done.recv_timeout(left) {
+            Ok(Done::Closed) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
 }
 
 /// `<Plug>(kiri-ghostty-interrupt)`: `Ctrl-C`.
@@ -680,6 +726,39 @@ mod tests {
         assert_eq!((e.buf().display_name(), e.buf().text.to_string(), e.buf().cursor.line), ("[ghostty log]".to_string(), "$ ls\na b\n$".to_string(), 2));
         assert!(!e.buf().modified() && e.buf().path.is_none());
         assert!(!dir.join("scroll").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The input line closed: the split closes too, whichever way the
+    /// window went; a split opened by `:GhosttyRun` alone stays.
+    #[test]
+    fn closes_with_the_input_line() {
+        let dir = tmp("closes");
+        let mut e = editor(&dir);
+        let closes = |dir: &Path| sent(dir).matches("\tclose t\n").count();
+        for (n, how) in [(1, ":q<CR>"), (2, "<C-w>c"), (3, "<C-w>j:only<CR>"), (4, ":enew<CR>")] {
+            e.feed_str(":Ghostty<CR>");
+            assert!(e.ghostty.open);
+            e.feed_str(how);
+            assert_eq!(closes(&dir), n, "{how}");
+            assert!(!e.ghostty.open, "{how}");
+            assert!(sent(&dir).ends_with("\tif (id of x) is \"term-1\" then\n\t\t\tset t to contents of x\n\t\t\texit repeat\n\t\tend if\n\tend repeat\n\tif t is missing value then error \"kiri: no such terminal in Ghostty\"\n\tclose t\nend tell\n"), "{how}");
+            e.feed_str(":only<CR>");
+        }
+        // Moving between the windows does not close it.
+        e.feed_str(":Ghostty<CR><C-w>j<C-w>k");
+        assert!(e.ghostty.open);
+        assert_eq!(closes(&dir), 4);
+        e.feed_str(":q<CR>");
+        assert_eq!(closes(&dir), 5);
+        // `:GhosttyRun` with no input line: the split stays until quit.
+        e.feed_str(":GhosttyRun<CR>ix<Esc>");
+        assert!(e.ghostty.open);
+        assert_eq!(closes(&dir), 5);
+        quit(&mut e);
+        assert_eq!(closes(&dir), 6);
+        quit(&mut e);
+        assert_eq!(closes(&dir), 6);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

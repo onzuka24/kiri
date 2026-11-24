@@ -12,7 +12,7 @@ xmap <leader>r <Plug>(kiri-ghostty-run)
 
 ## `:Ghostty` `<Plug>(kiri-ghostty-open)`
 
-kiri の端末の上に Ghostty の分割を開き（中ではシェルが動く）、kiri の一番上に入力欄を開く。開いていれば入力欄へ移る。
+kiri の端末の上に Ghostty の分割を開き（中ではシェルが動く）、kiri の一番上に入力欄を開く。開いていれば入力欄へ移る。入力欄の窓を閉じると（`:q`、`<C-w>c`、`:only` など）、分割も閉じる。中でプログラムが動いていても確かめずに閉じる。kiri を終えたときも閉じる。`:GhosttyRun` だけで開いた分割（入力欄なし）は、kiri を終えるまで残る。
 
 ## `:Claude`
 

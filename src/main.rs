@@ -346,6 +346,9 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
         let _ = io::Write::flush(&mut out);
     }
     restore_terminal();
+    // The Ghostty split closes with kiri, as with its input line (#91).
+    #[cfg(feature = "ghostty")]
+    kiri::builtin::ghostty::quit(&mut ed);
     #[cfg(feature = "brainfog")]
     kiri::builtin::brainfog::quit(&mut ed);
     if let Some(p) = &listen {

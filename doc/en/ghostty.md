@@ -12,7 +12,7 @@ xmap <leader>r <Plug>(kiri-ghostty-run)
 
 ## `:Ghostty` `<Plug>(kiri-ghostty-open)`
 
-Opens a Ghostty split above kiri's terminal (your shell runs in it) and kiri's input line across the top of kiri. When they are open, goes to the input line.
+Opens a Ghostty split above kiri's terminal (your shell runs in it) and kiri's input line across the top of kiri. When they are open, goes to the input line. Closing the input line's window (`:q`, `<C-w>c`, `:only`, ...) closes the split too, without asking even if a program runs in it; so does quitting kiri. A split opened by `:GhosttyRun` alone (no input line) stays until kiri quits.
 
 ## `:Claude`
 

@@ -38,6 +38,13 @@ impl Owner {
             Owner::Ghostty => crate::builtin::ghostty::send_key(ed, key),
         }
     }
+
+    /// The input line is not shown any more.
+    fn closed(self, ed: &mut Editor) {
+        match self {
+            Owner::Ghostty => crate::builtin::ghostty::close(ed),
+        }
+    }
 }
 
 /// The input line, and the pass-through mode.
@@ -53,6 +60,8 @@ pub struct InputLine {
     pub passthrough: Option<Owner>,
     /// `<C-\>` came last in the pass-through mode.
     escape: bool,
+    /// A window showed the input line when the last key was done.
+    shown: bool,
 }
 
 /// The lines of text of the window.
@@ -191,12 +200,19 @@ pub fn key(ed: &mut Editor, key: Key) -> bool {
 }
 
 /// At the end of every key: the input line has no file to write, so it is
-/// never "modified" (no `[+]`, and `:q` does not stop at it).
+/// never "modified" (no `[+]`, and `:q` does not stop at it). When no
+/// window shows it any more (`:q`, `<C-w>c`, `:only`, a tab page closed,
+/// another buffer in its window), its owner hears of it: the Ghostty split
+/// closes with it.
 pub fn unmodified(ed: &mut Editor) {
-    if let Some((id, _)) = ed.input_line.line {
-        if let Some(b) = ed.bufs.iter_mut().find(|b| b.id == id) {
-            b.mark_saved();
-        }
+    let Some((id, owner)) = ed.input_line.line else { return };
+    let Some(bi) = ed.bufs.iter().position(|b| b.id == id) else { return };
+    ed.bufs[bi].mark_saved();
+    let active = ed.win;
+    let cur = ed.cur;
+    let shown = ed.wins.iter().any(|w| (if w.id == active { cur } else { w.buf }) == bi) || ed.tabs.iter().any(|t| t.wins.iter().any(|w| w.buf == bi));
+    if std::mem::replace(&mut ed.input_line.shown, shown) && !shown {
+        owner.closed(ed);
     }
 }
 
