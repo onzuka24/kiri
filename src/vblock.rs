@@ -244,7 +244,7 @@ impl Editor {
                 self.cursor_to_block_start(&blk);
             }
             // Formatting works on lines; `visual_key` sends it there.
-            Op::Format | Op::FormatKeep | Op::Comment => {} // by lines: not here
+            Op::Format | Op::FormatKeep | Op::Comment | Op::Fold | Op::FoldDelete(_) => {} // by lines: not here
             Op::Lower | Op::Upper | Op::Toggle => {
                 for l in blk.top..=blk.bot {
                     let p = part(self.buf(), l, blk.left, blk.right, ts);

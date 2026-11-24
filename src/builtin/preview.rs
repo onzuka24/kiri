@@ -1031,7 +1031,7 @@ pub fn refresh(ed: &mut Editor) {
             continue;
         }
         let r = ed.win_rect(win);
-        let width = r.text_w().saturating_sub(crate::window::gutter_width(&ed.bufs[pbi], &ed.set));
+        let width = r.text_w().saturating_sub(crate::window::gutter_width(&ed.bufs[pbi], &ed.set, ed.wins[ed.win_idx(win)].fold_width()));
         let pics = pics(ed, r.text_h());
         let made = (ed.bufs[sbi].id, ed.bufs[sbi].version, width, diagram_gen(ed), pics);
         let p = &ed.preview.0[k - 1];

@@ -7,18 +7,88 @@ Vim / Neovim を置き換えることを目標にした、Rust 製のモーダ�
 
 エディタ本体（バッファ、モーション、キーのパーサ、Ex コマンド、検索）は端末に依存しない作りです。そのため、テスト・ヘッドレス実行・RPC から同じコードを動かせます。
 
-## ビルドと起動
+## インストール
 
-開発と検証には Rust 1.99.1 を使っています。版は [mise.toml](mise.toml) に書いてあり、[mise](https://mise.jdx.dev/) を使っている場合は `mise install` で同じ版が入ります。
+kiri はソースからビルドし、できたバイナリ 1 つを PATH の通った場所に置きます。実行に要るファイルはバイナリだけです。手順は macOS で確かめています。
+
+### Rust を入れる
+
+開発と検証には Rust 1.99.1 を使っています。版は [mise.toml](mise.toml) に書いてあり、[mise](https://mise.jdx.dev/) を使っている場合は、リポジトリの中で `mise install` を打つと同じ版が入り、リポジトリの中ではその版が使われます。mise を使わないなら、[rustup](https://rustup.rs/) で `rustup toolchain install 1.99.1` を入れ、ビルドを `cargo +1.99.1 build --release` と打ちます（新しい安定版でもビルドできるはずですが、確かめているのは mise.toml の版です）。
+
+### ビルドして PATH に置く
 
 ```sh
-cd kiri
-cargo build --release          # target/release/kiri（約 2MB、依存は crossterm / ropey / regex / unicode-width / serde_json）
-./target/release/kiri file.rs  # 通常の起動
-cargo test                     # 単体テスト 132 件（画面のスナップショット、ランダムな入力を含む）
+git clone <このリポジトリの URL> ~/src/kiri    # 置き場所はどこでもよい
+cd ~/src/kiri
+cargo build --release                          # target/release/kiri（約 3MB）
+mkdir -p ~/.local/bin
+ln -sf "$PWD/target/release/kiri" ~/.local/bin/kiri
 ```
 
+`~/.local/bin` が PATH にないときは、シェルの設定ファイルに 1 行足して、新しい端末を開きます。
+
+```sh
+# zsh（macOS の既定のシェル）
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+# bash（macOS でログインシェルとして使うなら ~/.bash_profile）
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+```
+
+確かめます。
+
+```sh
+which kiri        # /Users/<名前>/.local/bin/kiri
+kiri --version    # kiri 0.1.0 (8b563ed)
+kiri file.rs
+```
+
+`kiri --version` は、ビルドしたコミットの短いハッシュも出します。ビルドしたときにソース（`src/`、`build.rs`、`Cargo.toml`、`Cargo.lock`）にコミットしていない変更があれば、`8b563ed-dirty` のように印が付きます。git のない場所（アーカイブを展開したものなど）でビルドすると、版だけを出します。
+
+バイナリはシンボリックリンクで置いているので、ビルドし直すとそのまま新しいものが使われます。`cargo clean` するとリンクの先が消えるので、もう一度ビルドします。
+
+### 更新と削除
+
+```sh
+cd ~/src/kiri
+git pull
+cargo build --release    # ~/.local/bin/kiri の先が新しくなる
+```
+
+消すときは、`rm ~/.local/bin/kiri` でリンクを消し、リポジトリのディレクトリを消します。kiri が作るファイルは次の 3 か所にあり（`XDG_CONFIG_HOME`、`XDG_STATE_HOME`、`XDG_CACHE_HOME` があればその下）、要らなければ消します。
+
+- `~/.config/kiri/kirirc`: 設定（自分で書いたもの）
+- `~/.local/state/kiri/`: Undo ファイル（`undofile`）、ファイルを離れた位置（`brainfog.json`）、`--listen` のセッションの記録
+- `~/.cache/kiri/`: Mermaid の図の画像
+
+### Cargo の feature
+
 組み込みの機能の多くは Cargo の feature で、既定のビルドにはすべて入っています（`explorer` `git` `diff` `quickfix` `gaslight` `brainfog` `fogofwar` `ime` `diagram` `preview` `image`。中身は [Cargo.toml](Cargo.toml)）。`cargo build --release --no-default-features` で全部を外した一番小さい kiri になり、`--no-default-features --features git,quickfix` のように要るものだけを入れられます。外した機能のコマンドは、Vim にもあるもの（`:make` など）は Vim と同じ `E319` で、kiri だけのもの（`:Git` など）はどの feature がないかを言って失敗します。オプションは `:set` で受け付けて何もしないので、同じ kirirc をどのビルドでも使えます。
+
+### Claude Code のプラグインを入れる
+
+Claude が kiri を道具として使うためのプラグイン（MCP のブリッジが入っています）は、Claude Code の `/plugin` で入れます。このリポジトリ（手元のディレクトリ）を配布元（marketplace）として足し、`kiri` のプラグインを範囲「ユーザー」で入れると、どのディレクトリで `claude` を起動しても読み込まれた状態で始まります。プラグインは道具が呼ばれたときに `kiri` を起動するので、上の手順で `kiri` が PATH にあることが前提です。コマンドで入れる方法と、プラグインの中身は「[Claude Code のプラグイン](#claude-code-のプラグイン)」にあります。
+
+手元のディレクトリを配布元にした場合、プラグインはその場所から読まれるので、`git pull` の後に始めたセッションから新しいものが使われます（kiri 本体も合わせてビルドし直します）。MCP のブリッジは PATH には置きません。プラグインを使わずに `claude mcp add` で登録するときは、リポジトリの中のパスを渡します（「[手で登録する](#手で登録する)」）。
+
+### Neovim から移る
+
+kiri からはシェルや git の設定を何も変えません。必要なものを自分で足します。
+
+```sh
+# ~/.zshrc（bash なら ~/.bashrc）
+export EDITOR=kiri VISUAL=kiri    # crontab -e などが kiri を開く
+alias vi=kiri                     # 打ち慣れた名前で呼ぶ
+```
+
+- 設定は `~/.config/kiri/kirirc` に、Neovim と同じ Ex コマンドで書きます（下の「起動と設定」）。kiri にしかない設定は `silent! set …` と書くと、同じファイルを Neovim でも読めます
+- git のエディタ（`git config --global core.editor kiri`）にもできますが、コミットを取りやめる `:cq` はまだありません（#98）。それまでは、メッセージを全部消して `:wq` すると、git はコミットを取りやめます（`git rebase -i` も、行を全部消せば取りやめになります）
+
+## 起動と設定
+
+```sh
+kiri file.rs                  # 通常の起動
+kiri -O a.rs b.rs             # 左右に並べて開く
+```
 
 | オプション | 内容 |
 |---|---|
@@ -49,6 +119,8 @@ nmap <leader>b <Plug>(kiri-find-buffers)
 - **モード**: ノーマル、挿入、置換（`R`）、ビジュアル（`v` / `V` / `Ctrl-V`）、コマンドライン（`:` `/` `?`）
 - **整形（`gq` / `gw`）**: `textwidth`（0 なら幅 − 1、最大 79）で段落を詰め直す。字下げ、空行や空白だけの行での区切り、コメントの印（`//` `#` `>` など、言語ごとに Neovim と同じ）、箇条書き（`- `）、行末のコメントの続きを Neovim と同じに扱う。空白のない日本語の文は折り返さない。`gw` はカーソルを同じ文字の上に残す
 - **折りたたみ（インデント）**: `foldmethod=indent`（`foldlevel` `foldenable` `foldignore` `foldminlines` `foldnestmax`。ウィンドウごと）で、`zo` `zO` `zc` `zC` `za` `zA` `zv` `zR` `zM` `zr` `zm` `zi`、`zj` `zk` `[z` `]z`。閉じた折りたたみは 1 行として動き（`j` `k` `gj` `gk`、スクロール、`H` `M` `L`）、`dd` `yy` `>>` やオペレータ、`V` はまとめて取る。検索や `l` `w` `%` などの移動、挿入モードは開く。表示と動きは Neovim と同じ
+- **折りたたみ（印）**: `foldmethod=marker`（`foldmarker`、`{{{1` `}}}1` のような数つきも）。`zf` `zd` `zD` `zE` は印を `commentstring` で足し消しする。`foldcolumn`（`0`〜`9`、`auto`、`auto:N`）で左に `-` `+` `│` を描く。`zn` `zN` `zx` `zX`、ビジュアルモードの `zo` `zO` `zc` `zC`（選んだ行に効く）も Neovim と同じ
+- **折りたたみ（手動）**: 既定の `foldmethod=manual` で、`zf{motion}`、ビジュアルモードの `zf`、`{count}zF`、`:{範囲}fold` で閉じた折りたたみを作り（入れ子にもなる）、`zd` `zD` `zE` で消し、`:{範囲}foldopen[!]` `:{範囲}foldclose[!]` で開け閉めする。折りたたみはウィンドウごとで、行を足したり消したりすると Neovim と同じくついて動く（Undo でも、ほかのウィンドウでの編集でも）
 - **矩形選択（`Ctrl-V`）**: `d x c y > < ~ u U r J p P D C`、`I` / `A`（`Esc` で各行に反映）、`$` で行末まで、`o` / `O` で角を移す、`gv`、`.` で同じ大きさの矩形に繰り返す。矩形の端で切れるタブや全角文字、矩形に届かない短い行の扱いは Neovim と同じ。矩形でヤンクしたレジスタは `p` / `P` で矩形のまま貼る
 - **ウィンドウ**: `:sp` `:vs` `:new` `:vnew` `:close` `:only` `:resize` `:vertical {cmd}` `:wincmd`、`Ctrl-W` の `s v n c q o w W p t b h j k l = + - < > _ |`（カウント付き）。同じバッファを複数のウィンドウで開くと、カーソルと表示位置はウィンドウごとに持ち、ほかのウィンドウで行を足したり消したりしても同じ文の上に留まる（Vim の `mark_adjust` と同じ規則）。分割したときと閉じたときは、全ウィンドウの大きさをそろえる（Vim の `equalalways`）
 - **タブページ**: ウィンドウの配置を 1 組として複数持ち、切り替える。`gt`（次へ。`{数}gt` はその番号へ）、`gT`（前へ）、`:tabnew` / `:tabedit [ファイル]`、`:tabclose`、`:tabonly`、`:tabnext` `:tabprevious` `:tabfirst` `:tablast`、`:tabmove`、`:tabs`、`:tab {コマンド}`（`:tab split` など）、`Ctrl-W T`（今のウィンドウを新しいタブページへ）。作る位置は Vim と同じく数で決める（`:-tabnew` は今の左、`:0tabnew` は先頭、`:$tabnew` は末尾）。タブページが 2 つ以上あると、画面の一番上にタブラインを出す（ウィンドウの数、変更ありの `+`、ディレクトリを 1 文字に縮めた名前）。タブページの最後のウィンドウを `:q` や `:close` で閉じると、タブページが閉じる。あるタブページでの編集は、同じバッファを映すほかのタブページのウィンドウのカーソルも動かす
@@ -82,7 +154,7 @@ nmap <leader>b <Plug>(kiri-find-buffers)
 - **Markdown のプレビュー（`:Preview`）**: 今のウィンドウの右に、そのバッファを整えて見せる読むだけのウィンドウを開く（`<Plug>(kiri-preview)`。既定のキーはない）。もう一度打つと（どちらのウィンドウでも）閉じる。見出し（段の数だけ `#` を残し、段ごとの色の太字）、強調・打ち消し・コード、リンク（文字の後に URL を淡く）、入れ子と番号のリスト、引用、横線、言語の色で塗ったコードのブロック、表示の幅で列をそろえた表（全角の文字も）を、端末で描ける形で見せる。画像 `![説明](path)` は「image: path (幅×高さ)」の 1 行になり（PNG / JPEG / GIF のヘッダーから読む）、その行で `<CR>` を打つと `openprg`（kiri だけのオプション。既定は macOS で `open`、ほかで `xdg-open`。`qlmanage -p` や `code` も使える）のアプリで開く。```` ```mermaid ```` のブロックは `diagramtext` があれば図を文字で描き、なければ元をコードとして見せる（`<CR>` で `:Diagram` と同じく画像を開く）。打つたびに作り直し（1 万行の Markdown で 1 回 3ms ほど）、元のウィンドウの先頭の行についてスクロールする。色は `KiriPreviewHeading1`〜`6` `KiriPreviewCode` `KiriPreviewLink` などのグループ
 - **画像**: 画像のファイル（PNG / JPEG / GIF / WebP / BMP。拡張子ではなく先頭のバイトで見分ける。SVG はテキストのまま）を開くと、中身をテキストとして読まず、ファイルの名前、形式、縦横の画素数、大きさを出すバッファになる。このバッファは変えられず、`:w` しても画像のファイルには何も書かない（ほかのファイルへの `:w` はエラー）。`<CR>` で `openprg` のアプリで開く。`gx` は Neovim と同じく、カーソルの下のパスや URL を開く（Markdown ではリンクや `![](path)` の行き先、ディレクトリの一覧では項目、ビジュアルモードでは選んだ文字。キーは `<Plug>(kiri-open-external)` への既定のマッピング）。Ghostty と Kitty では、PNG を端末の中に描く（画像のバッファでは情報の下、Markdown のプレビューでは画像の行の下）。`imageprotocol`（kiri だけのオプション、既定は `auto`）が `auto` なら環境変数で Ghostty / Kitty と分かったときだけ描き、ターミナル.app や VS Code では描かない。`kitty` で必ず描き、`none` で描かない。描くのは Kitty の画像の方式で、ファイルのパスを端末に渡し、画像を文字のマス（Unicode のプレースホルダ）に結びつけるので、スクロールや分割にそのまま乗る。端末に問い合わせて待つことはしない
 
-`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace deepfog showmarks showagents makeprg errorformat lint signcolumn termguicolors imeauto imerestore imeabc imecmd autoread humor gaslight brainfog diagramprg diagramtext openprg imageprotocol scrollbind cursorbind diff foldmethod foldenable foldlevel foldignore foldminlines foldnestmax`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` `deepfog` `showmarks` `showagents` `lint` `imeauto` `imerestore` `imeabc` `imecmd` `humor` `gaslight` `brainfog` `diagramprg` `diagramtext` `openprg` `imageprotocol` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` のように書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
+`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace deepfog showmarks showagents makeprg errorformat lint signcolumn termguicolors imeauto imerestore imeabc imecmd autoread humor gaslight brainfog diagramprg diagramtext openprg imageprotocol scrollbind cursorbind diff foldmethod foldenable foldlevel foldignore foldminlines foldnestmax foldmarker foldcolumn`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` `deepfog` `showmarks` `showagents` `lint` `imeauto` `imerestore` `imeabc` `imecmd` `humor` `gaslight` `brainfog` `diagramprg` `diagramtext` `openprg` `imageprotocol` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` のように書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
 
 ## Vim との互換性の検証
 
@@ -235,7 +307,7 @@ python3 tools/kiri_view.py --socket /tmp/k.sock --port 8765
 
 見ている間も、エージェントの RPC はほとんど遅くなりません。窓は変わったバッファだけを読み直し（1 秒に 10 回まで）、差分は窓の側の Python で取ります。`python3 tools/kiri_view_test.py target/release/kiri --bench` で、画面つきの kiri への `edit` の往復を測ると、中央値で窓なし 124µs、窓あり 150µs でした。増えた分は、変更を知らせる相手がいるときに kiri が `changed` を作る費用で、何もしない購読者 1 つでも同じだけ増えます（145µs）。
 
-Elixir（BEAM）で協働用のハブを作る案もありましたが、3 つのエージェントと人 1 人なら 1 つのソケットで足りたので、保留にしています（#7）。
+Elixir（BEAM）で協働用のハブを作る案もありましたが、3 つのエージェントと人 1 人なら 1 つのソケットで足りたので、保留にしています（#7。経緯は [docs/history.md](docs/history.md)）。
 
 ## 性能: 言語の置き換えで何が変わったか
 
@@ -253,16 +325,7 @@ Elixir（BEAM）で協働用のハブを作る案もありましたが、3 つ�
 
 `:%s` の結果は 3 つともバイト単位で一致しています。
 
-**わかったこと**
-
-1. **速さの差のほとんどは、言語ではなくデータの持ち方から来ている。** 最初の実装では、メモリ（100 万行を開くと 171MB）、検索（407ms）、`:%norm`（706ms）で Vim に負けていました。直したのは次の 4 点で、どれも言語とは関係ありません。
-   - ファイルを Rope に少しずつ読み込む（全文を文字列として持たない）
-   - 置換で変わる行が多いときは、Rope を一括で作り直す
-   - 検索は 4096 行をまとめて正規表現にかける
-   - 行の長さを、文字列の断片を作らずに求める
-2. **Rust が効いたのは、速く書けて壊れにくいこと。** Rope の複製は O(1) なので、Undo を「変更前の Rope を丸ごと取っておく」だけで実装できました（C で同じことをすると、参照カウントと解放の管理が重くなります）。オペレータ・モード・テキストオブジェクトを列挙型で表したので、場合分けの漏れはコンパイラが指摘します。また、メモリ破壊の心配をせずに最適化を何度も試せました。
-3. **Neovim の遅い項目は、言語より設計の層の多さが原因。** `:%norm` が Vim の約 47 倍遅いのが目立ちます。C で書かれていても、機能を積み重ねると遅くなる例です。
-4. **苦手な点**: `:g/…/d` のメモリは Vim より多く使います。Undo のために変更前の Rope を丸ごと残すのに、削除後の Rope は作り直しになるため、2 つの Rope が共有する部分がほとんどないからです。
+この結果から分かったこと（速さの差のほとんどは言語ではなくデータの持ち方から来ていること、Rust が効いた所、苦手な点）は、[docs/history.md の「性能の改善で分かったこと」](docs/history.md#性能の改善で分かったこと)にまとめています。
 
 ## まだできないこと
 
@@ -272,7 +335,7 @@ Elixir（BEAM）で協働用のハブを作る案もありましたが、3 つ�
 - `listchars` の `extends` `precedes` `multispace`（受け付けるが描かない）。`tab:` のない `listchars` で、Neovim はタブを `^I` と表示するが、kiri は空白のまま。`list` と `eol` があり行がちょうど画面の幅で終わるとき、Neovim は `eol` のために 1 行足すが、kiri は足さない
 - タブページの `g<Tab>`（直前のタブページへ）、`:tabdo`、`showtabline` / `tabline` オプション、タブページごとの作業ディレクトリ。`:bd` で消したバッファを映していたほかのタブページのウィンドウは、閉じずに隣のバッファへ切り替える（Vim は閉じる）
 - `fileformat=mac`、`mouse`（マウスは使わない）
-- 折りたたみ: `foldmethod` の `indent` 以外（`manual` の `zf` `zd`、`marker`、`expr`、`syntax`。値は受け付けるが折りたたみを作らない）、`foldcolumn`、`foldopen` / `foldclose` オプション（いつも Neovim の既定の動き。`:normal` の中のキーでも開く）、`zx` `zX` `zn` `zN` `zE`、ビジュアルモードの `zo` など
+- 折りたたみ: `foldmethod` の `expr`、`syntax`（値は受け付けるが折りたたみを作らない）、`foldopen` / `foldclose` オプション（いつも Neovim の既定の動き。`:normal` の中のキーでも開く）、`:e #` で戻ったバッファの手動の折りたたみ（Vim は戻すが、kiri はなしで始まる）
 - ディレクトリの一覧の木の表示（その場でディレクトリを開く）、ファイルシステムの見張り、一覧の文字を書き換えて名前を変えること
 - quickfix: ロケーションリスト（`:lmake` など）、`:cfile` `:cwindow` `:colder` `:cdo`、`]q` `[q`、`errorformat` の `%O` `%P` `%Q`、一覧の色分け。項目の行番号は、後でファイルに行を足したり消したりしても追わない（Vim は追う）
 - Git: 引数なしの `:Git` の状態の画面（`:Git` は git を実行して出力を見せるだけ）
@@ -282,6 +345,10 @@ Elixir（BEAM）で協働用のハブを作る案もありましたが、3 つ�
 - 置換の `~`、`:g` の中で後ろの行に及ぶ変更（行番号の追跡は、変更が現在の行かそれより前にある前提）
 - Windows（Unix ソケットとシェルの呼び出しが Unix 前提）
 - 配色: `ColorScheme` の自動コマンド、配色のファイル、`guisp` `font` `blend`（受け付けるだけ）。`guifg=` の色の名前は基本の色といくつかだけ（ほかは `#rrggbb` で書く）で、`:highlight` は名前で書いた色も `#rrggbb` で見せる。`:highlight` の一覧の `xxx` に色は付かない。`Folded` `Pmenu` など、kiri が描かないもののグループはない
+
+## ドキュメント
+
+構造と設計の判断は [docs/](docs/README.md) にまとめています。構成図（全体の構成、モジュールの依存、キー 1 打の流れ、モード、Undo と `.`、組み込み機能の分類）は [docs/architecture.md](docs/architecture.md)、作り始めた理由と途中で決めたことは [docs/history.md](docs/history.md) にあります。
 
 ## ライセンス
 

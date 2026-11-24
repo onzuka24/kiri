@@ -53,6 +53,15 @@ enum Cli {
     Print(String),
 }
 
+/// `kiri 0.1.0 (8b563ed)`: the commit it was built from, with `-dirty` if
+/// the sources had changes (#66, `build.rs`). Without git, the version alone.
+fn version() -> String {
+    match env!("KIRI_COMMIT") {
+        "" => format!("kiri {}", env!("CARGO_PKG_VERSION")),
+        c => format!("kiri {} ({c})", env!("CARGO_PKG_VERSION")),
+    }
+}
+
 /// Parse the arguments (without the program name).
 fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Cli, String> {
     let mut a = Args::default();
@@ -60,7 +69,7 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Cli, String> {
     while let Some(s) = it.next() {
         match s.as_str() {
             "-h" | "--help" => return Ok(Cli::Print(USAGE.to_string())),
-            "-V" | "--version" => return Ok(Cli::Print(format!("kiri {}", env!("CARGO_PKG_VERSION")))),
+            "-V" | "--version" => return Ok(Cli::Print(version())),
             "-c" => a.cmds.push(it.next().ok_or("-c needs an argument")?),
             "--keys" => a.keys.push(it.next().ok_or("--keys needs an argument")?),
             "-u" => match it.next().ok_or("-u needs an argument")? {
@@ -460,6 +469,22 @@ mod tests {
         assert_eq!(args(&["--listen"]).unwrap_err(), "--listen needs a socket path");
         assert_eq!(args(&["-h", "--nope"]), Ok(Cli::Print(USAGE.to_string())));
         assert!(matches!(args(&["-V"]), Ok(Cli::Print(v)) if v.starts_with("kiri ")));
+    }
+
+    #[test]
+    fn version_names_the_commit() {
+        let v = version();
+        assert_eq!(args(&["--version"]), Ok(Cli::Print(v.clone())));
+        let rest = v.strip_prefix(&format!("kiri {}", env!("CARGO_PKG_VERSION"))).unwrap();
+        // The tests run in the checkout (`git` is on the PATH for `:Git`
+        // too), so the commit is there: a short hash, maybe `-dirty`.
+        if std::path::Path::new(".git").exists() {
+            let commit = rest.strip_prefix(" (").and_then(|r| r.strip_suffix(')')).unwrap_or_else(|| panic!("{v}"));
+            let hash = commit.strip_suffix("-dirty").unwrap_or(commit);
+            assert!(hash.len() >= 7 && hash.chars().all(|c| c.is_ascii_hexdigit()), "{v}");
+        } else {
+            assert_eq!(rest, "");
+        }
     }
 
     /// Files in a fresh directory; returns their paths.

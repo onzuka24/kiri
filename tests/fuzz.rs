@@ -134,7 +134,10 @@ fn command(r: &mut Rng) -> String {
                 // Marks and the jump list (#28).
                 "mb", "'a", "`b", "mA", "'A", "`A", "m'", "''", "<C-o>", "<C-o>", "<Tab>", "<C-^>", "d'a", "y`A",
                 // Folds (#61).
-                "zo", "zO", "zc", "zC", "za", "zA", "zv", "zR", "zM", "zr", "zm", "zi", "zM", "zM"])
+                "zo", "zO", "zc", "zC", "za", "zA", "zv", "zR", "zM", "zr", "zm", "zi", "zM", "zM",
+                "zn", "zN", "zx", "zX", "A{{{<Esc>", "A}}}<Esc>", "A{{{2<Esc>", "A}}}1<Esc>",
+                // Manual folds (#61, stage 2).
+                "zfj", "zf2j", "zfk", "zfip", "zfzf", "3zF", "zd", "zD", "zE", ":2,4fold<CR>", ":%foldopen<CR>", ":%foldc!<CR>", "zfjzo"])
         ),
         9 | 10 => {
             let mode = r.pick(&["v", "V", "<C-v>", "<C-v>"]);
@@ -145,6 +148,7 @@ fn command(r: &mut Rng) -> String {
             let act = r.pick(&[
                 "d", "y", "c<Esc>", ">", "<lt>", "~", "u", "U", "rz", "J", "p", "P", "o<Esc>", "<Esc>", ":s/a/b/<CR>", "IXy<Esc>",
                 "A z<Esc>", "$A!<Esc>", "Od", "D", "C-<Esc>", "X", "Y", "gv<Esc>", "yP", "y$p", "cab<Esc>", "I<CR><Esc>", "gc", "gc", "gcgv<Esc>",
+                "zo", "zc", "zO", "zC", "za<Esc>", "zxd", "zf", "zd", "zD",
             ]);
             format!("{s}{act}")
         }
@@ -164,6 +168,8 @@ fn command(r: &mut Rng) -> String {
                 "normal! Jx", "normal vj", "2,3normal dd",
                 // Folds by indent (#61).
                 "set fdm=indent sw=2", "set fdm=indent sw=1", "setlocal fdm=indent", "set fdm=manual", "set fdl=1", "set fml=0", "set fdn=1", "set nofen",
+                // Folds by markers, 'foldcolumn'.
+                "set fdm=marker", "set fdm=marker fmr=a,b", "setlocal fdm=marker fmr=x,y", "set fdc=3", "set fdc=1", "set fdc=auto:2", "set fdc=0",
                 // Insert-mode <Tab> / <BS>, 'list', 'fileformat'.
                 "set sts=4", "set sts=0", "set sts=3 sw=2", "set noet", "set et", "set nosta", "set sta", "set ts=4", "set ts=8", "set list",
                 "set nolist", "set lcs=eol:$,tab:>.,trail:_,lead:~", "set lcs=tab:<->,space:.,nbsp:+", "set ff=dos", "set ff=unix", "set ff?",

@@ -115,6 +115,40 @@ fn folds() {
         (4, 2),
     );
 }
+/// Manual folds (#61, stage 2): `zf` makes a closed fold, which moves down
+/// with a line added above it.
+#[test]
+fn manual_folds() {
+    let mut e = ed("a\nb\nc\nd\ne\nf", 30, 8, "jzfjggOx<Esc>");
+    check(&e, &["  1 x", "  2 a", "  3 +--  2 lines: b···········", "  5 d", "  6 e", "  7 f", " NORMAL  [No Name] [+]", ""], (4, 0));
+    e.feed_str("3Gzo");
+    check(&e, &["  1 x", "  2 a", "  3 b", "  4 c", "  5 d", "  6 e", " NORMAL  [No Name] [+]", ""], (4, 2));
+}
+
+
+
+/// 'foldcolumn' (#61), as Neovim 0.12 draws it: `-` where a fold starts,
+/// `+` for a closed one, `│` in a fold; the depth when it is too narrow;
+/// left of the line numbers, and on every row of a wrapped line.
+#[test]
+fn fold_column() {
+    let text = "a\n    b\n    c\n        d\n        e\n    f\ng\n    h\n    i\nj";
+    let mut e = ed(text, 30, 12, ":set nonu fdm=indent sw=4 fdc=3<CR>zR4Gzc");
+    let rows = ["   a", "-      b", "│      c", "│+ +---  2 lines: d···········", "│      f", "   g", "-      h", "│      i", "   j", "~"];
+    check(&e, &[&rows[..], &[" NORMAL  [No Name]", ""]].concat(), (3, 3));
+    e.feed_str(":set fdc=1<CR>zRgg");
+    let rows = [" a", "-    b", "│    c", "-        d", "2        e", "│    f", " g", "-    h", "│    i", " j"];
+    check(&e, &[&rows[..], &[" NORMAL  [No Name]", ""]].concat(), (1, 0));
+    e.feed_str(":set nu fdc=2<CR>zMjzojzc");
+    check(&e, &["    1 a", "+   2 +--  5 lines: b·········", "    7 g", "+   8 +--  2 lines: h·········", "   10 j", "~", "~", "~", "~", "~", " NORMAL  [No Name]", ""], (6, 1));
+    // 'auto': as wide as the deepest fold, at most the number.
+    e.feed_str(":set fdc=auto:9<CR>");
+    assert_eq!(e.gutter_width(), 6);
+    let mut e = ed(&format!("a\n    b {}\n    c\nd", "x".repeat(40)), 30, 7, ":set fdm=indent sw=4 fdc=2<CR>zR");
+    check(&e, &["    1 a", "-   2     b xxxxxxxxxxxxxxxxxx", "-     xxxxxxxxxxxxxxxxxxxxxx", "│   3     c", "    4 d", " NORMAL  [No Name]", ""], (6, 0));
+    e.feed_str(":set fdc=x<CR>");
+    assert!(e.msg.as_ref().is_some_and(|m| m.0 == "E474: Invalid argument: fdc=x"));
+}
 
 
 /// 'list': tabs, leading and trailing blanks and line ends as 'listchars'

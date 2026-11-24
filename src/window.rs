@@ -133,14 +133,18 @@ pub struct WinOpts {
     /// Diff mode (#15, `builtin::diffview`): shown against the other
     /// window of the tab page that has it.
     pub diff: bool,
-    /// Folding (#61, `fold.rs`): "indent" makes folds; the other values
-    /// are taken and make none yet.
+    /// Folding (#61, `fold.rs`): "indent" and "marker" make folds; the
+    /// other values are taken and make none yet.
     pub foldmethod: String,
     pub foldenable: bool,
     pub foldlevel: usize,
     pub foldignore: String,
     pub foldminlines: usize,
     pub foldnestmax: usize,
+    /// The start and end markers, "{{{,}}}".
+    pub foldmarker: String,
+    /// "0" to "9" cells, or "auto" / "auto:N" (`fold::column_width`).
+    pub foldcolumn: String,
 }
 
 impl Default for WinOpts {
@@ -155,6 +159,8 @@ impl Default for WinOpts {
             foldignore: "#".into(),
             foldminlines: 1,
             foldnestmax: 20,
+            foldmarker: "{{{,}}}".into(),
+            foldcolumn: "0".into(),
         }
     }
 }
@@ -164,7 +170,7 @@ impl WinOpts {
     pub fn is_local(name: &str) -> bool {
         matches!(
             name,
-            "scrollbind" | "scb" | "cursorbind" | "crb" | "diff" | "foldmethod" | "fdm" | "foldenable" | "fen" | "foldlevel" | "fdl" | "foldignore" | "fdi" | "foldminlines" | "fml" | "foldnestmax" | "fdn"
+            "scrollbind" | "scb" | "cursorbind" | "crb" | "diff" | "foldmethod" | "fdm" | "foldenable" | "fen" | "foldlevel" | "fdl" | "foldignore" | "fdi" | "foldminlines" | "fml" | "foldnestmax" | "fdn" | "foldmarker" | "fmr" | "foldcolumn" | "fdc"
         )
     }
 }
@@ -181,6 +187,8 @@ impl Options for WinOpts {
             "foldignore" | "fdi" => ("foldignore", Opt::Str(&mut self.foldignore)),
             "foldminlines" | "fml" => ("foldminlines", Opt::Num(&mut self.foldminlines)),
             "foldnestmax" | "fdn" => ("foldnestmax", Opt::Num(&mut self.foldnestmax)),
+            "foldmarker" | "fmr" => ("foldmarker", Opt::Str(&mut self.foldmarker)),
+            "foldcolumn" | "fdc" => ("foldcolumn", Opt::Str(&mut self.foldcolumn)),
             _ => return None,
         })
     }
@@ -318,6 +326,13 @@ pub struct Window {
     pub scb_pos: isize,
     /// Its folds (#61), live for the active one too.
     pub folds: crate::fold::Folds,
+}
+
+impl Window {
+    /// The cells of its 'foldcolumn' (#61).
+    pub fn fold_width(&self) -> usize {
+        crate::fold::column_width(&self.opt, &self.folds)
+    }
 }
 
 /// Screen rectangle of a window, including its status line and separator.
@@ -738,11 +753,12 @@ pub fn sign_at(_: &Buffer, _: usize) -> Option<char> {
     None
 }
 
-/// Width of the line-number gutter for buffer `b`.
-pub fn gutter_width(b: &Buffer, set: &Settings) -> usize {
+/// Width of the gutter of a window that shows buffer `b`, with `fdc` cells
+/// of 'foldcolumn' (`Window::fold_width`) on its left.
+pub fn gutter_width(b: &Buffer, set: &Settings, fdc: usize) -> usize {
     // The sign column and 'showmarks' share two cells before the numbers:
     // a sign or a mark, and a blank.
-    let marks = if set.showmarks || shows_signs(b, set) { 2 } else { 0 };
+    let marks = fdc + if set.showmarks || shows_signs(b, set) { 2 } else { 0 };
     if set.number || set.relativenumber {
         let mut n = b.line_count();
         let mut digits = 1;
@@ -796,12 +812,29 @@ impl Editor {
                 w.view.clamp(b);
             }
             let id = b.id;
+            // Manual folds (#61), the active window's too.
+            let cur = self.cur;
+            for w in self.wins.iter_mut().chain(self.tabs.iter_mut().flat_map(|t| t.wins.iter_mut())) {
+                if (if w.id == active { cur } else { w.buf }) == bi && w.folds.follows() {
+                    for c in log.iter().flatten() {
+                        w.folds.follow(c);
+                    }
+                }
+            }
             for c in log.iter().flatten() {
                 self.shift_jumps(id, c);
             }
         }
         for w in self.wins.iter().filter(|w| w.id != active).chain(self.tabs.iter().flat_map(|t| t.wins.iter())) {
             self.bufs[w.buf].changes.get_or_insert_with(Vec::new);
+        }
+        let cur = self.cur;
+        for w in self.wins.iter_mut().chain(self.tabs.iter_mut().flat_map(|t| t.wins.iter_mut())) {
+            let bi = if w.id == active { cur } else { w.buf };
+            w.folds.forget_other(self.bufs[bi].id);
+            if w.folds.follows() {
+                self.bufs[bi].changes.get_or_insert_with(Vec::new);
+            }
         }
         // The jump lists and file marks follow their buffers' edits too.
         let ids = self.jump_buffers();
@@ -845,7 +878,7 @@ impl Editor {
             let b = &self.bufs[self.wins[i].buf];
             let mut v = self.wins[i].view;
             v.clamp(b);
-            v.scroll_into_view(b, r.text_h(), r.text_w().saturating_sub(gutter_width(b, &self.set)), so, b.opt.tabstop, self.set.wrap, &self.wins[i].folds.closed_list(&self.wins[i].opt));
+            v.scroll_into_view(b, r.text_h(), r.text_w().saturating_sub(gutter_width(b, &self.set, self.wins[i].fold_width())), so, b.opt.tabstop, self.set.wrap, &self.wins[i].folds.closed_list(&self.wins[i].opt));
             self.wins[i].view = v;
         }
         self.scroll_to_cursor();
@@ -968,7 +1001,7 @@ impl Editor {
             w.scb_pos += diff;
             let b = &self.bufs[w.buf];
             w.view.top = w.scb_pos.clamp(0, b.last_line() as isize) as usize;
-            let tw = r.text_w().saturating_sub(gutter_width(b, &self.set));
+            let tw = r.text_w().saturating_sub(gutter_width(b, &self.set, w.fold_width()));
             w.view.follow_top(b, r.text_h(), tw, so, b.opt.tabstop, wrap);
         }
     }
@@ -1007,7 +1040,7 @@ impl Editor {
             // Only scroll when 'scrollbind' has not done it.
             if !self.wins[i].opt.scrollbind {
                 let r = self.win_rect(id);
-                v.scroll_into_view(b, r.text_h(), r.text_w().saturating_sub(gutter_width(b, &self.set)), self.set.scrolloff, b.opt.tabstop, self.set.wrap, &self.wins[i].folds.closed_list(&self.wins[i].opt));
+                v.scroll_into_view(b, r.text_h(), r.text_w().saturating_sub(gutter_width(b, &self.set, self.wins[i].fold_width())), self.set.scrolloff, b.opt.tabstop, self.set.wrap, &self.wins[i].folds.closed_list(&self.wins[i].opt));
             }
             self.wins[i].view = v;
         }
@@ -1094,7 +1127,7 @@ impl Editor {
     fn cursor_screen(&self) -> (usize, usize) {
         let r = self.win_rect(self.win);
         let b = self.buf();
-        let gw = gutter_width(b, &self.set);
+        let gw = gutter_width(b, &self.set, self.wins[self.win_idx(self.win)].fold_width());
         let row = b.cursor.line.saturating_sub(b.top).min(r.text_h().saturating_sub(1));
         let col = (gw + b.display_col(b.cursor.line, b.cursor.col, b.opt.tabstop)).saturating_sub(b.left);
         (r.x + col.min(r.text_w().saturating_sub(1)), r.y + row)

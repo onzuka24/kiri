@@ -51,6 +51,10 @@ pub struct Change {
     /// A line broken in two (`<CR>` in Insert mode): its marks stay on
     /// it, even when it was broken before its first character.
     pub split: bool,
+    /// A run of whole lines replaced by others, from comparing the text
+    /// before and after (undo, `:s`): manual folds follow it as Vim's undo
+    /// moves them (#61).
+    pub whole: bool,
 }
 
 impl Change {
@@ -659,7 +663,7 @@ impl Buffer {
                 w.changed(at, old, new);
             }
         }
-        self.log(Change { start, end, new_end, gone, ngone, split });
+        self.log(Change { start, end, new_end, gone, ngone, split, whole: false });
     }
 
     fn log(&mut self, c: Change) {
@@ -695,7 +699,7 @@ impl Buffer {
             }
             // In the text as it is by now (the runs before are applied).
             let (s, e) = (Pos::new(b0, 0), Pos::new(b0 + a1 - a0, 0));
-            self.log(Change { start: s, end: e, new_end: Pos::new(b1, 0), gone: b0, ngone: a1 - a0, split: false });
+            self.log(Change { start: s, end: e, new_end: Pos::new(b1, 0), gone: b0, ngone: a1 - a0, split: false, whole: true });
         }
     }
 

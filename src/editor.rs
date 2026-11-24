@@ -407,7 +407,7 @@ impl Editor {
     }
 
     pub fn gutter_width(&self) -> usize {
-        window::gutter_width(self.buf(), &self.set)
+        window::gutter_width(self.buf(), &self.set, self.wins[self.win_idx(self.win)].fold_width())
     }
 
     /// The keys of a command typed so far, and the ones still waiting to
@@ -820,8 +820,11 @@ impl Editor {
         if self.mode != Mode::Command {
             let ts = self.buf().opt.tabstop;
             let want = self.want;
+            // In a closed fold the cursor is in the first column (#61).
+            let folded = want == Want::Update && self.closed_fold(self.buf().cursor.line).is_some();
             let b = self.bufm();
             match want {
+                Want::Update if folded => b.want_col = 0,
                 Want::Update => b.want_col = b.display_col(b.cursor.line, b.cursor.col, ts),
                 Want::End => b.want_col = usize::MAX,
                 Want::Keep => {}
@@ -993,6 +996,13 @@ impl Editor {
         }
         self.pending.push(key);
         let cmd = match parse_normal(&self.pending) {
+            // `zf` where 'foldmethod' makes the folds fails at once (Vim's
+            // `foldManualAllowed`): the keys after it are commands again.
+            Parsed::Incomplete if self.pending.ends_with(&[Key::Char('z'), Key::Char('f')]) && waits_for(&self.pending, false) == Wait::Operator && !self.folds_by_hand() => {
+                self.pending.clear();
+                self.error("E350: Cannot create fold with current 'foldmethod'");
+                return;
+            }
             Parsed::Incomplete => return,
             Parsed::Invalid => {
                 self.pending.clear();
@@ -1073,7 +1083,7 @@ impl Editor {
                 // inclusive range on an empty line (`D`, `diw`; Neovim).
                 let empty = self.op_empty.get() || matches!(target, Target::Motion(Motion::Left | Motion::Right));
                 let skipped = matches!(target, Target::Motion(Motion::MatchPair) | Target::Object(TextObj::Comment, _));
-                if !self.beeped && !skipped && op != Op::Yank && (op != Op::Delete || empty) {
+                if !self.beeped && !skipped && op.changes() && (op != Op::Delete || empty) {
                     self.touch_undo(v);
                 }
             }
@@ -1136,7 +1146,16 @@ impl Editor {
             Act::CmdLine => self.enter_cmdline(CmdKind::Ex, String::new()),
             Act::Search { fwd } => self.enter_cmdline(CmdKind::Search(fwd), String::new()),
             Act::Scroll(s) => self.scroll(s, cmd.count),
-            Act::Fold(c) => self.fold_cmd(c, cmd.count),
+            Act::Fold(c) => {
+                // Neovim's fold commands leave the desired column alone.
+                self.want = Want::Keep;
+                let l = self.buf().cursor.line;
+                match c {
+                    'd' | 'D' => self.fold_delete(l, l, c == 'D'),
+                    'E' => self.fold_erase(),
+                    _ => self.fold_cmd(c, cmd.count),
+                }
+            }
             Act::WriteQuit => self.run_ex("x"),
             Act::QuitForce => {
                 if let Err(e) = self.quit_window(true) {
@@ -1863,7 +1882,10 @@ impl Editor {
                 let closed = self.closed_folds();
                 let b = self.buf();
                 let (mut s, mut e) = if p < cur { (p, cur) } else { (cur, p) };
-                // Closed folds are taken whole (Vim's `do_pending_operator`).
+                // Closed folds are taken whole (Vim's `do_pending_operator`),
+                // except by an `l` that ran into the end of the line (`x` on
+                // the last character: Neovim deletes only that).
+                let closed = if m == Motion::Right && cur.col + n >= b.line_len(cur.line) { Vec::new() } else { closed };
                 if let Some((fs, _)) = crate::fold::lookup(&closed, s.line) {
                     s = Pos::new(fs, 0);
                 }
@@ -2079,6 +2101,21 @@ impl Editor {
             Op::Comment => {
                 let (a, z) = self.range_lines(r);
                 self.comment_lines(a, z);
+            }
+            Op::Fold | Op::FoldDelete(_) => {
+                let (a, z) = self.range_lines(r);
+                // The cursor goes to where the lines start (Vim's `oap->start`).
+                let col = self.op_start.take().filter(|p| p.line == a).map_or(0, |p| p.col);
+                if let Op::FoldDelete(rec) = op {
+                    self.fold_delete(a, z, rec);
+                } else {
+                    if self.folds_by_hand() {
+                        let i = self.win_idx(self.win);
+                        self.wins[i].opt.foldenable = true;
+                    }
+                    self.fold_create(a, z);
+                }
+                self.bufm().cursor = Pos::new(a, col);
             }
             Op::Lower | Op::Upper | Op::Toggle => {
                 let b = self.bufm();
@@ -2492,6 +2529,10 @@ impl Editor {
         }
         self.record(key);
         self.insert_key_raw(key);
+        // And again after every key (a marker typed makes a fold there).
+        if matches!(self.mode, Mode::Insert | Mode::Replace) {
+            self.fold_open_cursor();
+        }
     }
 
     fn record(&mut self, key: Key) {
@@ -2957,7 +2998,7 @@ impl Editor {
         // operated text, where `u` brings it back. With `V` that keeps the
         // cursor's column when the cursor is on the first line and the
         // anchor below it, and is column 0 otherwise (Neovim).
-        if matches!(cmd.act, VAct::Op(op, _) if op != Op::Yank) || matches!(cmd.act, VAct::ReplaceChar(_) | VAct::Join(_) | VAct::Put(_)) {
+        if matches!(cmd.act, VAct::Op(op, _) if op.changes()) || matches!(cmd.act, VAct::ReplaceChar(_) | VAct::Join(_) | VAct::Put(_)) {
             let (s, _) = self.visual_bounds();
             match self.mode {
                 Mode::Visual => snap.cursor = s,
@@ -2968,7 +3009,7 @@ impl Editor {
         let bid = self.buf().id;
         // Changes are repeated by `.` on as much text as now (`:h visual-repeat`).
         let repeatable = match cmd.act {
-            VAct::Op(op, _) => op != Op::Yank,
+            VAct::Op(op, _) => op.changes(),
             VAct::ReplaceChar(_) | VAct::Join(_) => true,
             VAct::BlockInsert(_) => self.mode == Mode::VisualBlock,
             _ => false,
@@ -3058,7 +3099,11 @@ impl Editor {
             }
             VAct::Exit => self.exit_visual(),
             // `gq` / `gw` format the block's lines (Vim); `gc` is by lines too.
-            VAct::Op(op, force) if self.mode == Mode::VisualBlock && force != VForce::Line && !matches!(op, Op::Format | Op::FormatKeep | Op::Comment) => {
+            // Where 'foldmethod' makes the folds, Visual mode stays.
+            VAct::Op(op @ (Op::Fold | Op::FoldDelete(_)), _) if !self.folds_by_hand() => {
+                self.error(if op == Op::Fold { "E350: Cannot create fold with current 'foldmethod'" } else { "E351: Cannot delete fold with current 'foldmethod'" });
+            }
+            VAct::Op(op, force) if self.mode == Mode::VisualBlock && force != VForce::Line && !matches!(op, Op::Format | Op::FormatKeep | Op::Comment | Op::Fold | Op::FoldDelete(_)) => {
                 self.block_op(op, force, cmd.reg, n)
             }
             VAct::Op(op, force) => {
@@ -3160,9 +3205,11 @@ impl Editor {
                 self.enter_cmdline(CmdKind::Ex, "'<,'>".to_string());
             }
             VAct::Scroll(s) => self.scroll(s, cmd.count),
+            VAct::Fold(c @ ('o' | 'O' | 'c' | 'C')) => self.fold_visual(c),
+            VAct::Fold(c) => self.fold_cmd(c, cmd.count),
         }
         // As in Normal mode, an operator that changed nothing is an undo step.
-        if matches!(cmd.act, VAct::Op(op, _) if op != Op::Yank) && !self.beeped {
+        if matches!(cmd.act, VAct::Op(op, _) if op.changes()) && !self.beeped {
             self.touch_undo(v);
         }
         if matches!(self.mode, Mode::Insert | Mode::Replace) {

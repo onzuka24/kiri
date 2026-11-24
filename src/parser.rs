@@ -80,6 +80,17 @@ pub enum Op {
     FormatKeep,
     /// `<Plug>(kiri-comment)` (`gc`): toggle comments, always by lines.
     Comment,
+    /// `zf`: make a fold of the lines (#61). Not a change.
+    Fold,
+    /// `zd` / `zD` (recursive) in Visual mode: delete the folds there.
+    FoldDelete(bool),
+}
+
+impl Op {
+    /// Changes the text (`.` repeats it, it makes an undo step).
+    pub fn changes(self) -> bool {
+        !matches!(self, Op::Yank | Op::Fold | Op::FoldDelete(_))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,7 +198,7 @@ impl Cmd {
     /// Commands that modify text and are therefore repeatable with `.`.
     pub fn is_change(&self) -> bool {
         match self.act {
-            Act::Op { op, .. } => op != Op::Yank,
+            Act::Op { op, .. } => op.changes(),
             Act::Insert(_)
             | Act::ReplaceChar(_)
             | Act::ReplaceMode
@@ -221,6 +232,9 @@ pub enum VAct {
     Put(bool),
     CmdLine,
     Scroll(Scroll),
+    /// A fold command after `z` (#61): `zo` `zO` `zc` `zC` on the selected
+    /// lines, the others as in Normal mode.
+    Fold(char),
 }
 
 /// How an uppercase Visual operator widens the area.
@@ -439,7 +453,7 @@ pub fn waits_for(keys: &[Key], visual: bool) -> Wait {
     }
     let oplen = match (k, keys.get(i + 1)) {
         (Char('d' | 'c' | 'y' | '>' | '<') | Key::Builtin(key::Builtin::Comment), _) => 1,
-        (Char('g'), Some(Char('u' | 'U' | '~' | 'q' | 'w'))) => 2,
+        (Char('g'), Some(Char('u' | 'U' | '~' | 'q' | 'w'))) | (Char('z'), Some(Char('f'))) => 2,
         _ => return Wait::Char,
     };
     let mut j = i + oplen;
@@ -481,6 +495,13 @@ pub fn parse_normal(keys: &[Key]) -> Parsed<Cmd> {
             Some(Char('w')) => Some((Op::FormatKeep, 2)),
             _ => None,
         },
+        Char('z') => match keys.get(i + 1) {
+            None => return Parsed::Incomplete,
+            Some(Char('f')) => Some((Op::Fold, 2)),
+            // `zF`: like `zfzf`, for count lines.
+            Some(Char('F')) => return op_target(Op::Fold, Target::Line),
+            _ => None,
+        },
         _ => None,
     };
     if let Some((op, oplen)) = op {
@@ -488,10 +509,11 @@ pub fn parse_normal(keys: &[Key]) -> Parsed<Cmd> {
         let count2 = count_at(keys, &mut j);
         let Some(&k2) = keys.get(j) else { return Parsed::Incomplete };
         let line = Parsed::Done(Cmd { count, reg, act: Act::Op { op, count2, target: Target::Line } });
-        if k2 == keys[i + oplen - 1] {
+        // (`zff` is `zf` and `f{char}`: only `zfzf` takes lines.)
+        if k2 == keys[i + oplen - 1] && op != Op::Fold {
             return line;
         }
-        if oplen == 2 && k2 == Char('g') {
+        if oplen == 2 && k2 == keys[i] {
             match keys.get(j + 1) {
                 None => return Parsed::Incomplete,
                 Some(k3) if *k3 == keys[i + 1] => return line,
@@ -584,7 +606,7 @@ pub fn parse_normal(keys: &[Key]) -> Parsed<Cmd> {
             Some(Char('z' | '.')) => Act::Scroll(Scroll::Center),
             Some(Char('t') | Enter) => Act::Scroll(Scroll::Top),
             Some(Char('b' | '-')) => Act::Scroll(Scroll::Bottom),
-            Some(Char(c @ ('o' | 'O' | 'c' | 'C' | 'a' | 'A' | 'v' | 'M' | 'R' | 'm' | 'r' | 'i'))) => Act::Fold(*c),
+            Some(Char(c @ ('o' | 'O' | 'c' | 'C' | 'a' | 'A' | 'v' | 'M' | 'R' | 'm' | 'r' | 'i' | 'n' | 'N' | 'x' | 'X' | 'd' | 'D' | 'E'))) => Act::Fold(*c),
             Some(Char('j' | 'k')) => match parse_motion(keys, i) {
                 P::Ok(m) => Act::Move(m),
                 _ => return Parsed::Invalid,
@@ -685,6 +707,12 @@ pub fn parse_visual(keys: &[Key]) -> Parsed<VCmd> {
             P::Inc => return Parsed::Incomplete,
             P::Bad => return Parsed::Invalid,
             P::Ok(c) => VAct::ReplaceChar(c),
+        },
+        Char('z') if matches!(next, Some(Char('f' | 'F'))) => VAct::Op(Op::Fold, VForce::No),
+        Char('z') if matches!(next, Some(Char('d' | 'D'))) => VAct::Op(Op::FoldDelete(next == Some(&Char('D'))), VForce::No),
+        Char('z') if matches!(next, Some(Char('o' | 'O' | 'c' | 'C' | 'a' | 'A' | 'v' | 'M' | 'R' | 'm' | 'r' | 'i' | 'n' | 'N' | 'x' | 'X'))) => match next {
+            Some(Char(c)) => VAct::Fold(*c),
+            _ => return Parsed::Invalid,
         },
         Char('g') => match next {
             None => return Parsed::Incomplete,

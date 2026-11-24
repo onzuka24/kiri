@@ -200,7 +200,7 @@ pub fn seen(ed: &mut Editor) {
         let top = view.top.min(last);
         let mut end = top;
         if wrap {
-            let tw = r.text_w().saturating_sub(crate::window::gutter_width(b, &ed.set)).max(2);
+            let tw = r.text_w().saturating_sub(crate::window::gutter_width(b, &ed.set, ed.wins[ed.win_idx(id)].fold_width())).max(2);
             let mut used = 0;
             while end <= last && used < h {
                 let rows = crate::wrap::rows(b, end, tw, b.opt.tabstop);
