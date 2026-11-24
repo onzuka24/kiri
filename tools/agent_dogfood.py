@@ -15,7 +15,7 @@ Writes <results dir>/results.json (per agent: time, turns, cost, tool
 calls, failed calls) and the transcripts beside it.
 
 With --fog, the session is in deep fog (#75); `--set builtins` gives the
-first stages of #14, #15 and #16, `--set builtins2` the rest of #15 and #16, `--set batch3` #88, #57 and #62, `--set fogs` #39, #40 and #41, `--set gates` the build features, `--set previews` #35, #36 and #71, `--set images` #61 and #34: the agents get neither
+first stages of #14, #15 and #16, `--set builtins2` the rest of #15 and #16, `--set batch3` #88, #57 and #62, `--set fogs` #39, #40 and #41, `--set gates` the build features, `--set previews` #35, #36 and #71, `--set images` #61 and #34, `--set fold` #61 alone: the agents get neither
 kiri_commit nor kiri_fog, they do not wait for each other's work to be
 committed, and nothing is committed. When all are done the fog clears;
 its diff goes to <results dir>/fog.diff, the changed files are saved, and
@@ -30,6 +30,8 @@ KIRI_TOOLS = ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute
 # Prefix rules: the command must start with this.
 COMMANDS = ["cargo build --release", "cargo test", "cargo clippy --all-targets", "python3 tools/vim_compat.py", "grep -n", "grep -rn",
             "nvim --clean --headless", "python3 tools/kiri_mcp_test.py", "python3 tools/kiri_view_test.py", "python3 tools/nvim_rpc.py"]
+# How long one agent may run (--limit).
+LIMIT_S = 3600
 ATTRIBUTION = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 COMMON = f"""You are working on kiri, a Vim-compatible editor in Rust (this repository; read CLAUDE.md for how it is built and checked).
@@ -587,6 +589,13 @@ Other agents are building the image buffer and `gx` (#34 parts 1 and 2) and fold
 
 FOG_SETS["images"] = IMAGE_ITEMS
 
+# The folding again, alone: in the run of `images` the API stalled and the
+# agent hit the time limit while still reading.
+FOG_SETS["fold"] = {"fold": IMAGE_ITEMS["fold"].replace(
+    "Other agents are building images (#34) in src/builtin/ at the same time; you may meet them in src/render.rs.",
+    "A first try at this item ran out of time while reading the code; images (#34) are done and committed (src/render.rs draws\n"
+    "pictures in blank lines; leave them working). Build in steps that each compile and pass, and save as you go.")}
+
 
 
 
@@ -703,7 +712,7 @@ def run_agent(name, prompt, mcp, out, model, log):
         # answer is in, give it a little while, then stop the lot.
         p = subprocess.Popen(cmd, cwd=ROOT, stdout=f, stderr=err, text=True, start_new_session=True)
         answered = None
-        while p.poll() is None and time.time() - t < 3600:
+        while p.poll() is None and time.time() - t < LIMIT_S:
             time.sleep(1)
             if answered is None and '"type":"result"' in open(out).read():
                 answered = time.time()
@@ -766,10 +775,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("results")
     ap.add_argument("--model", default="opus")
+    ap.add_argument("--limit", type=int, default=3600, help="seconds one agent may run (default 3600)")
     ap.add_argument("--only", nargs="*", default=None, help="run only these items (default: the first run's three; with --fog, all of FOG_ITEMS)")
     ap.add_argument("--fog", action="store_true", help="work in deep fog: no commits by the agents, one diff at the end")
     ap.add_argument("--set", default="first", choices=list(FOG_SETS), help="with --fog: which items (default: first)")
     opts = ap.parse_args()
+    global LIMIT_S
+    LIMIT_S = opts.limit
     fog_items = FOG_SETS[opts.set]
     if opts.only is None:
         opts.only = list(fog_items) if opts.fog else ["dge", "count", "vp"]
