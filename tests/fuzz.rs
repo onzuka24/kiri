@@ -235,13 +235,23 @@ fn check(e: &Editor, step: &str) {
     };
     if e.mode != Mode::Command {
         assert!(c.col <= max, "{step}: cursor {c:?} past column {max} in {:?}", e.mode);
-        assert!(b.top <= c.line && c.line < b.top + e.text_height, "{step}: cursor line {} not in view from {}", c.line, b.top);
+        // A closed fold (#61) is one row, and the cursor in one shows on it.
+        let closed = {
+            let w = e.wins.iter().find(|w| w.id == e.win).unwrap();
+            let mut f = w.folds.clone();
+            f.update(b, &w.opt);
+            if f.list.is_empty() { Vec::new() } else { f.closed_list(&w.opt) }
+        };
+        let shown = kiri::fold::lookup(&closed, c.line).map_or(c.line, |(s, _)| s);
+        let lines: usize = (b.top..shown).map(|l| kiri::fold::rows(&closed, l, |_| 1)).sum();
+        assert!(b.top <= shown && lines < e.text_height, "{step}: cursor line {} not in view from {}", c.line, b.top);
         if e.set.wrap {
             // The cursor's screen row is in the window ('wrap' counts rows).
             let tw = e.width.saturating_sub(e.gutter_width()).max(2);
             let ts = e.buf().opt.tabstop;
-            let above: usize = (b.top..c.line).map(|l| wrap::rows(b, l, tw, ts)).sum();
-            let row = (above + wrap::place(b, c.line, c.col, tw, ts).0).checked_sub(b.skip);
+            let above: usize = (b.top..shown).map(|l| kiri::fold::rows(&closed, l, |l| wrap::rows(b, l, tw, ts))).sum();
+            let within = if shown == c.line { wrap::place(b, c.line, c.col, tw, ts).0 } else { 0 };
+            let row = (above + within).checked_sub(b.skip);
             assert!(row.is_some_and(|r| r < e.text_height), "{step}: cursor row {row:?} outside {} rows (top {}, skip {})", e.text_height, b.top, b.skip);
         } else {
             assert_eq!(b.skip, 0, "{step}: skip without 'wrap'");

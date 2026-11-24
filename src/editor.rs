@@ -585,7 +585,10 @@ impl Editor {
                 self.wins[w].alt = Some(id);
             }
             self.cur = i;
+            // From Visual mode the cursor can be on the line break (a
+            // macro's keys run while a popup stays open, then `<CR>` in it).
             self.mode = Mode::Normal;
+            self.clamp_cursor();
             self.pending.clear();
             #[cfg(feature = "gaslight")]
             if switched {

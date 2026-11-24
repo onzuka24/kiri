@@ -238,11 +238,12 @@ impl View {
         } else if cl - self.top > h && closed.is_empty() {
             Some(usize::MAX / 2)
         } else {
-            // (With folds, counted only as far as the window goes.)
+            // (With folds, counted only as far as the window goes; the
+            // rows of the top line above `skip` are not in it.)
             let mut before = 0;
             for l in self.top..cl {
                 before += rows(l);
-                if before > h {
+                if before > h + self.skip {
                     break;
                 }
             }
