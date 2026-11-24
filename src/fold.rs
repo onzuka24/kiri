@@ -657,6 +657,13 @@ impl Editor {
     /// Make the active window's folds up to date with its buffer.
     pub(crate) fn fold_sync(&mut self) {
         let i = self.win_idx(self.win);
+        // Manual folds follow the edits in `sync_other_views`, which runs
+        // when a key is done: inside `:normal` or a macro, the edits of the
+        // keys before must be applied first (else the second `dd` of
+        // `:2,3normal dd` took a fold past the end of the buffer).
+        if self.wins[i].folds.follows() && self.bufs[self.cur].changes.as_ref().is_some_and(|c| !c.is_empty()) {
+            self.sync_other_views();
+        }
         let w = &mut self.wins[i];
         w.folds.update(&self.bufs[self.cur], &w.opt);
     }

@@ -248,7 +248,8 @@ fn check(e: &Editor, step: &str) {
             f.update(b, &w.opt);
             if f.list.is_empty() { Vec::new() } else { f.closed_list(&w.opt) }
         };
-        let shown = kiri::fold::lookup(&closed, c.line).map_or(c.line, |(s, _)| s);
+        let in_fold = kiri::fold::lookup(&closed, c.line);
+        let shown = in_fold.map_or(c.line, |(s, _)| s);
         let lines: usize = (b.top..shown).map(|l| kiri::fold::rows(&closed, l, |_| 1)).sum();
         assert!(b.top <= shown && lines < e.text_height, "{step}: cursor line {} not in view from {}", c.line, b.top);
         if e.set.wrap {
@@ -256,7 +257,7 @@ fn check(e: &Editor, step: &str) {
             let tw = e.width.saturating_sub(e.gutter_width()).max(2);
             let ts = e.buf().opt.tabstop;
             let above: usize = (b.top..shown).map(|l| kiri::fold::rows(&closed, l, |l| wrap::rows(b, l, tw, ts))).sum();
-            let within = if shown == c.line { wrap::place(b, c.line, c.col, tw, ts).0 } else { 0 };
+            let within = if in_fold.is_none() { wrap::place(b, c.line, c.col, tw, ts).0 } else { 0 };
             let row = (above + within).checked_sub(b.skip);
             assert!(row.is_some_and(|r| r < e.text_height), "{step}: cursor row {row:?} outside {} rows (top {}, skip {})", e.text_height, b.top, b.skip);
         } else {
