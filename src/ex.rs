@@ -351,6 +351,10 @@ impl Editor {
             }
             _ => {}
         }
+        #[cfg(feature = "diagram")]
+        if name == "Diagram" {
+            return self.diagram();
+        }
         #[cfg(feature = "git")]
         if let Some(res) = crate::builtin::git::ex(self, &name, &arg) {
             return res;
@@ -372,6 +376,10 @@ impl Editor {
         }
         #[cfg(feature = "brainfog")]
         if let Some(res) = crate::builtin::brainfog::ex(self, &name) {
+            return res;
+        }
+        #[cfg(feature = "preview")]
+        if let Some(res) = crate::builtin::preview::ex(self, &name, &arg) {
             return res;
         }
         if is("silent", 3) {

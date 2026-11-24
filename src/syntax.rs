@@ -224,6 +224,23 @@ pub static LANGS: &[Lang] = &[
         char_literal_only: false,
         markdown: false,
     },
+    // Mermaid diagrams (#36, `:Diagram`): the kinds of diagram and the
+    // words that open and close their parts.
+    Lang {
+        name: "mermaid",
+        exts: &["mmd", "mermaid"],
+        files: &[],
+        line_comment: &["%%"],
+        block_comment: None,
+        keywords: &[
+            "graph", "flowchart", "sequenceDiagram", "classDiagram", "stateDiagram", "erDiagram", "journey", "gantt", "pie", "quadrantChart", "requirementDiagram", "gitGraph", "mindmap", "timeline", "sankey", "xychart", "block",
+            "subgraph", "end", "direction", "participant", "actor", "loop", "alt", "else", "opt", "par", "and", "critical", "break", "rect", "note", "over", "activate", "deactivate", "class", "classDef", "style", "linkStyle", "click", "state", "section", "title",
+        ],
+        types: &["TB", "TD", "BT", "RL", "LR"],
+        quotes: &['"'],
+        char_literal_only: false,
+        markdown: false,
+    },
     Lang {
         name: "markdown",
         exts: &["md", "markdown"],
@@ -300,6 +317,8 @@ pub fn commentstring(ft: &str) -> String {
 pub fn indent(ft: &str) -> Option<(usize, usize, usize, bool)> {
     match ft {
         "hcl" | "terraform" => Some((2, 2, 2, true)),
+        // Neovim has 'softtabstop' -1 (that of 'shiftwidth').
+        "mermaid" => Some((4, 2, 2, true)),
         _ => None,
     }
 }
@@ -499,6 +518,15 @@ mod tests {
         let chars: Vec<char> = "resource \"x\" { count = 2 } // c".chars().collect();
         let t = highlight(lang, &chars, &mut false);
         assert_eq!((t[0], t[9], t[15], t[23], t[27]), (Tok::Keyword, Tok::Str, Tok::Keyword, Tok::Number, Tok::Comment));
+    }
+
+    #[test]
+    fn mermaid() {
+        assert_eq!((filetype(Path::new("a.mmd")), filetype(Path::new("b.mermaid"))), (Some("mermaid"), Some("mermaid")));
+        assert_eq!((commentstring("mermaid").as_str(), indent("mermaid")), ("%% %s", Some((4, 2, 2, true))));
+        let chars: Vec<char> = "graph LR %% c".chars().collect();
+        let t = highlight(for_filetype("mermaid").unwrap(), &chars, &mut false);
+        assert_eq!((t[0], t[6], t[9]), (Tok::Keyword, Tok::Type, Tok::Comment));
     }
 
     #[test]

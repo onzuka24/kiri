@@ -77,6 +77,9 @@ const fn link(to: &'static str) -> (Attr, &'static str) {
 const NONE: (Attr, &str) = link("");
 const BOLD: u8 = 1;
 const REVERSE: u8 = 32;
+const UNDERLINE: u8 = 4;
+const ITALIC: u8 = 16;
+const STRIKE: u8 = 64;
 
 macro_rules! groups {
     ($($name:ident = $def:expr,)*) => {
@@ -148,6 +151,23 @@ groups! {
     KiriSignError = c(0, 9, -1),
     KiriSignWarning = c(0, 11, -1),
     KiriSignInfo = c(0, 12, -1),
+    KiriPreviewHeading1 = c(BOLD, 13, -1),
+    KiriPreviewHeading2 = c(BOLD, 12, -1),
+    KiriPreviewHeading3 = c(BOLD, 10, -1),
+    KiriPreviewHeading4 = c(BOLD, 11, -1),
+    KiriPreviewHeading5 = c(BOLD, 14, -1),
+    KiriPreviewHeading6 = c(BOLD, 7, -1),
+    KiriPreviewMarker = c(0, 8, -1),
+    KiriPreviewStrong = c(BOLD, -1, -1),
+    KiriPreviewEmphasis = c(ITALIC, -1, -1),
+    KiriPreviewStrike = c(STRIKE, -1, -1),
+    KiriPreviewCode = c(0, 11, 236),
+    KiriPreviewCodeBlock = c(0, -1, 235),
+    KiriPreviewLink = c(UNDERLINE, 12, -1),
+    KiriPreviewUrl = c(0, 8, -1),
+    KiriPreviewQuote = link("Comment"),
+    KiriPreviewImage = c(0, 14, -1),
+    KiriPreviewTableHead = c(BOLD, -1, -1),
 }
 
 const COUNT: usize = DEFAULT.len();

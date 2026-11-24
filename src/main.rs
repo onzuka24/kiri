@@ -252,6 +252,8 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
             let (w, h) = terminal::size()?;
             let (w, h) = (w as usize, h as usize);
             ed.resize(w, h);
+            #[cfg(feature = "preview")]
+            kiri::builtin::preview::refresh(&mut ed);
             let frame = render::build(&ed, w, h);
             term.draw(&mut out, &frame)?;
             if ed.quit {
