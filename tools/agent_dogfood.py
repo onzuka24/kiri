@@ -996,7 +996,11 @@ def main():
         # The fog clears: the diff for a person to look at, the files saved.
         fog = rpc(sock, "fog", clear=True)
         for f in fog["files"]:
-            rpc(sock, "save", path=f["path"])
+            try:
+                rpc(sock, "save", path=f["path"])
+            except RuntimeError as e:
+                # A scratch file of an agent, whose directory is gone.
+                log(f"not saved: {e}")
         open(os.path.join(results, "fog.diff"), "w").write(fog.get("diff") or "")
         log(f"{time.strftime('%H:%M:%S')} the fog cleared: " + ", ".join(f"{f['path']} +{f['added']} -{f['removed']}" for f in fog["files"]))
     try:

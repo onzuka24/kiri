@@ -70,6 +70,15 @@ fn find() {
     assert_eq!(split_lang("gc@ja", "en,ja"), ("gc", vec!["ja", "en"]));
     assert_eq!(split_lang(" @en ", "ja,en"), ("", vec!["en", "ja"]));
     assert_eq!(split_lang("a@b", "ja"), ("a@b", vec!["ja", "en"]));
+    // A name on the feature's page and in a list: the feature's page.
+    let real = index();
+    for lang in ["en", "ja"] {
+        for (q, page) in [(":Fog", "fog.md"), (":Gaslight", "fog.md"), ("'deepfog'", "fog.md"), (":Git", "builtins.md"), (":Preview", "builtins.md"), ("'imeauto'", "builtins.md"), (":s", "ex.md"), ("'ts'", "options.md")] {
+            let t = real.find(q, &langs(lang));
+            assert_eq!(t.len(), 1, "{q}");
+            assert_eq!(real.docs[real.topics[t[0]].doc].1, page, "{q} {lang}");
+        }
+    }
 }
 
 fn editor() -> Editor {
@@ -211,7 +220,10 @@ fn all_sources() -> Vec<(String, String)> {
 /// Every option `:set` takes, by its whole name: the arms of the `opt`s.
 fn options() -> BTreeSet<String> {
     let re = regex::Regex::new(r#"=> \("([a-z]+)", Opt::"#).unwrap();
-    all_sources().iter().flat_map(|(_, s)| re.captures_iter(s).map(|c| c[1].to_string()).collect::<Vec<_>>()).collect()
+    let mut v: BTreeSet<String> = all_sources().iter().flat_map(|(_, s)| re.captures_iter(s).map(|c| c[1].to_string()).collect::<Vec<_>>()).collect();
+    // Set in ex.rs (the buffer's line ends), not through an `opt`.
+    v.insert("fileformat".into());
+    v
 }
 
 fn source(file: &str) -> String {
@@ -291,12 +303,11 @@ fn every_topic_names_something_kiri_takes() {
     let main = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs")).unwrap();
     let bridge = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/plugin/kiri_mcp.py")).unwrap();
     let rpc = ["rpc.rs", "server.rs"].map(source).concat();
-    let mut set = crate::settings::Settings::default();
     let mut bad = BTreeSet::new();
     for lang in LANGS {
         for (n, written, file) in topic_names(index(), lang) {
             let ok = match &n {
-                Name::Opt(o) => set.opt(o).is_some(),
+                Name::Opt(o) => option_name(o).is_some(),
                 Name::Other(o) if o.starts_with("--") => main.contains(&format!("\"{o}\"")),
                 Name::Other(o) if o.starts_with("kiri_") => bridge.contains(&format!("\"{o}\"")),
                 Name::Other(o) => {

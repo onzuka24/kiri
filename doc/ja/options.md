@@ -127,7 +127,7 @@
 
 文字列、バッファごと。ファイルを開いたときに名前から決まります（名前は Neovim と同じ。`rust`、`typescript` など）。変えると構文の色と `commentstring` が変わり、`FileType` の自動コマンドが走ります。
 
-### 改行 'fileformat' 'ff'
+### 改行 `'fileformat'` `'ff'`
 
 文字列、バッファごと。`unix`（LF）か `dos`（CRLF）。読んだファイルの改行のまま書き、変えると変更ありになります。
 

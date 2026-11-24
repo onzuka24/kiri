@@ -153,6 +153,16 @@ pub fn name_of(s: &str) -> Name {
 }
 
 /// A line with its code spans as their text.
+/// The whole name of option `o` (`'ts'` is `'tabstop'`), or None when
+/// `:set` does not take it. 'fileformat' is the buffer's `crlf`, set in
+/// `ex.rs` rather than through `Settings::opt`.
+pub fn option_name(o: &str) -> Option<String> {
+    if matches!(o, "fileformat" | "ff") {
+        return Some("fileformat".into());
+    }
+    crate::settings::Settings::default().opt(o).map(|(full, _)| full.to_string())
+}
+
 fn plain(line: &str) -> String {
     let c: Vec<char> = line.chars().collect();
     let mut out = String::new();
@@ -221,16 +231,23 @@ impl<'a> Index<'a> {
         let mut q = name_of(query);
         // An option's short name is the option (`'ts'`).
         if let Name::Opt(o) = &q {
-            if let Some((full, _)) = crate::settings::Settings::default().opt(o) {
-                q = Name::Opt(full.to_string());
+            if let Some(full) = option_name(o) {
+                q = Name::Opt(full);
             }
         }
         let lower = query.to_lowercase();
         for lang in langs {
             let here: Vec<usize> = (0..self.topics.len()).filter(|&t| self.docs[self.topics[t].doc].0 == *lang).collect();
             // The best of several: the topic it is the first name of, then
-            // a topic outside the contents.
-            let exact = here.iter().filter_map(|&t| self.topics[t].names.iter().position(|n| same(&q, &name_of(n))).map(|p| (p, self.docs[self.topics[t].doc].1 == "index.md", t))).min();
+            // the page of the feature (`fog.md` for `:Fog`) before the
+            // contents, and both before the lists of keys, Ex commands and
+            // options (which have every name, some only to point to a page).
+            let rank = |doc: usize| match self.docs[doc].1 {
+                "keys.md" | "ex.md" | "options.md" => 2,
+                "index.md" => 1,
+                _ => 0,
+            };
+            let exact = here.iter().filter_map(|&t| self.topics[t].names.iter().position(|n| same(&q, &name_of(n))).map(|p| (p, rank(self.topics[t].doc), t))).min();
             if let Some((_, _, t)) = exact {
                 return vec![t];
             }

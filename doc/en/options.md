@@ -127,7 +127,7 @@ String, per buffer. How `gc` writes a comment, `%s` for the line (`// %s`; with 
 
 String, per buffer. Set from the file's name when it is opened (names as in Neovim: `rust`, `typescript`, ...). Changing it changes the syntax colours and 'commentstring', and runs the `FileType` autocommands.
 
-### Line ends 'fileformat' 'ff'
+### Line ends `'fileformat'` `'ff'`
 
 String, per buffer: `unix` (LF) or `dos` (CRLF). A file is written with the line ends it was read with; changing this marks the buffer changed.
 
