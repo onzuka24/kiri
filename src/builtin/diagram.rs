@@ -9,8 +9,10 @@
 //! 'diagramtext' draws a diagram as text, for the Markdown preview
 //! (`Editor::diagram_text`).
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -43,6 +45,10 @@ struct Done {
     res: Result<(), Option<String>>,
 }
 
+/// A text drawing for the thread: its key, the program, the source, the
+/// cache file.
+type TextJob = (u64, String, String, PathBuf);
+
 #[derive(Default)]
 pub struct Diagrams {
     thread: Option<(Sender<Job>, Receiver<Done>)>,
@@ -53,11 +59,25 @@ pub struct Diagrams {
     /// program failed (not run again until the source or the program
     /// changes).
     texts: RefCell<HashMap<u64, Option<Vec<String>>>>,
+    /// With a screen, text drawings run on a thread of their own (made
+    /// the first time): the keys sent to it and not drawn yet, and the
+    /// number of drawings it has finished (the preview is made again when
+    /// that changes; `Diagrams::text_gen`).
+    texter: RefCell<Option<Sender<TextJob>>>,
+    pending: RefCell<HashSet<u64>>,
+    done: Arc<AtomicU64>,
+    seen: Cell<u64>,
     /// The cache directory, when not the usual one (tests).
     pub dir: Option<PathBuf>,
 }
 
 impl Diagrams {
+    /// How many text drawings the thread has finished: what the preview
+    /// compares to know a mermaid block's drawing came.
+    pub fn text_gen(&self) -> u64 {
+        self.done.load(Ordering::Relaxed)
+    }
+
     fn cache(&self) -> PathBuf {
         self.dir.clone().unwrap_or_else(|| {
             std::env::var_os("XDG_CACHE_HOME")
@@ -290,6 +310,40 @@ impl Editor {
     /// The lines of `src` drawn as text by 'diagramtext', for the Markdown
     /// preview: None when it is not set or fails (the preview then shows
     /// the source). Kept in the cache directory and for the session.
+    /// Send a text drawing to the thread, unless it is there already.
+    fn diagram_text_later(&self, k: u64, prg: &str, src: &str, file: PathBuf) {
+        let d = &self.diagrams;
+        // Something finished since: what was waiting may be asked again.
+        if d.seen.get() != d.text_gen() {
+            d.seen.set(d.text_gen());
+            d.pending.borrow_mut().clear();
+        }
+        if !d.pending.borrow_mut().insert(k) {
+            return;
+        }
+        let mut tx = d.texter.borrow_mut();
+        let tx = tx.get_or_insert_with(|| {
+            let (tx, rx) = mpsc::channel::<TextJob>();
+            let (done, wake) = (d.done.clone(), self.waker.clone());
+            std::thread::spawn(move || {
+                while let Ok(mut job) = rx.recv() {
+                    // Only the newest of what waits: typing makes many.
+                    for j in rx.try_iter() {
+                        job = j;
+                    }
+                    let (_, prg, src, file) = job;
+                    draw_text(&prg, &src, &file);
+                    done.fetch_add(1, Ordering::Relaxed);
+                    if let Some(w) = &wake {
+                        w();
+                    }
+                }
+            });
+            tx
+        });
+        let _ = tx.send((k, prg.to_string(), src.to_string(), file));
+    }
+
     pub fn diagram_text(&self, src: &str) -> Option<Vec<String>> {
         let prg = &self.set.diagramtext;
         if prg.trim().is_empty() {
@@ -301,17 +355,30 @@ impl Editor {
         }
         let dir = self.diagrams.cache();
         let file = dir.join(format!("{k:016x}.txt"));
-        let text = fs::read_to_string(&file).ok().or_else(|| {
-            let out = sh(prg, Some(src)).ok().filter(|o| !o.trim().is_empty())?;
-            if fs::create_dir_all(&dir).is_ok() {
-                let _ = fs::write(&file, &out);
+        let text = match fs::read_to_string(&file) {
+            Ok(t) => Some(t),
+            // With a screen, never make the typing wait for the program
+            // (the preview is made again on each key): draw on the thread
+            // and show the source until it is done.
+            Err(_) if self.waker.is_some() => {
+                self.diagram_text_later(k, prg, src, file);
+                return None;
             }
-            Some(out)
-        });
+            Err(_) => draw_text(prg, src, &file),
+        };
         let lines = text.map(|t| t.lines().map(String::from).collect());
         self.diagrams.texts.borrow_mut().insert(k, lines.clone());
         lines
     }
+}
+
+/// Draw `src` as text with `prg` into the cache file `file`.
+fn draw_text(prg: &str, src: &str, file: &Path) -> Option<String> {
+    let out = sh(prg, Some(src)).ok().filter(|o| !o.trim().is_empty())?;
+    if file.parent().is_some_and(|d| fs::create_dir_all(d).is_ok()) {
+        let _ = fs::write(file, &out);
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -460,6 +527,32 @@ mod tests {
         assert_eq!(f.diagram_text("graph LR\na --> b\n"), Some(vec!["from the cache".to_string()]));
         e.set.diagramtext = "exit 1".into();
         assert_eq!(e.diagram_text("graph LR\n"), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// With a screen, the typing never waits for 'diagramtext': the first
+    /// ask gives None at once and the drawing comes later, waking the
+    /// screen's loop.
+    #[test]
+    fn text_later() {
+        let dir = tmp("later");
+        let mut e = ed(&dir);
+        let woken = Arc::new(AtomicU64::new(0));
+        let w = woken.clone();
+        e.waker = Some(Arc::new(move || {
+            w.fetch_add(1, Ordering::Relaxed);
+        }));
+        e.set.diagramtext = "sleep 0.3; tr a-z A-Z".into();
+        let t = std::time::Instant::now();
+        assert_eq!(e.diagram_text("graph TD\n"), None);
+        assert_eq!(e.diagram_text("graph TD\n"), None);
+        assert!(t.elapsed() < std::time::Duration::from_millis(200), "waited for the program");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while e.diagrams.text_gen() == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!((e.diagrams.text_gen(), woken.load(Ordering::Relaxed)), (1, 1));
+        assert_eq!(e.diagram_text("graph TD\n"), Some(vec!["GRAPH TD".to_string()]));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

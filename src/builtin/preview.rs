@@ -966,8 +966,9 @@ struct Preview {
     win: usize,
     buf: usize,
     /// What it was made from: the source (`Buffer::id`), its version, the
-    /// width.
-    made: Option<(usize, u64, usize)>,
+    /// width, and the number of mermaid text drawings finished (one that
+    /// comes in makes it again).
+    made: Option<(usize, u64, usize, u64)>,
     /// The preview buffer's version once made: another one means it was
     /// changed.
     own: u64,
@@ -1033,6 +1034,16 @@ fn alive(ed: &Editor, id: usize) -> bool {
 /// Before a frame: each preview of this tab page made again if its source
 /// changed (or it was changed), and scrolled to its source window's top.
 /// A preview whose window or source window was closed goes.
+fn diagram_gen(ed: &Editor) -> u64 {
+    #[cfg(feature = "diagram")]
+    return ed.diagrams.text_gen();
+    #[cfg(not(feature = "diagram"))]
+    {
+        let _ = ed;
+        0
+    }
+}
+
 pub fn refresh(ed: &mut Editor) {
     let mut k = 0;
     while k < ed.preview.0.len() {
@@ -1056,7 +1067,7 @@ pub fn refresh(ed: &mut Editor) {
         }
         let r = ed.win_rect(win);
         let width = r.text_w().saturating_sub(crate::window::gutter_width(&ed.bufs[pbi], &ed.set));
-        let made = (ed.bufs[sbi].id, ed.bufs[sbi].version, width);
+        let made = (ed.bufs[sbi].id, ed.bufs[sbi].version, width, diagram_gen(ed));
         let p = &ed.preview.0[k - 1];
         let stale = p.made != Some(made) || ed.bufs[pbi].version != p.own;
         if stale {
@@ -1081,7 +1092,7 @@ fn build(ed: &mut Editor, k: usize, sbi: usize, pbi: usize, width: usize) {
     let diagram = |_: &str| None;
     let ctx = Ctx { width, tabstop: src.opt.tabstop, dir: dir.as_deref(), diagram: &diagram };
     let mut doc = format(&lines, &ctx);
-    let made = (src.id, src.version, width);
+    let made = (src.id, src.version, width, diagram_gen(ed));
     let b = &mut ed.bufs[pbi];
     // Not edits for the other windows to follow: its window is scrolled
     // here.
