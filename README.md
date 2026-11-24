@@ -46,6 +46,8 @@ kiri file.rs
 
 バイナリはシンボリックリンクで置いているので、ビルドし直すとそのまま新しいものが使われます。`cargo clean` するとリンクの先が消えるので、もう一度ビルドします。
 
+`kiri` を打って `too many levels of symbolic links` と出るときは、`ln -sf` のリンク先と置き場所に同じパスを渡して、`target/release/kiri` が自分を指すリンクに置き換わっています（`ls -l target/release/kiri` で `->` が出ます）。`rm target/release/kiri` で消して `cargo build --release` し直してから、上の `ln -sf` を打ち直します。
+
 ### 更新と削除
 
 ```sh
