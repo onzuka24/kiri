@@ -121,7 +121,9 @@ pub(crate) mod tests {
 
     /// Tiny files of each format, made by hand: `(name, bytes, format,
     /// width and height)`.
-    pub(crate) fn samples() -> Vec<(&'static str, Vec<u8>, Format, Option<(u32, u32)>)> {
+    pub(crate) type Sample = (&'static str, Vec<u8>, Format, Option<(u32, u32)>);
+
+    pub(crate) fn samples() -> Vec<Sample> {
         let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
         png.extend([0, 0, 1, 2, 0, 0, 0, 3, 8, 6, 0, 0, 0]);
         // A JPEG with an APP0 segment before the frame.

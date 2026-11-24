@@ -327,7 +327,7 @@ mod tests {
         assert_eq!(hit(&m, "gc", true), "partial");
         assert!(hit(&m, "gc", false).starts_with("[Key(Plug), Key(Char('('))"));
         assert_eq!(hit(&m, "gcc", true), "[Cmd(\"echo 1|2\"), Key(Char('x'))]");
-        assert_eq!(hit(&m, "gx", true), "none");
+        assert_eq!(hit(&m, "gz", true), "none");
         // Each mode has its own table; the defaults are ordinary mappings.
         assert!(matches!(m.lookup(MapMode::Insert, &keys("gc"), false), Lookup::None));
         assert!(matches!(m.lookup(MapMode::Visual, &keys("gc"), false), Lookup::Full(_)));

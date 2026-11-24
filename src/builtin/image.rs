@@ -33,7 +33,7 @@ fn size_text(n: u64) -> String {
     match n {
         1 => "1 byte".into(),
         0..1024 => format!("{n} bytes"),
-        0..1048576 => format!("{:.1} KiB", n as f64 / 1024.0),
+        1024..1048576 => format!("{:.1} KiB", n as f64 / 1024.0),
         _ => format!("{:.1} MiB", n as f64 / 1048576.0),
     }
 }
@@ -369,7 +369,7 @@ mod tests {
             e.feed_str("<Esc>");
         }
         e.feed_str("u");
-        assert!(e.beeped && e.buf().text.to_string() == shown);
+        assert!(e.beeped && e.buf().text == shown.as_str());
         // Yanking and moving are as in any buffer.
         e.feed_str("ggjyy");
         assert_eq!(e.regs.get('"').unwrap().text, "PNG image, 258×3 pixels, 29 bytes\n");

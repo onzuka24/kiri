@@ -1032,8 +1032,9 @@ fn pictures() {
     let sent = picture::prepare(&mut e);
     assert!(sent.starts_with(&format!("{}\x1b_Ga=t,t=f,f=100,i=1,", picture::delete(1))), "{sent:?}");
     let f = build(&e, w, h);
-    let n = e.buf().line_count();
-    assert!(f.cells[n * w].sym.starts_with('\u{10EEEE}'), "{}", text(&f));
+    // (The first line, a long temporary path, may wrap.)
+    let n = (0..h).find(|&y| f.cells[y * w].sym.starts_with('\u{10EEEE}')).unwrap_or_else(|| panic!("{}", text(&f)));
+    assert!(n >= e.buf().line_count());
     assert_eq!(f.cells[n * w].style.fg, Some(Color::AnsiValue(1)));
     // 'imageprotocol' none: deleted, and the rows are as before.
     e.exec_ex("set imageprotocol=none").unwrap();
