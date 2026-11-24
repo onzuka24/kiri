@@ -22,7 +22,7 @@ serde_json = "1"
 # Vim built without it; options are still accepted, so one kirirc fits any
 # build.
 [features]
-default = ["explorer", "finder", "git", "diff", "quickfix", "gaslight", "brainfog", "fogofwar", "ime", "preview", "diagram"]
+default = ["explorer", "finder", "git", "diff", "quickfix", "gaslight", "brainfog", "fogofwar", "ime", "preview", "diagram", "image"]
 explorer = []          # #14 directory listings (:Explore, :Lexplore)
 finder = []            # #33 finding files and buffers in a popup (:Files, :Buffers)
 git = ["diff"]         # #15 :Git, :Gread, :Gwrite, :Git blame, :Gdiffsplit
@@ -34,6 +34,7 @@ fogofwar = []          # #41 :Fog, :FogOfWar
 ime = []               # #57 'imeauto'
 preview = []           # #35 Markdown preview (:Preview)
 diagram = []           # #36 Mermaid diagrams drawn by an external program (:Diagram)
+image = []             # #34 images: the image buffer, gx, pictures in the terminal (Ghostty, Kitty)
 
 [profile.release]
 lto = true
