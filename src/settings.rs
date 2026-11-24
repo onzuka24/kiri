@@ -88,6 +88,18 @@ pub struct Settings {
     /// Opening a file goes back to where its cursor was when it was last
     /// closed (#40, `builtin::brainfog`). kiri only; on.
     pub brainfog: bool,
+    /// The program that opens a file in another application (images and
+    /// diagrams of the previews, #34-#36; `builtin::open_external`): a
+    /// command, the path added after it. kiri only; `open` on macOS,
+    /// `xdg-open` elsewhere (`qlmanage -p`, `code`, ...).
+    pub openprg: String,
+    /// The program `:Diagram` draws a Mermaid diagram with (#36): `%i` is
+    /// the source file, `%o` the image. kiri only (`silent! set …`).
+    pub diagramprg: String,
+    /// A program that draws a Mermaid diagram as text from its standard
+    /// input (`mermaid-ascii`), for the Markdown preview (#36). kiri only;
+    /// empty: none.
+    pub diagramtext: String,
     /// The global values of the options each buffer has its own copy of:
     /// what a new buffer starts with.
     pub buf: BufOpts,
@@ -265,6 +277,9 @@ impl Default for Settings {
             humor: true,
             gaslight: true,
             brainfog: true,
+            openprg: if cfg!(target_os = "macos") { "open" } else { "xdg-open" }.into(),
+            diagramprg: "mmdc -i %i -o %o".into(),
+            diagramtext: String::new(),
             buf: BufOpts::default(),
             win: Default::default(),
         }
@@ -283,7 +298,7 @@ pub const ALL: &[&str] = &[
     "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir", "timeout", "timeoutlen", "softtabstop", "smarttab", "list", "listchars", "clipboard",
     "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks", "showagents",
     "makeprg", "errorformat", "lint", "signcolumn", "termguicolors", "imeauto", "imerestore", "imeabc", "imecmd",
-    "autoread", "humor", "gaslight", "brainfog",
+    "autoread", "humor", "gaslight", "brainfog", "openprg", "diagramprg", "diagramtext",
 ];
 
 /// A set of options that `:set` arguments can be applied to.
@@ -422,6 +437,9 @@ impl Options for Settings {
             "humor" => ("humor", Opt::Bool(&mut self.humor)),
             "gaslight" => ("gaslight", Opt::Bool(&mut self.gaslight)),
             "brainfog" => ("brainfog", Opt::Bool(&mut self.brainfog)),
+            "openprg" => ("openprg", Opt::Str(&mut self.openprg)),
+            "diagramprg" => ("diagramprg", Opt::Str(&mut self.diagramprg)),
+            "diagramtext" => ("diagramtext", Opt::Str(&mut self.diagramtext)),
             _ => return None,
         })
     }

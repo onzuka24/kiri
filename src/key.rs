@@ -45,6 +45,9 @@ pub enum Builtin {
     FindFiles,
     #[cfg(feature = "finder")]
     FindBuffers,
+    /// The Markdown preview of the window, opened or closed (#35).
+    #[cfg(feature = "preview")]
+    Preview,
 }
 
 impl Builtin {
@@ -58,6 +61,8 @@ impl Builtin {
         (Builtin::FindFiles, "kiri-find-files"),
         #[cfg(feature = "finder")]
         (Builtin::FindBuffers, "kiri-find-buffers"),
+        #[cfg(feature = "preview")]
+        (Builtin::Preview, "kiri-preview"),
     ];
 
     pub fn name(self) -> &'static str {

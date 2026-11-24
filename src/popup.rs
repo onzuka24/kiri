@@ -131,6 +131,8 @@ impl Editor {
         self.lint_take();
         #[cfg(feature = "finder")]
         self.finder_take();
+        #[cfg(feature = "diagram")]
+        self.diagram_take();
     }
 
     /// Open `p` over the windows.

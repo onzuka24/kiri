@@ -229,6 +229,13 @@ pub struct Editor {
     /// `builtin::gaslight`).
     #[cfg(feature = "gaslight")]
     pub gaslight: crate::builtin::gaslight::Gaslight,
+    /// The Markdown previews open (#35, `builtin::preview`).
+    #[cfg(feature = "preview")]
+    pub(crate) preview: crate::builtin::preview::Previews,
+    /// The Mermaid diagrams drawn, and the thread drawing them (#36,
+    /// `builtin::diagram`).
+    #[cfg(feature = "diagram")]
+    pub diagrams: crate::builtin::diagram::Diagrams,
 }
 
 /// A key (or `<Cmd>`) waiting in the typeahead.
@@ -368,6 +375,10 @@ impl Editor {
             fogs: Default::default(),
             #[cfg(feature = "gaslight")]
             gaslight: Default::default(),
+            #[cfg(feature = "preview")]
+            preview: Default::default(),
+            #[cfg(feature = "diagram")]
+            diagrams: Default::default(),
         }
     }
 
@@ -857,6 +868,8 @@ impl Editor {
         self.lint_written(i);
         #[cfg(feature = "gaslight")]
         crate::builtin::gaslight::written(&mut self.bufs[i]);
+        #[cfg(feature = "diagram")]
+        self.diagram_written(i);
         let dir = self.undo_dir();
         let undofile = self.set.undofile;
         let b = &mut self.bufs[i];
@@ -947,6 +960,19 @@ impl Editor {
         // `<CR>` in a blame window shows the commit of the line.
         #[cfg(feature = "git")]
         if key == Key::Enter && self.pending.is_empty() && crate::builtin::git::blame_enter(self) {
+            return;
+        }
+        // The Markdown preview: opened or closed; `<CR>` on an image in it.
+        #[cfg(feature = "preview")]
+        if key == Key::Builtin(crate::key::Builtin::Preview) {
+            self.pending.clear();
+            if let Err(e) = crate::builtin::preview::toggle(self) {
+                self.error(e);
+            }
+            return;
+        }
+        #[cfg(feature = "preview")]
+        if key == Key::Enter && self.pending.is_empty() && crate::builtin::preview::enter(self) {
             return;
         }
         self.pending.push(key);

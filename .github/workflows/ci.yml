@@ -72,3 +72,5 @@ jobs:
         run: python3 tools/vim_compat.py --vim "$HOME/vim/bin/vim" --nvim "$HOME/nvim-linux-x86_64/bin/nvim" target/release/kiri
       - name: MCP bridge (plugin/kiri_mcp.py)
         run: python3 tools/kiri_mcp_test.py target/release/kiri
+      - name: The view in the browser (tools/kiri_view.py)
+        run: python3 tools/kiri_view_test.py target/release/kiri

@@ -464,6 +464,27 @@ fn popup() {
         "",
     ], (8, 3));
 }
+/// `:Diagram` without its program (#36): the Mermaid source in a popup and
+/// how to get the program on the message line, not an error. The source
+/// has its colours.
+#[cfg(feature = "diagram")]
+#[test]
+fn diagram_missing() {
+    let e = ed("graph TD\n  a --> b", 48, 8, ":set nonu ft=mermaid diagramprg=/no/such/mmdc<CR>:Diagram<CR>");
+    let f = check(&e, &[
+        "graph TD",
+        "  a ┌─ Mermaid ────────────────────────────┐",
+        "~   │ >                                    │",
+        "~   │ graph TD                             │",
+        "~   │   a --> b                            │",
+        "~   └──────────────────────────────── 2/2 ─┘",
+        " NORMAL  [No Name]      mermaid  unix  1:1  All",
+        "'diagramprg': /no/such/mmdc is not installed",
+    ], (8, 2));
+    assert!(!styles(&f, 7).contains('e'));
+    assert_eq!(&styles(&f, 0)[..5], "ccccc");
+}
+
 
 /// Tab pages: the tab line appears with the second one, and the windows
 /// move down a row. The label has the number of windows, `+` for a modified
@@ -874,3 +895,79 @@ fn brain_fog() {
     assert_eq!((rows[7], rows[13]), ("one", "1 thing is waiting for you behind the fog"));
     assert_eq!(f.cursor, (0, 0));
 }
+
+/// The text of the window that is not the active one (the preview), and
+/// its rectangle's left column.
+#[cfg(feature = "preview")]
+fn preview_pane(e: &Editor, f: &Frame) -> Vec<String> {
+    let id = e.wins.iter().find(|w| w.id != e.win).expect("a preview window").id;
+    let r = e.win_rect(id);
+    (r.y..r.y + r.text_h())
+        .map(|y| f.cells[y * f.w + r.x..y * f.w + r.x + r.text_w()].iter().map(|c| c.sym.as_str()).collect::<String>().trim_end().to_string())
+        .collect()
+}
+
+/// The Markdown preview (#35): headings with their level, nested and
+/// numbered lists, on the right of the source.
+#[cfg(feature = "preview")]
+#[test]
+fn preview_headings_and_lists() {
+    let mut e = ed("# Title\n## Sub *it*\n- a\n  - b\n1. one\n1. two", 60, 10, ":set nonu<CR>:Preview<CR>");
+    kiri::builtin::preview::refresh(&mut e);
+    let f = build(&e, 60, 10);
+    assert_eq!(preview_pane(&e, &f)[..7], ["# Title", "## Sub it", "• a", "  ◦ b", "1. one", "2. two", "~"]);
+    let id = e.wins.iter().find(|w| w.id != e.win).unwrap().id;
+    let x = e.win_rect(id).x;
+    let cell = |x: usize, y: usize| f.cells[y * 60 + x].style;
+    // The heading bold in its level's colour, its `#` grey; the emphasis
+    // in italics.
+    assert_eq!((cell(x + 2, 0).fg, cell(x + 2, 0).bold), (Some(Color::Magenta), true));
+    assert_eq!((cell(x, 0).fg, cell(x + 3, 1).fg), (Some(Color::DarkGrey), Some(Color::Blue)));
+    assert!(cell(x + 7, 1).italic && cell(x + 7, 1).bold);
+    // The cursor stays in the source.
+    assert_eq!(f.cursor, (0, 0));
+    assert!(text(&f).contains("[preview [No Name]]"));
+}
+
+/// A table with full-width characters lined up, and a code block in its
+/// language's colours on a background.
+#[cfg(feature = "preview")]
+#[test]
+fn preview_table_and_code() {
+    let mut e = ed("| 名前 | n |\n|--|--:|\n| 日本語 | 1 |\n\n```rust\nlet x = 1;\n```", 60, 10, ":set nonu<CR>:Preview<CR>");
+    kiri::builtin::preview::refresh(&mut e);
+    let f = build(&e, 60, 10);
+    assert_eq!(preview_pane(&e, &f)[..6], ["名前   │ n", "───────┼──", "日本語 │ 1", "", "  rust", "  let x = 1;"]);
+    let id = e.wins.iter().find(|w| w.id != e.win).unwrap().id;
+    let x = e.win_rect(id).x;
+    let cell = |x: usize, y: usize| f.cells[y * 60 + x].style;
+    assert!(cell(x, 0).bold);
+    assert_eq!((cell(x + 2, 5).fg, cell(x + 2, 5).bg), (Some(Color::Magenta), Some(Color::AnsiValue(235))));
+    assert_eq!(cell(x + 13, 5).bg, Some(Color::AnsiValue(235)));
+}
+
+/// This repository's README.md and CLAUDE.md: the preview is made, drawn
+/// and scrolled without a panic, and its map from source lines never goes
+/// back.
+#[cfg(feature = "preview")]
+#[test]
+fn preview_of_this_repository() {
+    for name in ["README.md", "CLAUDE.md"] {
+        let mut e = ed("", 100, 40, "");
+        e.open(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name)).unwrap();
+        e.exec_ex("Preview").unwrap();
+        let src = e.buf().id;
+        let n = e.buf().line_count();
+        for keys in ["", "50%", "G", "gg"] {
+            e.feed_str(keys);
+            kiri::builtin::preview::refresh(&mut e);
+            build(&e, 100, 40);
+        }
+        let id = e.wins.iter().find(|w| w.id != e.win).unwrap().buf;
+        let doc = kiri::builtin::preview::doc(&e, e.bufs[id].id).expect("a preview");
+        assert_eq!(doc.map.len(), n, "{name}");
+        assert!(doc.map.windows(2).all(|w| w[0] <= w[1]), "{name}");
+        assert_eq!(e.buf().id, src);
+    }
+}
+

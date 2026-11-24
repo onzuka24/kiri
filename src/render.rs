@@ -120,7 +120,7 @@ impl Frame {
 }
 
 /// The highlight group of a syntax token (none for plain text).
-fn tok_hl(t: Tok) -> Option<Hl> {
+pub(crate) fn tok_hl(t: Tok) -> Option<Hl> {
     Some(match t {
         Tok::Normal => return None,
         Tok::Keyword => Hl::Keyword,
@@ -424,6 +424,9 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
     let entries = ed.explorer.line_kinds(b.id);
     #[cfg(not(feature = "explorer"))]
     let entries: Vec<(bool, bool)> = Vec::new();
+    // A Markdown preview (#35): its colours, per line.
+    #[cfg(feature = "preview")]
+    let preview = crate::builtin::preview::doc(ed, b.id);
     let visual = (active && matches!(ed.mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock)).then(|| ed.visual_bounds());
     let block = (active && ed.mode == Mode::VisualBlock).then(|| ed.block());
     let inc_match = if active { ed.inc_match } else { None };
@@ -525,6 +528,13 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
                         styles[i] = diff_top.map_or(st, |d| st.over(d));
                     }
                 }
+            }
+        }
+        #[cfg(feature = "preview")]
+        for &(s, e, h) in preview.and_then(|d| d.spans.get(l)).map_or(&[][..], |v| v) {
+            let top = pal.get(h);
+            for st in styles.iter_mut().take(e.min(len + 1)).skip(s) {
+                *st = st.over(top);
             }
         }
         // Deep fog: lines changed from outside are in fog, their text still

@@ -6,6 +6,8 @@
 #[cfg(feature = "brainfog")]
 pub mod brainfog;
 pub mod comment;
+#[cfg(feature = "diagram")]
+pub mod diagram;
 #[cfg(feature = "diff")]
 pub mod diffview;
 #[cfg(feature = "explorer")]
@@ -21,6 +23,8 @@ pub mod git;
 pub mod highlight;
 #[cfg(feature = "ime")]
 pub mod ime;
+#[cfg(feature = "preview")]
+pub mod preview;
 #[cfg(feature = "quickfix")]
 pub mod quickfix;
 
@@ -36,6 +40,8 @@ const GATED: &[Gated] = &[
     ("gaslight", cfg!(feature = "gaslight"), &[("checktime", 6)], &["Gaslight"]),
     ("explorer", cfg!(feature = "explorer"), &[], &["Explore", "Lexplore"]),
     ("finder", cfg!(feature = "finder"), &[], &["Files", "Buffers"]),
+    ("diagram", cfg!(feature = "diagram"), &[], &["Diagram"]),
+    ("preview", cfg!(feature = "preview"), &[], &["Preview"]),
     ("quickfix", cfg!(feature = "quickfix"), &[("cc", 2), ("cnext", 2), ("cNext", 2), ("cprevious", 2), ("crewind", 2), ("clist", 2), ("cfirst", 4), ("clast", 3), ("copen", 4), ("cclose", 3), ("make", 3)], &[]),
 ];
 
@@ -54,8 +60,50 @@ pub fn missing(name: &str) -> Option<String> {
     None
 }
 
+/// Open `path` in another application with 'openprg' (its words, then the
+/// path), without waiting: Terminal.app shows no images, so the previews'
+/// images and diagrams go there (#34-#36). A thread waits for the program
+/// so that it leaves no zombie; what it prints is dropped (it would land
+/// on the screen).
+pub fn open_external(prg: &str, path: &std::path::Path) -> Result<(), String> {
+    let mut words = prg.split_whitespace();
+    let Some(cmd) = words.next() else { return Err("openprg is empty".into()) };
+    let null = std::process::Stdio::null;
+    let mut child = std::process::Command::new(cmd)
+        .args(words)
+        .arg(path)
+        .stdin(null())
+        .stdout(null())
+        .stderr(null())
+        .spawn()
+        .map_err(|e| format!("openprg: {cmd}: {e}"))?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    /// 'openprg' gets the path as its last argument, and kiri does not
+    /// wait for it.
+    #[test]
+    fn open_external() {
+        let dir = std::env::temp_dir().join(format!("kiri-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (out, img) = (dir.join("out"), dir.join("a b.png"));
+        let script = dir.join("opener");
+        std::fs::write(&script, format!("#!/bin/sh\nprintf '%s|%s' \"$1\" \"$2\" > '{}.tmp' && mv '{0}.tmp' '{0}'\n", out.display())).unwrap();
+        let prg = format!("sh {} -x", script.display());
+        assert_eq!(super::open_external(&prg, &img), Ok(()));
+        let t = std::time::Instant::now();
+        while !out.exists() && t.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), format!("-x|{}", img.display()));
+        assert!(super::open_external("", &img).is_err());
+        assert!(super::open_external("/no/such/opener", &img).unwrap_err().starts_with("openprg: /no/such/opener: "));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn missing() {
         // Commands of every feature built, and commands of no feature.
@@ -148,6 +196,28 @@ mod tests {
         assert_eq!(e.open(&dir), Err(format!("\"{}\" is a directory", dir.display())));
         e.run_ex("nmap <Space>n <Plug>(kiri-explore-here)");
         e.feed_str("<Space>n");
+        assert!(e.beeped);
+    }
+
+    /// Without diagrams, the options are still there.
+    #[cfg(not(feature = "diagram"))]
+    #[test]
+    fn without_diagram() {
+        let mut e = crate::editor::Editor::new();
+        assert_eq!(e.exec_ex("set diagramprg=true diagramtext=cat"), Ok(()));
+        assert_eq!(e.exec_ex("Diagram"), Err("Diagram is not in this build of kiri (feature diagram)".into()));
+    }
+
+    /// Without the preview, `:Preview` and its key fail; 'openprg' is
+    /// still an option (the diagrams use it too).
+    #[cfg(not(feature = "preview"))]
+    #[test]
+    fn without_preview() {
+        let mut e = crate::editor::Editor::new();
+        assert_eq!(e.exec_ex("Preview"), Err("Preview is not in this build of kiri (feature preview)".into()));
+        assert_eq!(e.exec_ex("set openprg=code"), Ok(()));
+        e.run_ex("nmap <Space>p <Plug>(kiri-preview)");
+        e.feed_str("<Space>p");
         assert!(e.beeped);
     }
 

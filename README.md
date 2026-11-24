@@ -18,7 +18,7 @@ cargo build --release          # target/release/kiri（約 2MB、依存は cross
 cargo test                     # 単体テスト 132 件（画面のスナップショット、ランダムな入力を含む）
 ```
 
-組み込みの機能の多くは Cargo の feature で、既定のビルドにはすべて入っています（`explorer` `git` `diff` `quickfix` `gaslight` `brainfog` `fogofwar` `ime`。中身は [Cargo.toml](Cargo.toml)）。`cargo build --release --no-default-features` で全部を外した一番小さい kiri になり、`--no-default-features --features git,quickfix` のように要るものだけを入れられます。外した機能のコマンドは、Vim にもあるもの（`:make` など）は Vim と同じ `E319` で、kiri だけのもの（`:Git` など）はどの feature がないかを言って失敗します。オプションは `:set` で受け付けて何もしないので、同じ kirirc をどのビルドでも使えます。
+組み込みの機能の多くは Cargo の feature で、既定のビルドにはすべて入っています（`explorer` `git` `diff` `quickfix` `gaslight` `brainfog` `fogofwar` `ime` `diagram` `preview`。中身は [Cargo.toml](Cargo.toml)）。`cargo build --release --no-default-features` で全部を外した一番小さい kiri になり、`--no-default-features --features git,quickfix` のように要るものだけを入れられます。外した機能のコマンドは、Vim にもあるもの（`:make` など）は Vim と同じ `E319` で、kiri だけのもの（`:Git` など）はどの feature がないかを言って失敗します。オプションは `:set` で受け付けて何もしないので、同じ kirirc をどのビルドでも使えます。
 
 | オプション | 内容 |
 |---|---|
@@ -73,11 +73,14 @@ nmap <leader>b <Plug>(kiri-find-buffers)
 - **ファイル**: 改行コード（LF / CRLF）を保持、末尾の改行の扱いは Vim と同じ（空のファイルと「空行 1 行」を区別する）、`:set fileformat=unix` / `dos` で変えられる、一時ファイルに書いてから rename する保存（シンボリックリンクの先と権限を保つ）、不正な UTF-8 は置換文字に変えて読み込む
 - **外で変わったファイル（gaslight）**: エージェントや `git checkout`、別のエディタが開いているファイルを変えたら知らせる。読んだとき・書いたときのファイルの時刻と大きさを覚えておき、バッファに切り替えたとき、端末にフォーカスが戻ったとき、`:checktime` のときに 1 回だけ調べる。変わっていて、バッファに変更がなければ読み直し（`autoread`、既定でオン。読み直しは `u` で戻せる）、そうでなければ Vim と同じ W11 / W12 / W13 の警告を出す。中身が同じなら（`touch` だけなら）黙っている。外で変わったファイルに `:w` で上書きするときは、Vim と同じく `(y/n)` で聞く（画面がないときはエラーにし、`:w!` で書ける）。`:Gaslight` は、読んだときの中身と今のファイルの差分と、ファイルと保存していない変更の差分を、それぞれ新しいタブページの差分モードで見せる。自動で調べるのは `gaslight`（kiri だけのオプション、既定でオン）で切れる。kiri のメッセージは `humor`（kiri だけ、既定でオン）で遊び心のある言い回しになり、切ると素っ気ない言い回しになる（Vim の警告の文はどちらでも変わらない）
 - **配色（`:colorscheme` / `:highlight`）**: 画面の色はすべて、Vim と同じ名前の強調グループ（`Normal` `Comment` `String` `Statement` `Type` `LineNr` `CursorLine` `StatusLine` `Search` `Visual` `NonText` `Whitespace` `DiffAdd` など）と、kiri だけのグループ（`KiriFog` 深い霧と `:Fog`、`KiriIdeographicSpace` 全角空白、`KiriMark` マーク、`KiriSignError` `KiriSignWarning` `KiriSignInfo` サイン、`KiriMarked` 一覧の印、`KiriModeNormal` などステータス行のモード）から取る。`:highlight {グループ} ctermfg= ctermbg= cterm= guifg= guibg= gui=`（`bold` `italic` `underline` `undercurl` `reverse` `standout` `strikethrough` `NONE`）、`:highlight {グループ}` で今の値を見る、`:highlight` で一覧、`:highlight clear [グループ]`、`:highlight[!] [default] link {グループ} {先}`。動きとエラーは Neovim と同じ。配色は組み込みの `default`（kiri のいつもの色）と `desert`（Neovim の desert と同じ色）で、`:colorscheme desert` で切り替え、`:colorscheme` で今の名前を見る。配色のファイル（Vim script / Lua）は読まない。`termguicolors` を入れると `gui` の色を 24 ビットの色で、切ると `cterm` の色（256 色の番号）で描く。既定は環境変数で決め、`COLORTERM` が `truecolor` / `24bit` ならオン、ターミナル.app ならオフ（端末には問い合わせない）。片方の色しかないグループはそちらで描き、`gui` の色しかないときは 256 色のうち最も近い色にする
-- **表示**: 長い行の折り返し（`wrap`、既定。全角文字が入らないセルは `>`、収まらない最後の行は `@@@`、画面より長い行の途中からの表示は `<<<` で、Neovim と同じ。`nowrap` なら横スクロール）、`list` と `listchars`（`eol` `tab` `trail` `lead` `space` `nbsp`。タブの上のカーソルは先頭のセルに置く）、行番号、相対行番号、シンタックスハイライト（Rust、C/C++、Go、JS/TS、Python、Elixir、sh、Lua、TOML、YAML、JSON、SQL、Terraform / HCL、Markdown、diff）、検索結果の強調、インクリメンタルサーチ、カーソル行の強調、前のフレームとの差分だけを描画（synchronized update でちらつかない）、モードごとのカーソル形状、ブラケットペースト
+- **表示**: 長い行の折り返し（`wrap`、既定。全角文字が入らないセルは `>`、収まらない最後の行は `@@@`、画面より長い行の途中からの表示は `<<<` で、Neovim と同じ。`nowrap` なら横スクロール）、`list` と `listchars`（`eol` `tab` `trail` `lead` `space` `nbsp`。タブの上のカーソルは先頭のセルに置く）、行番号、相対行番号、シンタックスハイライト（Rust、C/C++、Go、JS/TS、Python、Elixir、sh、Lua、TOML、YAML、JSON、SQL、Terraform / HCL、Markdown、Mermaid、diff）、検索結果の強調、インクリメンタルサーチ、カーソル行の強調、前のフレームとの差分だけを描画（synchronized update でちらつかない）、モードごとのカーソル形状、ブラケットペースト
 - **霧（`:Fog` / `:FogOfWar`）**: `:Fog` は、カーソルのある段落（空行で区切られた行）の外を霧に沈め（`KiriFog` の淡い色で、構文の色も淡くする）、カーソルについて動く。`:Fog indent` は段落の代わりに、カーソルの行と同じインデントのかたまりと、それを開く行・閉じる行（関数の本体と、その頭と終わり）を残す。ビジュアルモードで打つ（`:'<,'>Fog`）と、選んだ行の外を霧にする。もう一度 `:Fog` と打つと晴れる。`:FogOfWar` は、それから先、まだ画面に出ていない行を霧とし、画面に出た行を晴らす。読んだ割合はステータス行に `[read 62%]` と出る。読んだ後で変わった行は霧に戻る（エージェントが変えた行は、画面の中でも、人が次のキーを打つまで霧に沈んで見える）。記録は行の範囲で持ち、行の追加や削除についていく。もう一度打つと止まり、霧は晴れる。メッセージは `humor` に従う
 - **休憩の後に戻る（brain fog）**: 変更の履歴（`g;` で古い方へ、`g,` で新しい方へ、`:changes` で一覧）は Neovim と同じ規則で記録する（バッファごとに 100 件。近い場所の変更は 1 件にまとめ、行の追加や削除についていく）。`:BrainFog` は、今の状況を上の分割に出す: 最後に編集した場所（新しい順に、ファイル・行・その行の文）、保存していないバッファ、このセッションで足した TODO / FIXME の行、最後の検索と Ex コマンド、記録中のマクロ、最後の編集からの時間。項目の上で `<CR>` を押すと、そこへ移る。ファイルを閉じたとき（バッファを消したとき、kiri を終えたとき）にカーソルの位置と最後の編集の時刻を `~/.local/state/kiri/brainfog.json` に書き、次に開いたときにそこへ戻って「you were here 3 days ago」と知らせる。`brainfog`（kiri だけのオプション、既定でオン）で切れる。Neovim の ShaDa と同じく、`--clean`、`--embed`、`--headless` では読みも書きもしない
+- **Mermaid の図（`:Diagram`）**: `.mmd` / `.mermaid` のファイル（ファイルタイプ `mermaid`）なら全体を、Markdown ならカーソルのある ```` ```mermaid ```` のブロックを、`diagramprg`（kiri だけのオプション、既定は `mmdc -i %i -o %o`。`%i` は図の元のファイル、`%o` は画像）で PNG の画像にし、`openprg` のアプリで開く（ターミナル.app は端末の中に画像を出せないため）。描くのは別のスレッドで、その間は「drawing…」と出る。画像は `$XDG_CACHE_HOME/kiri/diagrams`（なければ `~/.cache/kiri/diagrams`）に、元とプログラムから作った名前で置くので、前に描いた図はすぐに開く。一度描いた `.mmd` のファイルは、書くたびに同じ画像へ描き直す（読み直すビューアならついてくる）。`mmdc` がなければ、エラーにせず、図の元をポップアップに出して入れ方（`npm i -g @mermaid-js/mermaid-cli`）を知らせる。`diagramtext`（kiri だけ、既定は空）に図を文字で描くプログラム（`mermaid-ascii` など。図の元を標準入力で受け取る）を書くと、Markdown のプレビューは図をその文字で見せる
 
-`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace deepfog showmarks showagents makeprg errorformat lint signcolumn termguicolors imeauto imerestore imeabc imecmd autoread humor gaslight brainfog scrollbind cursorbind diff`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` `deepfog` `showmarks` `showagents` `lint` `imeauto` `imerestore` `imeabc` `imecmd` `humor` `gaslight` `brainfog` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` のように書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
+- **Markdown のプレビュー（`:Preview`）**: 今のウィンドウの右に、そのバッファを整えて見せる読むだけのウィンドウを開く（`<Plug>(kiri-preview)`。既定のキーはない）。もう一度打つと（どちらのウィンドウでも）閉じる。見出し（段の数だけ `#` を残し、段ごとの色の太字）、強調・打ち消し・コード、リンク（文字の後に URL を淡く）、入れ子と番号のリスト、引用、横線、言語の色で塗ったコードのブロック、表示の幅で列をそろえた表（全角の文字も）を、端末で描ける形で見せる。画像 `![説明](path)` は「image: path (幅×高さ)」の 1 行になり（PNG / JPEG / GIF のヘッダーから読む）、その行で `<CR>` を打つと `openprg`（kiri だけのオプション。既定は macOS で `open`、ほかで `xdg-open`。`qlmanage -p` や `code` も使える）のアプリで開く。```` ```mermaid ```` のブロックは `diagramtext` があれば図を文字で描き、なければ元をコードとして見せる（`<CR>` で `:Diagram` と同じく画像を開く）。打つたびに作り直し（1 万行の Markdown で 1 回 3ms ほど）、元のウィンドウの先頭の行についてスクロールする。色は `KiriPreviewHeading1`〜`6` `KiriPreviewCode` `KiriPreviewLink` などのグループ
+
+`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace deepfog showmarks showagents makeprg errorformat lint signcolumn termguicolors imeauto imerestore imeabc imecmd autoread humor gaslight brainfog diagramprg diagramtext openprg scrollbind cursorbind diff`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` `deepfog` `showmarks` `showagents` `lint` `imeauto` `imerestore` `imeabc` `imecmd` `humor` `gaslight` `brainfog` `diagramprg` `diagramtext` `openprg` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` のように書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
 
 ## Vim との互換性の検証
 
@@ -213,7 +216,24 @@ claude mcp add kiri -- python3 /path/to/kiri/plugin/kiri_mcp.py --embed /path/to
 
 エージェントの編集にかかる時間は、エディタの速さではなく、道具を呼ぶ回数でほぼ決まります。そのため、1 回の呼び出しで多くの変更を済ませられる道具（`kiri_substitute`、`kiri_replace` の `edits`、`save`）を用意しています。実際の Claude Code（Sonnet）で測ると、1440 行のファイルの 20 か所を直す課題は、Claude Code の標準の道具（Read / Edit）で 35 秒・22 往復、kiri の道具で 10 秒・3 往復でした。テストを走らせながら 12 個の不具合を直す課題は、32 秒・20 往復に対して 21 秒・9 往復です。修正が 1 か所だけの課題では差がありません。1 つのファイルを複数のエージェントで分けても、速さの得は小さく、費用は 2 倍以上になりました（詳しくは #51）。測り方は [tools/agent_compare.py](tools/agent_compare.py) にあります。
 
-ブラウザから作業の様子を見る窓（#71）も、このプロトコルにつなぐ外側のプログラムとして作る予定です。Elixir（BEAM）で協働用のハブを作る案もありましたが、3 つのエージェントと人 1 人なら 1 つのソケットで足りたので、保留にしています（#7）。
+### ブラウザで霧を見る（kiri view）
+
+[tools/kiri_view.py](tools/kiri_view.py) は、`--listen` のセッションにつないで、作業の様子をブラウザに見せる窓です（#71。Python の標準ライブラリだけで動き、kiri 本体には何も足していません）。
+
+```sh
+python3 tools/kiri_view.py --open             # このディレクトリで動いているセッションにつなぐ
+python3 tools/kiri_view.py --socket /tmp/k.sock --port 8765
+```
+
+- **霧の地図**: セッションのファイルを 1 つずつ縦の列にして、行を細い線で描きます。変わった行は濃い霧に覆われ、30 秒かけて晴れていきます。誰が変えたかは出しません（#49）
+- **差分**: ファイルごとに、最後に保存してからの変更を unified 形式で出します（`:Gaslight` と同じ見方）
+- 上の欄に、深い霧（deep fog）の有無と、その中で変わったファイル、つながっているエージェント（名前、最後に触ったファイル、黙っている秒数）を出します。窓自身は `viewer` として名乗るので、エージェントの数には入りません
+- Markdown の ```` ```mermaid ```` のブロックと `.mmd` のファイルは、図にして描きます。mermaid.js は、描く図があるときにだけ CDN から（版は固定）読みます。`--mermaid PATH` で手元の `mermaid.min.js` を使えます
+- 起動のたびに作る合言葉（token）が URL に入っていて、それがない要求と、Host が `127.0.0.1` / `localhost` でない要求には答えません（ファイルの中身を流すため）
+
+見ている間も、エージェントの RPC はほとんど遅くなりません。窓は変わったバッファだけを読み直し（1 秒に 10 回まで）、差分は窓の側の Python で取ります。`python3 tools/kiri_view_test.py target/release/kiri --bench` で、画面つきの kiri への `edit` の往復を測ると、中央値で窓なし 124µs、窓あり 150µs でした。増えた分は、変更を知らせる相手がいるときに kiri が `changed` を作る費用で、何もしない購読者 1 つでも同じだけ増えます（145µs）。
+
+Elixir（BEAM）で協働用のハブを作る案もありましたが、3 つのエージェントと人 1 人なら 1 つのソケットで足りたので、保留にしています（#7）。
 
 ## 性能: 言語の置き換えで何が変わったか
 
