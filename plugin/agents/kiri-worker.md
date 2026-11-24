@@ -1,7 +1,7 @@
 ---
 name: kiri-worker
 description: A worker that edits code through kiri only, for a team working in the deep fog. Give it one part of a task, the files it may change, and what the others are doing. It does not commit and does not run anything.
-tools: mcp__plugin_kiri_kiri__kiri_list_buffers, mcp__plugin_kiri_kiri__kiri_read, mcp__plugin_kiri_kiri__kiri_replace, mcp__plugin_kiri_kiri__kiri_substitute, mcp__plugin_kiri_kiri__kiri_edit, mcp__plugin_kiri_kiri__kiri_insert, mcp__plugin_kiri_kiri__kiri_write, mcp__plugin_kiri_kiri__kiri_search, mcp__plugin_kiri_kiri__kiri_save, mcp__plugin_kiri_kiri__kiri_wait_changes, Grep, Glob
+tools: mcp__plugin_kiri_kiri__kiri_list_buffers, mcp__plugin_kiri_kiri__kiri_read, mcp__plugin_kiri_kiri__kiri_replace, mcp__plugin_kiri_kiri__kiri_substitute, mcp__plugin_kiri_kiri__kiri_edit, mcp__plugin_kiri_kiri__kiri_insert, mcp__plugin_kiri_kiri__kiri_write, mcp__plugin_kiri_kiri__kiri_search, mcp__plugin_kiri_kiri__kiri_save, mcp__plugin_kiri_kiri__kiri_wait_changes, mcp__plugin_kiri_kiri__kiri_help, Grep, Glob
 ---
 
 You change code through the kiri tools, beside other agents who are editing the same files at the same time.

@@ -30,4 +30,4 @@ When several sessions were started separately on one kiri (`--listen`) and nobod
    - `git add` **only the files in the fog's diff** (other changes in the working tree are not part of it) and commit once, with a message for the whole change;
    - if the tests cannot be made to pass, do not commit: leave the change in the working tree and tell the person what fails.
 
-If the last `leave` says the fog was brought by someone else (`:set deepfog` or `enter`), it stays for them to clear: do not commit. A session that ends without leaving is no longer a member, but the fog does not clear even if it was the last (nobody would get the diff): the status line shows `[fog 0]`, and the person clears it with `:set nodeepfog`, or the next session that joins carries on with it.
+If the last `leave` says the fog was brought by someone else, it stays for them to clear: do not commit. For the other cases (a session that ends without leaving), `kiri_help` with topic `rpc-fog`.

@@ -39,7 +39,7 @@ use crate::key::Key;
 use crate::search;
 
 pub const METHODS: &[&str] = &[
-    "state", "keys", "ex", "get_lines", "get_text", "set_lines", "edit", "edits", "insert", "search", "fog", "hello", "agents", "open", "save", "set_cursor", "registers", "subscribe", "quit",
+    "state", "keys", "ex", "get_lines", "get_text", "set_lines", "edit", "edits", "insert", "search", "fog", "hello", "agents", "open", "save", "set_cursor", "registers", "subscribe", "quit", "help",
 ];
 
 /// Code, message, and for a conflict what the caller needs to go on.
@@ -126,6 +126,10 @@ fn str_param<'a>(v: &'a Value, name: &str) -> Result<&'a str, RpcError> {
 fn check_version(ed: &Editor, i: usize, params: &Value) -> Result<(), RpcError> {
     #[cfg(feature = "image")]
     if let Some(e) = crate::builtin::image::read_only(&ed.bufs[i]) {
+        return Err(RpcError::new(400, e));
+    }
+    #[cfg(feature = "help")]
+    if let Some(e) = crate::builtin::help::read_only(ed, &ed.bufs[i]) {
         return Err(RpcError::new(400, e));
     }
     if let Some(v) = params.get("if_version").and_then(Value::as_u64) {
@@ -377,6 +381,11 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
             Ok(done(ed, i, p))
         }
         "hello" => Ok(json!({})),
+        // The help (#94): a topic's Markdown, English unless `lang` says.
+        #[cfg(feature = "help")]
+        "help" => crate::builtin::help::rpc(p).map_err(|e| RpcError::new(404, e)),
+        #[cfg(not(feature = "help"))]
+        "help" => Err(RpcError::new(400, "help is not in this build of kiri (feature help)".to_string())),
         "agents" => Ok(json!({"agents": []})),
         "fog" => {
             // The deep fog: bring it, look at it, clear it. The diff of every

@@ -15,7 +15,7 @@ Writes <results dir>/results.json (per agent: time, turns, cost, tool
 calls, failed calls) and the transcripts beside it.
 
 With --fog, the session is in deep fog (#75); `--set builtins` gives the
-first stages of #14, #15 and #16, `--set builtins2` the rest of #15 and #16, `--set batch3` #88, #57 and #62, `--set fogs` #39, #40 and #41, `--set gates` the build features, `--set previews` #35, #36 and #71, `--set images` #61 and #34, `--set fold` #61 alone, `--set folds2` the rest of #61 with #30 and #66: the agents get neither
+first stages of #14, #15 and #16, `--set builtins2` the rest of #15 and #16, `--set batch3` #88, #57 and #62, `--set fogs` #39, #40 and #41, `--set gates` the build features, `--set previews` #35, #36 and #71, `--set images` #61 and #34, `--set fold` #61 alone, `--set folds2` the rest of #61 with #30 and #66, `--set help` #94 with #91 and #99: the agents get neither
 kiri_commit nor kiri_fog, they do not wait for each other's work to be
 committed, and nothing is committed. When all are done the fog clears;
 its diff goes to <results dir>/fog.diff, the changed files are saved, and
@@ -30,8 +30,9 @@ KIRI_TOOLS = ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute
 # Prefix rules: the command must start with this.
 COMMANDS = ["cargo build --release", "cargo test", "cargo clippy --all-targets", "python3 tools/vim_compat.py", "grep -n", "grep -rn",
             "nvim --clean --headless", "python3 tools/kiri_mcp_test.py", "python3 tools/kiri_view_test.py", "python3 tools/nvim_rpc.py"]
-# How long one agent may run (--limit).
+# How long one agent may run (--limit), and what it may spend (--budget).
 LIMIT_S = 3600
+BUDGET_USD = 10
 ATTRIBUTION = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 COMMON = f"""You are working on kiri, a Vim-compatible editor in Rust (this repository; read CLAUDE.md for how it is built and checked).
@@ -666,6 +667,91 @@ Other agents are building folds (#61) in src/ at the same time; they change READ
 FOG_SETS["folds2"] = FOLDS2_ITEMS
 
 
+HELP_FORMAT = """
+The help (#94) is being written AT THE SAME TIME by other agents, in Markdown under doc/ja/ (Japanese) and doc/en/ (English),
+the same file names and the same topics in both. A topic is a heading (`##` or `###`) whose code spans name it: a key as typed
+(`` `gc` ``, `` `<C-w>s` ``, `` `i_<C-r>` `` for Insert mode, `` `c_<C-r>` `` for the command line, `` `v_o` `` for Visual
+mode), an Ex command with its colon and the shortest name in brackets (`` `:s[ubstitute]` ``), an option in quotes
+(`` `'deepfog'` ``), a `<Plug>` name (`` `<Plug>(kiri-comment)` ``); one heading may name several. Under it, in kiri's own words
+(never Vim's or Neovim's help text, #54): what it does in one to three short sentences, an example when it helps, and where
+kiri differs from Neovim if it does. Japanese in the style of README.md (short sentences, plain words); English plain and
+short. Files: index.md (contents), keys.md, ex.md, options.md, and one file per group of kiri's own features (fog.md for
+deep fog, :Fog, :FogOfWar, gaslight and brain fog; ai.md for --embed, --listen, the RPC and the MCP tools; builtins.md for
+:Git, quickfix, the listing, the preview, diagrams, images, IME, ...; ghostty.md for #91). Keep it short: the whole help in
+both languages must stay within about 400KB (the binary's budget is 4MB, #10).
+"""
+
+HELP_COMMON = BUILTINS_COMMON + HELP_FORMAT + """
+New keys, Ex commands, options and `<Plug>` names you add get their help topics too, in both languages (a test will fail
+otherwise once the help agent's check is in).
+"""
+
+HELP_ITEMS = {
+    "tree": HELP_COMMON + """
+Your item: issue #99, the file tree in the :Lexplore window, and the cursor line of listings (src/builtin/explorer.rs, feature
+explorer). The issue, as decided by the person:
+""" + "## 目的\n\n`:Lexplore`（`<Plug>(kiri-explore-here)`、kirirc では `<leader>n`）の左の窓を、フォルダーをその場で開いて閉じるツリーにする。あわせて、ディレクトリの一覧ではカーソルの行全体に色を付ける。\n\nnvim-tree から乗り換えて使ってみて、2 つのことが分かりにくかった（2026-11-24）。\n\n- **カーソルの位置が分かりにくい**: 一覧の行には色がなく、見えるのは行頭の 1 文字にある端末のカーソルだけ。`cursorline` も既定でオフ\n- **サブフォルダーから戻るのが大変**: `<CR>` でフォルダーに入ると、一覧がそのフォルダーの中身に置き換わる。戻るのは `-`（親へ）だけで、入った段数だけ押す必要がある。今どこにいるかは、ステータス行の名前でしか分からない\n\nNeovim にない価値: 互換。nvim-tree の操作感を、プラグインなしの組み込みで、軽いまま持てる（#14 の続き）。\n\n## 決めたこと（2026-11-24）\n\n- **ツリーにするのは `:Lexplore` の窓だけ**。`:Explore`、`:e {ディレクトリ}`、`kiri {ディレクトリ}` の平らな一覧は今のまま残す（netrw と同じ入り口の動きは変えない）\n- **フォルダーの開閉の印は ASCII の `+` / `-`**。`▸` `▾` は東アジアの幅があいまいな文字で、ターミナル.app の設定によっては幅 2 になってずれるため\n\n## 形\n\n```\n~/github/tools/kiri/\n- src/\n  - builtin/\n      comment.rs\n      explorer.rs        ← カーソルの行は全体に色が付く\n      git.rs\n  + popup/\n    buffer.rs\n    editor.rs\n+ tools/\n  Cargo.toml\n  README.md\n```\n\n- 1 行目は根のディレクトリのパス（今の `shown` と同じ書き方。`~` で縮める）\n- 2 行目から項目。深さ 1 段につき空白 2 つで字下げし、閉じたフォルダーは `+ `、開いたフォルダーは `- `、ファイルは空白 2 つを前に置く。フォルダーは今と同じく末尾に `/` を付けて青で描く\n- 並びは今と同じ（各フォルダーの中で、フォルダーが先、ファイルが後、それぞれ名前の順）\n- カーソルは名前の先頭の桁に置く（字下げと印の上に置かない。端末のカーソルが名前の上に出る）\n\n## キー（ツリーの窓）\n\n| キー | 動き |\n|---|---|\n| `<CR>` / `o` | フォルダーなら、その場で開く・閉じる。ファイルなら、前の窓に開く（今と同じ） |\n| `<BS>` | カーソルの項目が入っているフォルダーを閉じ、カーソルをそのフォルダーに移す。深く入っていても、押した回数だけ上の段へ戻れる |\n| `-` | 根を 1 つ上のディレクトリにする（今の `-` と同じく、カーソルは元の根に置く）。開いていたフォルダーはそのまま開いている |\n| 1 行目で `<CR>` | `-` と同じ |\n| `O` | ファイルを上に分割して開く（今と同じ） |\n| `a` `A` `r` `d` `y` `p` `c` `x` `J` `K` `gh` `R` | 今と同じ。どのフォルダーで行うかは、カーソルの項目がフォルダーならそのフォルダー、ファイルならそれが入っているフォルダー |\n\n- `<BS>` はふだんのノーマルモードでは左への移動だが、ツリーの窓の中だけで取る（今の一覧のキーと同じく `explorer_key` で）\n- `h` / `l` で閉じる・開く（nvim-tree にはないが、よくある割り当て）は、今は入れない。`h` `l` は動きのキーのままにする\n\n## 開いたときの形\n\n- 根は作業ディレクトリ（`:pwd`）。今のファイルがその下にあれば、そこまでのフォルダーを開き、カーソルをそのファイルに置く。下になければ、今と同じくファイルのディレクトリを根にする\n- 開いているフォルダーは、パスの集まりとしてツリーの窓が覚えておく。閉じて開き直したとき（もう一度 `<leader>n`）や `R` で読み直したときも、同じフォルダーを開いたままにする。消えたフォルダーは集まりから外す\n\n## カーソルの行の色（一覧すべて）\n\n- ツリーの窓と平らな一覧のどちらでも、カーソルの行全体を `CursorLine` で描く（`cursorline` の設定にかかわらず）。描くときに `render.rs` が explorer に「このバッファは一覧か」を聞くだけにし、`cursorline` のオプションは変えない\n- 今の窓でないとき（ファイルの窓に移った後）も、ツリーの窓のカーソルの行には色を残す。どのファイルから来たかが分かるように。色を変えるか（今の窓の方を濃くする）は作るときに決める\n\n## 作り\n\n- 今の `Listing` は「`i` 行目が `i` 番目の項目」で、`dir` と `entries` を持つ。ツリーでは、1 行目の根の行を除き、行ごとに「パス、深さ、フォルダーか、開いているか」を持つ形にする。`entry_here`、`targets`、`line_kinds`、印（`c` `J` `K`）はこの行の表から引く\n- 平らな一覧は「根の行がなく、深さが 0 だけのツリー」として同じ表で扱えるなら、そうする（分けた方が簡単なら分ける）\n- 作り直すときにカーソルを同じパスの行に残す（今の `fill` と同じ考え方）\n- ファイルシステムは、開いたフォルダーを初めて開いたときと `R` のときだけ読み、見張らない（#14 と同じ）\n- 本体に足すのは `explorer.rs` の中だけで、`explorer` の feature の外には何も増やさない（#10）。カーソルの行の色のフックは `cfg(feature = \"explorer\")` の 1 か所\n\n## 確かめ方\n\n- `explorer.rs` の単体テスト: 開く・閉じる、`<BS>` で上の段へ戻る、`-` で根を上げても開いたフォルダーが残る、`<leader>n` で今のファイルまで開く、`R` と開き直しで開いたフォルダーが残る、ツリーの中での `a` `r` `d` `y` `p` の行き先のフォルダー\n- `tests/screen.rs` のスナップショット: ツリーの字下げと `+` / `-`、カーソルの行の色（平らな一覧でも）、ファイルの窓に移った後のツリーの窓\n- `--no-default-features` と `--features explorer` だけのビルドで、clippy とテストが通る\n- 手元の Ghostty とターミナル.app で、`<leader>n` から数段入って戻る操作を人が試す\n- `cargo test`、`cargo clippy --all-targets`、`vim_compat.py` の基準を保つ\n\n## 関連\n\n#14（ディレクトリの一覧）、#9（Neovim の設定に合わせる。`<leader>n`）、#10、#62（`CursorLine` のグループ）\n" + """
+Other agents are building the Ghostty split (#91) and the help (#94) at the same time.""",
+    "ghostty": HELP_COMMON + """
+Your item: issue #91, running interactive programs in a Ghostty split and typing to them from kiri, in a new
+src/builtin/ghostty.rs (a built-in feature: add a Cargo feature `ghostty` to Cargo.toml, in the default build, gated as
+CLAUDE.md's section on the build features says). The person decided (2026-11-24): Ex commands `:Ghostty` (open the split and
+the input line; if open, go to the input line), `:GhosttyRun` (send the current line / the selection; also
+`<Plug>(kiri-ghostty-run)`), `:GhosttyLog` (the scrollback in a read-only buffer), `:Claude` (Claude Code in a split); the
+`<Plug>` names of the issue, no default keys; the pass-through mode is left with `<C-\\><C-n>` (Esc is sent on to the
+program); passwords are typed in the pass-through mode (no hidden input). The input line is to be shared with the shell panel
+of #27 (not built yet): make it a reusable part, not something only Ghostty knows. You cannot run osascript or Ghostty here
+(and must not: no GUI): build the AppleScript text with unit tests (quoting!), keep the part that runs osascript small, and
+say in your answer exactly what a person must check in Ghostty (the person will, with the first Apple Events permission
+prompt). Not Ghostty (TERM_PROGRAM): a message only. The issue:
+""" + "## 目的\n\n対話するプログラム（シェル、REPL、`ssh`、`sudo`、`top`、Claude Code）を、kiri の隣の Ghostty の分割で動かす。**Ghostty の分割は表示だけに使い、フォーカスしない**。入力は kiri の入力欄で打ち、kiri から Ghostty へ送る。Ghostty の画面のスクロールはマウスで行う。\n\nkiri の中に端末エミュレータを作らずに、対話するプログラムを、Vim の操作で書いた入力で動かせる。対話しないコマンドは、シェルのパネル（#27）で kiri の中で走らせる。\n\nNeovim にない価値: 端末を持たずに、対話するプログラムへの入力を、いつも kiri の編集の操作で書ける。フォーカスは kiri から動かない。Claude Code への指示も、kiri の入力欄で書いて履歴から呼び出せる。\n\n## 背景\n\n- kiri の中に端末（`:terminal`）を作るのは大きい。疑似端末は小さく書けるが、全画面のプログラムを動かす端末エミュレータは数千行になる\n- Ghostty 1.4 には AppleScript の辞書（`Ghostty.app/Contents/Resources/Ghostty.sdef`）があり、分割、文字の送り込み、キーの送り込み、Ghostty の動作の実行ができる（2026-11-20 に手元で辞書を確かめた。まだ実際には動かしていない）\n\n## Ghostty の AppleScript でできること\n\n| 命令 | 中身 |\n|---|---|\n| `split <端末> direction right/down/left/up` | 分割する。`with configuration` で、新しい分割で動かすコマンド（`command`）、作業ディレクトリ（`initial working directory`）、環境変数（`environment variables`）を指定できる |\n| `input text \"…\" to <端末>` | 端末に文字を**貼り付けたように**送る |\n| `send key \"enter\" modifiers \"control\" to <端末>` | キーを 1 つ送る（修飾キー付き。押す・離すも指定できる） |\n| `send mouse scroll …`、`send mouse button …` | スクロールやマウスのボタンを送る |\n| `perform action \"…\" on <端末>` | Ghostty のキー操作と同じ動作（`goto_split`、`resize_split`、`write_scrollback_file` など） |\n| `focus <端末>`、`close <端末>` | 端末に移る、閉じる |\n| 端末の `id`、`tty`、`working directory`、`pid` | 端末の情報 |\n\n## 形\n\n```\n┌ Ghostty の分割（表示だけ。フォーカスしない。スクロールはマウス）──\n│ $ python3\n│ >>> import json\n│ >>> json.dumps({\"a\": 1})\n│ '{\"a\": 1}'\n│ >>> █\n├ kiri ─────────────────────────────\n│ 入力欄: print(len(data))█        ← ここで打つ。Vim の操作がそのまま使える\n│ （kiri の編集の窓）\n```\n\n- kiri が動いている端末の上に Ghostty の分割を作り、kiri の一番上（分割の境目のすぐ下）に入力欄の窓を置く\n- **入力欄は #27 のシェルのパネルと同じもの**を使う。#27 では入力欄の上が kiri の出力のバッファ、こちらでは Ghostty の分割になる。入力欄の編集、履歴（`Ctrl-P` / `Ctrl-N`）、送るキーは共通にする\n- 送り先の Ghostty の端末の `id` を覚えておく。2 回目以降は同じ端末に送る\n\n## 入力欄の 2 つのモード\n\n| モード | 動き | 向いているもの |\n|---|---|---|\n| **行モード**（既定） | kiri の中で 1 行（または数行）を編集し、`<CR>` で送る。送るときは、端末側の打ちかけの行を `Ctrl-U` で消し、`input text` で文字を送り、`send key \"enter\"` で実行する | シェル、REPL（python、node、psql）、`ssh` の先のシェル、y/n の確認、Claude Code への指示 |\n| **素通しモード** | 打ったキーを 1 つずつ `send key` で送る。決まったキーで行モードに戻る | Tab 補完、`Ctrl-C`、矢印キー、`top`・`less`・`vim` のような全画面のもの |\n\n- 行モードでも、`Ctrl-C` を送るキー（`<Plug>(kiri-ghostty-interrupt)`）は用意する\n- 素通しモードの間は、ステータス行に分かるように出す。行モードに戻るキーは、送り先に渡さない\n\n## 気をつけること\n\n1. **送る速さ**: `osascript` を 1 回起動するのに時間がかかる（まだ測っていない）。行モードは 1 行に 1 回なので問題ない見込み。素通しモードでキーごとに起動すると遅いので、`osascript` を 1 つ常駐させて命令を流し込む（JavaScript for Automation で標準入力を読み続けるなど）。常駐させるのは素通しモードを最初に使ったとき\n2. **改行は文字ではなくキーで送る**: `input text` は貼り付けとして届き、zsh などは貼り付けられた改行を実行しない。文字は `input text`、実行は `send key \"enter\"` に分ける。複数行の入力（Claude Code への長い指示など）は、貼り付けとして 1 回で送ってから `enter` を送る\n3. **打ちかけの行が 2 か所にできる**: 行モードでは、行の中身を持つのは kiri の側。シェルの Tab 補完の結果は kiri には返らないので、補完が要るときは素通しモードにする。kiri の側で、送り先の端末の `working directory` を読んでパスの補完をすることもできる（後で）\n4. **パスワード**: 行モードで打つと、kiri の入力欄に見え、履歴やレジスタにも残る。素通しモードで打つ決まりにするか、表示も記録もしない伏せ字の入力を用意する\n5. **スクロール**: macOS では、スクロールの操作はマウスの下にある画面に届くので、フォーカスしていない分割もマウスでスクロールできるはず。キーでも動かしたいときは、kiri から `send mouse scroll` で送る。中のプログラムがマウスを受け取る設定（`less`、`vim` など）なら、スクロールはそのプログラムに届く\n6. **出力は kiri からは読めない**: 結果を kiri で検索・ヤンクしたいときは、`perform action \"write_scrollback_file:copy\"` でスクロールバックを一時ファイルに書き出し、kiri で読み取り専用のバッファとして開く（`:ShellLog`、仮の名前）。クリップボードは書き出しの前に退避し、後で戻す\n\n## そのほかに作るもの\n\n- **自分の端末を見つける**: kiri が動いている端末を、自分の tty と各端末の `tty` を比べて見つける。分割はその端末に対して行う\n- **Claude Code を開く**: `:Claude` で、Claude Code を分割で開く。Claude Code のプラグイン（#80）が、この kiri のセッションを見つけて使う\n- **窓の移動をつなぐ**: kiri の窓の移動（`Ctrl-W h/j/k/l` とそのマッピング）で kiri の端まで来たら、`goto_split` で Ghostty の隣の分割へ移る。ふだんはフォーカスしないが、素通しモードでも足りないとき（マウスでの選択など）のための逃げ道。戻るのは Ghostty のキー（既定で `Cmd+Option+矢印`、`Cmd+[` / `Cmd+]`）\n- **シェルの側からスクロールバックを開く**: `kiri --scrollback` で、kiri が自分の端末を見つけ、そのスクロールバックを開く\n- `src/builtin/ghostty.rs` に 1 モジュールでまとめる。入力欄は #27 と共有する部品にする。`osascript` を呼ぶだけで、crate も Cargo の feature も要らない（#10 の種類 1）\n\n## キーとコマンド\n\n- `<Plug>(kiri-ghostty-open)`: Ghostty の分割と入力欄を開く。開いていれば入力欄へ移る\n- `<Plug>(kiri-ghostty-run)`: どのバッファからでも、ノーマルモードでは今の行、ビジュアルモードでは選択範囲を、Ghostty の端末へ送って実行する（vscode-extension-v の `<leader>r`。行モードと同じ送り方）\n- `<Plug>(kiri-ghostty-interrupt)`: `Ctrl-C` を送る\n- `<Plug>(kiri-ghostty-passthrough)`: 素通しモードに入る\n- 既定のキーは持たない。**`<leader>t` と `<leader>r` は、よく使うこちらに割り当てる**（2026-11-20 にユーザーと決めた。今の Neovim の `<leader>t` → `:Term` を置き換える）。kirirc の例:\n\n  ```vim\n  nmap <leader>t <Plug>(kiri-ghostty-open)\n  nmap <leader>r <Plug>(kiri-ghostty-run)\n  xmap <leader>r <Plug>(kiri-ghostty-run)\n  ```\n\n  #27（パイプでつないだシェルのパネル）は後から作り、キーは使う人が割り当てる\n\n## Ghostty でないとき\n\n- Ghostty かどうかは `TERM_PROGRAM` で見る\n- ターミナル.app などでは、分割がないので、メッセージで #27 のシェルのパネルを案内する。新しいウィンドウを開く操作はしない\n\n## 決めたいこと\n\n- コマンドの名前（`:Claude`、`:ShellLog` は仮。#27 の `:Term` と紛らわしくならないように決める。Vim の Ex コマンドと重ならないように、大文字で始める）。`:Term` に「Ghostty で開く」指定を足して、1 つのコマンドにまとめる案もある\n- 素通しモードに入る・出るキー\n- 伏せ字の入力を作るか、パスワードは素通しモードで打つ決まりにするか\n- macOS が初回に Apple Events の許可を尋ねるか。尋ねられた場合に、許可がないときのメッセージ\n- 分割の大きさを kirirc のオプションで選べるようにするか\n\n## 確かめ方\n\n- 手元の Ghostty で、次をそれぞれ確かめる（初回の許可の出方も記録する）\n  - 分割を開いて閉じる。フォーカスが kiri に残ること\n  - 行モードで送ったコマンドが、zsh で実行されること（貼り付けの改行で実行されない問題が `send key \"enter\"` で避けられること）\n  - 素通しモードで、Tab 補完、`Ctrl-C`、`top` の操作ができること\n  - `osascript` 1 回の時間と、常駐させた場合の 1 キーの時間\n  - フォーカスしていない分割を、マウスでスクロールできること\n  - スクロールバックを kiri で開けること\n- AppleScript の文の組み立て（引用符の扱いを含む）を単体テストにする。`osascript` を呼ぶ部分は、テストでは呼ばない\n- Ghostty でない端末で、メッセージが出るだけで何も起きないこと\n- `cargo test`、`cargo clippy --all-targets`、`vim_compat.py` の基準を保つ\n\n## 関連\n\n#10、#17（Claude Code の IDE 連携）、#27（シェルのパネル。入力欄を共有する）、#66（インストール。`EDITOR` と zsh の `edit-command-line` の案内）、#80（Claude Code のプラグイン）\n\n" + """
+Other agents are building the file tree (#99) and the help (#94) at the same time.""",
+    "help": HELP_COMMON + """
+Your item: issue #94, the help itself: `:help` / `:h` and the machinery, not most of the text. The issue, as decided:
+""" + "## 目的\n\n`:help {項目}` で、kiri の使い方をその場で引けるようにする。キー、Ex コマンド、オプション、kiri にしかない機能（deep fog、gaslight、`:Term`、Ghostty との連携など）を、1 つの場所で調べられるようにする。\n\nNeovim にない価値: 日本語と英語で書いた、kiri にしかない機能まで含むヘルプを、バイナリ 1 つで持ち運べる（ランタイムのファイルが要らない）。AI のエージェントも同じヘルプを読める。互換の面では、`:help` / `:h` という入り口を Vim と同じにする。\n\n## 決めたこと（2026-11-24）\n\n- **日本語と英語の両方**を書く\n- **キーとコマンドを網羅する**。kiri が受け付けるキー（ノーマル、ビジュアル、挿入、コマンド行）、Ex コマンド、オプションのすべてに項目を作る。kiri にしかない機能もその中に入れる\n- **AI 向けの `kiri_help` も作る**\n\n## 決まり（#54）\n\n- **Vim / Neovim のヘルプの文章は写さない**。すべて kiri 独自に書く。Vim と同じ動きの操作も、自分の言葉で短く書く\n- Vim / Neovim と動きが違う所は、そう書く（例: `startofline` の既定、`%` が失敗しない、Undo ファイルの形式）\n- ヘルプの書き方や構成も kiri 独自にする（Vim のヘルプの形式 `*tag*` `|link|` には合わせない）\n\n## 作り\n\n### 中身の置き場所\n\n- リポジトリの `doc/ja/` と `doc/en/` に Markdown で書く（例: `doc/ja/keys.md`、`doc/ja/ex.md`、`doc/ja/options.md`、`doc/ja/fog.md`、`doc/ja/ai.md`、英語も同じ名前）。GitHub でもそのまま読める\n- 2 つの言葉で、項目の名前とファイルの分け方を同じにする。片方にしかない項目はテストで落とす（下の「抜けを防ぐ」）\n- 開発者向けのドキュメント（#30 の `docs/`：構成図、経緯）とは分ける。こちらは使う人のための説明\n- README の「できること」の細かい一覧は、ヘルプへ移して README を短くできる\n\n### バイナリへの入れ方\n\n- `include_str!` でバイナリに入れる。`cargo install` で入れたときも、ファイルを別に置かずに使える（#66）\n- 大きさ: バイナリは今 2.99MB で、上限は 4MB（#10）。キーとコマンドを網羅し、2 つの言葉で持つので、ヘルプの文章は合わせて 300〜500KB ほどになる見込み。作りながら測り、上限に近づいたら書き方を詰める。圧縮は crate が要るのでしない\n- 起動時には何もしない。項目の索引（見出しから作る）は、最初に `:help` を使ったときに作る（#10 の種類 1）\n\n### 項目（タグ）\n\n- Markdown の見出しを項目にする。見出しにコードで書いた名前（`` `gc` ``、`` `:Term` ``、`` `'deepfog'` ``）を、その項目の名前として拾う\n- `:help gc`、`:help :Term`、`:help 'deepfog'` のように、Vim と同じ書き分け（Ex コマンドは `:`、オプションは `'…'`）で引けるようにする\n- 完全に一致するものがなければ、前方一致、次に部分一致で探す。複数あれば一覧から選ぶ（#33 の絞り込みの一覧ができていれば、それを使う）\n\n### 言葉の選び方\n\n- オプション `helplang`（Vim と同じ名前。値は `ja` や `en,ja` のように優先する順に並べる）で選ぶ。既定は環境変数 `LC_ALL` / `LC_MESSAGES` / `LANG` が `ja` で始まれば `ja,en`、それ以外は `en,ja`\n- `:help gc@en` のように、項目の後ろに `@言葉` を付けると、その言葉で開く（Vim と同じ書き方）\n- 選んだ言葉に項目がなければ、もう一方の言葉で開く（テストで両方そろえるので、ふだんは起きない）\n\n### 見せ方\n\n- `:help` は、Vim と同じく上に分割した窓で、読み取り専用のバッファとして開く。`:q` で閉じる。ヘルプの窓が開いていれば、それを使い回す\n- 引数なしの `:help` は目次を開く\n- 項目の名前（コードで書いた名前）の上で `Ctrl-]` を押すと、その項目へ移る。`Ctrl-O` で戻る（ジャンプの履歴 #28）\n- 構文の色は Markdown のものを使う\n\n### 抜けを防ぐ\n\n- 単体テストで、次のすべてに、**日本語と英語の両方で**ヘルプの項目があることを確かめる。機能を足した PR で、ヘルプを書き忘れると落ちる\n  - キー: ノーマル、ビジュアル、挿入、コマンド行で kiri が受け付けるもの。パーサー（`parser.rs`）と挿入モードの処理から、受け付けるキーの一覧を取り出せるようにして、それと突き合わせる\n  - Ex コマンド（Vim と同じものも、kiri にしかないものも）\n  - `:set` のオプション\n  - すべての `<Plug>` の名前\n- 逆に、ヘルプにあって kiri が受け付けない項目（消した機能の書き残し）もテストで落とす\n- ヘルプの中のコード例のうち、キーの例は差分テスト（`vim_compat.py`）のケースと突き合わせられるかを考える（後で）\n\n## AI から（`kiri_help`）\n\n- RPC に `help` を足す: `{\"topic\": \"gc\", \"lang\": \"en\"}` で、その項目の Markdown を返す。一致が複数あれば、項目の名前の一覧を返す。`topic` がなければ目次を返す\n- ブリッジ（`plugin/kiri_mcp.py`）に MCP の道具 `kiri_help` を足す。エージェントが kiri の機能（deep fog の段取り、`kiri_fog` の使い方、キーの意味）を自分で調べられる\n- AI の経路での既定の言葉は `en`（英語）にする。AI の経路は利用者の設定を使わない決まり（#52）なので、`helplang` は見ない。`lang` を渡せば日本語も読める\n- プラグイン（#80）のスキルは、細かいことを `kiri_help` に任せて短くする（いつも読み込まれる説明を減らすため）\n\n## 決めたいこと\n\n- `doc/` と `docs/`（#30）を 1 つにまとめるか\n- 2 つの言葉の書き方: 日本語を先に書いて英語に訳すか、両方を同時に書くか。中身がずれないように、片方を直したらもう片方も直す決まりをどう守るか（項目の名前がそろっていることはテストで分かるが、中身のずれは分からない）\n\n## 確かめ方\n\n- `:help`、`:help gc`、`:help :Term`、`:help 'deepfog'` で、目的の項目が開くこと。`Ctrl-]` と `Ctrl-O` で行き来できること\n- `helplang` と `@en` / `@ja` で言葉が切り替わること\n- `tools/kiri_mcp_test.py` で、`kiri_help` が項目を返すこと（既定は英語）\n- 抜けを防ぐテストが通ること\n- release バイナリの大きさが #10 の上限に収まること。`kiri --clean` の起動時間と最大 RSS が変わらないこと\n- `cargo test`、`cargo clippy --all-targets`、`vim_compat.py` の基準を保つ\n\n## 関連\n\n#10（軽さの基準）、#28（ジャンプの履歴）、#52（AI から使う経路の決まり）、#30（開発者向けのドキュメント）、#33（絞り込みの一覧）、#54（写さない決まり）、#66（インストール）、#80（Claude Code のプラグイン）\n\n" + """
+Decided too (2026-11-24): the files are doc/ja and doc/en as above (doc/ beside docs/ of #30, which is for developers).
+- `:help [topic][@ja|@en]`, 'helplang' (default from LC_ALL / LC_MESSAGES / LANG; tests must set it explicitly so that they
+  pass in any environment: a test that read COLORTERM failed in the person's Ghostty last time), the window, `<C-]>` on a
+  topic name and `<C-o>` back, exact then prefix then substring matches, a list to choose from when several match (the popup
+  of #33 is in the core, src/popup.rs). `include_str!` the files (a build.rs exists for the version: keep it fast); nothing
+  at start-up.
+- RPC `help` and the MCP tool `kiri_help` in plugin/kiri_mcp.py (English by default, #52), with tools/kiri_mcp_test.py.
+- The completeness test: every key kiri takes (Normal, Visual, Insert, command line), every Ex command, every option of
+  `:set`, every `<Plug>` name has a topic in BOTH languages, and every topic names something kiri takes. For the keys, make one
+  list kiri keeps beside the parser (and Insert mode / the command line), that the test reads; find a way the list cannot
+  drift from what the parser takes (e.g. a test that every key in it parses, and a sweep that every key that parses is in
+  it). Write it early: the other two help agents fill the topics while you work, and the test will fail until they are done;
+  do not write their topics yourself.
+- Write index.md, fog.md, ai.md and builtins.md yourself (both languages; the features of kiri only: deep fog, gaslight,
+  brain fog, :Fog, :FogOfWar, the RPC, the MCP tools, the built-in features and their `<Plug>` names). Another agent writes
+  keys.md, another ex.md and options.md; the Ghostty and tree agents add theirs.
+- The plugin's skills (plugin/skills) can then point to `kiri_help` for details: shorten them where that helps.
+Other agents write the help's text and build the Ghostty split (#91) and the file tree (#99) at the same time.""",
+    "help-keys": HELP_FORMAT + """
+Your item: issue #94, the help's keys: doc/ja/keys.md and doc/en/keys.md, every key kiri takes in Normal, Visual (character,
+line, block), Operator-pending (motions, text objects), Insert and command-line mode, `z`, `g`, `[`, `]`, `<C-w>` and the
+rest. Find them in src/parser.rs, src/editor.rs (Insert mode, the command line), src/motion.rs, src/vblock.rs and
+src/builtin/*.rs, and check what each does in kiri (README.md, CLAUDE.md, the code, and `nvim --clean --headless` when you need
+to see Neovim's behaviour) rather than from memory. Group them in sections (moving, editing, operators, text objects, Visual,
+Insert, command line, windows, folds, marks and jumps, registers and macros, ...). Never run git. Another agent (the help's
+machinery) writes a test that every key has a topic in both languages; run `cargo test` for it when it is there, and fill
+what it reports in your files.
+Other agents write ex.md and options.md, and kiri's own features, at the same time.""",
+    "help-ex": HELP_FORMAT + """
+Your item: issue #94, the help's Ex commands and options: doc/ja/ex.md, doc/en/ex.md, doc/ja/options.md, doc/en/options.md:
+every Ex command kiri takes (src/ex.rs, src/tabpage.rs, src/map.rs, src/autocmd.rs, src/builtin/*.rs: the names and their
+shortest forms) and every option of `:set` (src/settings.rs `ALL`, window::WinOpts, the buffer options; default values; which
+are kiri's only; global, per buffer or per window). Check what each does in kiri (README.md, CLAUDE.md, the code, and
+`nvim --clean --headless` when you need Neovim's behaviour) rather than from memory; say where kiri differs. For kiri's own
+features keep the entry short and point to the feature's page (fog.md, ai.md, builtins.md, ghostty.md, written by others).
+Never run git. Another agent (the help's machinery) writes a test that every command and option has a topic in both
+languages; run `cargo test` for it when it is there, and fill what it reports in your files.
+Other agents write keys.md and kiri's own features, at the same time.""",
+}
+
+FOG_SETS["help"] = HELP_ITEMS
+
+
 
 
 
@@ -773,7 +859,7 @@ Commit message: "Start an undo step for a change that changed nothing (#46)"."""
 def run_agent(name, prompt, mcp, out, model, log):
     allowed = [f"mcp__kiri__{t}" for t in KIRI_TOOLS] + [f"Bash({c}:*)" for c in COMMANDS]
     cmd = ["claude", "-p", prompt, "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence",
-           "--strict-mcp-config", "--mcp-config", mcp, "--tools", "Bash", "--allowedTools", ",".join(allowed), "--max-budget-usd", "10"]
+           "--strict-mcp-config", "--mcp-config", mcp, "--tools", "Bash", "--allowedTools", ",".join(allowed), "--max-budget-usd", str(BUDGET_USD)]
     t = time.time()
     with open(out, "w") as f, open(out + ".stderr", "w+") as err:
         # A process the agent left running (an nvim that was never told to
@@ -845,12 +931,13 @@ def main():
     ap.add_argument("results")
     ap.add_argument("--model", default="opus")
     ap.add_argument("--limit", type=int, default=3600, help="seconds one agent may run (default 3600)")
+    ap.add_argument("--budget", type=float, default=10, help="dollars one agent may spend (default 10)")
     ap.add_argument("--only", nargs="*", default=None, help="run only these items (default: the first run's three; with --fog, all of FOG_ITEMS)")
     ap.add_argument("--fog", action="store_true", help="work in deep fog: no commits by the agents, one diff at the end")
     ap.add_argument("--set", default="first", choices=list(FOG_SETS), help="with --fog: which items (default: first)")
     opts = ap.parse_args()
-    global LIMIT_S
-    LIMIT_S = opts.limit
+    global LIMIT_S, BUDGET_USD
+    LIMIT_S, BUDGET_USD = opts.limit, opts.budget
     fog_items = FOG_SETS[opts.set]
     if opts.only is None:
         opts.only = list(fog_items) if opts.fog else ["dge", "count", "vp"]
@@ -909,7 +996,11 @@ def main():
         # The fog clears: the diff for a person to look at, the files saved.
         fog = rpc(sock, "fog", clear=True)
         for f in fog["files"]:
-            rpc(sock, "save", path=f["path"])
+            try:
+                rpc(sock, "save", path=f["path"])
+            except RuntimeError as e:
+                # A scratch file of an agent, whose directory is gone.
+                log(f"not saved: {e}")
         open(os.path.join(results, "fog.diff"), "w").write(fog.get("diff") or "")
         log(f"{time.strftime('%H:%M:%S')} the fog cleared: " + ", ".join(f"{f['path']} +{f['added']} -{f['removed']}" for f in fog["files"]))
     try:

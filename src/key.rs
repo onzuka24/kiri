@@ -52,6 +52,20 @@ pub enum Builtin {
     /// an image buffer, opened with 'openprg' (#34).
     #[cfg(feature = "image")]
     OpenExternal,
+    /// The Ghostty split and kiri's input line (#91): open (or go to the
+    /// input line), send the line or the selection, `Ctrl-C`, the
+    /// pass-through mode.
+    #[cfg(feature = "ghostty")]
+    GhosttyOpen,
+    #[cfg(feature = "ghostty")]
+    GhosttyRun,
+    #[cfg(feature = "ghostty")]
+    GhosttyInterrupt,
+    #[cfg(feature = "ghostty")]
+    GhosttyPassthrough,
+    /// `CTRL-]` in the help: the topic under the cursor (#94).
+    #[cfg(feature = "help")]
+    HelpFollow,
 }
 
 impl Builtin {
@@ -69,6 +83,16 @@ impl Builtin {
         (Builtin::Preview, "kiri-preview"),
         #[cfg(feature = "image")]
         (Builtin::OpenExternal, "kiri-open-external"),
+        #[cfg(feature = "ghostty")]
+        (Builtin::GhosttyOpen, "kiri-ghostty-open"),
+        #[cfg(feature = "ghostty")]
+        (Builtin::GhosttyRun, "kiri-ghostty-run"),
+        #[cfg(feature = "ghostty")]
+        (Builtin::GhosttyInterrupt, "kiri-ghostty-interrupt"),
+        #[cfg(feature = "ghostty")]
+        (Builtin::GhosttyPassthrough, "kiri-ghostty-passthrough"),
+        #[cfg(feature = "help")]
+        (Builtin::HelpFollow, "kiri-help-follow"),
     ];
 
     pub fn name(self) -> &'static str {

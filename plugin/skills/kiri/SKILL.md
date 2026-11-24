@@ -29,4 +29,5 @@ Someone changed that text after you read it. Nothing of your call went in. The a
 
 - `kiri_list_buffers`: the files open, and the one on the person's screen.
 - `kiri_wait_changes`: wait until someone changes a file (a shared session only).
+- `kiri_help`: kiri's own help, for details these notes leave out: a key (`gc`), an Ex command (`:s`), an option (`'deepfog'`), a tool (`kiri_fog`).
 - `kiri_commit`: commit only your own changes to git. Each agent's changes are told apart by its bridge, so this needs each agent to run as its own Claude Code process (`claude -p`). Subagents inside one Claude Code share one bridge: for a team of them, use the deep fog instead (the `deep-fog` skill).

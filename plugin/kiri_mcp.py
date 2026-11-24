@@ -53,6 +53,7 @@ The tools (lines are numbered from 1, as editors show them):
                         join it and leave it (for sessions working as equals)
     kiri_agents         the agents connected to the session now, and the file each was last at
     kiri_wait_changes   wait until someone changes a file (--socket only)
+    kiri_help           kiri's help: a key, an Ex command, an option, deep fog, these tools
 
 In a shared session the bridge says who it is (`hello`, the name from
 `--name`, else `agent-<pid>`), so that the person at the screen and the
@@ -296,6 +297,23 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {"timeout_seconds": {"type": "number", "description": "Give up after this long. Default: 30."}},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "kiri_help",
+        "description": (
+            "Read kiri's help (Markdown): what a key, an Ex command or an option does, and kiri's own features (deep fog and how to "
+            "run agents in it, these tools, the RPC). Name the topic as typed: `gc`, `<C-w>s`, `i_<C-r>` (Insert mode), `:s` (Ex "
+            "command), `'deepfog'` (option), `kiri_fog`, or a word (`fog`). Several matches give a list of names to ask for. No "
+            "topic gives the contents."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "topic": {"type": "string", "description": "What to look up. Default: the contents."},
+                "lang": {"type": "string", "enum": ["en", "ja"], "description": "The language. Default: en."},
+            },
             "additionalProperties": False,
         },
     },
@@ -1005,6 +1023,14 @@ class Bridge:
             fog = "\tin the deep fog" if a.get("fog") else ""
             rows.append(f"{name}{me}\tquiet for {a['idle_s']:g} s\t{a['file'] or '-'}{fog}")
         return f"{len(rows)} agent(s) connected now:\n" + "\n".join(rows)
+
+    def kiri_help(self, args):
+        params = {k: args[k] for k in ("topic", "lang") if args.get(k)}
+        r = self.kiri.call("help", **params)
+        if "matches" in r:
+            rows = [f"{'  '.join(m['names']) or m['title']}\t({m['file']}: {m['title']})" for m in r["matches"]]
+            return f"{len(rows)} topics match; ask for one by a name:\n" + "\n".join(rows)
+        return r["text"]
 
     def kiri_search(self, args):
         path = self.path(args)

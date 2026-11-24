@@ -208,6 +208,8 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
                     let st = if lines.len() > 1 && k == lines.len() - 1 { pal.full(Hl::Question) } else { st };
                     used = f.text(0, y, line, st);
                 }
+            } else if let Some(s) = passthrough_label(ed) {
+                used = f.text(0, cy, s, pal.full(Hl::ModeMsg));
             } else if matches!(ed.mode, Mode::Insert | Mode::Replace | Mode::Visual | Mode::VisualLine | Mode::VisualBlock) {
                 let s = match ed.mode {
                     Mode::Insert => "-- INSERT --",
@@ -244,6 +246,17 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
         draw_popup(&mut f, &pal, p);
     }
     f
+}
+
+/// The pass-through mode of the input line (#91), where the mode would be.
+fn passthrough_label(ed: &Editor) -> Option<&'static str> {
+    #[cfg(feature = "ghostty")]
+    return crate::builtin::inputline::label(ed);
+    #[cfg(not(feature = "ghostty"))]
+    {
+        let _ = ed;
+        None
+    }
 }
 
 /// A popup (#33): a box in the middle of the screen, above the last row.
@@ -421,11 +434,12 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
     };
     #[cfg(not(feature = "fogofwar"))]
     let shaded = |_: usize| false;
-    // A directory listing (#14): per line, a directory? marked?
+    // A directory listing (#14): per line, a directory? marked? Its
+    // cursor line is always drawn (#99).
     #[cfg(feature = "explorer")]
     let entries = ed.explorer.line_kinds(b.id);
     #[cfg(not(feature = "explorer"))]
-    let entries: Vec<(bool, bool)> = Vec::new();
+    let entries: Option<Vec<(bool, bool)>> = None;
     // A Markdown preview (#35): its colours, per line.
     #[cfg(feature = "preview")]
     let preview = crate::builtin::preview::doc(ed, b.id);
@@ -528,7 +542,7 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
             continue;
         }
         let is_cur = l == cursor.line;
-        let cul = ed.set.cursorline && is_cur;
+        let cul = (ed.set.cursorline || entries.is_some()) && is_cur;
         // Under the text: Normal, the cursor line, then (over the syntax
         // colours, as in Vim) the colour of a diff line.
         let line_st = if cul { normal.over(pal.get(Hl::CursorLine)) } else { normal };
@@ -619,7 +633,7 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
             }
         }
         // Directories, and marked entries.
-        if let Some(&(_, marked)) = entries.get(l).filter(|&&(d, m)| d || m) {
+        if let Some(&(_, marked)) = entries.as_ref().and_then(|v| v.get(l)).filter(|&&(d, m)| d || m) {
             let top = pal.get(if marked { Hl::KiriMarked } else { Hl::Directory });
             for st in styles.iter_mut() {
                 *st = st.over(top);

@@ -1,0 +1,79 @@
+# Fog
+
+kiri (霧, "fog") has a few features named after fog: for agents working
+together, for reading, for files changed behind your back, and for getting
+back into the work. With `'humor'` off, their messages are plain.
+
+## Deep fog
+
+### `'deepfog'`
+
+While several agents change the same files, the order of their changes and
+their half-done states may mix: in deep fog nobody minds that, and nobody
+commits on their own. When all are done, the fog clears and you get one diff
+of everything since it came, to check (run the tests) and commit once.
+
+`:set deepfog` brings the fog: kiri remembers every buffer as it is then
+(and each file opened later as it was opened). The status line shows
+`[fog]`, or `[fog N]` with the sessions in it. Agents' edits through the RPC
+look foggy on the screen. `:set nodeepfog` clears it: with a screen, the diff
+opens in a new tab page (`[deep fog]`, nothing to save). Edits are still
+refused when their text changed, and `u` still undoes. Agents use
+`kiri_fog` ([ai.md](ai.md)). Off by default.
+
+## Fog for reading
+
+### `:Fog`
+
+Puts everything but the paragraph around the cursor in fog, following the
+cursor. `:Fog indent` keeps the block of the cursor's indentation clear
+instead; `:'<,'>Fog` keeps the lines selected. `:Fog` again lifts it.
+Only the lines in the window are looked at, so a large file costs nothing
+more.
+
+### `:FogOfWar`
+
+Puts in fog the lines you have not seen on the screen yet. A line comes out
+when it is shown after something you did (a key, a scroll); a line an agent
+changes goes back into the fog until you look again. `:FogOfWar` again lifts
+it and says how much was left unread. Without a screen, nothing is ever
+seen.
+
+## Gaslight
+
+### `:Gaslight` `'gaslight'`
+
+kiri notices when a file open in it was changed outside (by an agent,
+`git checkout`, another editor): when you go to its buffer, when the
+terminal gets the focus back, and on `:checktime`. A buffer with no changes
+is read again with `'autoread'`, and kiri says so; otherwise it warns, as
+Neovim does (W11, W12, W13), and writing over the file asks first. A file
+touched but not changed is left alone (Neovim warns).
+
+`:Gaslight` shows what changed: on disk since you read it (the text then
+against the file now) and what you have not saved (the file against the
+buffer), each in diff mode in a tab page of its own. `:set nogaslight` stops
+the checks on going to a buffer.
+
+## Brain fog
+
+### `:BrainFog` `'brainfog'`
+
+Getting back into the work after a break. `:BrainFog` opens, above, where
+things stand: the places you changed last (newest first), the buffers not
+saved, the TODO and FIXME lines you added, and where you were (the last
+search, the last command, a macro being recorded). `<CR>` on a line goes
+there.
+
+With `'brainfog'` (on by default), kiri remembers where you left each file
+and goes back there when you open it again, also in a later session (in
+`brainfog.json` in the state directory; not with `--clean`). The change list
+(`g;`, `g,`, `:changes`) is described in [keys.md](keys.md) and
+[ex.md](ex.md).
+
+## Messages
+
+### `'humor'`
+
+The messages of kiri's own features, playful (on, the default) or plain.
+Messages that are Neovim's stay as they are.

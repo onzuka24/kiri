@@ -1,0 +1,115 @@
+# Built-in features
+
+What Neovim leaves to plugins is built into kiri: no plugin to install, and
+nothing runs until you use it. A build can leave each feature out (Cargo
+features); its commands then say so. Their keys are `<Plug>` names with
+default mappings: move them with `:nmap`, remove them with `:nunmap`.
+
+## Comments
+
+### `o_gc` `<Plug>(kiri-comment-object)`
+
+After an operator, `gc` is the block of comment lines around the cursor:
+`dgc` deletes it. The comment marks come from `'commentstring'`. (`gc`,
+`gcc` and `v_gc` are in [keys.md](keys.md).)
+
+## Git
+
+### `:Git` `:G`
+
+`:Git {args}` runs git with those arguments in the file's directory and
+shows what it prints. git gets no terminal: `:Git commit` needs `-m`.
+`:Git blame` shows the commit, author and date of each line in a narrow
+window on the left, scrolling with the buffer (the buffer as it is, saved or
+not); `<CR>` on a line shows its commit.
+
+### `:Gread`
+
+Puts the file as it is in the index into the buffer (one undo step).
+
+### `:Gwrite`
+
+Writes the buffer and adds the file to the index.
+
+### `:Gdiffsplit` `:Gvdiffsplit`
+
+The buffer against the file in the index (or `:Gdiffsplit {rev}`), in diff
+mode, split above or beside.
+
+## Listings of directories
+
+### `:Ex[plore]` `:Lex[plore]` `<Plug>(kiri-explore-here)`
+
+`:Explore` (or `:e {directory}`, `kiri {directory}`) lists a directory in the
+window, directories first. `:Lexplore` keeps a tree in a narrow window on the
+left; files opened from it go to the window you came from.
+`<Plug>(kiri-explore-here)` opens it on the file being edited (no default
+key).
+
+In a listing: `<CR>` or `o` opens (`O` in a split), `-` goes up, `R` reads
+the directory again, `a` makes a file (`A` a directory), `r` renames, `d`
+deletes (after asking). `c` marks an entry, `x` clears the marks, `y` takes
+the marked entries (or the one under the cursor) and `p` copies them here.
+The file system is read only when a listing is made.
+
+## Finding files and buffers
+
+### `:Files` `:Buffers` `<Plug>(kiri-find-files)` `<Plug>(kiri-find-buffers)`
+
+A list in a popup to narrow down by typing: the files under the working
+directory, or the buffers. Letters narrow it (in order, not next to each
+other), `<C-n>` and `<C-p>` choose, `<CR>` opens, `<Esc>` closes. No default
+keys: map them in the kirirc (`nmap <Space>f <Plug>(kiri-find-files)`).
+
+## Quickfix and lint
+
+### `'lint'`
+
+kiri's own: after each write, runs `'makeprg'` in the background and puts
+what it finds in the quickfix list and in the sign column (`'signcolumn'`).
+The message of the cursor's line is shown. Off by default; only with a
+screen. The quickfix commands (`:make`, `:cnext`, `:copen`, ...) are in
+[ex.md](ex.md).
+
+## Markdown preview
+
+### `:Preview` `<Plug>(kiri-preview)`
+
+Opens, on the right, the current Markdown buffer drawn: headings, lists,
+tables, code, links, images and diagrams. It follows the buffer as you type
+and scroll. `:Preview` again (in either window) closes it. No default key.
+
+## Diagrams
+
+### `:Diagram`
+
+Draws the Mermaid diagram of the buffer (a `.mmd` file, or the ```` ```mermaid ````
+block at the cursor in Markdown) with `'diagramprg'` (by default
+`mmdc`), and opens the picture with `'openprg'`. Writing the file draws it
+again. With `'diagramtext'`, the preview draws diagrams as text.
+
+## Images
+
+### `gx` `v_gx` `<Plug>(kiri-open-external)`
+
+Opens the path or URL under the cursor (or selected; a Markdown link's
+target) with `'openprg'`. A relative path is looked for beside the file
+first.
+
+### `'imageprotocol'` `'openprg'`
+
+An image file opens as a buffer that says what it is (format, size); in a
+terminal that can show pictures (Ghostty, Kitty: `'imageprotocol'` `auto`
+or `kitty`), the picture is drawn under it, and in the preview. `<CR>` or
+`gx` opens it with `'openprg'` (`open` on macOS). The buffer cannot be
+changed, and `:w` leaves the file alone.
+
+## The input source
+
+### `'imeauto'` `'imerestore'` `'imeabc'` `'imecmd'`
+
+On macOS, going back to Normal mode from Insert mode or the command line
+switches the input source to `'imeabc'` (ABC), so that the keys you type are
+commands, not Japanese. With `'imerestore'`, Insert mode gets the input
+source it had back. `'imecmd'` is a command to switch with instead (`%s` is
+the source). Off by default.

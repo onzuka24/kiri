@@ -19,6 +19,9 @@ pub enum Owner {
     /// The buffers, by `Buffer::id` in the order of the items.
     #[cfg(feature = "finder")]
     Buffers(Vec<usize>),
+    /// Topics of the help, in its index (`builtin::help`, #94).
+    #[cfg(feature = "help")]
+    Help(Vec<usize>),
 }
 
 #[derive(Clone, Debug)]
@@ -133,6 +136,8 @@ impl Editor {
         self.finder_take();
         #[cfg(feature = "diagram")]
         self.diagram_take();
+        #[cfg(feature = "ghostty")]
+        crate::builtin::ghostty::take(self);
     }
 
     /// Open `p` over the windows.
@@ -183,6 +188,12 @@ impl Editor {
             Owner::Files(root) => self.finder_open_file(&root, &p.items[i]),
             #[cfg(feature = "finder")]
             Owner::Buffers(ids) => self.finder_open_buffer(ids[i]),
+            #[cfg(feature = "help")]
+            Owner::Help(topics) => {
+                if let Err(e) = crate::builtin::help::open_topic(self, topics[i]) {
+                    self.error(e);
+                }
+            }
         }
         let _ = (p.items, i);
     }

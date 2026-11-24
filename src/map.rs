@@ -63,7 +63,10 @@ const DEFAULTS: &[(&str, &str, &str)] = &[
     ("o", "gc", "<Plug>(kiri-comment-object)"),
     #[cfg(feature = "image")]
     ("nx", "gx", "<Plug>(kiri-open-external)"),
+    #[cfg(feature = "help")]
+    ("n", "<C-]>", "<Plug>(kiri-help-follow)"),
 ];
+
 
 pub struct Maps {
     tables: [Vec<Mapping>; 5],
