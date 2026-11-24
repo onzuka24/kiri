@@ -15,7 +15,7 @@ Writes <results dir>/results.json (per agent: time, turns, cost, tool
 calls, failed calls) and the transcripts beside it.
 
 With --fog, the session is in deep fog (#75); `--set builtins` gives the
-first stages of #14, #15 and #16, `--set builtins2` the rest of #15 and #16, `--set batch3` #88, #57 and #62, `--set fogs` #39, #40 and #41, `--set gates` the build features, `--set previews` #35, #36 and #71: the agents get neither
+first stages of #14, #15 and #16, `--set builtins2` the rest of #15 and #16, `--set batch3` #88, #57 and #62, `--set fogs` #39, #40 and #41, `--set gates` the build features, `--set previews` #35, #36 and #71, `--set images` #61 and #34, `--set fold` #61 alone: the agents get neither
 kiri_commit nor kiri_fog, they do not wait for each other's work to be
 committed, and nothing is committed. When all are done the fog clears;
 its diff goes to <results dir>/fog.diff, the changed files are saved, and
@@ -29,7 +29,9 @@ KIRI_TOOLS = ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute
               "kiri_search", "kiri_save", "kiri_commit", "kiri_wait_changes"]
 # Prefix rules: the command must start with this.
 COMMANDS = ["cargo build --release", "cargo test", "cargo clippy --all-targets", "python3 tools/vim_compat.py", "grep -n", "grep -rn",
-            "nvim --clean --headless", "python3 tools/kiri_mcp_test.py", "python3 tools/kiri_view_test.py"]
+            "nvim --clean --headless", "python3 tools/kiri_mcp_test.py", "python3 tools/kiri_view_test.py", "python3 tools/nvim_rpc.py"]
+# How long one agent may run (--limit).
+LIMIT_S = 3600
 ATTRIBUTION = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 COMMON = f"""You are working on kiri, a Vim-compatible editor in Rust (this repository; read CLAUDE.md for how it is built and checked).
@@ -494,6 +496,107 @@ Other agents are building the Markdown preview (#35) and diagrams (#36) in kiri 
 FOG_SETS["previews"] = PREVIEW_ITEMS
 
 
+FOLD_ITEMS_COMMON = """
+This is Vim's own behaviour, not a built-in feature of #10: it goes in the core (a new src/fold.rs, as vblock.rs is), with
+no Cargo feature. Read CLAUDE.md first (the invariants, and how the views, wrapping and scrolling work). Everything a person
+can type behaves as in Neovim 0.12: find out with nvim (`nvim --clean --headless`, always ending with `-c 'qa!'`; for the
+screen, `python3 tools/nvim_rpc.py FILE KEYS [WIDTHxHEIGHT] [KIRIRC]` prints Neovim's screen and cursor). Add cases to the differential test
+(tools/vim_compat.py; a case's 4th element is a kirirc both editors read, e.g. "set foldmethod=indent") and check them with
+`-k`. Add the fold keys to the vocabulary of tests/fuzz.rs. Screen tests in tests/screen.rs. Cost when unused (#10, #52):
+with the default 'foldmethod' (manual, no folds) nothing is computed per key or per frame. README.md: a short line;
+CLAUDE.md: what a later developer must know. Never run git yourself.
+"""
+
+IMAGE_COMMON = """
+#34 is one Cargo feature, `image`, already declared in Cargo.toml (in the default build): gate the modules, fields and hooks
+with `#[cfg(feature = "image")]` as CLAUDE.md's section on the build features says, add kiri-only commands to
+`builtin::missing`, and check the default build, `--no-default-features` and `--no-default-features --features image`
+(clippy with -D warnings, and the tests). kiri is used from Ghostty (which can show images in the terminal) and Terminal.app
+(which cannot: images open in an external application, 'openprg' and `builtin::open_external`, already in the core). Read
+src/builtin/preview.rs's images (`image_size`, the "image: path (W×H)" lines, `<CR>` opening them) before you start.
+Do not launch GUI applications (no `open`, no Ghostty) in your checks: use a stand-in 'openprg' that writes a file.
+"""
+
+IMAGE_ITEMS = {
+    "fold": FOLD_ITEMS_COMMON + """
+Your item: issue #61, stage 1: folding by indent.
+- Options as in Neovim: 'foldmethod' (`manual` by default; build `indent`; the other values are accepted and make no folds
+  yet), 'foldenable' (on), 'foldlevel' (0), 'foldignore' ("#"), 'foldminlines' (1), 'foldnestmax' (20). In Vim these are
+  window options: kiri keeps per-window options in `window::WinOpts` (CLAUDE.md, "ウィンドウごとのオプション"); put them
+  there, so that `:setlocal foldmethod=indent` (from a FileType autocommand for YAML, as the person's Neovim does) is right.
+- The folds by indent as Vim computes them ('shiftwidth', blank lines, 'foldignore' lines, nesting), recomputed when the
+  text changes (cache by buffer id and version; a 10,000-line file must not make typing slow: measure and say), keeping
+  which folds are open as Vim does when lines are added or removed.
+- Keys: `zi` (toggle 'foldenable'), `zo` `zO` `zc` `zC` `za` `zA` `zv` `zR` `zM` `zr` `zm` (these two change 'foldlevel',
+  as in Vim), `zj` `zk` `[z` `]z`, with counts as in Neovim.
+- A closed fold is one line: `j` / `k` / `gj` / `gk` go over it, `dd` `yy` `>>` `cc` and linewise operators and Visual line
+  selections take the whole fold, `G` / `:N` / searches land in it as Neovim does ('foldopen': which commands open the fold
+  they land in; Neovim's default list). Insert mode in a closed fold opens it. Find each rule in Neovim and put a case in the
+  differential test for it.
+- Drawn as Neovim 0.12 draws a closed fold with its default 'foldtext' and 'fillchars' (look at the screen of nvim; the
+  `Folded` highlight group: add it to src/builtin/highlight.rs, with desert's value from nvim as CLAUDE.md says). Scrolling,
+  `H` `M` `L`, `zz` `zt` `zb`, CTRL-E / CTRL-Y / CTRL-D / CTRL-F and wrapping count a closed fold as one row (wrap.rs and
+  `View::scroll_wrapped`); the cursor inside a closed fold shows on the fold's row. Other windows on the same buffer have
+  their own folds open or closed.
+- Not now (later stages): `zf` / `zd` / manual folds, 'foldmethod' marker, expr, syntax, 'foldcolumn'.
+Other agents are building images (#34) in src/builtin/ at the same time; you may meet them in src/render.rs.""",
+    "image": BUILTINS_COMMON + IMAGE_COMMON + """
+Your item: issue #34, parts 1 and 2: images opened in an external application, and the image buffer. src/builtin/image.rs.
+- First, move `image_size` (PNG / JPEG / GIF headers) out of preview.rs into a place both can use with the image feature on
+  and the preview feature off (and add WebP and BMP if cheap). Another agent (pictures in the terminal) needs it too.
+- `gx`: in Neovim 0.10+ `gx` opens the path or URL under the cursor with the system's opener. Make it
+  `<Plug>(kiri-open-external)` with `gx` as its default mapping (map.rs DEFAULTS), in Normal and Visual mode (the selection),
+  opening with 'openprg': the path or URL under the cursor as Neovim finds it (find out with nvim how it chooses, and what it
+  does with a path relative to the file; `nvim --clean --headless` with a stand-in opener, e.g. by setting `vim.ui.open`), in Markdown the target of `![...](path)` / `[...](path)` when the cursor is on
+  it, in a directory listing (#14, feature explorer) the entry, in the image buffer the image. Without a target, fail as Neovim
+  does. Without the image feature, `gx` is an unknown key.
+- The image buffer: opening an image file (`:e a.png`, `kiri a.png`, `:Files`, a listing's `<CR>`; known by its first bytes,
+  not only the extension) does not read it as text: a buffer that shows the name, the format, the width and height in
+  pixels and the size of the file, and `<CR>` (and `gx`) opens it with 'openprg'. It can never be written over the image:
+  `:w`, `:wq`, `:x`, `:wa`, `:sav`, RPC `save` and the deep fog must not write text into the file (a kiri message says so;
+  `:wq` and `:x` then still quit? decide and say), it is not modifiable, is never "modified", has no undo file, and RPC
+  reading it (get_text with path, the MCP bridge's kiri_read) gives the info lines, not the bytes. SVG is text: it stays a
+  text file. Leave room for the picture under the info lines: another agent shows the picture there in Ghostty (it reads
+  your code; agree through the code, kiri_wait_changes when you need its part).
+- Tests: the sizes of tiny hand-made files of each format, the buffer, writing refused, gx targets (Markdown, a path under
+  the cursor, a URL, nothing) with a stand-in 'openprg'.
+Other agents are building pictures in the terminal (#34 part 3) and folding (#61) at the same time.""",
+    "kitty": BUILTINS_COMMON + IMAGE_COMMON + """
+Your item: issue #34, part 3: pictures in the terminal in Ghostty (and Kitty), with the Kitty graphics protocol and its
+Unicode placeholders, in a new module under src/builtin/ (feature image). What the issue says is above; work from what you know
+of the protocol (you cannot reach the web).
+- 'imageprotocol' (kiri only): `auto` (default), `kitty`, `none`. `auto` is kitty when the environment says Ghostty or Kitty
+  (TERM_PROGRAM, TERM, KITTY_WINDOW_ID), else none (Terminal.app, VS Code: images keep opening in the external application).
+  Never ask the terminal and wait (CLAUDE.md: kiri does not wait on the terminal at start-up).
+- The picture: send the file by its path (`t=f`), so kiri neither decodes nor base64-encodes the image; the Kitty protocol
+  takes PNG files as they are (`f=100`); other formats would need decoding (crates: no): they keep the text line and the
+  external opening. Make a virtual placement (`U=1`) and draw the image as placeholder characters (U+10EEEE with the row and
+  column diacritics, the image id in the foreground colour) in render.rs's cells: to the diff renderer the image is just
+  characters, so scrolling, splits, popups over it and redrawing need nothing more. The colour must reach the terminal exactly
+  (with and without 'termguicolors'; choose ids that work with 256 colours too). Send the image to the terminal once
+  before the first frame that uses it (again when its size in cells changes), delete it when no longer used and on quit.
+  The size in cells: the image fitted to the window's width keeping its shape, at most a part of the window's height; the
+  cell's size in pixels from the terminal's window size (crossterm window_size; no waiting), with a sensible fallback.
+- Where: the image buffer (another agent builds it now, src/builtin/image.rs, with room under its info lines; read its code
+  and kiri_wait_changes until it is there), and the image lines of the Markdown preview (src/builtin/preview.rs, feature
+  preview: rows under the "image:" line, keeping the preview's line map right). Keep the API one that takes a PNG path, so
+  that Mermaid diagrams (#36 stage 2) can use it later.
+- Nothing at start-up, nothing without a screen (`--embed`, `--headless`), nothing when 'imageprotocol' resolves to none.
+- Tests: the escape sequences (unit), the placeholder cells and their colour in render::build (tests/screen.rs), nothing
+  sent with none. A person checks it in Ghostty: say in your answer exactly how (a kirirc line, a file to open).
+Other agents are building the image buffer and `gx` (#34 parts 1 and 2) and folding (#61) at the same time.""",
+}
+
+FOG_SETS["images"] = IMAGE_ITEMS
+
+# The folding again, alone: in the run of `images` the API stalled and the
+# agent hit the time limit while still reading.
+FOG_SETS["fold"] = {"fold": IMAGE_ITEMS["fold"].replace(
+    "Other agents are building images (#34) in src/builtin/ at the same time; you may meet them in src/render.rs.",
+    "A first try at this item ran out of time while reading the code; images (#34) are done and committed (src/render.rs draws\n"
+    "pictures in blank lines; leave them working). Build in steps that each compile and pass, and save as you go.")}
+
+
 
 
 
@@ -609,7 +712,7 @@ def run_agent(name, prompt, mcp, out, model, log):
         # answer is in, give it a little while, then stop the lot.
         p = subprocess.Popen(cmd, cwd=ROOT, stdout=f, stderr=err, text=True, start_new_session=True)
         answered = None
-        while p.poll() is None and time.time() - t < 3600:
+        while p.poll() is None and time.time() - t < LIMIT_S:
             time.sleep(1)
             if answered is None and '"type":"result"' in open(out).read():
                 answered = time.time()
@@ -672,10 +775,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("results")
     ap.add_argument("--model", default="opus")
+    ap.add_argument("--limit", type=int, default=3600, help="seconds one agent may run (default 3600)")
     ap.add_argument("--only", nargs="*", default=None, help="run only these items (default: the first run's three; with --fog, all of FOG_ITEMS)")
     ap.add_argument("--fog", action="store_true", help="work in deep fog: no commits by the agents, one diff at the end")
     ap.add_argument("--set", default="first", choices=list(FOG_SETS), help="with --fog: which items (default: first)")
     opts = ap.parse_args()
+    global LIMIT_S
+    LIMIT_S = opts.limit
     fog_items = FOG_SETS[opts.set]
     if opts.only is None:
         opts.only = list(fog_items) if opts.fog else ["dge", "count", "vp"]

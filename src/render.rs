@@ -427,12 +427,29 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
     // A Markdown preview (#35): its colours, per line.
     #[cfg(feature = "preview")]
     let preview = crate::builtin::preview::doc(ed, b.id);
+    // Pictures (#34): their lines are placeholder cells.
+    #[cfg(feature = "image")]
+    let pictures = crate::builtin::picture::placed(ed, b, r);
+    #[cfg(feature = "image")]
+    let mut past_end = 0;
     let visual = (active && matches!(ed.mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock)).then(|| ed.visual_bounds());
     let block = (active && ed.mode == Mode::VisualBlock).then(|| ed.block());
     let inc_match = if active { ed.inc_match } else { None };
     // Another window may have shortened the buffer since this view was fixed.
     let top = view.top.min(b.last_line());
     let cursor = view.cursor;
+    // Closed folds (#61): one row each. (Made here if the text changed
+    // since the window's were, as by an edit from outside.)
+    let folds = {
+        let w = &ed.wins[ed.win_idx(id)];
+        crate::fold::makes_folds(&w.opt).then(|| {
+            let mut f = w.folds.clone();
+            f.update(b, &w.opt);
+            let closed = f.closed_list(&w.opt);
+            (f, closed)
+        })
+    };
+    let closed: &[(usize, usize)] = folds.as_ref().map_or(&[], |f| &f.1);
 
     // Recover block-comment state from a bounded window above the viewport.
     let mut in_block = false;
@@ -468,8 +485,36 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
             continue;
         }
         if l >= nlines {
+            // An image buffer's picture is in the rows under its text.
+            #[cfg(feature = "image")]
+            {
+                let at = l + past_end;
+                past_end += 1;
+                if let Some(p) = pictures.iter().find(|p| p.row(at).is_some()) {
+                    draw_picture_row(f, p, at, x0, y, if wrap { 0 } else { view.left }, tw, normal.bg);
+                    row += 1;
+                    continue;
+                }
+            }
             f.put(ox, y, "~", pal.full(Hl::EndOfBuffer));
             row += 1;
+            continue;
+        }
+        if let Some((s, e)) = crate::fold::lookup(closed, l) {
+            // Neovim's default 'foldtext', then 'fillchars' "fold".
+            if gw > 0 {
+                let num = format!("{:>width$} ", s + 1, width = gw - 1);
+                f.text_until(ox, y, &num, normal.over(pal.get(Hl::LineNr)), ox + gw);
+            }
+            let st = pal.full(Hl::Folded);
+            let depth = folds.as_ref().map_or(1, |(fs, _)| crate::fold::depth_at(fs, s));
+            let mut x = f.text_until(x0, y, &crate::fold::text(b, s, e, depth), st, ox + text_w);
+            while x < ox + text_w {
+                f.put(x, y, "·", st);
+                x += 1;
+            }
+            row += 1;
+            l = e + 1;
             continue;
         }
         let is_cur = l == cursor.line;
@@ -516,6 +561,14 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
             };
             let under = if cul { line_st } else { normal.over(pal.get(Hl::SignColumn)) };
             f.text_until(ox, y, &s, under.over(pal.get(h)), ox + mw);
+        }
+        // A picture's line (blank) is a row of it.
+        #[cfg(feature = "image")]
+        if let Some(p) = pictures.iter().find(|p| p.row(l).is_some()) {
+            draw_picture_row(f, p, l, x0, y, if wrap { 0 } else { view.left }, tw, normal.bg);
+            row += 1;
+            l += 1;
+            continue;
         }
         let len = b.line_len(l);
         let chars: Vec<char> = b.line_slice(l).chars().collect();
@@ -766,6 +819,20 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
     }
 }
 
+/// Line `l` of picture `p` (#34) at row `y`, from column `from`: the cell of
+/// each column, in the colour that is the image's id (nothing over it, so
+/// that the colour reaches the terminal as it is).
+#[cfg(feature = "image")]
+#[allow(clippy::too_many_arguments)]
+fn draw_picture_row(f: &mut Frame, p: &crate::builtin::picture::Placed, l: usize, x0: usize, y: usize, from: usize, tw: usize, bg: Option<Color>) {
+    use crate::builtin::picture;
+    let st = Style { fg: Some(picture::color(p.id)), bg, ..Style::default() };
+    let row = l - p.line;
+    for c in from..p.cols.min(from + tw) {
+        f.put(x0 + c - from, y, &picture::cell(row, c), st);
+    }
+}
+
 /// Where a wrapped line goes: screen rows `top..bottom` are the window's,
 /// `y0` is the screen row of the line's first row (negative when scrolled
 /// off), `x0` the first text column; `sel_end`: the selection takes in the
@@ -874,6 +941,25 @@ pub fn cursor_cell(ed: &Editor) -> Pos {
     let fill = diffview::fill_rows(ed, ed.win, b.top, cur.line);
     #[cfg(not(feature = "diff"))]
     let fill = 0;
+    // Closed folds (#61): a row each; the cursor in one is at its start.
+    let w = &ed.wins[ed.win_idx(ed.win)];
+    let closed = if w.folds.list.is_empty() { Vec::new() } else { w.folds.closed_list(&w.opt) };
+    if !closed.is_empty() {
+        let tw = r.text_w().saturating_sub(gw).max(2);
+        let wrap = ed.set.wrap;
+        let rows = |l: usize| crate::fold::rows(&closed, l, |l| if wrap { wrap::rows(b, l, tw, ts) } else { 1 });
+        let (line, at) = match crate::fold::lookup(&closed, cur.line) {
+            Some((s, _)) => (s, 0),
+            None if wrap => {
+                let (crow, ccol) = wrap::place(b, cur.line, cur.col, tw, ts);
+                (cur.line, crow * tw + ccol)
+            }
+            None => (cur.line, dcol.saturating_sub(b.left)),
+        };
+        let above: usize = (b.top.min(line)..line).map(rows).sum();
+        let y = (above + fill + at / tw).saturating_sub(b.skip).min(r.text_h().saturating_sub(1));
+        return Pos::new(r.y + y, r.x + (gw + at % tw).min(r.text_w().saturating_sub(1)));
+    }
     if ed.set.wrap {
         let tw = r.text_w().saturating_sub(gw).max(2);
         let (crow, ccol) = wrap::place(b, cur.line, cur.col, tw, ts);

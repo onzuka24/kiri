@@ -121,7 +121,13 @@ fn str_param<'a>(v: &'a Value, name: &str) -> Result<&'a str, RpcError> {
     v.get(name).and_then(Value::as_str).ok_or_else(|| RpcError::new(400, format!("missing string param: {name}")))
 }
 
+/// Whether buffer `i` may be changed: not an image (#34), and with
+/// `if_version`, not changed since that version.
 fn check_version(ed: &Editor, i: usize, params: &Value) -> Result<(), RpcError> {
+    #[cfg(feature = "image")]
+    if let Some(e) = crate::builtin::image::read_only(&ed.bufs[i]) {
+        return Err(RpcError::new(400, e));
+    }
     if let Some(v) = params.get("if_version").and_then(Value::as_u64) {
         let cur = ed.bufs[i].version;
         if v != cur {
@@ -429,6 +435,11 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
             if i != ed.cur {
                 let b = &ed.bufs[i];
                 let file = b.path.clone().ok_or("E32: No file name")?;
+                #[cfg(feature = "image")]
+                if let Some(res) = crate::builtin::image::write(b, &file) {
+                    res?;
+                    return Ok(done(ed, i, p));
+                }
                 b.write_to(&file).map_err(|e| format!("E212: Can't open file for writing: {e}"))?;
                 ed.written(i);
                 return Ok(done(ed, i, p));

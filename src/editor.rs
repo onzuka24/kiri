@@ -236,6 +236,9 @@ pub struct Editor {
     /// `builtin::diagram`).
     #[cfg(feature = "diagram")]
     pub diagrams: crate::builtin::diagram::Diagrams,
+    /// The pictures the terminal has (#34, `builtin::picture`).
+    #[cfg(feature = "image")]
+    pub pictures: crate::builtin::picture::Pictures,
 }
 
 /// A key (or `<Cmd>`) waiting in the typeahead.
@@ -327,7 +330,7 @@ impl Editor {
             text_height: 22,
             width: 80,
             screen: (80, 24),
-            wins: vec![Window { id: 1, buf: 0, view: View::default(), jumps: Default::default(), alt: None, opt: Default::default(), scb_pos: 0 }],
+            wins: vec![Window { id: 1, buf: 0, view: View::default(), jumps: Default::default(), alt: None, opt: Default::default(), scb_pos: 0, folds: Default::default() }],
             win: 1,
             prev_win: None,
             layout: Layout::new(1, 80, 23),
@@ -379,6 +382,8 @@ impl Editor {
             preview: Default::default(),
             #[cfg(feature = "diagram")]
             diagrams: Default::default(),
+            #[cfg(feature = "image")]
+            pictures: Default::default(),
         }
     }
 
@@ -580,7 +585,10 @@ impl Editor {
                 self.wins[w].alt = Some(id);
             }
             self.cur = i;
+            // From Visual mode the cursor can be on the line break (a
+            // macro's keys run while a popup stays open, then `<CR>` in it).
             self.mode = Mode::Normal;
+            self.clamp_cursor();
             self.pending.clear();
             #[cfg(feature = "gaslight")]
             if switched {
@@ -820,6 +828,8 @@ impl Editor {
             }
             b.want_dirty = false;
         }
+        #[cfg(feature = "image")]
+        crate::builtin::image::guard(self);
         self.sync_other_views();
         #[cfg(feature = "quickfix")]
         self.lint_echo();
@@ -846,9 +856,10 @@ impl Editor {
     pub fn scroll_to_cursor(&mut self) {
         let tw = self.width.saturating_sub(self.gutter_width());
         let (h, so, ts) = (self.text_height, self.set.scrolloff, self.buf().opt.tabstop);
+        let closed = self.closed_folds();
         let b = &mut self.bufs[self.cur];
         let mut v = View::of(b);
-        v.scroll_into_view(b, h, tw, so, ts, self.set.wrap);
+        v.scroll_into_view(b, h, tw, so, ts, self.set.wrap, &closed);
         v.apply(b);
         #[cfg(feature = "diff")]
         crate::builtin::diffview::scrolled(self);
@@ -975,6 +986,11 @@ impl Editor {
         if key == Key::Enter && self.pending.is_empty() && crate::builtin::preview::enter(self) {
             return;
         }
+        // `gx`, and `<CR>` in an image buffer.
+        #[cfg(feature = "image")]
+        if crate::builtin::image::normal_key(self, key) {
+            return;
+        }
         self.pending.push(key);
         let cmd = match parse_normal(&self.pending) {
             Parsed::Incomplete => return,
@@ -1075,9 +1091,11 @@ impl Editor {
             }
             Act::Undo => {
                 self.undo_run(&vec![Step::Undo; n], true);
+                self.fold_open_cursor();
             }
             Act::Redo => {
                 self.undo_run(&vec![Step::Redo(None); n], false);
+                self.fold_open_cursor();
             }
             Act::Earlier | Act::Later => {
                 let older = cmd.act == Act::Earlier;
@@ -1118,6 +1136,7 @@ impl Editor {
             Act::CmdLine => self.enter_cmdline(CmdKind::Ex, String::new()),
             Act::Search { fwd } => self.enter_cmdline(CmdKind::Search(fwd), String::new()),
             Act::Scroll(s) => self.scroll(s, cmd.count),
+            Act::Fold(c) => self.fold_cmd(c, cmd.count),
             Act::WriteQuit => self.run_ex("x"),
             Act::QuitForce => {
                 if let Err(e) = self.quit_window(true) {
@@ -1346,6 +1365,15 @@ impl Editor {
             Motion::LineEnd => Want::End,
             _ => Want::Update,
         };
+        // Neovim's default 'foldopen': the motions that open the fold they
+        // land in ("hor", "block", "percent", "mark", "search").
+        use Motion::*;
+        if matches!(
+            m,
+            Left | Right | LineStart | FirstNonBlank | LineEnd | WordFwd(_) | WordBack(_) | WordEnd(_) | WordEndBack(_) | Find { .. } | RepeatFind(_) | ScreenLineStart | ScreenLineEnd | ParaFwd | ParaBack | MatchPair | Mark(..) | SearchNext(_) | SearchWord(_)
+        ) {
+            self.fold_open_cursor();
+        }
     }
 
     fn get_mark(&self, c: char) -> Option<Pos> {
@@ -1453,6 +1481,7 @@ impl Editor {
                 let l = crate::builtin::diffview::next_change(self, fwd, n)?;
                 return Some((Pos::new(l, 0), Exclusive));
             }
+            Motion::Fold { updown, fwd } => return Some((self.fold_motion(updown, fwd, n)?, Exclusive)),
             Motion::SearchNext(rev) => {
                 let Some(pat) = self.last_search.clone() else {
                     self.error("E35: No previous regular expression");
@@ -1508,13 +1537,22 @@ impl Editor {
         let wrap = self.set.wrap;
         // Only `M` and `L` need the lines on screen (counting them walks
         // the wrapped lines).
+        // The closed folds (#61): each is one line for moving up and down.
+        let closed = self.closed_folds();
+        let fold_at = |l: usize| crate::fold::lookup(&closed, l);
         let shown = if matches!(m, Motion::ScreenMid | Motion::ScreenBottom) { self.shown_lines() } else { (0, 0) };
         let mut screen_want = None;
         let b = self.buf();
         let r = &b.text;
         let cur = b.cursor;
         let last = b.last_line();
-        let idx = b.pos_to_idx(cur);
+        // Words start from the end of a closed fold (`w`, `e`), or its
+        // start (`b`), as in Vim.
+        let idx = match (m, fold_at(cur.line)) {
+            (Motion::WordFwd(_) | Motion::WordEnd(_), Some((_, e))) => b.pos_to_idx(Pos::new(e, b.line_len(e).saturating_sub(1))),
+            (Motion::WordBack(_), Some((s, _))) => b.pos_to_idx(Pos::new(s, 0)),
+            _ => b.pos_to_idx(cur),
+        };
         let fnb = |l: usize| Pos::new(l, b.first_non_blank(l));
         // `G`, `gg`, `H`, `M`, `L`: see `begin_line_sol`.
         let want = if self.set.startofline || !m.honours_sol() { 0 } else { b.want(ts) };
@@ -1538,17 +1576,39 @@ impl Editor {
                 (Pos::new(cur.line, (cur.col + n).min(max)), Exclusive)
             }
             Motion::Up => {
-                if cur.line == 0 {
+                // Vim's `cursor_up`: from the start of a closed fold, to the
+                // start of each one entered.
+                let start = fold_at(cur.line).map_or(cur.line, |f| f.0);
+                if start == 0 {
                     return None;
                 }
-                let l = cur.line.saturating_sub(n);
+                let mut l = start.saturating_sub(n);
+                if !closed.is_empty() {
+                    l = start;
+                    for _ in 0..n {
+                        if l == 0 {
+                            break;
+                        }
+                        l = fold_at(l - 1).map_or(l - 1, |f| f.0);
+                    }
+                }
                 (Pos::new(l, b.col_for_display(l, b.want_col, ts)), Linewise)
             }
             Motion::Down => {
-                if cur.line >= last {
+                if fold_at(cur.line).map_or(cur.line, |f| f.1) >= last {
                     return None;
                 }
-                let l = (cur.line + n).min(last);
+                let mut l = (cur.line + n).min(last);
+                if !closed.is_empty() {
+                    l = cur.line;
+                    for _ in 0..n {
+                        l = fold_at(l).map_or(l, |f| f.1) + 1;
+                        if l >= last {
+                            break;
+                        }
+                    }
+                    l = l.min(last);
+                }
                 (Pos::new(l, b.col_for_display(l, b.want_col, ts)), Linewise)
             }
             Motion::LineStart => (Pos::new(cur.line, 0), Exclusive),
@@ -1605,7 +1665,18 @@ impl Editor {
             Motion::ParaBack => (motion::para_back(b, cur.line, n), Exclusive),
             Motion::ScreenTop => {
                 let off = if b.top == 0 { 0 } else { so };
-                (sol((b.top + (n - 1).max(off)).min(last)), Linewise)
+                let mut l = (b.top + (n - 1).max(off)).min(last);
+                if !closed.is_empty() {
+                    l = fold_at(b.top.min(last)).map_or(b.top.min(last), |f| f.0);
+                    for _ in 0..(n - 1).max(off) {
+                        let next = fold_at(l).map_or(l, |f| f.1) + 1;
+                        if next > last {
+                            break;
+                        }
+                        l = next;
+                    }
+                }
+                (sol(l), Linewise)
             }
             Motion::ScreenMid => (sol(shown.1), Linewise),
             Motion::ScreenBottom => {
@@ -1617,14 +1688,20 @@ impl Editor {
                 // Like Vim's `nv_screengo`: keep the column within the row.
                 let want = b.want(ts);
                 let scol = if want == usize::MAX { tw - 1 } else { want % tw };
-                let (mut line, mut row) = (cur.line, wrap::place(b, cur.line, cur.col, tw, ts).0);
+                // A closed fold is one row.
+                let rows = |l: usize| crate::fold::rows(&closed, l, |l| wrap::rows(b, l, tw, ts));
+                let (mut line, mut row) = match fold_at(cur.line) {
+                    Some((s, _)) => (s, 0),
+                    None => (cur.line, wrap::place(b, cur.line, cur.col, tw, ts).0),
+                };
                 let mut moved = false;
                 for _ in 0..n {
+                    let end = fold_at(line).map_or(line, |f| f.1);
                     if m == Motion::ScreenDown {
-                        if row + 1 < wrap::rows(b, line, tw, ts) {
+                        if row + 1 < rows(line) {
                             row += 1;
-                        } else if line < last {
-                            line += 1;
+                        } else if end < last {
+                            line = end + 1;
                             row = 0;
                         } else {
                             break;
@@ -1632,8 +1709,8 @@ impl Editor {
                     } else if row > 0 {
                         row -= 1;
                     } else if line > 0 {
-                        line -= 1;
-                        row = wrap::rows(b, line, tw, ts) - 1;
+                        line = fold_at(line - 1).map_or(line - 1, |f| f.0);
+                        row = rows(line) - 1;
                     } else {
                         break;
                     }
@@ -1679,7 +1756,7 @@ impl Editor {
                 }
             }
             Motion::SearchPrompt(_) => return None,
-            Motion::Find { .. } | Motion::RepeatFind(_) | Motion::SearchNext(_) | Motion::SearchWord(_) | Motion::DiffChange(_) => unreachable!(),
+            Motion::Find { .. } | Motion::RepeatFind(_) | Motion::SearchNext(_) | Motion::SearchWord(_) | Motion::DiffChange(_) | Motion::Fold { .. } => unreachable!(),
         };
         if let Some(w) = screen_want {
             let b = self.bufm();
@@ -1699,12 +1776,17 @@ impl Editor {
         // Inside `:normal` and `:g` the window is not scrolled until the
         // end: lines may have gone, leaving `top` past the last one.
         let (top, skip) = if b.top > last { (last, 0) } else { (b.top, b.skip) };
-        if !self.set.wrap {
+        // Closed folds (#61) are one row.
+        let w = &self.wins[self.win_idx(self.win)];
+        let closed = if w.folds.list.is_empty() { Vec::new() } else { w.folds.closed_list(&w.opt) };
+        if !self.set.wrap && closed.is_empty() {
             let bottom = (top + h - 1).min(last);
             return (bottom, (top + bottom) / 2);
         }
         let tw = self.width.saturating_sub(self.gutter_width()).max(2);
-        let rows = |l: usize| wrap::rows(b, l, tw, self.buf().opt.tabstop);
+        let wrap = self.set.wrap;
+        let rows = |l: usize| crate::fold::rows(&closed, l, |l| if wrap { wrap::rows(b, l, tw, self.buf().opt.tabstop) } else { 1 });
+        let start = |l: usize| crate::fold::lookup(&closed, l).map_or(l, |f| f.0);
         let (mut bottom, mut used) = (top, rows(top).saturating_sub(skip));
         while bottom < last && used + rows(bottom + 1) <= h {
             bottom += 1;
@@ -1716,7 +1798,7 @@ impl Editor {
             mid += 1;
             acc += rows(mid);
         }
-        (bottom, mid)
+        (start(bottom), start(mid))
     }
 
     fn op_range(&mut self, op: Op, target: Target, count: Option<usize>) -> Option<Range> {
@@ -1726,15 +1808,30 @@ impl Editor {
         let n = count.unwrap_or(1).max(1);
         match target {
             Target::Line => {
+                let closed = self.closed_folds();
+                let fold_at = |l: usize| crate::fold::lookup(&closed, l);
                 let b = self.buf();
                 self.op_start.set(Some(b.cursor));
                 let l = b.cursor.line;
+                let last = b.last_line();
                 // Like Vim, a count runs up to the last line, but `3dd` on
                 // the last line itself fails.
-                if n > 1 && l == b.last_line() {
+                if n > 1 && fold_at(l).map_or(l, |f| f.1) == last {
                     return None;
                 }
-                Some(Range::Lines(l, (l + n - 1).min(b.last_line())))
+                if closed.is_empty() {
+                    return Some(Range::Lines(l, (l + n - 1).min(last)));
+                }
+                // A closed fold is one line, and taken whole.
+                let mut e = l;
+                for _ in 1..n {
+                    e = fold_at(e).map_or(e, |f| f.1) + 1;
+                    if e >= last {
+                        break;
+                    }
+                }
+                let e = e.min(last);
+                Some(Range::Lines(fold_at(l).map_or(l, |f| f.0), fold_at(e).map_or(e, |f| f.1)))
             }
             Target::Object(TextObj::Comment, _) => self.comment_object().map(|(a, z)| Range::Lines(a, z)),
             Target::Object(o, around) => {
@@ -1763,11 +1860,29 @@ impl Editor {
                     }
                 }
                 let (p, kind) = self.eval_motion(m, count, true)?;
+                let closed = self.closed_folds();
                 let b = self.buf();
-                let (s, mut e) = if p < cur { (p, cur) } else { (cur, p) };
+                let (mut s, mut e) = if p < cur { (p, cur) } else { (cur, p) };
+                // Closed folds are taken whole (Vim's `do_pending_operator`).
+                if let Some((fs, _)) = crate::fold::lookup(&closed, s.line) {
+                    s = Pos::new(fs, 0);
+                }
+                let mut to_fold_end = false;
+                // `w` from a closed fold stops at its end (the end of a line).
+                if let (Motion::WordFwd(_), Some((_, fe))) = (m, crate::fold::lookup(&closed, cur.line)) {
+                    e = Pos::new(fe, b.line_len(fe));
+                    to_fold_end = true;
+                }
+                if e.col > 0 || kind != MKind::Exclusive {
+                    if let Some((_, fe)) = crate::fold::lookup(&closed, e.line) {
+                        e = Pos::new(fe, b.line_len(fe));
+                        to_fold_end = true;
+                    }
+                }
                 self.op_start.set(Some(s));
                 let r = match kind {
                     MKind::Linewise => Range::Lines(s.line, e.line),
+                    MKind::Exclusive if to_fold_end => Range::Chars(b.pos_to_idx(s), b.pos_to_idx(e)),
                     MKind::Inclusive => {
                         let ei = b.pos_to_idx(e) + usize::from(e.col < b.line_len(e.line));
                         Range::Chars(b.pos_to_idx(s), ei)
@@ -2020,6 +2135,8 @@ impl Editor {
         if r.block.is_some() {
             return self.put_block(&r, after, n);
         }
+        // Below or above a closed fold (#61).
+        let fold = if r.linewise { self.closed_fold(self.buf().cursor.line) } else { None };
         let b = self.bufm();
         let cur = b.cursor;
         if r.linewise {
@@ -2030,7 +2147,10 @@ impl Editor {
                     text.push('\n');
                 }
             }
-            let line = if after { cur.line + 1 } else { cur.line };
+            let line = match fold {
+                Some((s, e)) => if after { e + 1 } else { s },
+                None => if after { cur.line + 1 } else { cur.line },
+            };
             if line < b.line_count() {
                 let i = b.line_start(line);
                 b.insert(i, &text);
@@ -2191,6 +2311,10 @@ impl Editor {
         let so = self.set.scrolloff.min((h - 1) / 2);
         let ts = self.buf().opt.tabstop;
         self.want = Want::Keep;
+        let closed = self.closed_folds();
+        if !closed.is_empty() {
+            return self.scroll_folded(s, count, &closed);
+        }
         if self.set.wrap && s == Scroll::LineUp {
             // As below, but the last line in view comes from the screen rows.
             {
@@ -2295,6 +2419,12 @@ impl Editor {
     // ---- insert mode ------------------------------------------------------
 
     fn start_insert(&mut self, at: InsertAt, n: usize) {
+        // `o` below a closed fold, `O` above it (#61).
+        if matches!(at, InsertAt::Below | InsertAt::Above) {
+            if let Some((s, e)) = self.closed_fold(self.buf().cursor.line) {
+                self.bufm().cursor.line = if at == InsertAt::Below { e } else { s };
+            }
+        }
         let unit = self.indent_unit();
         let smart = self.buf().opt.smartindent;
         let ai = self.buf().opt.autoindent;
@@ -2347,6 +2477,8 @@ impl Editor {
         self.replace_backup.clear();
         self.typed_space = false;
         self.ai_line = if prefix.is_some() { Some(self.buf().cursor.line) } else { None };
+        // Insert mode opens the fold it is in (Vim's `edit`).
+        self.fold_open_cursor();
     }
 
     fn insert_key(&mut self, key: Key) {
@@ -2628,7 +2760,7 @@ impl Editor {
         }
     }
 
-    fn finish_insert(&mut self) {
+    pub(crate) fn finish_insert(&mut self) {
         self.insert_ctrl_r = false;
         let block_home = self.finish_block_insert();
         if self.insert_count > 1 {
@@ -2779,11 +2911,14 @@ impl Editor {
         self.mode = Mode::Normal;
     }
 
-    fn visual_range(&self, force_line: bool) -> Range {
+    pub(crate) fn visual_range(&self, force_line: bool) -> Range {
         let (s, e) = self.visual_bounds();
         let b = self.buf();
         if self.mode == Mode::VisualLine || force_line {
-            return Range::Lines(s.line, e.line);
+            // Closed folds are taken whole (#61).
+            let w = &self.wins[self.win_idx(self.win)];
+            let fold = |l: usize| if w.folds.list.is_empty() { None } else { w.folds.closed_at(&w.opt, l) };
+            return Range::Lines(fold(s.line).map_or(s.line, |f| f.0), fold(e.line).map_or(e.line, |f| f.1));
         }
         let si = b.pos_to_idx(s);
         // An end on the line break (`v$`) includes it.
@@ -2793,6 +2928,12 @@ impl Editor {
     }
 
     fn visual_key(&mut self, key: Key) {
+        #[cfg(feature = "image")]
+        if key == Key::Builtin(Builtin::OpenExternal) {
+            self.pending.clear();
+            crate::builtin::image::visual_gx(self);
+            return;
+        }
         self.pending.push(key);
         // As in `normal_key`: no command, no change to the desired column.
         let cmd = match parse_visual(&self.pending) {
@@ -3196,6 +3337,8 @@ impl Editor {
             self.commit_undo(bid, snap);
         }
         self.undo_managed = false;
+        #[cfg(feature = "image")]
+        crate::builtin::image::guard(self);
     }
 
     fn do_search(&mut self, text: &str, fwd: bool) {
@@ -3254,6 +3397,7 @@ impl Editor {
             (Some(p), None) => {
                 self.set_pcmark_at(from);
                 self.bufm().cursor = p;
+                self.fold_open_cursor();
             }
             (None, pending) => {
                 let b = self.bufm();

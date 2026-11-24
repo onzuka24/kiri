@@ -93,6 +93,29 @@ fn basic() {
     );
     assert_eq!(styles(&f, 5), "mmmmmmmmrrrrrrrrrrrrrrrr");
 }
+/// Closed folds (#61): one row each, Neovim's default 'foldtext' filled
+/// with `·`; the cursor inside one is on its row; `zo` opens it.
+#[test]
+fn folds() {
+    let text = "a\n    b\n    c\nd\n    e\n        f\n    g\nh";
+    let mut e = ed(text, 30, 8, ":set fdm=indent sw=4<CR>6G");
+    check(
+        &e,
+        &["  1 a", "  2 +--  2 lines: b···········", "  4 d", "  5 +--  3 lines: e···········", "  8 h", "~", " NORMAL  [No Name]", ""],
+        (4, 3),
+    );
+    e.feed_str("zo");
+    // ('scrolloff' keeps a line under the cursor.)
+    check(&e, &["  2 +--  2 lines: b···········", "  4 d", "  5     e", "  6         f", "  7     g", "  8 h", " NORMAL  [No Name]", ""], (4, 3));
+    // Scrolling counts the fold as one row.
+    e.feed_str("zcgg<C-e>");
+    check(
+        &e,
+        &["  2 +--  2 lines: b···········", "  4 d", "  5 +--  3 lines: e···········", "  8 h", "~", "~", " NORMAL  [No Name]", ""],
+        (4, 2),
+    );
+}
+
 
 /// 'list': tabs, leading and trailing blanks and line ends as 'listchars'
 /// says, wrapped and not; the cursor on a tab is on its first cell.
@@ -971,3 +994,76 @@ fn preview_of_this_repository() {
     }
 }
 
+
+/// Pictures in the terminal (#34): a PNG in the Markdown preview and in an
+/// image buffer is drawn as placeholder cells in the colour of its image
+/// id (with and without 'termguicolors'), sent to the terminal once, and
+/// deleted when 'imageprotocol' is none. The size in cells comes from the
+/// terminal running the tests, so it is read from the preview.
+#[cfg(all(feature = "preview", feature = "image"))]
+#[test]
+fn pictures() {
+    use kiri::builtin::picture;
+    let dir = std::env::temp_dir().join(format!("kiri-screen-pictures-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png.extend(400u32.to_be_bytes());
+    png.extend(200u32.to_be_bytes());
+    png.extend([8, 6, 0, 0, 0]);
+    std::fs::write(dir.join("a.png"), &png).unwrap();
+    std::fs::write(dir.join("doc.md"), "# P\n\n![a](a.png)\n\nafter").unwrap();
+    let (w, h) = (60, 16);
+    let mut e = ed("", w, h, ":set nonu imageprotocol=kitty<CR>");
+    e.has_screen = true;
+    e.open(&dir.join("doc.md")).unwrap();
+    e.exec_ex("Preview").unwrap();
+    kiri::builtin::preview::refresh(&mut e);
+    let pid = e.wins.iter().find(|w| w.id != e.win).unwrap().id;
+    let pbuf = e.bufs[e.win_state(pid).0].id;
+    let (line, path, cols, rows) = kiri::builtin::preview::doc(&e, pbuf).unwrap().pictures[0].clone();
+    assert_eq!(path, dir.join("a.png"));
+    let r = e.win_rect(pid);
+    assert!(cols >= 1 && cols <= r.text_w() && rows >= 1 && rows <= r.text_h() / 2, "{cols}×{rows}");
+    // Sent once, before the frame.
+    let sent = picture::prepare(&mut e);
+    assert_eq!(sent, picture::transmit(1, &path, cols, rows));
+    assert_eq!(picture::prepare(&mut e), "");
+    for tgc in ["tgc", "notgc"] {
+        e.exec_ex(&format!("set {tgc}")).unwrap();
+        let f = build(&e, w, h);
+        let pane = preview_pane(&e, &f);
+        assert!(pane[line - 1].starts_with("image: a.png (400×200)"), "{pane:?}");
+        for k in 0..rows {
+            let y = r.y + line + k;
+            for c in 0..cols {
+                let cell = &f.cells[y * w + r.x + c];
+                assert_eq!((cell.sym.as_str(), cell.style.fg), (picture::cell(k, c).as_str(), Some(Color::AnsiValue(1))), "{tgc} {k} {c}");
+            }
+            assert_eq!(f.cells[y * w + r.x + cols].sym, " ");
+        }
+        // To the terminal: the colour as a 256-colour index.
+        let mut out = Vec::new();
+        kiri::render::Terminal::default().draw(&mut out, &f).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains(&format!("\x1b[38;5;1m{}", picture::cell(0, 0))), "{tgc}");
+        assert!(pane[line + rows..].iter().any(|l| l == "after"), "{pane:?}");
+    }
+    // An image buffer: the picture in the rows under its text (the id of
+    // the preview's, out of view now, is free again).
+    e.exec_ex("only").unwrap();
+    e.open(&dir.join("a.png")).unwrap();
+    let sent = picture::prepare(&mut e);
+    assert!(sent.starts_with(&format!("{}\x1b_Ga=t,t=f,f=100,i=1,", picture::delete(1))), "{sent:?}");
+    let f = build(&e, w, h);
+    // (The first line, a long temporary path, may wrap.)
+    let n = (0..h).find(|&y| f.cells[y * w].sym.starts_with('\u{10EEEE}')).unwrap_or_else(|| panic!("{}", text(&f)));
+    assert!(n >= e.buf().line_count());
+    assert_eq!(f.cells[n * w].style.fg, Some(Color::AnsiValue(1)));
+    // 'imageprotocol' none: deleted, and the rows are as before.
+    e.exec_ex("set imageprotocol=none").unwrap();
+    assert_eq!(picture::prepare(&mut e), picture::delete(1));
+    let f = build(&e, w, h);
+    assert_eq!(f.row_text(n).trim_end(), "~");
+    assert_eq!(picture::quit(&mut e), "");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

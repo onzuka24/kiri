@@ -90,7 +90,7 @@ fn typed(r: &mut Rng) -> String {
 const MOTIONS: &[&str] = &[
     "h", "j", "k", "l", "w", "b", "e", "W", "B", "E", "ge", "0", "^", "$", "gg", "G", "fa", "tx", "Fa", "T(", ";", ",", "%",
     "{", "}", "H", "M", "L", "n", "N", "*", "#", "'a", "`a", "+", "-", "_", "<C-d>", "<C-u>", "<C-f>", "<C-b>", "<C-e>",
-    "<C-y>", "zz", "zt", "zb", "gj", "gk", "g0", "g$",
+    "<C-y>", "zz", "zt", "zb", "gj", "gk", "g0", "g$", "zj", "zk", "[z", "]z",
 ];
 const OBJECTS: &[&str] = &["iw", "aw", "iW", "aW", "i\"", "a\"", "i'", "a'", "i(", "a(", "i{", "a{", "i[", "i<lt>", "ip", "ap"];
 const OPS: &[&str] = &["d", "c", "y", ">", "<lt>", "gu", "gU", "g~", "gq", "gw"];
@@ -132,7 +132,9 @@ fn command(r: &mut Rng) -> String {
             reg(r),
             r.pick(&["x", "X", "D", "Y", "p", "P", "J", "gJ", "rx", "r<CR>", "~", "u", "<C-r>", ".", "<C-a>", "<C-x>", "ma", "gv<Esc>", "g-", "g+", "u", "g-", " d", ",x", "Q", "gz", "K", "gcc", "gcj", "gcip", "gcgc", "dgc", "gcG", "gck", "gcc.",
                 // Marks and the jump list (#28).
-                "mb", "'a", "`b", "mA", "'A", "`A", "m'", "''", "<C-o>", "<C-o>", "<Tab>", "<C-^>", "d'a", "y`A"])
+                "mb", "'a", "`b", "mA", "'A", "`A", "m'", "''", "<C-o>", "<C-o>", "<Tab>", "<C-^>", "d'a", "y`A",
+                // Folds (#61).
+                "zo", "zO", "zc", "zC", "za", "zA", "zv", "zR", "zM", "zr", "zm", "zi", "zM", "zM"])
         ),
         9 | 10 => {
             let mode = r.pick(&["v", "V", "<C-v>", "<C-v>"]);
@@ -160,6 +162,8 @@ fn command(r: &mut Rng) -> String {
                 "nnoremap dd <Nop>", "nnoremap gq :noh", "cnoremap a b", "noremap l <Cmd>normal l<CR>", "nmap u u.", "nmap . .j", "nmap @ @a",
                 "nunmap J", "nmapclear", "mapclear", "imapclear", "cmapclear", "nmap", "silent! nunmap zz", "let mapleader = ','", "nnoremap <Leader>x x",
                 "normal! Jx", "normal vj", "2,3normal dd",
+                // Folds by indent (#61).
+                "set fdm=indent sw=2", "set fdm=indent sw=1", "setlocal fdm=indent", "set fdm=manual", "set fdl=1", "set fml=0", "set fdn=1", "set nofen",
                 // Insert-mode <Tab> / <BS>, 'list', 'fileformat'.
                 "set sts=4", "set sts=0", "set sts=3 sw=2", "set noet", "set et", "set nosta", "set sta", "set ts=4", "set ts=8", "set list",
                 "set nolist", "set lcs=eol:$,tab:>.,trail:_,lead:~", "set lcs=tab:<->,space:.,nbsp:+", "set ff=dos", "set ff=unix", "set ff?",
@@ -231,13 +235,23 @@ fn check(e: &Editor, step: &str) {
     };
     if e.mode != Mode::Command {
         assert!(c.col <= max, "{step}: cursor {c:?} past column {max} in {:?}", e.mode);
-        assert!(b.top <= c.line && c.line < b.top + e.text_height, "{step}: cursor line {} not in view from {}", c.line, b.top);
+        // A closed fold (#61) is one row, and the cursor in one shows on it.
+        let closed = {
+            let w = e.wins.iter().find(|w| w.id == e.win).unwrap();
+            let mut f = w.folds.clone();
+            f.update(b, &w.opt);
+            if f.list.is_empty() { Vec::new() } else { f.closed_list(&w.opt) }
+        };
+        let shown = kiri::fold::lookup(&closed, c.line).map_or(c.line, |(s, _)| s);
+        let lines: usize = (b.top..shown).map(|l| kiri::fold::rows(&closed, l, |_| 1)).sum();
+        assert!(b.top <= shown && lines < e.text_height, "{step}: cursor line {} not in view from {}", c.line, b.top);
         if e.set.wrap {
             // The cursor's screen row is in the window ('wrap' counts rows).
             let tw = e.width.saturating_sub(e.gutter_width()).max(2);
             let ts = e.buf().opt.tabstop;
-            let above: usize = (b.top..c.line).map(|l| wrap::rows(b, l, tw, ts)).sum();
-            let row = (above + wrap::place(b, c.line, c.col, tw, ts).0).checked_sub(b.skip);
+            let above: usize = (b.top..shown).map(|l| kiri::fold::rows(&closed, l, |l| wrap::rows(b, l, tw, ts))).sum();
+            let within = if shown == c.line { wrap::place(b, c.line, c.col, tw, ts).0 } else { 0 };
+            let row = (above + within).checked_sub(b.skip);
             assert!(row.is_some_and(|r| r < e.text_height), "{step}: cursor row {row:?} outside {} rows (top {}, skip {})", e.text_height, b.top, b.skip);
         } else {
             assert_eq!(b.skip, 0, "{step}: skip without 'wrap'");

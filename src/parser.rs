@@ -43,6 +43,8 @@ pub enum Motion {
     ScreenLineEnd,
     /// `]c` / `[c`: the next / previous change in diff mode.
     DiffChange(bool),
+    /// `zj` / `zk` (`updown`), `]z` / `[z`: to a fold's start or end (#61).
+    Fold { updown: bool, fwd: bool },
 }
 
 impl Motion {
@@ -50,7 +52,7 @@ impl Motion {
         use Motion::*;
         matches!(
             self,
-            GotoLine | GotoFirst | MatchPair | ParaFwd | ParaBack | ScreenTop | ScreenMid | ScreenBottom | SearchNext(_) | SearchWord(_) | Mark(..) | SearchPrompt(_) | DiffChange(_)
+            GotoLine | GotoFirst | MatchPair | ParaFwd | ParaBack | ScreenTop | ScreenMid | ScreenBottom | SearchNext(_) | SearchWord(_) | Mark(..) | SearchPrompt(_) | DiffChange(_) | Fold { .. }
         )
     }
 
@@ -170,6 +172,8 @@ pub enum Act {
     AltFile,
     /// `do` / `dp` (`true`): `:diffget` / `:diffput` at the cursor.
     DiffGetPut(bool),
+    /// `zo` `zc` `za` `zR` ...: the fold command after `z` (#61).
+    Fold(char),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -355,6 +359,7 @@ fn parse_motion(keys: &[Key], i: usize) -> P<Motion> {
         Char(c @ (']' | '[')) => match keys.get(i + 1) {
             None => return P::Inc,
             Some(Char('c')) if cfg!(feature = "diff") => M::DiffChange(c == ']'),
+            Some(Char('z')) => M::Fold { updown: false, fwd: c == ']' },
             _ => return P::Bad,
         },
         Char('g') => match keys.get(i + 1) {
@@ -366,6 +371,11 @@ fn parse_motion(keys: &[Key], i: usize) -> P<Motion> {
             Some(Char('$') | End) => M::ScreenLineEnd,
             Some(Char('e')) => M::WordEndBack(false),
             Some(Char('E')) => M::WordEndBack(true),
+            _ => return P::Bad,
+        },
+        Char('z') => match keys.get(i + 1) {
+            None => return P::Inc,
+            Some(Char(c @ ('j' | 'k'))) => M::Fold { updown: true, fwd: *c == 'j' },
             _ => return P::Bad,
         },
         _ => return P::Bad,
@@ -574,6 +584,11 @@ pub fn parse_normal(keys: &[Key]) -> Parsed<Cmd> {
             Some(Char('z' | '.')) => Act::Scroll(Scroll::Center),
             Some(Char('t') | Enter) => Act::Scroll(Scroll::Top),
             Some(Char('b' | '-')) => Act::Scroll(Scroll::Bottom),
+            Some(Char(c @ ('o' | 'O' | 'c' | 'C' | 'a' | 'A' | 'v' | 'M' | 'R' | 'm' | 'r' | 'i'))) => Act::Fold(*c),
+            Some(Char('j' | 'k')) => match parse_motion(keys, i) {
+                P::Ok(m) => Act::Move(m),
+                _ => return Parsed::Invalid,
+            },
             _ => return Parsed::Invalid,
         },
         Char('Z') => match next {

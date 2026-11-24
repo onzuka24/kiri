@@ -188,7 +188,7 @@ impl Editor {
 
     /// The entry under the cursor, as a full path, and whether it is a
     /// directory.
-    fn entry_here(&self) -> Option<(PathBuf, bool)> {
+    pub(crate) fn entry_here(&self) -> Option<(PathBuf, bool)> {
         let l = self.listing()?;
         let e = l.entries.get(self.buf().cursor.line)?;
         Some((l.dir.join(&e.name), e.dir))
@@ -352,7 +352,7 @@ impl Editor {
         let (jumps, alt) = (w.jumps.clone(), w.alt);
         self.bufs.push(self.empty_buffer());
         let bi = self.bufs.len() - 1;
-        self.wins.push(Window { id, buf: bi, view: View::default(), jumps, alt, opt: self.set.win, scb_pos: 0 });
+        self.wins.push(Window { id, buf: bi, view: View::default(), jumps, alt, opt: self.set.win.clone(), scb_pos: 0, folds: Default::default() });
         self.prev_win = Some(self.win);
         self.win = id;
         self.load_view();
