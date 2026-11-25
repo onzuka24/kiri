@@ -225,8 +225,9 @@ TOOLS = [
         "name": "kiri_write",
         "description": (
             "Write the whole content of a file in the shared kiri editor session: for a new file, or to rewrite a file that only you "
-            "are editing. Read the whole file with kiri_read first (not needed for a new or empty file). The write is refused if "
-            "anyone changed the file after you last read it, so it never wipes out someone else's work: then read it again, or change "
+            "are editing. Read the whole file with kiri_read first and pass in `version` the version it showed, or the version the "
+            "answer of your own last edit of the file showed (neither is needed for a new or empty file). The write is refused if "
+            "the file is at another version now, so it never wipes out someone else's work: then read it again, or change "
             "only your part with kiri_replace. Lines you leave as they were do not count as your changes for kiri_commit. For a few "
             "changes in a large file, kiri_replace or kiri_substitute is faster (you write less)."
         ),
@@ -235,6 +236,8 @@ TOOLS = [
             "properties": {
                 "path": {"type": "string", "description": "Path of the file."},
                 "content": {"type": "string", "description": "The whole new content of the file."},
+                "version": {"type": "integer", "description": "The version of the file your content is based on: as kiri_read showed it "
+                            "when you read the whole file, or as the answer of your own last edit of it showed it."},
                 "save": {"type": "boolean", "description": "Also write the file to disk after the change. Default: false."},
             },
             "required": ["path", "content"],
@@ -614,7 +617,10 @@ class Bridge:
         self.watch = None       # a second connection, subscribed to changes
         self.seen = {}          # path -> version when last reported
         self.mine = {}          # path -> the hunks this agent made and has not committed
-        self.known = {}         # path -> version of the file whose whole content this agent has seen
+        # path -> the last version of the file whose whole content was read
+        # through this bridge. Subagents of one Claude Code share the bridge,
+        # so kiri_write also takes the version the caller itself read.
+        self.known = {}
 
     @staticmethod
     def path(args):
@@ -1068,11 +1074,21 @@ class Bridge:
         path, content = self.path(args), args["content"]
         got = self.kiri.call("get_text", path=path)
         text, version = got["text"], got["version"]
-        if text != "" and self.known.get(path) != version:
-            if path in self.known:
-                raise ToolError("Nothing was written: the file changed after you last read it (someone else edited it). Read it again "
-                                "and write again, or change only your part with kiri_replace.")
-            raise ToolError("Nothing was written: read the whole file with kiri_read first (a write replaces everything in it).")
+        if text != "":
+            # The caller's own version first: through a shared bridge,
+            # `known` may be what another subagent read or wrote.
+            want = args.get("version")
+            changed = (f"Nothing was written: the file changed after you last read it (someone else edited it; it is at version "
+                       f"{version} now). Read it again and write again, or change only your part with kiri_replace.")
+            if want is not None and int(want) != version:
+                raise ToolError(changed)
+            if self.known.get(path) != version:
+                if path in self.known:
+                    raise ToolError(changed)
+                raise ToolError("Nothing was written: read the whole file with kiri_read first (a write replaces everything in it).")
+            if want is None:
+                raise ToolError(f"Nothing was written: pass in `version` the version of the file your content is based on (kiri_read "
+                                f"shows it, and so does the answer of your own edits). It is at version {version} now.")
         new = content[:-1] if content.endswith("\n") else content   # the editor holds no final newline
         lines = self._lines(new)
         count = 0 if text == "" else text.count("\n") + 1
