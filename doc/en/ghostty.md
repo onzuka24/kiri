@@ -52,7 +52,16 @@ Sends `Ctrl-C` to the split without the pass-through mode.
 
 ## Scrolling the split
 
-In Normal mode in the input line, these keys scroll the split above it instead of the input line (the focus stays in kiri; the input line is a few rows high, scrolling it is of no use). A count (`3<C-e>`) multiplies the amount. The same in a cell's input line (`--input-for`). In other buffers every key is what it always is. A mapping of the same key in your kirirc comes first, in the input line too.
+In Normal mode in the input line, these keys scroll the split above it instead of the input line (the focus stays in kiri; the input line is a few rows high, scrolling it is of no use). A count (`3<C-e>`) multiplies the amount. The same in a cell's input line (`--input-for`). In other buffers every key is what it always is.
+
+These keys are mappings of the input line's buffer only (`:nnoremap <buffer>`, listed by `:nmap <buffer>`), so they come before global mappings of the same keys. The input line's file type is `kiriinput`, and `FileType` runs when it is made: the kirirc can change its keys. Neovim has no `kiriinput` buffer, so the same kirirc does nothing there.
+
+```vim
+" In the input line only: j / k scroll the split above; <C-e> is the input line's again
+autocmd FileType kiriinput nmap <buffer> j <Plug>(kiri-ghostty-scroll-line-down)
+autocmd FileType kiriinput nmap <buffer> k <Plug>(kiri-ghostty-scroll-line-up)
+autocmd FileType kiriinput nunmap <buffer> <C-e>
+```
 
 | Key | In the split above |
 |---|---|

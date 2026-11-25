@@ -140,7 +140,7 @@ sequenceDiagram
     T->>L: キーのイベント（crossterm）
     L->>E: handle_key
     E->>E: 先行入力（typeahead）に積み、run_typeahead
-    E->>M: lookup
+    E->>M: lookup（今のバッファの表 Buffer::maps、次に全体の表）
     alt 長いマッピングの先頭になり得る
         M-->>E: Partial（timeoutlen の後に flush_keys）
     else 一致した
@@ -314,6 +314,8 @@ flowchart LR
 ```
 
 利用者が同じ `<Plug>` の名前にマッピングを定義すれば、そちらが勝ちます。`:nunmap gc` で既定のキーを消し、`:nmap <leader>/ <Plug>(kiri-comment)` のように別のキーに付け直せます。
+
+特定のバッファだけのキーは、そのバッファのマッピング（`:nnoremap <buffer>`、`Buffer::maps`）にします。Ghostty の入力欄のスクロールのキー（`ghostty::INPUT_KEYS`）は、入力欄を作るときに `inputline::made` が入れ、ファイルタイプ `kiriinput` の `FileType` を走らせるので、kirirc の自動コマンドが変えられます（#129）。
 
 ## 図をコードと合わせ続ける
 

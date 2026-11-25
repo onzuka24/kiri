@@ -45,6 +45,28 @@ impl Owner {
             Owner::Ghostty => crate::builtin::ghostty::close(ed),
         }
     }
+
+    /// The Normal mode mappings of the input line, `(lhs, rhs)`.
+    fn keys(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Owner::Ghostty => crate::builtin::ghostty::INPUT_KEYS,
+        }
+    }
+}
+
+/// The file type of the input line: `FileType` autocommands in the kirirc
+/// can map keys there (`nmap <buffer>`, #129).
+pub const FILETYPE: &str = "kiriinput";
+
+/// The current buffer is a new input line of `owner`: its mappings, as
+/// `:nnoremap <buffer>` so that `:nunmap <buffer>` removes them, then its
+/// type and the `FileType` autocommands, which may change them.
+fn made(ed: &mut Editor, owner: Owner) {
+    for (lhs, rhs) in owner.keys() {
+        ed.exec_ex(&format!("nnoremap <buffer> {lhs} {rhs}")).expect("the input line's mappings are valid");
+    }
+    ed.bufm().set_filetype(FILETYPE);
+    ed.fire(crate::autocmd::Event::FileType, FILETYPE);
 }
 
 /// The input line, and the pass-through mode.
@@ -73,6 +95,7 @@ const HISTORY: usize = 100;
 /// it.
 pub fn open(ed: &mut Editor, owner: Owner) -> Result<(), String> {
     let found = ed.input_line.line.and_then(|(id, _)| ed.bufs.iter().position(|b| b.id == id));
+    let new = found.is_none();
     let bi = match found {
         Some(bi) => bi,
         None => {
@@ -101,6 +124,9 @@ pub fn open(ed: &mut Editor, owner: Owner) -> Result<(), String> {
     ed.prev_win = Some(ed.win);
     ed.win = id;
     ed.load_view();
+    if new {
+        made(ed, owner);
+    }
     ed.sync_layout();
     Ok(())
 }
@@ -111,6 +137,7 @@ pub fn here(ed: &mut Editor, owner: Owner, name: String) {
     let cur = ed.cur;
     ed.bufs[cur].scratch_name = Some(name);
     ed.input_line.line = Some((ed.bufs[cur].id, owner));
+    made(ed, owner);
 }
 
 /// The owner of the input line, when it is the current buffer.

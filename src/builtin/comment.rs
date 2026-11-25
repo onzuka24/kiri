@@ -203,7 +203,7 @@ mod tests {
         assert_eq!(text(&e), "\n// c");
         e.feed_str(",p");
         assert_eq!(text(&e), "\nc");
-        assert!(e.maps.list(&[crate::map::MapMode::Visual], "gc").contains("x  gc           * <Plug>(kiri-comment)"));
+        assert!(e.maps.list(None, false, &[crate::map::MapMode::Visual], "gc").contains("x  gc          * <Plug>(kiri-comment)"));
         // Without 'commentstring' there is nothing to put: a message, as in
         // Neovim; a value without `%s` is an error.
         let mut e = ed("a", "");

@@ -262,7 +262,9 @@ Takes only `:let mapleader = " "` and `:let maplocalleader = …`. kiri has no V
 
 ### `:map` `:no[remap]` `:unm[ap]` `:mapc[lear]`
 
-Maps keys. `:map {lhs} {rhs}` maps the right-hand side again, `:noremap` does not; `:unmap` removes one, `:mapclear` all. These four work in Normal, Visual and Operator-pending modes; with `!`, in Insert mode and on the command line. Without a right-hand side they list. `<leader>` `<Cmd>` `<Plug>` `<Nop>` `<silent>` work; `<buffer>` and `<expr>` do not.
+Maps keys. `:map {lhs} {rhs}` maps the right-hand side again, `:noremap` does not; `:unmap` removes one, `:mapclear` all. These four work in Normal, Visual and Operator-pending modes; with `!`, in Insert mode and on the command line. Without a right-hand side they list. `<leader>` `<Cmd>` `<Plug>` `<Nop>` `<silent>` `<nowait>` `<buffer>` work; `<expr>` and `<buffer=N>` do not.
+
+With `<buffer>` a mapping is the current buffer's only. It comes before a global one of the same keys, and the listing shows it first, marked `@`. `:unmap` and `:mapclear` remove the buffer's mappings only with `<buffer>`; without it, only the global ones. A buffer's mappings go with the buffer. Keys for a file type are written `:autocmd FileType … nmap <buffer> …` (Ghostty's input line is `kiriinput`). `<nowait>` uses the mapping without waiting for keys that would make a longer one (when the keys after it are there already, as in `:normal` or a macro, the longer one is used; typed keys come one at a time, so unlike Neovim typing fast does not make the longer one). The keys of agents (RPC `keys`) go through no buffer mappings, as through no global ones of yours.
 
 ### `:nm[ap]` `:nn[oremap]` `:nun[map]` `:nmapc[lear]`
 
