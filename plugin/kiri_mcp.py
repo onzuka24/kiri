@@ -357,10 +357,21 @@ class ToolError(Exception):
 
 
 def find_session(cwd):
-    """The socket of the `kiri --listen` session for directory `cwd`: of
-    the sessions working in it or in a directory above it, the closest (then
-    the newest). Each session leaves `<state>/kiri/sessions/<pid>.json`;
-    the files of sessions whose process is gone are removed here."""
+    """The socket of the `kiri --listen` session for directory `cwd`.
+    `KIRI_SOCKET`, when a kiri answers there, comes first: a kiri passes it
+    to what it starts (#108), which then needs no search. (A kiri that died
+    leaves its socket's file: then it is not used, as by `server::find_session`.)
+    Else, of the sessions working in `cwd` or in a directory above it, the
+    closest (then the newest). Each session leaves
+    `<state>/kiri/sessions/<pid>.json`; the files of sessions whose process
+    is gone are removed here."""
+    given = os.environ.get("KIRI_SOCKET")
+    if given:
+        try:
+            connect_unix(given).close()
+            return given
+        except OSError:
+            pass
     state = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
     here = os.path.realpath(cwd)
     best = None
@@ -444,6 +455,9 @@ class Kiri:
         self.kiri_bin = kiri_bin
         self.r = self.w = self.proc = None
         self.n = 0
+        # Set when no shared session was found and a private kiri was
+        # started instead (#112): the bridge tells the agent once.
+        self.private = None
 
     def decide(self):
         """With no --socket or --embed: which editor to use, decided once."""
@@ -451,6 +465,7 @@ class Kiri:
             return
         self.sock_path = find_session(os.getcwd())
         if not self.sock_path:
+            self.private = os.getcwd()
             self.embed = self.kiri_bin or shutil.which("kiri")
             if not self.embed:
                 raise ToolError("kiri is not installed: no `kiri` on PATH, and no `kiri --listen` session for this directory. "
@@ -566,7 +581,9 @@ class Bridge:
     def kiri_list_buffers(self, args):
         st = self.kiri.call("state")
         rows = [f"{self.full(st, b['path'])}\tversion {b['version']}{'  (unsaved changes)' if b['modified'] else ''}" for b in st["buffers"]]
-        return "\n".join(rows) + f"\n\non screen: {self.full(st, st['path'])}"
+        sock = self.kiri.sock_path
+        session = f"shared (socket {os.path.abspath(sock)})" if sock else "private to you (kiri --embed): nobody else sees these files"
+        return "\n".join(rows) + f"\n\non screen: {self.full(st, st['path'])}\nsession: {session}"
 
     def kiri_read(self, args):
         path = self.path(args)
@@ -1172,6 +1189,12 @@ class Bridge:
                 text, failed = str(e), True
             except (KeyError, ValueError, TypeError) as e:
                 text, failed = f"bad arguments for {name}: {e!r}", True
+            if self.kiri.private and self.kiri.r is not None:
+                # Once: the agent (and the person, through it) learns that
+                # its edits are not in the kiri on the screen (#112).
+                text += (f"\n\n(No shared kiri session for {self.kiri.private}: using a private kiri. The person does not see "
+                         "these edits; they reach the disk when saved.)")
+                self.kiri.private = None
             if self.log:
                 with open(self.log, "a") as f:
                     # "conflict": refused because of what someone else did (text

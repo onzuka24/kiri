@@ -28,6 +28,32 @@ listens on), kiri says so and does not start; it never replaces a file.
 A socket left by a kiri that stopped is replaced. On quit, kiri removes the
 socket only if it is still the one it made.
 
+What kiri starts (`:!`, `:make`, Ghostty's splits) gets the socket's full
+path in `KIRI_SOCKET`, and uses that session rather than looking for one by
+directory: Claude Code's kiri plugin, `kiri --status`, the ghost. A kiri
+that does not listen passes on no `KIRI_SOCKET`, not even the one it was
+given.
+
+### `:Listen`
+
+`:Listen` starts listening after kiri has started. The socket is made as
+`{pid}.sock` in a directory only you can enter (`$TMPDIR/kiri/`, else
+`/tmp/kiri-{uid}/`); `:Listen {socket}` makes it at that path (as
+`--listen` does). Already listening, it says on which socket. `:Claude` and
+the Ghostty grid start listening when kiri does not yet. To listen always,
+put `silent! Listen` in the kirirc (Neovim passes over it with `silent!`).
+Not in a kiri without a screen (`--embed`, `--headless`).
+
+### `--new`
+
+Where there is `KIRI_SOCKET` (in a Ghostty split of a kiri that listens,
+say), `kiri {files}` starts no new kiri: the files open in that kiri, and
+Ghostty's focus goes to it. The kiri typed waits until none of the files is
+in a window there (`:q`, `:bd`) or that kiri ends, so it can be the editor
+of `git commit` (`Ctrl-C` stops waiting). `kiri --new {files}` starts a kiri
+of its own all the same; so does a kiri with other arguments than files and
+`+{line}` (`-c`, `-o`, `--clean`, ...), with no file, or when that kiri is gone.
+
 ### `--headless`
 
 `kiri --headless` runs without a screen and without RPC: for `-c` commands
@@ -135,7 +161,12 @@ whose `claude` process is gone. A bridge that sends the same `claude_pid` in
 since it changed, `session_id`, `cwd`, `cell`); a session whose bridge has not
 connected yet is a row with `"connection": null`. The status line shows the
 sessions waiting for the person as `!2` beside the agents (`'showagents'`,
-group `KiriAgentsWaiting`). With `--embed` it does nothing.
+group `KiriAgentsWaiting`). With `--embed` it does nothing. The answer is
+`{"log": …}`: null with `'claudelog'` off, else where to write the
+conversation (`dir`) and, for a session with a `cell`, when kiri laid its
+grid (`grid`, seconds since the epoch; null with no grid). With `log`, the
+path of a log the hook wrote, a buffer of that file with no changes is read
+again (one undo step; a cursor on its last line goes to the last line).
 
 ### `rpc-report`
 
@@ -174,15 +205,19 @@ unless `lang` says otherwise (the user's `'helplang'` is not read).
 
 `plugin/kiri_mcp.py` is a bridge between an MCP client (Claude Code) and
 kiri: `--socket {path}` joins a `--listen` session, `--embed` starts a kiri of
-its own. Without either, it finds the session of the working directory, or
-starts one. It is also a Claude Code plugin. Lines are numbered from 1 in the
+its own. Without either, it takes the session in `KIRI_SOCKET`, else finds the
+session of the working directory, else starts a private kiri and says so with
+the first tool's result (the person does not see those edits). It is also a
+Claude Code plugin: when its hooks find a shared session, they tell the new
+conversation to edit through the kiri tools. Lines are numbered from 1 in the
 tools. What takes an agent's time is the number of calls, so one call can
 carry many changes and save too (`save`).
 
 ### `kiri_read` `kiri_list_buffers`
 
 Read a file (or some of its lines) as it is in the editor, unsaved changes
-included; list the open files with their versions.
+included; list the open files with their versions, and whether the session is
+shared (with its socket) or private.
 
 ### `kiri_replace`
 

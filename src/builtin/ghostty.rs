@@ -23,8 +23,9 @@ use crate::key::{Builtin, Key};
 /// What the thread is told to do.
 #[derive(Debug)]
 pub(crate) enum Job {
-    /// Split kiri's terminal (the one on tty `tty`) and send to the new one.
-    Open { tty: String },
+    /// Split kiri's terminal (the one on tty `tty`) and send to the new one;
+    /// `sock` is this kiri's socket, for the split's `KIRI_SOCKET` (#108).
+    Open { tty: String, sock: Option<PathBuf> },
     Send(Vec<Act>),
     /// Write the scrollback to a file and say where.
     Log,
@@ -113,10 +114,22 @@ pub(crate) fn find(prop: &str, value: &str) -> String {
     format!("\ttry\n\t\tset t to first terminal whose {prop} is {v}\n\ton error\n\t\terror {gone}\n\tend try\n", v = quote(value), gone = quote(GONE))
 }
 
+/// What a new split is made with, after `split … direction …`: when this
+/// kiri listens on `sock`, `KIRI_SOCKET` in the split's environment (#108),
+/// so that what runs there (Claude Code's bridge and hooks, `kiri
+/// --status`, the ghost) works with this kiri rather than looking for one
+/// by directory.
+pub(crate) fn configured(sock: Option<&Path>) -> String {
+    match sock {
+        Some(s) => format!(" with configuration {{environment variables:{{{}}}}}", quote(&format!("KIRI_SOCKET={}", s.display()))),
+        None => String::new(),
+    }
+}
+
 /// Split the terminal on `tty` (kiri's) upwards, give the focus back to
 /// it, and print the new terminal's id.
-pub fn open_script(tty: &str) -> String {
-    format!("tell application \"Ghostty\"\n{}\tset made to split t direction up\n\tfocus t\n\treturn id of made\nend tell\n", find("tty", tty))
+pub fn open_script(tty: &str, sock: Option<&Path>) -> String {
+    format!("tell application \"Ghostty\"\n{}\tset made to split t direction up{}\n\tfocus t\n\treturn id of made\nend tell\n", find("tty", tty), configured(sock))
 }
 
 /// Send `acts` to the terminal `id`.
@@ -346,7 +359,7 @@ impl Drop for Resident {
 
 fn work(r: &mut Runner, target: &mut Option<String>, job: Job) -> Done {
     match job {
-        Job::Open { tty } => match r.run(&open_script(&tty)) {
+        Job::Open { tty, sock } => match r.run(&open_script(&tty, sock.as_deref())) {
             Ok(id) if !id.is_empty() => {
                 *target = Some(id.clone());
                 Done::Opened(id)
@@ -521,7 +534,8 @@ fn split(ed: &mut Editor, always: bool) -> Result<(), String> {
     let tty = ready(ed)?;
     if always || !ed.ghostty.open {
         ed.ghostty.open = true;
-        submit(ed, Job::Open { tty });
+        let sock = ed.socket.clone();
+        submit(ed, Job::Open { tty, sock });
     }
     Ok(())
 }
@@ -533,9 +547,30 @@ pub fn open(ed: &mut Editor) -> Result<(), String> {
     inputline::open(ed, Owner::Ghostty)
 }
 
+/// Listen if this kiri does not yet (`:Listen`, #108), for what is about
+/// to be started in Ghostty's splits to work with it.
+pub(crate) fn listen(ed: &mut Editor) -> Result<(), String> {
+    if ed.socket.is_none() && ed.listener.is_some() {
+        ed.listen(None)?;
+    }
+    Ok(())
+}
+
+/// Ghostty's focus to kiri's own terminal (a file was opened in it from a
+/// split, #108). Nothing outside Ghostty.
+pub fn focus_self(ed: &mut Editor) {
+    if let Ok(tty) = ready(ed) {
+        let s = format!("tell application \"Ghostty\"\n{}\tfocus t\nend tell\n", find("tty", &tty));
+        submit(ed, Job::Grid(s, grid::Step::Focus));
+    }
+}
+
 /// `:Claude`: Claude Code in a new split (typed into its shell, so that
-/// it gets the PATH of the shell), and the input line.
+/// it gets the PATH of the shell), and the input line. kiri listens first,
+/// for Claude Code's kiri plugin to use this session.
 pub fn claude(ed: &mut Editor) -> Result<(), String> {
+    ready(ed)?;
+    listen(ed)?;
     split(ed, true)?;
     submit(ed, Job::Send(line("claude")));
     inputline::open(ed, Owner::Ghostty)
@@ -745,9 +780,12 @@ mod tests {
 
     #[test]
     fn scripts() {
-        let s = open_script("/dev/ttys003");
+        let s = open_script("/dev/ttys003", None);
         assert!(s.starts_with("tell application \"Ghostty\"\n\ttry\n\t\tset t to first terminal whose tty is \"/dev/ttys003\"\n\ton error\n\t\terror \"kiri: no such terminal in Ghostty\"\n\tend try\n"), "{s}");
         assert!(s.ends_with(&format!("\t\terror \"{GONE}\"\n\tend try\n\tset made to split t direction up\n\tfocus t\n\treturn id of made\nend tell\n")), "{s}");
+        // A kiri that listens gives the split its socket (#108).
+        let s = open_script("/dev/ttys003", Some(Path::new("/tmp/k \"1\".sock")));
+        assert!(s.contains("\tset made to split t direction up with configuration {environment variables:{\"KIRI_SOCKET=/tmp/k \\\"1\\\".sock\"}}\n"), "{s}");
         let s = send_script("A-1", &line("echo \"$HOME\""));
         assert!(s.contains("\t\tset t to first terminal whose id is \"A-1\"\n"), "{s}");
         assert!(s.ends_with("\tsend key \"u\" modifiers \"control\" to t\n\tinput text \"echo \\\"$HOME\\\"\" to t\n\tsend key \"enter\" to t\nend tell\n"), "{s}");

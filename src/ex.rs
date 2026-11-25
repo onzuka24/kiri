@@ -38,7 +38,7 @@ pub const COMMANDS: &[&str] = &[
     // kiri's own.
     "BrainFog", "Buffers", "Claude", "Diagram", "Ex[plore]", "Files", "Fog", "FogOfWar", "G", "Gaslight", "Gdiffsplit", "Ghostty",
     "GhosttyGridClose", "GhosttyLog", "GhosttyRun", "Git", "Gread",
-    "Gvdiffsplit", "Gwrite", "Lex[plore]", "Preview",
+    "Gvdiffsplit", "Gwrite", "Lex[plore]", "Listen", "Preview",
 ];
 
 pub fn expand_tilde(s: &str) -> String {
@@ -294,6 +294,11 @@ impl Editor {
         let (count, rest) = s.split_at(s.find(|c: char| !"+-$.0123456789".contains(c)).unwrap_or(s.len()));
         let (word, after) = rest.split_at(rest.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(rest.len()));
         if word.starts_with("tab") {
+            // In the input line of a Ghostty grid's cell, the editing kiri's (#103).
+            #[cfg(feature = "ghostty")]
+            if let Some(res) = crate::builtin::grid::elsewhere(self, s) {
+                return res;
+            }
             if let Some(res) = self.ex_tab(count, word, after.trim_start_matches('!').trim()) {
                 return res;
             }
@@ -355,6 +360,11 @@ impl Editor {
         }
         if let Some(e) = crate::builtin::missing(&name) {
             return Err(e);
+        }
+        if is("Listen", 6) {
+            let p = self.listen(Some(arg.trim()).filter(|a| !a.is_empty()))?;
+            self.info(format!("listening on {}", p.display()));
+            return Ok(());
         }
         #[cfg(feature = "finder")]
         match name.as_str() {

@@ -357,8 +357,8 @@ fn restore() {
     let _ = terminal::disable_raw_mode();
 }
 
-/// `kiri --status`: the session's socket is `socket`, or the one for the
-/// working directory (`server::find_session`). Returns when the session
+/// `kiri --status`: the session's socket is `socket`, or `KIRI_SOCKET`, or
+/// the one for the working directory (`server::find_session`). Returns when the session
 /// ends or `q` is typed; an error if there is no session.
 pub fn run(socket: Option<PathBuf>) -> io::Result<()> {
     let sock = match socket {

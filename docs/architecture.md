@@ -47,7 +47,7 @@ flowchart LR
 
 - **画面のループ**（`main.rs` の `run_tui`）: 端末のイベントを読むスレッドと、ソケットの接続ごとのスレッドが、1 本のチャネル（`mpsc`）にメッセージを送ります。ループはそれを受けて `Editor` に渡し、まとめて届いた分を処理してから 1 回描きます
 - **`--embed`**（`run_embed`）: 画面を出さず、標準入力の 1 行を `rpc::handle_line` に渡し、答えを標準出力に書きます。差分テスト（`tools/vim_compat.py`）と、MCP のブリッジの `--embed` はこちらを使います
-- **`--listen`**（`server.rs`）: `spawn_listener` が Unix ソケットで待ち、接続ごとのスレッドが要求を画面のループへ送ります。`Hub` が答え、`subscribe` した接続に変更を知らせます（`Hub::notify`）。接続ごとの今の様子（名前、最後に触ったファイル）と、Claude Code のフックが知らせる各セッションの今の状態（#104、`claude` の pid でブリッジの接続と結ぶ）も `Hub` が持ちます
+- **`--listen`**（`server.rs`）: `--listen` と `:Listen` は `Editor::listen` から `main` が渡した `Editor::listener` を呼び、`server::listen` が聞き始めて `KIRI_SOCKET` を入れます（#108）。`spawn_listener` が Unix ソケットで待ち、接続ごとのスレッドが要求を画面のループへ送ります。`Hub` が答え、`subscribe` した接続に変更を知らせます（`Hub::notify`）。接続ごとの今の様子（名前、最後に触ったファイル）と、Claude Code のフックが知らせる各セッションの今の状態（#104、`claude` の pid でブリッジの接続と結ぶ）も `Hub` が持ちます
 - **エディタの外側のプログラム**: MCP のブリッジ（#50）とブラウザの窓（#71）は、kiri 本体には何も足さず、`--listen` か `--embed` につなぎます。どちらも Python の標準ライブラリだけで書いてあります
 - **管理用のマス**（#103、`kiri --status`）: 同じ実行ファイルですが、`Editor` を作らず、ブラウザの窓と同じく `viewer` として `--listen` につなぎ、エージェント、霧、ゴーストの報告を文字で描きます（`status::run`。描くのは `render::Frame` と `render::Terminal`）
 - **予定のもの**: Claude Code の IDE 連携（#17。WebSocket は自前で書く）と言語サーバー（#19）は、まだありません。作るときは Cargo の feature（`claude`、`lsp`）にし、既定のビルドには入れません（下の「組み込み機能の分類」）

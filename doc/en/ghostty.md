@@ -16,7 +16,7 @@ Opens a Ghostty split above kiri's terminal (your shell runs in it) and kiri's i
 
 ## `:Claude`
 
-Opens a new split, starts `claude` in its shell, and goes to the input line. Claude Code's kiri plugin finds this session when kiri was started with `--listen` ([ai.md](ai.md)).
+Opens a new split, starts `claude` in its shell, and goes to the input line. kiri listens first if it does not yet (`:Listen`); the split gets its socket in `KIRI_SOCKET`, and Claude Code's kiri plugin uses this session ([ai.md](ai.md)).
 
 ## `:GhosttyRun` `<Plug>(kiri-ghostty-run)`
 
@@ -52,7 +52,7 @@ Sends `Ctrl-C` to the split without the pass-through mode.
 
 ## The grid of cells
 
-One key lays a Ghostty window out in cells (`'ghosttygrid'`): Claude Code (or shells) across the top, each with its own input line under it, kiri's editing area, the status cell and the ghost's cell. The input lines are small kiris of their own; the focus only goes to kiris, never to a program. kiri must be started with `--listen` (the cells' kiris talk to it). In the kirirc:
+One key lays a Ghostty window out in cells (`'ghosttygrid'`): Claude Code (or shells) across the top, each with its own input line under it, kiri's editing area, the status cell and the ghost's cell. The input lines are small kiris of their own; the focus only goes to kiris, never to a program. kiri listens first if it does not yet (`:Listen`): the cells' kiris talk to it. In the kirirc:
 
 ```vim
 nmap <leader>fc <Plug>(kiri-grid-claude)
@@ -77,11 +77,11 @@ Closes every cell of the grid (kiri's terminal stays). Quitting kiri closes them
 
 ### `--input-for`
 
-`kiri --input-for {id} --socket {path}` is the kiri of a cell's input line: its one window is the input line (the same keys, history and pass-through mode as above, and your kirirc), what it sends goes to Ghostty's split `{id}`, and `<C-w>` at its edge asks the kiri at `{path}` where to go. Quitting it closes the cell. The grid starts it; you do not need to.
+`kiri --input-for {id} --socket {path}` is the kiri of a cell's input line: its one window is the input line (the same keys, history and pass-through mode as above, and your kirirc), what it sends goes to Ghostty's split `{id}`, and `<C-w>` at its edge asks the kiri at `{path}` where to go. The commands of tab pages (`:tabnew`, `:tabnext`, every Ex command starting with `tab`, and `gt` `gT`) are done by the kiri at `{path}`, which then takes the focus; splitting the input line (`:split`, `<C-w>v`, ...) is refused. Quitting it closes the cell. The grid starts it; you do not need to.
 
 ### `rpc-grid`
 
-The RPC `grid` gives the grid: `{"open": true, "claude": …, "cells": [{"cell": "1", "kind": "agent", "split": id, "input": id}, …]}` (`kind` is `agent`, `kiri`, `status` or `ghost`; the ids are Ghostty's), or `{"open": false, "cells": []}`. With `move` (`h` `j` `k` `l`), `from` (the id of a cell's split) and `x` `y` (where the cursor is, as parts of the terminal's width and height), it gives Ghostty's focus to the next cell and answers `{"to": "2"}`, or `{"to": null}` at the edge.
+The RPC `grid` gives the grid: `{"open": true, "claude": …, "cells": [{"cell": "1", "kind": "agent", "split": id, "input": id}, …]}` (`kind` is `agent`, `kiri`, `status` or `ghost`; the ids are Ghostty's), or `{"open": false, "cells": []}`. With `move` (`h` `j` `k` `l`), `from` (the id of a cell's split) and `x` `y` (where the cursor is, as parts of the terminal's width and height), it gives Ghostty's focus to the next cell and answers `{"to": "2"}`, or `{"to": null}` at the edge. With `ex` (an Ex command) and `from`, it runs the command in this kiri, gives Ghostty's focus to this kiri's terminal, makes that cell's input line the one `<Plug>(kiri-grid-claude)` goes back to, and answers `{}` (an error if the command fails).
 
 ## The status cell
 
@@ -99,5 +99,5 @@ What does not fit the cell ends in `… N more`.
 
 ### `--socket`
 
-`kiri --status --socket {path}` reads the session listening on `{path}`. Without it, the session working in this directory or the closest one above it is used (the newest of those), as Claude Code's kiri plugin finds it.
+`kiri --status --socket {path}` reads the session listening on `{path}`. Without it, the session in `KIRI_SOCKET` (a kiri gives it to its Ghostty splits); else the session working in this directory or the closest one above it is used (the newest of those), as Claude Code's kiri plugin finds it.
 
