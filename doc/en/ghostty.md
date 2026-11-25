@@ -1,6 +1,6 @@
 # Ghostty splits
 
-Programs you talk to (a shell, a REPL, `ssh`, `top`, Claude Code) run in a Ghostty split above kiri. The split only shows them: the focus stays in kiri, you write in kiri's input line and kiri sends it with Ghostty's AppleScript. Scroll the split with the mouse. Only in Ghostty (`TERM_PROGRAM`); elsewhere these commands just say so. The first time, macOS asks whether kiri's terminal may control Ghostty (System Settings > Privacy & Security > Automation).
+Programs you talk to (a shell, a REPL, `ssh`, `top`, Claude Code) run in a Ghostty split above kiri. The split only shows them: the focus stays in kiri, you write in kiri's input line and kiri sends it with Ghostty's AppleScript. Scroll the split with the mouse, or with the scrolling keys of the input line. Only in Ghostty (`TERM_PROGRAM`); elsewhere these commands just say so. The first time, macOS asks whether kiri's terminal may control Ghostty (System Settings > Privacy & Security > Automation).
 
 To put them on keys, in the kirirc:
 
@@ -49,6 +49,35 @@ Every key you type goes to the program as it is (Tab, `Ctrl-C`, arrows, `top`, `
 ### `<Plug>(kiri-ghostty-interrupt)`
 
 Sends `Ctrl-C` to the split without the pass-through mode.
+
+## Scrolling the split
+
+In Normal mode in the input line, these keys scroll the split above it instead of the input line (the focus stays in kiri; the input line is a few rows high, scrolling it is of no use). A count (`3<C-e>`) multiplies the amount. The same in a cell's input line (`--input-for`). In other buffers every key is what it always is. A mapping of the same key in your kirirc comes first, in the input line too.
+
+| Key | In the split above |
+|---|---|
+| `<C-u>` `<C-d>` | half a page up, down |
+| `<C-b>` `<C-f>` | a page up, down |
+| `<C-y>` `<C-e>` | 3 lines up, down (with a count, that many) |
+| `gg` `G` | to the top, to the bottom |
+
+Ghostty stays where it was scrolled to while output comes, and goes back to the bottom when a key reaches it (Ghostty's default `scroll-to-bottom`): sending with `<CR>` from the input line does that. Keys held down are sent together while the last ones are on their way. A program that draws on the alternate screen (full screen) leaves Ghostty no scrollback to go back through.
+
+### `<Plug>(kiri-ghostty-scroll-half-up)` `<Plug>(kiri-ghostty-scroll-half-down)`
+
+Scrolls the split half a page up, down (`<C-u>` `<C-d>` in the input line), from any buffer. A count multiplies it.
+
+### `<Plug>(kiri-ghostty-scroll-page-up)` `<Plug>(kiri-ghostty-scroll-page-down)`
+
+Scrolls the split a page up, down (`<C-b>` `<C-f>` in the input line).
+
+### `<Plug>(kiri-ghostty-scroll-line-up)` `<Plug>(kiri-ghostty-scroll-line-down)`
+
+Scrolls the split 3 lines (with a count, that many) up, down (`<C-y>` `<C-e>` in the input line).
+
+### `<Plug>(kiri-ghostty-scroll-top)` `<Plug>(kiri-ghostty-scroll-bottom)`
+
+Scrolls the split to the top, to the bottom (`gg` `G` in the input line).
 
 ## The grid of cells
 

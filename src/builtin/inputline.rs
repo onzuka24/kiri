@@ -113,6 +113,12 @@ pub fn here(ed: &mut Editor, owner: Owner, name: String) {
     ed.input_line.line = Some((ed.bufs[cur].id, owner));
 }
 
+/// The owner of the input line, when it is the current buffer.
+pub fn current(ed: &Editor) -> Option<Owner> {
+    let (id, owner) = ed.input_line.line?;
+    (ed.buf().id == id).then_some(owner)
+}
+
 /// Start the pass-through mode to `owner`.
 pub fn pass_through(ed: &mut Editor, owner: Owner) {
     ed.input_line.passthrough = Some(owner);

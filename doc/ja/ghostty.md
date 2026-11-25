@@ -1,6 +1,6 @@
 # Ghostty の分割
 
-対話するプログラム（シェル、REPL、`ssh`、`top`、Claude Code）を、kiri の上の Ghostty の分割で動かす。分割は表示だけに使う。フォーカスは kiri に残り、kiri の入力欄で書いたものを、kiri が Ghostty の AppleScript で送る。分割のスクロールはマウスで行う。Ghostty の中（`TERM_PROGRAM`）でだけ動き、ほかの端末ではメッセージが出るだけ。初回は、kiri の端末が Ghostty を操作してよいかを macOS が尋ねる（システム設定の「プライバシーとセキュリティ」の「オートメーション」）。
+対話するプログラム（シェル、REPL、`ssh`、`top`、Claude Code）を、kiri の上の Ghostty の分割で動かす。分割は表示だけに使う。フォーカスは kiri に残り、kiri の入力欄で書いたものを、kiri が Ghostty の AppleScript で送る。分割はマウスか、入力欄のスクロールのキーでスクロールする。Ghostty の中（`TERM_PROGRAM`）でだけ動き、ほかの端末ではメッセージが出るだけ。初回は、kiri の端末が Ghostty を操作してよいかを macOS が尋ねる（システム設定の「プライバシーとセキュリティ」の「オートメーション」）。
 
 キーに割り当てるときは、kirirc に書く。
 
@@ -49,6 +49,35 @@ kiri の端末の上に Ghostty の分割を開き（中ではシェルが動く
 ### `<Plug>(kiri-ghostty-interrupt)`
 
 素通しモードに入らずに、分割へ `Ctrl-C` を送る。
+
+## 分割をスクロールする
+
+入力欄のノーマルモードでは、次のキーが入力欄ではなく真上の分割をスクロールする（フォーカスは kiri のまま。入力欄は数行しかなく、入力欄自体をスクロールしても使い道がないため）。カウント（`3<C-e>`）は量に掛かる。マスを並べたときの入力欄（`--input-for`）でも同じ。ほかのバッファでは、どのキーもふだんどおり。同じキーを kirirc で全体にマッピングすると、入力欄でもそちらが勝つ。
+
+| キー | 真上の分割で |
+|---|---|
+| `<C-u>` `<C-d>` | 半ページ上へ・下へ |
+| `<C-b>` `<C-f>` | 1 ページ上へ・下へ |
+| `<C-y>` `<C-e>` | 3 行上へ・下へ（カウントがあればその行数） |
+| `gg` `G` | いちばん上へ・いちばん下へ |
+
+Ghostty は、出力が来てもスクロールした位置のままにし、キーが届くと一番下に戻る（Ghostty の既定の `scroll-to-bottom`）。入力欄から `<CR>` で送ったときも一番下に戻る。押し続けたときは、前の分を送っている間に来たものを 1 回にまとめて送る。プログラムが全画面の別の画面（alternate screen）に描いていると、Ghostty に画面の履歴がなく、さかのぼれない。
+
+### `<Plug>(kiri-ghostty-scroll-half-up)` `<Plug>(kiri-ghostty-scroll-half-down)`
+
+分割を半ページ上へ・下へスクロールする（入力欄の `<C-u>` `<C-d>`）。どのバッファからでも使える。カウントは量に掛かる。
+
+### `<Plug>(kiri-ghostty-scroll-page-up)` `<Plug>(kiri-ghostty-scroll-page-down)`
+
+分割を 1 ページ上へ・下へスクロールする（入力欄の `<C-b>` `<C-f>`）。
+
+### `<Plug>(kiri-ghostty-scroll-line-up)` `<Plug>(kiri-ghostty-scroll-line-down)`
+
+分割を 3 行（カウントがあればその行数）上へ・下へスクロールする（入力欄の `<C-y>` `<C-e>`）。
+
+### `<Plug>(kiri-ghostty-scroll-top)` `<Plug>(kiri-ghostty-scroll-bottom)`
+
+分割をいちばん上・いちばん下までスクロールする（入力欄の `gg` `G`）。
 
 ## マスを並べる
 

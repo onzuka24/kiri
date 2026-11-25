@@ -2,7 +2,8 @@
 //! Ghostty split above kiri (#91). The split only shows them: kiri keeps
 //! the focus, and what is written in the input line (`builtin::inputline`)
 //! or sent with `:GhosttyRun` goes there through Ghostty's AppleScript. The
-//! split scrolls with the mouse.
+//! split scrolls with the mouse, or from the input line with Vim's keys for
+//! scrolling (#114, `scroll_key`).
 //!
 //! Nothing is read or run before the first command. Then one thread runs
 //! `osascript` (the script on its standard input), one script at a time;
@@ -42,6 +43,9 @@ pub enum Act {
     Text(String),
     /// A key in Ghostty's name, with its modifiers (`send key`).
     Key(String, &'static str),
+    /// One of Ghostty's actions on the terminal (`perform action`): the
+    /// scrolling of #114.
+    Action(String),
 }
 
 #[derive(Debug)]
@@ -147,6 +151,7 @@ pub fn send_all_script(to: &[(String, Vec<Act>)]) -> String {
                 Act::Text(t) => s.push_str(&format!("\tinput text {} to t\n", quote(t))),
                 Act::Key(k, "") => s.push_str(&format!("\tsend key {} to t\n", quote(k))),
                 Act::Key(k, m) => s.push_str(&format!("\tsend key {} modifiers {} to t\n", quote(k), quote(m))),
+                Act::Action(a) => s.push_str(&format!("\tperform action {} on t\n", quote(a))),
             }
         }
     }
@@ -227,6 +232,71 @@ pub fn key_act(k: Key) -> Option<Act> {
         Key::PageDown => key("page_down", ""),
         Key::Plug | Key::Builtin(_) => None,
     }
+}
+
+/// The lines `<C-y>` and `<C-e>` scroll the split with no count.
+const SCROLL_LINES: usize = 3;
+
+/// The Ghostty action of a scrolling key (#114), `n` times (its count, 0
+/// with none; the top and the bottom take none). Positive is down.
+pub fn scroll_act(b: Builtin, n: usize) -> Option<Act> {
+    let k = n.max(1);
+    let a = match b {
+        Builtin::GhosttyScrollHalfUp => format!("scroll_page_fractional:-{}", k as f64 / 2.0),
+        Builtin::GhosttyScrollHalfDown => format!("scroll_page_fractional:{}", k as f64 / 2.0),
+        Builtin::GhosttyScrollPageUp if k == 1 => "scroll_page_up".into(),
+        Builtin::GhosttyScrollPageDown if k == 1 => "scroll_page_down".into(),
+        Builtin::GhosttyScrollPageUp => format!("scroll_page_fractional:-{k}"),
+        Builtin::GhosttyScrollPageDown => format!("scroll_page_fractional:{k}"),
+        Builtin::GhosttyScrollLineUp => format!("scroll_page_lines:-{}", if n == 0 { SCROLL_LINES } else { n }),
+        Builtin::GhosttyScrollLineDown => format!("scroll_page_lines:{}", if n == 0 { SCROLL_LINES } else { n }),
+        Builtin::GhosttyScrollTop => "scroll_to_top".into(),
+        Builtin::GhosttyScrollBottom => "scroll_to_bottom".into(),
+        _ => return None,
+    };
+    Some(Act::Action(a))
+}
+
+/// A key typed in Normal mode in the input line that scrolls the split
+/// above instead (#114): `<C-u>` `<C-d>` `<C-b>` `<C-f>` `<C-y>` `<C-e>`
+/// `gg` `G`, after nothing or a count (and the first `g` of `gg`). The
+/// input line is a few rows high: scrolling it is of no use. A mapping of
+/// these keys comes first, as in the directory listing (#14).
+fn scroll_key(ed: &Editor, key: Key) -> Option<Builtin> {
+    if ed.mode != Mode::Normal || inputline::current(ed) != Some(Owner::Ghostty) {
+        return None;
+    }
+    let (g, before) = match ed.pending.split_last() {
+        Some((Key::Char('g'), rest)) => (true, rest),
+        _ => (false, &ed.pending[..]),
+    };
+    if !before.iter().all(|k| matches!(k, Key::Char(c) if c.is_ascii_digit())) {
+        return None;
+    }
+    Some(match (g, key) {
+        (true, Key::Char('g')) => Builtin::GhosttyScrollTop,
+        (true, _) => return None,
+        (_, Key::Ctrl('u')) => Builtin::GhosttyScrollHalfUp,
+        (_, Key::Ctrl('d')) => Builtin::GhosttyScrollHalfDown,
+        (_, Key::Ctrl('b')) => Builtin::GhosttyScrollPageUp,
+        (_, Key::Ctrl('f')) => Builtin::GhosttyScrollPageDown,
+        (_, Key::Ctrl('y')) => Builtin::GhosttyScrollLineUp,
+        (_, Key::Ctrl('e')) => Builtin::GhosttyScrollLineDown,
+        (_, Key::Char('G')) => Builtin::GhosttyScrollBottom,
+        _ => return None,
+    })
+}
+
+/// Scroll the split: one action sent (several sent while one script runs
+/// go in the next, as the keys of the pass-through mode do).
+fn scroll(ed: &mut Editor, b: Builtin, n: usize) -> Result<(), String> {
+    if !ed.ghostty.open {
+        return Err("no Ghostty split yet: :Ghostty opens one".into());
+    }
+    if let Some(a) = scroll_act(b, n) {
+        submit(ed, Job::Send(vec![a]));
+    }
+    Ok(())
 }
 
 /// Run `script` with `prg` and give what it printed.
@@ -677,6 +747,19 @@ pub fn ex(ed: &mut Editor, name: &str, range: Option<(usize, usize)>, arg: &str)
 /// The `<Plug>(kiri-ghostty-…)` keys, in Normal and Visual mode. In Visual
 /// mode `run` sends what is selected.
 pub fn key(ed: &mut Editor, key: Key) -> bool {
+    let scrolls = |b| scroll_act(b, 0).is_some();
+    if let Some(b) = scroll_key(ed, key).or(match key {
+        Key::Builtin(b) if scrolls(b) => Some(b),
+        _ => None,
+    }) {
+        // The count, before the `<Plug>` name or the key.
+        let n = ed.pending.iter().map_while(|k| if let Key::Char(c) = k { c.to_digit(10) } else { None }).fold(0usize, |a, d| a.saturating_mul(10).saturating_add(d as usize));
+        ed.pending.clear();
+        if let Err(e) = scroll(ed, b, n) {
+            ed.error(e);
+        }
+        return true;
+    }
     let Key::Builtin(b) = key else { return false };
     if !matches!(b, Builtin::GhosttyOpen | Builtin::GhosttyRun | Builtin::GhosttyInterrupt | Builtin::GhosttyPassthrough | Builtin::GridClaude | Builtin::GridShell) {
         return false;
@@ -799,6 +882,11 @@ mod tests {
         assert_eq!(key_act(Key::Char('"')), Some(Act::Text("\"".into())));
         assert_eq!(key_act(Key::BackTab), Some(Act::Key("tab".into(), "shift")));
         assert_eq!(key_act(Key::Up), Some(Act::Key("arrow_up".into(), "")));
+        // Scrolling (#114).
+        assert!(send_script("A-1", &[Act::Action("scroll_to_top".into())]).ends_with("\tperform action \"scroll_to_top\" on t\nend tell\n"));
+        assert_eq!(scroll_act(Builtin::GhosttyScrollHalfDown, 0), Some(Act::Action("scroll_page_fractional:0.5".into())));
+        assert_eq!(scroll_act(Builtin::GhosttyScrollTop, 7), Some(Act::Action("scroll_to_top".into())));
+        assert_eq!(scroll_act(Builtin::GhosttyRun, 0), None);
     }
 
     /// In another terminal: a message, no window, nothing run.
@@ -892,6 +980,43 @@ mod tests {
         e.feed_str("<Space>c");
         assert!(!e.beeped);
         assert!(sent(&dir).ends_with("\tsend key \"c\" modifiers \"control\" to t\nend tell\n"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Scrolling the split (#114): Vim's keys in the input line, with their
+    /// counts; elsewhere they are what they always are; the `<Plug>` names
+    /// from any buffer.
+    #[test]
+    fn scrolls() {
+        let dir = tmp("scroll");
+        let mut e = editor(&dir);
+        e.resize(40, 12);
+        let actions = |dir: &Path| sent(dir).lines().filter_map(|l| l.strip_prefix("\tperform action \"")?.strip_suffix("\" on t").map(str::to_string)).collect::<Vec<_>>();
+        e.run_ex("nmap <Space>u <Plug>(kiri-ghostty-scroll-half-up)");
+        e.feed_str("<Space>u");
+        assert!(e.beeped);
+        assert_eq!(sent(&dir), "");
+        e.feed_str(":Ghostty<CR>iabc<Esc>");
+        e.feed_str("<C-u>3<C-d><C-b>2<C-f><C-y>5<C-e>ggG");
+        assert_eq!(actions(&dir), ["scroll_page_fractional:-0.5", "scroll_page_fractional:1.5", "scroll_page_up", "scroll_page_fractional:2", "scroll_page_lines:-3", "scroll_page_lines:5", "scroll_to_top", "scroll_to_bottom"]);
+        assert!(!e.beeped);
+        // The input line is as it was; the count went with the key.
+        assert_eq!((e.buf().text.to_string(), e.buf().cursor.col), ("abc".to_string(), 2));
+        e.feed_str("03<C-d>x");
+        assert_eq!(e.buf().text.to_string(), "bc");
+        // After an operator, `G` is the motion.
+        e.feed_str("dG");
+        assert_eq!((e.buf().text.to_string(), actions(&dir).len()), (String::new(), 9));
+        // In another buffer: the keys as ever; the `<Plug>` names scroll.
+        e.feed_str("<C-w>jione<CR>two<CR>three<Esc>ggjG");
+        assert_eq!(e.buf().cursor.line, 2);
+        // `<C-e>` scrolls this window, the cursor going with its top.
+        e.feed_str("gg<C-e>");
+        let line = e.buf().cursor.line;
+        assert!(line > 0 && actions(&dir).len() == 9, "{line}");
+        e.feed_str("2<Space>u");
+        assert_eq!(actions(&dir).last().map(String::as_str), Some("scroll_page_fractional:-1"));
+        assert_eq!(e.buf().cursor.line, line);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
