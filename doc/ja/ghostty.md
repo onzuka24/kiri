@@ -52,7 +52,16 @@ kiri の端末の上に Ghostty の分割を開き（中ではシェルが動く
 
 ## 分割をスクロールする
 
-入力欄のノーマルモードでは、次のキーが入力欄ではなく真上の分割をスクロールする（フォーカスは kiri のまま。入力欄は数行しかなく、入力欄自体をスクロールしても使い道がないため）。カウント（`3<C-e>`）は量に掛かる。マスを並べたときの入力欄（`--input-for`）でも同じ。ほかのバッファでは、どのキーもふだんどおり。同じキーを kirirc で全体にマッピングすると、入力欄でもそちらが勝つ。
+入力欄のノーマルモードでは、次のキーが入力欄ではなく真上の分割をスクロールする（フォーカスは kiri のまま。入力欄は数行しかなく、入力欄自体をスクロールしても使い道がないため）。カウント（`3<C-e>`）は量に掛かる。マスを並べたときの入力欄（`--input-for`）でも同じ。ほかのバッファでは、どのキーもふだんどおり。
+
+これらのキーは、入力欄のバッファだけのマッピング（`:nnoremap <buffer>`。`:nmap <buffer>` で見える）なので、同じキーの全体のマッピングより先に効く。入力欄のファイルタイプは `kiriinput` で、作ったときに `FileType` が走るので、kirirc で入力欄のキーを変えられる。Neovim には `kiriinput` のバッファがないので、同じ kirirc を読んでも何も起きない。
+
+```vim
+" 入力欄でだけ、j / k で真上の分割をスクロールし、<C-e> は入力欄に戻す
+autocmd FileType kiriinput nmap <buffer> j <Plug>(kiri-ghostty-scroll-line-down)
+autocmd FileType kiriinput nmap <buffer> k <Plug>(kiri-ghostty-scroll-line-up)
+autocmd FileType kiriinput nunmap <buffer> <C-e>
+```
 
 | キー | 真上の分割で |
 |---|---|

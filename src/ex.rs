@@ -8,7 +8,6 @@ use crate::buffer::{Buffer, Pos};
 use crate::editor::{same_file, Editor, Mode, Range};
 use crate::key::Key;
 use crate::autocmd::Event;
-use crate::map::Kind;
 use crate::settings::{self, BufOpts, Options};
 use crate::search;
 use crate::undo::Step;
@@ -345,16 +344,10 @@ impl Editor {
                 return Err("E481: No range allowed".into());
             }
             // The right-hand side is taken as written (trailing blanks too).
-            let args = raw.trim_start();
-            match kind {
-                // With no right-hand side, list the mappings.
-                Kind::Map { .. } if !args.trim_end().contains([' ', '\t']) => {
-                    let list = self.maps.list(&modes, args);
-                    self.info(list);
-                }
-                Kind::Map { remap } => self.maps.map(&modes, args, remap)?,
-                Kind::Unmap => self.maps.unmap(&modes, args)?,
-                Kind::Clear => self.maps.clear(&modes),
+            // `<buffer>` is the current buffer's (#129).
+            let cur = self.cur;
+            if let Some(list) = self.maps.run(&mut self.bufs[cur].maps, &modes, kind, raw.trim_start())? {
+                self.info(list);
             }
             return Ok(());
         }

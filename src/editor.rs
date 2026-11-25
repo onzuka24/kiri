@@ -654,12 +654,13 @@ impl Editor {
         self.use_clean_maps = false;
     }
 
-    /// The mappings in force for the keys being run.
-    fn maps_in_use(&self) -> &Maps {
+    /// The mappings in force for the keys being run: the global ones, and
+    /// the current buffer's (`:map <buffer>`, none for `feed_clean`).
+    fn maps_in_use(&self) -> (&Maps, Option<&crate::map::Table>) {
         if self.use_clean_maps {
-            &self.clean_maps
+            (&self.clean_maps, None)
         } else {
-            &self.maps
+            (&self.maps, self.buf().maps.as_deref())
         }
     }
 
@@ -749,15 +750,15 @@ impl Editor {
             // `<Plug>` is mapped wherever it comes from.
             let plug = key == Key::Plug;
             let mode = self.map_mode().filter(|_| plug || !front.noremap);
-            if let Some(mode) = mode.filter(|m| !self.maps_in_use().is_empty(*m)) {
-                let longest = self.maps_in_use().longest(mode);
+            let (maps, local) = self.maps_in_use();
+            if let Some(mode) = mode.filter(|m| !maps.is_empty(local, *m)) {
+                let longest = maps.longest(local, mode);
                 let run: Vec<Key> = self.typeahead.iter().take(longest).map_while(|a| match a.item {
                     Item::Key(k) if plug || !a.noremap => Some(k),
                     _ => None,
                 }).collect();
                 let more = !timedout && run.len() == self.typeahead.len();
-                let maps = if self.use_clean_maps { &self.clean_maps } else { &self.maps };
-                match maps.lookup(mode, &run, more) {
+                match maps.lookup(local, mode, &run, more) {
                     Lookup::Partial => return,
                     Lookup::Full(m) => {
                         let (n, remap, rhs) = (m.lhs.len(), m.remap, m.rhs.clone());
@@ -3918,6 +3919,46 @@ mod tests {
         assert_eq!(e.buf().text.to_string(), "a");
     }
 
+    /// `:map <buffer>` (#129): the current buffer's mappings, before the
+    /// global ones, in every window of the buffer, gone with the buffer.
+    #[test]
+    fn buffer_mappings() {
+        let mut e = ed("a\nb\nc\nd");
+        let text = |e: &Editor| e.buf().text.to_string();
+        e.run_ex("nnoremap x dd");
+        e.run_ex("nnoremap <buffer> x J");
+        assert_eq!(e.msg, None);
+        e.feed_str("x");
+        assert_eq!(text(&e), "a b\nc\nd");
+        // `<nowait>`: no wait for the global `,d` when nothing follows.
+        e.run_ex("nnoremap ,d dd");
+        e.run_ex("nnoremap <buffer> <nowait> , J");
+        let typed = |e: &mut Editor, s: &str| Key::parse_seq(s).into_iter().for_each(|k| e.handle_key(k));
+        typed(&mut e, ",");
+        assert!(!e.keys_waiting());
+        assert_eq!(text(&e), "a b c\nd");
+        // Another window on the buffer; `:normal` maps, `:normal!` and the
+        // keys of an agent (`feed_clean`) do not.
+        e.feed_str(":split<CR>x");
+        assert_eq!(text(&e), "a b c d");
+        e.feed_str("u0:normal! x<CR>");
+        assert_eq!(text(&e), " b c\nd");
+        e.feed_str("u0:normal x<CR>");
+        assert_eq!(text(&e), "a b c d");
+        e.feed_str("u0");
+        e.feed_clean(&Key::parse_seq("x"));
+        assert_eq!(text(&e), " b c\nd");
+        // Another buffer has the global ones; the buffer's go with `:bd`.
+        e.feed_str(":new<CR>ione<CR>two<Esc>gg");
+        e.feed_str("x");
+        assert_eq!(text(&e), "two");
+        assert!(e.buf().maps.is_none());
+        e.feed_str("<C-w>j:bd!<CR>");
+        assert_eq!((e.bufs.len(), text(&e)), (1, "two".to_string()));
+        assert!(e.buf().maps.is_none());
+    }
+
+
     #[test]
     fn mappings_wait_for_more_keys() {
         let mut e = ed("one two\nthree\nfour");
@@ -3971,7 +4012,7 @@ mod tests {
         assert!(!e.keys_waiting());
         e.run_ex("nmap ,");
         let list = e.msg.clone().unwrap().0;
-        assert!(list.contains("n  ,d           * dd") && list.contains(",dd"), "{list}");
+        assert!(list.contains("n  ,d          * dd") && list.contains(",dd"), "{list}");
         e.feed_str("<CR>:nunmap ,dd<CR>,d");
         assert_eq!(text(&e), "four");
     }

@@ -272,6 +272,21 @@ CASES += [(NUMBERED, k, "txt", MAPRC) for k in [
     ":normal vj<CR>d", ":normal ix<CR>x", ":normal d<CR>w", "qqxq", "qQjxq@qx", "qqxqqQxq", "v:normal! o<CR>", ":let mapleader = ','<CR>:nnoremap <lt>leader>d x<CR>,d dx",
     ":silent! nunmap nosuch<CR>x", ":silent! bogus<CR>x", ":nnoremap <lt>C-n> dd<CR><C-n>j<C-n>",
 ]]
+# Mappings of the buffer (`<buffer>`, #129): before the global ones, the
+# longest of both when the keys are there (`<nowait>` only stops a wait),
+# `:nunmap` and `:mapclear` with or without `<buffer>`.
+BUF, GLOBAL = ":nnoremap <lt>buffer> ", ":nnoremap "
+CASES += [(NUMBERED, k) for k in [
+    GLOBAL + "x dd<CR>" + BUF + "x J<CR>x", GLOBAL + "xj dd<CR>" + BUF + "x J<CR>xj", GLOBAL + "xj dd<CR>" + BUF + "x J<CR>xk",
+    GLOBAL + "xj dd<CR>" + BUF + "<lt>nowait> x J<CR>xj", GLOBAL + "x dd<CR>" + BUF + "xj J<CR>xj", GLOBAL + "x dd<CR>" + BUF + "xj J<CR>xk",
+    GLOBAL + "<lt>nowait> x dd<CR>" + BUF + "xj J<CR>xj", GLOBAL + "xj dd<CR>" + BUF + "xjk J<CR>xjl", GLOBAL + "xjk dd<CR>" + BUF + "xj J<CR>xjl",
+    GLOBAL + "xjk dd<CR>" + BUF + "<lt>nowait> xj J<CR>xjk", GLOBAL + "x J<CR>" + BUF + "<lt>nowait> xj dd<CR>xl", BUF + "x J<CR>:split<CR>x",
+    ":split<CR>" + BUF + "x J<CR><C-w>wx", BUF + "x J<CR>:normal x<CR>", BUF + "x J<CR>:normal! x<CR>", BUF + "x J<CR>qaxq@a", BUF + "x J<CR>x.",
+    BUF + "w J<CR>dw", BUF + "x J<CR>:nunmap x<CR>x", GLOBAL + "x dd<CR>" + BUF + "x J<CR>:nunmap <lt>buffer> x<CR>x",
+    GLOBAL + "x dd<CR>" + BUF + "x J<CR>:nunmap x<CR>x", BUF + "x J<CR>:nmapclear<CR>x", BUF + "x J<CR>:nmapclear <lt>buffer><CR>x",
+    BUF + "x J<CR>:mapclear<CR>x", ":nmap <lt>buffer> x Y<CR>:nnoremap Y dd<CR>x", BUF + "x J<CR>:new<CR>:q<CR>x",
+    ":nmap <lt>buffer> <lt>silent> 3 2j<CR>3x", BUF + "x J<CR>:nunmap <lt>buffer> x<CR>:nunmap <lt>buffer> x<CR>x",
+]]
 # A command that fails ends a macro; `x` on an empty line and `X` in the
 # first column do nothing but do not fail.
 CASES += [(PROSE, k) for k in ["qaxjq5@a", "qaXjq5@a", "jqaxjq5@a", "qalxjq5@a", "qahxjq5@a", "qa2xjq5@a", "qadljq5@a", "qaylpjq5@a",
@@ -392,6 +407,10 @@ KNOWN = {
                                    "makes it 3 lines again as Vim's `foldMarkAdjust` does for undo (Neovim does too for a 5-line fold)",
     (COMM, "jwgc}"): "Neovim's `gc` does nothing when an exclusive motion ends in column 0 and the cursor is in the indent but not in "
                      "column 0 (its `g@` function sees the start mark after the end mark); kiri comments the lines",
+    (NUMBERED, ":nnoremap xj dd<CR>:nnoremap <lt>buffer> <lt>nowait> x J<CR>xj"):
+        "`<nowait>` with the longer keys typed already: Neovim has them all in its typeahead and takes the longer mapping "
+        "(`:h map-nowait`); kiri gets keys one at a time, as typed, and the `<nowait>` one runs before the next comes",
+    (NUMBERED, ":nnoremap xjk dd<CR>:nnoremap <lt>buffer> <lt>nowait> xj J<CR>xjk"): "The same, `<nowait>` with the longer keys typed already",
 }
 # (A case is known by its text and keys; one with a kirirc by all four.)
 assert set(KNOWN) <= {c if len(c) > 3 else c[:2] for c in CASES}, "KNOWN lists a case that is not in CASES"

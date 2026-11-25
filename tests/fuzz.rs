@@ -165,6 +165,8 @@ fn command(r: &mut Rng) -> String {
                 "onoremap W $", "nnoremap K <Cmd>s/a/b/<CR>", "vnoremap K <Cmd>normal! o<CR>", "nmap gz <Plug>(none)x", "nmap a b", "nmap b a",
                 "nnoremap dd <Nop>", "nnoremap gq :noh", "cnoremap a b", "noremap l <Cmd>normal l<CR>", "nmap u u.", "nmap . .j", "nmap @ @a",
                 "nunmap J", "nmapclear", "mapclear", "imapclear", "cmapclear", "nmap", "silent! nunmap zz", "let mapleader = ','", "nnoremap <Leader>x x",
+                "nnoremap <buffer> J 2k", "nnoremap <buffer> <nowait> , dd", "nmap <buffer> Q J", "inoremap <buffer> jj <Esc>", "nunmap <buffer> J",
+                "nmapclear <buffer>", "nmap <buffer>", "silent! nunmap <buffer> zz",
                 "normal! Jx", "normal vj", "2,3normal dd",
                 // Folds by indent (#61).
                 "set fdm=indent sw=2", "set fdm=indent sw=1", "setlocal fdm=indent", "set fdm=manual", "set fdl=1", "set fml=0", "set fdn=1", "set nofen",
@@ -357,6 +359,7 @@ fn run_case(seed: u64) -> Result<(), String> {
         // (with the keys meaning what they say: no mappings).
         e.run_ex("mapclear");
         e.run_ex("mapclear!");
+        e.bufs.iter_mut().for_each(|b| b.maps = None);
         let text = e.buf().text.to_string();
         let n = e.buf().undo.depth();
         e.feed_str(&"u".repeat(n));

@@ -4,6 +4,10 @@
 //! The keys of built-in features are mappings too (as Neovim does for `Y`):
 //! they start out in the tables from `DEFAULTS`, so `:nunmap` removes them
 //! and `:nnoremap` replaces them like any other.
+//!
+//! `:map <buffer>` (#129) puts a mapping in the current buffer's tables
+//! (`Buffer::maps`, none until the first one), which the lookup sees
+//! before the global ones.
 
 use crate::key::Key;
 
@@ -33,8 +37,48 @@ pub struct Mapping {
     pub rhs: Vec<Item>,
     /// `:map` (the result is mapped again) rather than `:noremap`.
     pub remap: bool,
+    /// `<nowait>`: used at once when it matches, without waiting for keys
+    /// that may make a longer mapping (keys already typed still count).
+    pub nowait: bool,
     /// As typed, for the listing.
     text: (String, String),
+}
+
+/// The mappings of each mode: the global ones (`Maps::global`), or a
+/// buffer's (`Buffer::maps`).
+#[derive(Clone, Debug, Default)]
+pub struct Table([Vec<Mapping>; 5]);
+
+impl Table {
+    fn get(&self, mode: MapMode) -> &Vec<Mapping> {
+        &self.0[mode as usize]
+    }
+
+    fn add(&mut self, modes: &[MapMode], m: &Mapping) {
+        for &mode in modes {
+            let t = &mut self.0[mode as usize];
+            t.retain(|x| x.lhs != m.lhs);
+            t.push(m.clone());
+        }
+    }
+
+    /// Remove the mappings of `lhs`: false if no mode had one.
+    fn remove(&mut self, modes: &[MapMode], lhs: &[Key]) -> bool {
+        let mut found = false;
+        for &mode in modes {
+            let t = &mut self.0[mode as usize];
+            let n = t.len();
+            t.retain(|x| x.lhs != lhs);
+            found |= t.len() != n;
+        }
+        found
+    }
+
+    fn clear(&mut self, modes: &[MapMode]) {
+        for &mode in modes {
+            self.0[mode as usize].clear();
+        }
+    }
 }
 
 pub enum Lookup<'a> {
@@ -69,7 +113,7 @@ const DEFAULTS: &[(&str, &str, &str)] = &[
 
 
 pub struct Maps {
-    tables: [Vec<Mapping>; 5],
+    pub global: Table,
     /// `mapleader`: what `<Leader>` stands for when a mapping is defined.
     pub leader: String,
     pub local_leader: String,
@@ -77,10 +121,10 @@ pub struct Maps {
 
 impl Default for Maps {
     fn default() -> Self {
-        let mut m = Maps { tables: Default::default(), leader: "\\".into(), local_leader: "\\".into() };
+        let mut m = Maps { global: Table::default(), leader: "\\".into(), local_leader: "\\".into() };
         for (modes, lhs, rhs) in DEFAULTS {
             let modes: Vec<MapMode> = MODES.iter().filter(|(_, c)| modes.contains(*c)).map(|(m, _)| *m).collect();
-            m.map(&modes, &format!("{lhs} {rhs}"), false).expect("default mappings are valid");
+            m.run(&mut None, &modes, Kind::Map { remap: false }, &format!("{lhs} {rhs}")).expect("default mappings are valid");
         }
         m
     }
@@ -125,28 +169,32 @@ pub fn command(name: &str, bang: bool) -> Option<(Vec<MapMode>, Kind)> {
 }
 
 impl Maps {
-    fn table(&self, mode: MapMode) -> &Vec<Mapping> {
-        &self.tables[mode as usize]
+    /// The mappings of `mode`: those of the buffer (`local`) first.
+    fn all<'a>(&'a self, local: Option<&'a Table>, mode: MapMode) -> impl Iterator<Item = &'a Mapping> {
+        local.into_iter().chain([&self.global]).flat_map(move |t| t.get(mode))
     }
 
-    pub fn is_empty(&self, mode: MapMode) -> bool {
-        self.table(mode).is_empty()
+    pub fn is_empty(&self, local: Option<&Table>, mode: MapMode) -> bool {
+        self.all(local, mode).next().is_none()
     }
 
     /// Length of the longest left-hand side: no more keys than this decide
     /// a lookup.
-    pub fn longest(&self, mode: MapMode) -> usize {
-        self.table(mode).iter().map(|m| m.lhs.len()).max().unwrap_or(0)
+    pub fn longest(&self, local: Option<&Table>, mode: MapMode) -> usize {
+        self.all(local, mode).map(|m| m.lhs.len()).max().unwrap_or(0)
     }
 
-    /// The mapping `keys` start with. With `more` (other keys may follow),
-    /// keys that are the start of a longer mapping wait for them, as in Vim
-    /// (even when a shorter mapping already matches).
-    pub fn lookup(&self, mode: MapMode, keys: &[Key], more: bool) -> Lookup<'_> {
+    /// The mapping `keys` start with, the longest of the buffer's (`local`)
+    /// and the global ones; of the same left-hand side, the buffer's. With
+    /// `more` (other keys may follow), keys that are the start of a longer
+    /// mapping wait for them, as in Vim (even when a shorter mapping already
+    /// matches), unless a `<nowait>` one matching was seen before it (the
+    /// buffer's come first). Neovim does the same (`:h map-nowait`).
+    pub fn lookup<'a>(&'a self, local: Option<&'a Table>, mode: MapMode, keys: &[Key], more: bool) -> Lookup<'a> {
         let mut best: Option<&Mapping> = None;
-        for m in self.table(mode) {
+        for m in self.all(local, mode) {
             if keys.len() < m.lhs.len() {
-                if more && m.lhs.starts_with(keys) {
+                if more && m.lhs.starts_with(keys) && !best.is_some_and(|b| b.nowait) {
                     return Lookup::Partial;
                 }
             } else if keys.starts_with(&m.lhs) && best.is_none_or(|b| m.lhs.len() > b.lhs.len()) {
@@ -202,56 +250,57 @@ impl Maps {
         keys.filter(|k| !k.is_empty()).ok_or_else(|| format!("E474: Invalid argument: {s}"))
     }
 
-    /// `:map {lhs} {rhs}` for `modes`.
-    pub fn map(&mut self, modes: &[MapMode], arg: &str, remap: bool) -> Result<(), String> {
-        let (lhs_text, rhs_text) = split_args(arg)?;
-        if rhs_text.is_empty() {
-            return Err("E474: Invalid argument".into());
+    /// A mapping command (`:nmap`, `:unmap`, `:mapclear`, ... from
+    /// `command`) with its arguments, for `modes`: on the global tables, or
+    /// with `<buffer>` on `local` (the current buffer's, made by its first
+    /// mapping). `:map` with no right-hand side lists: the text to show.
+    /// As in Neovim, `:unmap` and `:mapclear` without `<buffer>` leave the
+    /// buffer's mappings alone.
+    pub fn run(&mut self, local: &mut Option<Box<Table>>, modes: &[MapMode], kind: Kind, arg: &str) -> Result<Option<String>, String> {
+        let a = split_args(arg)?;
+        let m = match kind {
+            Kind::Map { .. } if a.rhs.is_empty() => return Ok(Some(self.list(local.as_deref(), a.buffer, modes, a.lhs))),
+            Kind::Map { remap } => Some(Mapping { lhs: self.lhs(a.lhs)?, rhs: self.parse(a.rhs)?, remap, nowait: a.nowait, text: (a.lhs.to_string(), a.rhs.to_string()) }),
+            Kind::Clear if !a.lhs.is_empty() => return Err(format!("E474: Invalid argument: {}", a.lhs)),
+            _ => None,
+        };
+        let lhs = if kind == Kind::Unmap { self.lhs(a.lhs)? } else { Vec::new() };
+        if a.buffer && local.is_none() {
+            match kind {
+                Kind::Map { .. } => *local = Some(Box::default()),
+                Kind::Unmap => return Err("E31: No such mapping".into()),
+                Kind::Clear => return Ok(None),
+            }
         }
-        let m = Mapping { lhs: self.lhs(lhs_text)?, rhs: self.parse(rhs_text)?, remap, text: (lhs_text.to_string(), rhs_text.to_string()) };
-        for &mode in modes {
-            let t = &mut self.tables[mode as usize];
-            t.retain(|x| x.lhs != m.lhs);
-            t.push(m.clone());
+        let table = match local {
+            Some(t) if a.buffer => &mut **t,
+            _ => &mut self.global,
+        };
+        match (kind, m) {
+            (_, Some(m)) => table.add(modes, &m),
+            (Kind::Unmap, _) if !table.remove(modes, &lhs) => return Err("E31: No such mapping".into()),
+            (Kind::Clear, _) => table.clear(modes),
+            _ => {}
         }
-        Ok(())
-    }
-
-    /// `:unmap {lhs}`: an error if no mode had it.
-    pub fn unmap(&mut self, modes: &[MapMode], arg: &str) -> Result<(), String> {
-        let (lhs_text, _) = split_args(arg)?;
-        let lhs = self.lhs(lhs_text)?;
-        let mut found = false;
-        for &mode in modes {
-            let t = &mut self.tables[mode as usize];
-            let n = t.len();
-            t.retain(|x| x.lhs != lhs);
-            found |= t.len() != n;
-        }
-        if found {
-            Ok(())
-        } else {
-            Err("E31: No such mapping".into())
-        }
-    }
-
-    pub fn clear(&mut self, modes: &[MapMode]) {
-        for &mode in modes {
-            self.tables[mode as usize].clear();
-        }
+        Ok(None)
     }
 
     /// The listing of `:map` / `:map {lhs}`: the mappings of `modes` whose
-    /// left side starts with `arg`.
-    pub fn list(&self, modes: &[MapMode], arg: &str) -> String {
+    /// left side starts with `arg`, those of the buffer (`local`) first,
+    /// marked `@` (`only_local`: no others), in Neovim's columns.
+    pub fn list(&self, local: Option<&Table>, only_local: bool, modes: &[MapMode], arg: &str) -> String {
         let prefix = self.lhs(arg.trim()).unwrap_or_default();
         let mut rows: Vec<String> = Vec::new();
-        for (mode, c) in MODES {
-            if !modes.contains(&mode) {
-                continue;
-            }
-            for m in self.table(mode).iter().filter(|m| m.lhs.starts_with(&prefix)) {
-                rows.push(format!("{c}  {:<12} {} {}", m.text.0, if m.remap { ' ' } else { '*' }, m.text.1));
+        let tables = local.map(|t| (t, '@')).into_iter().chain((!only_local).then_some((&self.global, ' ')));
+        for (table, at) in tables {
+            for (mode, c) in MODES {
+                if !modes.contains(&mode) {
+                    continue;
+                }
+                for m in table.get(mode).iter().filter(|m| m.lhs.starts_with(&prefix)) {
+                    let pad = 12usize.saturating_sub(m.text.0.chars().count()).max(1);
+                    rows.push(format!("{c}  {}{:pad$}{}{at}{}", m.text.0, "", if m.remap { ' ' } else { '*' }, m.text.1));
+                }
             }
         }
         if rows.is_empty() {
@@ -262,20 +311,35 @@ impl Maps {
     }
 }
 
-/// Split `[<silent>…] {lhs} {rhs}`. The arguments we have no use for are
-/// skipped; the ones that would change what the mapping does are refused.
-fn split_args(arg: &str) -> Result<(&str, &str), String> {
+/// The arguments of a mapping command.
+struct Args<'a> {
+    /// `<buffer>`: the current buffer's mappings.
+    buffer: bool,
+    nowait: bool,
+    lhs: &'a str,
+    rhs: &'a str,
+}
+
+/// Split `[<buffer>…] {lhs} {rhs}`. The arguments we have no use for are
+/// skipped; the ones that would change what the mapping does and that we
+/// do not have are refused.
+fn split_args(arg: &str) -> Result<Args<'_>, String> {
+    let mut a = Args { buffer: false, nowait: false, lhs: "", rhs: "" };
     let mut s = arg.trim_start();
     loop {
         let lower = s.get(..s.find('>').map_or(0, |i| i + 1)).unwrap_or("").to_ascii_lowercase();
         match lower.as_str() {
-            "<silent>" | "<nowait>" | "<unique>" | "<special>" | "<script>" => s = s[lower.len()..].trim_start(),
-            "<buffer>" | "<expr>" => return Err(format!("E474: {lower} mappings are not supported")),
+            "<buffer>" => a.buffer = true,
+            "<nowait>" => a.nowait = true,
+            "<silent>" | "<unique>" | "<special>" | "<script>" => {}
+            l if l == "<expr>" || l.starts_with("<buffer=") => return Err(format!("E474: {lower} mappings are not supported")),
             _ => break,
         }
+        s = s[lower.len()..].trim_start();
     }
     let end = s.find([' ', '\t']).unwrap_or(s.len());
-    Ok((&s[..end], s[end..].trim_start()))
+    (a.lhs, a.rhs) = (&s[..end], s[end..].trim_start());
+    Ok(a)
 }
 
 #[cfg(test)]
@@ -311,13 +375,20 @@ mod tests {
         assert_eq!(c("nmap", true), None);
     }
 
+    /// `:nmap` and the others on the global tables, as `ex.rs` runs them.
+    fn cmd(m: &mut Maps, name: &str, arg: &str) -> Result<Option<String>, String> {
+        let (modes, kind) = command(name, false).unwrap();
+        m.run(&mut None, &modes, kind, arg)
+    }
+
     #[test]
     fn define_lookup_and_remove() {
         let mut m = Maps { leader: " ".into(), ..Default::default() };
-        m.map(&[MapMode::Normal], "<silent> <Leader>s  :write<CR>", false).unwrap();
-        m.map(&[MapMode::Normal], "gc <Plug>(kiri-comment)", true).unwrap();
-        m.map(&[MapMode::Normal], "gcc <Cmd>echo 1<Bar>2<CR>x<Nop>", true).unwrap();
-        let hit = |m: &Maps, s: &str, more| match m.lookup(MapMode::Normal, &keys(s), more) {
+        let n = |m: &mut Maps, name, arg| cmd(m, name, arg).unwrap();
+        n(&mut m, "nnoremap", "<silent> <Leader>s  :write<CR>");
+        n(&mut m, "nmap", "gc <Plug>(kiri-comment)");
+        n(&mut m, "nmap", "gcc <Cmd>echo 1<Bar>2<CR>x<Nop>");
+        let hit = |m: &Maps, s: &str, more| match m.lookup(None, MapMode::Normal, &keys(s), more) {
             Lookup::None => "none".to_string(),
             Lookup::Partial => "partial".to_string(),
             Lookup::Full(x) => format!("{:?}", x.rhs),
@@ -332,19 +403,76 @@ mod tests {
         assert_eq!(hit(&m, "gcc", true), "[Cmd(\"echo 1|2\"), Key(Char('x'))]");
         assert_eq!(hit(&m, "gz", true), "none");
         // Each mode has its own table; the defaults are ordinary mappings.
-        assert!(matches!(m.lookup(MapMode::Insert, &keys("gc"), false), Lookup::None));
-        assert!(matches!(m.lookup(MapMode::Visual, &keys("gc"), false), Lookup::Full(_)));
-        assert!(matches!(m.lookup(MapMode::Normal, &keys("Y"), true), Lookup::Full(_)));
-        m.unmap(&[MapMode::Normal], "Y").unwrap();
-        assert!(matches!(m.lookup(MapMode::Normal, &keys("Y"), true), Lookup::None));
-        assert_eq!(m.unmap(&[MapMode::Normal], "Y").unwrap_err(), "E31: No such mapping");
-        assert!(m.list(&[MapMode::Normal], "g").contains("n  gc             <Plug>(kiri-comment)"));
-        assert!(m.list(&[MapMode::Normal], " ").contains("* :write<CR>"));
-        assert_eq!(m.list(&[MapMode::Insert], ""), "No mapping found");
-        assert!(m.map(&[MapMode::Normal], "x <Cmd>echo", false).is_err());
-        assert!(m.map(&[MapMode::Normal], "<expr> x y", false).is_err());
-        assert!(m.map(&[MapMode::Normal], "x", false).is_err());
-        m.clear(&[MapMode::Normal]);
-        assert!(m.is_empty(MapMode::Normal));
+        assert!(matches!(m.lookup(None, MapMode::Insert, &keys("gc"), false), Lookup::None));
+        assert!(matches!(m.lookup(None, MapMode::Visual, &keys("gc"), false), Lookup::Full(_)));
+        assert!(matches!(m.lookup(None, MapMode::Normal, &keys("Y"), true), Lookup::Full(_)));
+        n(&mut m, "nunmap", "Y");
+        assert!(matches!(m.lookup(None, MapMode::Normal, &keys("Y"), true), Lookup::None));
+        assert_eq!(cmd(&mut m, "nunmap", "Y").unwrap_err(), "E31: No such mapping");
+        // Neovim's columns: the left side, `*` for `:noremap`, the right.
+        assert!(m.list(None, false, &[MapMode::Normal], "g").contains("n  gc            <Plug>(kiri-comment)"));
+        assert!(m.list(None, false, &[MapMode::Normal], " ").contains("n  <Leader>s   * :write<CR>"));
+        assert_eq!(m.list(None, false, &[MapMode::Insert], ""), "No mapping found");
+        assert_eq!(n(&mut m, "nmap", "gz").as_deref(), Some("No mapping found"));
+        assert!(cmd(&mut m, "nmap", "x <Cmd>echo").is_err());
+        assert!(cmd(&mut m, "nmap", "<expr> x y").is_err());
+        assert!(cmd(&mut m, "nmap", "<buffer=1> x y").is_err());
+        assert!(cmd(&mut m, "nmapclear", "x").is_err());
+        n(&mut m, "nmapclear", "");
+        assert!(m.is_empty(None, MapMode::Normal));
+    }
+
+    /// `<buffer>` (#129): the buffer's mappings come first, apart from the
+    /// global ones; the rules are Neovim's (`tools/vim_compat.py` has them
+    /// as cases too).
+    #[test]
+    fn buffer_mappings() {
+        let mut m = Maps::default();
+        let mut local: Option<Box<Table>> = None;
+        let run = |m: &mut Maps, local: &mut Option<Box<Table>>, name: &str, arg: &str| {
+            let (modes, kind) = command(name, false).unwrap();
+            m.run(local, &modes, kind, arg)
+        };
+        let hit = |m: &Maps, local: Option<&Table>, s: &str, more| match m.lookup(local, MapMode::Normal, &keys(s), more) {
+            Lookup::None => "none".to_string(),
+            Lookup::Partial => "partial".to_string(),
+            Lookup::Full(x) => x.text.1.clone(),
+        };
+        // Nothing to remove or clear makes no table.
+        assert_eq!(run(&mut m, &mut local, "nunmap", "<buffer> x").unwrap_err(), "E31: No such mapping");
+        run(&mut m, &mut local, "nmapclear", "<buffer>").unwrap();
+        assert!(local.is_none());
+        run(&mut m, &mut local, "nnoremap", "x dd").unwrap();
+        run(&mut m, &mut local, "nnoremap", "<buffer> x J").unwrap();
+        run(&mut m, &mut local, "nnoremap", "<silent> <buffer> <nowait> y k").unwrap();
+        run(&mut m, &mut local, "nnoremap", "yz j").unwrap();
+        run(&mut m, &mut local, "nnoremap", "<buffer> qa j").unwrap();
+        run(&mut m, &mut local, "nnoremap", "q k").unwrap();
+        // The same left side: the buffer's. Not in another buffer.
+        assert_eq!(hit(&m, local.as_deref(), "x", true), "J");
+        assert_eq!(hit(&m, None, "x", true), "dd");
+        // `<nowait>`: no waiting for `yz`; typed already, `yz` is longer.
+        assert_eq!(hit(&m, local.as_deref(), "y", true), "k");
+        assert_eq!(hit(&m, local.as_deref(), "yz", true), "j");
+        // A global `q` waits for the buffer's `qa`; the longest wins.
+        assert_eq!(hit(&m, local.as_deref(), "q", true), "partial");
+        assert_eq!(hit(&m, local.as_deref(), "qb", true), "k");
+        assert_eq!(m.longest(local.as_deref(), MapMode::Normal), 3);
+        // The listing: the buffer's first, marked `@`; `<buffer>` alone.
+        let all = run(&mut m, &mut local, "nmap", "").unwrap().unwrap();
+        assert!(all.starts_with("n  x           *@J\nn  y           *@k\nn  qa          *@j\n"), "{all}");
+        assert!(all.contains("\nn  x           * dd\n"), "{all}");
+        assert_eq!(run(&mut m, &mut local, "nmap", "<buffer> q").unwrap().unwrap(), "n  qa          *@j");
+        assert_eq!(run(&mut m, &mut local, "map", "<buffer> Y").unwrap().unwrap(), "No mapping found");
+        // Without `<buffer>`, `:nunmap` and `:nmapclear` are the global ones.
+        run(&mut m, &mut local, "nunmap", "x").unwrap();
+        assert_eq!(run(&mut m, &mut local, "nunmap", "x").unwrap_err(), "E31: No such mapping");
+        assert_eq!(hit(&m, local.as_deref(), "x", true), "J");
+        run(&mut m, &mut local, "nunmap", "<buffer> y").unwrap();
+        assert_eq!(hit(&m, local.as_deref(), "y", true), "partial");
+        run(&mut m, &mut local, "mapclear", "").unwrap();
+        assert_eq!(hit(&m, local.as_deref(), "x", true), "J");
+        run(&mut m, &mut local, "nmapclear", "<buffer>").unwrap();
+        assert!(m.is_empty(local.as_deref(), MapMode::Normal));
     }
 }

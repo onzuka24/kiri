@@ -3,7 +3,7 @@
 //! the focus, and what is written in the input line (`builtin::inputline`)
 //! or sent with `:GhosttyRun` goes there through Ghostty's AppleScript. The
 //! split scrolls with the mouse, or from the input line with Vim's keys for
-//! scrolling (#114, `scroll_key`).
+//! scrolling (#114, `INPUT_KEYS`).
 //!
 //! Nothing is read or run before the first command. Then one thread runs
 //! `osascript` (the script on its standard input), one script at a time;
@@ -257,35 +257,22 @@ pub fn scroll_act(b: Builtin, n: usize) -> Option<Act> {
     Some(Act::Action(a))
 }
 
-/// A key typed in Normal mode in the input line that scrolls the split
-/// above instead (#114): `<C-u>` `<C-d>` `<C-b>` `<C-f>` `<C-y>` `<C-e>`
-/// `gg` `G`, after nothing or a count (and the first `g` of `gg`). The
-/// input line is a few rows high: scrolling it is of no use. A mapping of
-/// these keys comes first, as in the directory listing (#14).
-fn scroll_key(ed: &Editor, key: Key) -> Option<Builtin> {
-    if ed.mode != Mode::Normal || inputline::current(ed) != Some(Owner::Ghostty) {
-        return None;
-    }
-    let (g, before) = match ed.pending.split_last() {
-        Some((Key::Char('g'), rest)) => (true, rest),
-        _ => (false, &ed.pending[..]),
-    };
-    if !before.iter().all(|k| matches!(k, Key::Char(c) if c.is_ascii_digit())) {
-        return None;
-    }
-    Some(match (g, key) {
-        (true, Key::Char('g')) => Builtin::GhosttyScrollTop,
-        (true, _) => return None,
-        (_, Key::Ctrl('u')) => Builtin::GhosttyScrollHalfUp,
-        (_, Key::Ctrl('d')) => Builtin::GhosttyScrollHalfDown,
-        (_, Key::Ctrl('b')) => Builtin::GhosttyScrollPageUp,
-        (_, Key::Ctrl('f')) => Builtin::GhosttyScrollPageDown,
-        (_, Key::Ctrl('y')) => Builtin::GhosttyScrollLineUp,
-        (_, Key::Ctrl('e')) => Builtin::GhosttyScrollLineDown,
-        (_, Key::Char('G')) => Builtin::GhosttyScrollBottom,
-        _ => return None,
-    })
-}
+/// The keys of the input line in Normal mode (`builtin::inputline`, made as
+/// `:nnoremap <buffer>`): they scroll the split above instead (#114). The
+/// input line is a few rows high: scrolling it is of no use. A count goes
+/// before the `<Plug>` name, as ever; after an operator they are motions
+/// (no Normal mode mapping applies there). `:nunmap <buffer>` removes
+/// them, from a `FileType kiriinput` autocommand (#129).
+pub const INPUT_KEYS: &[(&str, &str)] = &[
+    ("<C-u>", "<Plug>(kiri-ghostty-scroll-half-up)"),
+    ("<C-d>", "<Plug>(kiri-ghostty-scroll-half-down)"),
+    ("<C-b>", "<Plug>(kiri-ghostty-scroll-page-up)"),
+    ("<C-f>", "<Plug>(kiri-ghostty-scroll-page-down)"),
+    ("<C-y>", "<Plug>(kiri-ghostty-scroll-line-up)"),
+    ("<C-e>", "<Plug>(kiri-ghostty-scroll-line-down)"),
+    ("gg", "<Plug>(kiri-ghostty-scroll-top)"),
+    ("G", "<Plug>(kiri-ghostty-scroll-bottom)"),
+];
 
 /// Scroll the split: one action sent (several sent while one script runs
 /// go in the next, as the keys of the pass-through mode do).
@@ -747,11 +734,10 @@ pub fn ex(ed: &mut Editor, name: &str, range: Option<(usize, usize)>, arg: &str)
 /// The `<Plug>(kiri-ghostty-…)` keys, in Normal and Visual mode. In Visual
 /// mode `run` sends what is selected.
 pub fn key(ed: &mut Editor, key: Key) -> bool {
-    let scrolls = |b| scroll_act(b, 0).is_some();
-    if let Some(b) = scroll_key(ed, key).or(match key {
-        Key::Builtin(b) if scrolls(b) => Some(b),
+    if let Some(b) = match key {
+        Key::Builtin(b) if scroll_act(b, 0).is_some() => Some(b),
         _ => None,
-    }) {
+    } {
         // The count, before the `<Plug>` name or the key.
         let n = ed.pending.iter().map_while(|k| if let Key::Char(c) = k { c.to_digit(10) } else { None }).fold(0usize, |a, d| a.saturating_mul(10).saturating_add(d as usize));
         ed.pending.clear();
@@ -1017,6 +1003,31 @@ mod tests {
         e.feed_str("2<Space>u");
         assert_eq!(actions(&dir).last().map(String::as_str), Some("scroll_page_fractional:-1"));
         assert_eq!(e.buf().cursor.line, line);
+        // The keys are the input line's mappings (#129), which
+        // `:nunmap <buffer>` takes away.
+        e.feed_str("<C-w>k");
+        assert_eq!(e.buf().opt.filetype, "kiriinput");
+        e.feed_str(":nmap <buffer> g<CR>");
+        assert_eq!(e.msg.as_ref().map(|m| m.0.as_str()), Some("n  gg          *@<Plug>(kiri-ghostty-scroll-top)"));
+        e.feed_str(":nunmap <buffer> G<CR>iab<Esc>ocd<Esc>ggG");
+        assert_eq!((actions(&dir).len(), e.buf().cursor.line), (11, 1));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Other keys for the input line, from the kirirc (#129): a mapping of
+    /// that buffer only.
+    #[test]
+    fn input_keys() {
+        let dir = tmp("input-keys");
+        let mut e = editor(&dir);
+        e.resize(40, 12);
+        e.run_ex("autocmd FileType kiriinput nmap <buffer> j <Plug>(kiri-ghostty-scroll-line-down)");
+        e.run_ex("autocmd FileType kiriinput nunmap <buffer> <C-e>");
+        e.feed_str("ione<CR>two<Esc>gg:Ghostty<CR>j<C-e>");
+        assert!(sent(&dir).ends_with("\tperform action \"scroll_page_lines:3\" on t\nend tell\n"), "{}", sent(&dir));
+        assert_eq!(sent(&dir).matches("perform action").count(), 1);
+        e.feed_str("<C-w>jj");
+        assert_eq!((e.buf().cursor.line, sent(&dir).matches("perform action").count()), (1, 1));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

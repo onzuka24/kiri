@@ -177,6 +177,9 @@ pub struct Buffer {
     /// The name of a buffer that has no file (the diff of the deep fog):
     /// shown in place of "[No Name]".
     pub scratch_name: Option<String>,
+    /// `:map <buffer>` (#129): none until the first one. They go with the
+    /// buffer.
+    pub maps: Option<Box<crate::map::Table>>,
     /// The lines with a sign (#16), in order of line, one per line. Set
     /// from the quickfix list when it changes; they do not follow edits.
     #[cfg(feature = "quickfix")]
@@ -317,6 +320,7 @@ impl Buffer {
             fog_base: None,
             fog: Vec::new(),
             scratch_name: None,
+            maps: None,
             #[cfg(feature = "quickfix")]
             signs: Vec::new(),
             #[cfg(feature = "brainfog")]
