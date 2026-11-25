@@ -91,34 +91,45 @@ pub fn connect(sock: &std::path::Path) -> io::Result<std::os::unix::net::UnixStr
     s
 }
 
-/// Remove the socket at `path`, and only a socket: `kiri --listen
-/// README.md` (meant as "README.md, with a socket") once took README.md for
-/// the socket's path and removed the file.
-pub fn remove_socket(path: &std::path::Path) {
-    use std::os::unix::fs::FileTypeExt;
-    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
+/// The socket a kiri made: its device and inode, to tell it from one made
+/// at the same path later by another kiri.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SocketId(u64, u64);
+
+fn socket_id(path: &std::path::Path) -> Option<SocketId> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    std::fs::symlink_metadata(path).ok().filter(|m| m.file_type().is_socket()).map(|m| SocketId(m.dev(), m.ino()))
+}
+
+/// Remove the socket at `path` if it is still the one this kiri made (#110):
+/// never a file (`kiri --listen README.md` once took README.md for the
+/// socket's path and removed it), nor a socket another kiri made there since.
+pub fn remove_socket(path: &std::path::Path, made: SocketId) {
+    if socket_id(path) == Some(made) {
         let _ = std::fs::remove_file(path);
     }
 }
 
-/// Listen on `path`: a stale socket there is replaced; anything else (a
-/// file, a socket another kiri listens on) is an error.
+/// Listen on `path` (#110): nothing there, it is made; a stale socket (no
+/// one answers) is replaced; a socket another kiri listens on, or anything
+/// that is not a socket, is an error and stays as it is. The socket made.
 pub fn spawn_listener<T: Send + 'static>(
     path: PathBuf,
     tx: Sender<T>,
     wrap: fn(Request) -> T,
-) -> io::Result<()> {
+) -> io::Result<SocketId> {
     use std::os::unix::fs::FileTypeExt;
     if let Ok(m) = std::fs::symlink_metadata(&path) {
         if !m.file_type().is_socket() {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} is not a socket: --listen takes the path of a socket to make (kiri does not replace a file)", path.display())));
         }
         if std::os::unix::net::UnixStream::connect(&path).is_ok() {
-            return Err(io::Error::new(io::ErrorKind::AddrInUse, format!("{}: another kiri listens there", path.display())));
+            return Err(io::Error::new(io::ErrorKind::AddrInUse, format!("{} is in use by another session", path.display())));
         }
         let _ = std::fs::remove_file(&path);
     }
     let listener = UnixListener::bind(&path)?;
+    let made = socket_id(&path).ok_or_else(|| io::Error::other(format!("{}: the socket was not made", path.display())))?;
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let tx = tx.clone();
@@ -152,7 +163,7 @@ pub fn spawn_listener<T: Send + 'static>(
             });
         }
     });
-    Ok(())
+    Ok(made)
 }
 
 /// One connection as it is now (#81). Nothing of its past is kept: when
@@ -669,15 +680,31 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel::<Request>();
         let e = spawn_listener(file.clone(), tx.clone(), |r| r).unwrap_err();
         assert!(e.to_string().contains("is not a socket"), "{e}");
-        remove_socket(&file);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep me");
-        // A stale socket is replaced; a live one is not.
+        // A symbolic link to a file: neither is touched.
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(spawn_listener(link.clone(), tx.clone(), |r| r).is_err());
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep me");
+        // A stale socket is replaced; a live one is not, and still answers.
         let sock = dir.join("s");
         drop(UnixListener::bind(&sock).unwrap());
-        spawn_listener(sock.clone(), tx.clone(), |r| r).unwrap();
-        let e = spawn_listener(sock.clone(), tx, |r| r).unwrap_err();
-        assert!(e.to_string().contains("another kiri"), "{e}");
-        remove_socket(&sock);
+        let made = spawn_listener(sock.clone(), tx.clone(), |r| r).unwrap();
+        let e = spawn_listener(sock.clone(), tx.clone(), |r| r).unwrap_err();
+        assert!(e.to_string().contains("is in use by another session"), "{e}");
+        assert!(std::os::unix::net::UnixStream::connect(&sock).is_ok());
+        // Quitting removes only the socket it made: not a file, not one made
+        // there since by another kiri.
+        remove_socket(&file, made);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep me");
+        std::fs::remove_file(&sock).unwrap();
+        let other = UnixListener::bind(&sock).unwrap();
+        remove_socket(&sock, made);
+        assert!(sock.exists());
+        drop(other);
+        let made = socket_id(&sock).unwrap();
+        remove_socket(&sock, made);
         assert!(!sock.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }

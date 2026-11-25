@@ -23,7 +23,8 @@ const USAGE: &str = "usage: kiri [options] [+N] [file ...]
   -u <file>         load this file instead of the kirirc (-u NONE: nothing)
   --headless        no UI: run -c/--keys then exit (messages go to stderr)
   --embed           no UI: JSON-lines RPC on stdin/stdout
-  --listen <sock>   interactive UI plus JSON-lines RPC on a Unix socket
+  -l, --listen <sock>  interactive UI plus JSON-lines RPC on a Unix socket
+                    (made there; a file at that path is never replaced)
   --status          show the agents, the fog and the ghosts of a session
   --socket <sock>   the session for --status and --input-for (default: the one for this directory)
   --input-for <id>  be the input line of a Ghostty grid's cell, sending to split <id>
@@ -94,7 +95,7 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Cli, String> {
             "-O" => a.split = Some(true),
             "-p" => a.tabs = true,
             "--embed" => a.embed = true,
-            "--listen" => a.listen = Some(it.next().ok_or("--listen needs a socket path")?.into()),
+            "-l" | "--listen" => a.listen = Some(it.next().ok_or(format!("{s} needs a socket path"))?.into()),
             "--status" => a.status = true,
             "--socket" => a.socket = Some(it.next().ok_or("--socket needs a socket path")?.into()),
             "--input-for" => a.input_for = Some(it.next().ok_or("--input-for needs the id of a Ghostty split")?),
@@ -232,8 +233,9 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
     ed.has_screen = true;
     let (tx, rx) = mpsc::channel::<Msg>();
     let mut session = None;
+    let mut made = None;
     if let Some(p) = &listen {
-        server::spawn_listener(p.clone(), tx.clone(), Msg::Server)?;
+        made = Some(server::spawn_listener(p.clone(), tx.clone(), Msg::Server)?);
         session = server::register_session(p);
     }
     terminal::enable_raw_mode()?;
@@ -364,8 +366,8 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
     kiri::builtin::ghostty::quit(&mut ed);
     #[cfg(feature = "brainfog")]
     kiri::builtin::brainfog::quit(&mut ed);
-    if let Some(p) = &listen {
-        server::remove_socket(p);
+    if let (Some(p), Some(made)) = (&listen, made) {
+        server::remove_socket(p, made);
     }
     if let Some(f) = session {
         let _ = std::fs::remove_file(f);
@@ -516,6 +518,9 @@ mod tests {
         assert!(args(&["--nope"]).unwrap_err().starts_with("unknown option: --nope"));
         assert_eq!(args(&["-c"]).unwrap_err(), "-c needs an argument");
         assert_eq!(args(&["--listen"]).unwrap_err(), "--listen needs a socket path");
+        // `-l` is `--listen` (#110).
+        assert_eq!(run(&["-l", "/tmp/s", "a.txt"]).listen, Some(PathBuf::from("/tmp/s")));
+        assert_eq!(args(&["-l"]).unwrap_err(), "-l needs a socket path");
         assert_eq!(args(&["--input-for"]).unwrap_err(), "--input-for needs the id of a Ghostty split");
         assert_eq!(args(&["--socket"]).unwrap_err(), "--socket needs a socket path");
         assert_eq!(args(&["-h", "--nope"]), Ok(Cli::Print(USAGE.to_string())));

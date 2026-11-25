@@ -22,6 +22,11 @@ meant for a person (lint on save, checking files changed outside) do not run.
 socket, so that agents can join the session the person is in. Each
 connection is one agent. kiri writes the session to
 `$XDG_STATE_HOME/kiri/sessions/` so that the MCP bridge can find it.
+The short form is `-l` (`kiri -l /tmp/k.sock main.py`). The socket is made
+at that path: when something else is there (a file, a socket another kiri
+listens on), kiri says so and does not start; it never replaces a file.
+A socket left by a kiri that stopped is replaced. On quit, kiri removes the
+socket only if it is still the one it made.
 
 ### `--headless`
 
