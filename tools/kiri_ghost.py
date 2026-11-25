@@ -2,6 +2,7 @@
 """Ghosts: programs that live in a kiri session with one purpose (#102).
 
     python3 tools/kiri_ghost.py check [--socket SOCK] [--cmd CMD] [--quiet S]
+    python3 tools/kiri_ghost.py review [--socket SOCK] [--cmd CMD] [--min-lines N] [--budget USD]
     python3 tools/kiri_ghost.py watch [--socket SOCK] [--idle S] [--every S]
 
 A ghost joins a `kiri --listen` session (the one of `--socket`, else the one
@@ -23,6 +24,18 @@ what the worktree holds are written, so the build stays incremental; cargo
 builds into a directory of the ghost's (CARGO_TARGET_DIR), not into target/.
 Changes that come while it checks are checked once it is done.
 
+`review` (stage 2): does what `check` does, and when the check passes and
+the change since its last look is `--min-lines` (20) lines or more, it has
+Claude Code (`claude -p`, `--model`, sonnet) read the change and what is
+around it in the worktree, with nothing but Read, Grep and Glob, to find
+what a build cannot: callers, tests, README, CLAUDE.md or help still saying
+the old thing, a name renamed in one place only. Its answer comes back as
+the same list of problems (`--json-schema`), after the check's. The change
+is measured against what it looked at last (at the start: HEAD), so a
+commit in between counts too. One look may spend `--max-usd` (1.00), and
+the ghost stops looking once it has spent `--budget` (5.00). A problem it
+found stays on the list until its file changes or the next look.
+
 `watch` (stage 3): looks at the agents and the deep fog when they change and
 every `--every` seconds, and tells of an agent quiet for `--idle` seconds
 (120) while there is a deep fog, of a fog left with nobody in it (`[fog 0]`),
@@ -32,7 +45,7 @@ which line (#49).
 Only the standard library is used; nothing is added to kiri, and kiri is the
 same as before while no ghost runs.
 """
-import argparse, os, re, shlex, shutil, signal, subprocess, sys, tempfile, time
+import argparse, difflib, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from kiri_view import Gone, Session, find_session  # noqa: E402
@@ -41,6 +54,38 @@ REPORT_MAX = 1000       # what kiri takes in one report
 LINE = re.compile(r"^(?P<file>[^\s:][^:]*):(?P<line>\d+):(?:(?P<col>\d+):)?\s*(?P<text>.*\S)")
 LEVEL = re.compile(r"^(?P<level>error|warning|note|help)(?:\[(?P<code>[^\]]+)\])?:\s*")
 SEVERITY = {"error": "error", "warning": "warning", "note": "info", "help": "info"}
+DIFF_MAX = 3000         # lines of the change given to Claude in one look
+# What Claude answers with (`claude -p --json-schema`).
+REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {"items": {"type": "array", "items": {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string"},
+            "line": {"type": "integer"},
+            "severity": {"type": "string", "enum": ["error", "warning", "info"]},
+            "text": {"type": "string"},
+        },
+        "required": ["text"],
+    }}},
+    "required": ["items"],
+}
+REVIEW_PROMPT = """\
+You are a ghost in a kiri editor session: you look at a project that people and agents are editing now, and tell \
+what does not fit together. You change nothing and run nothing.
+
+The current directory holds the project as it is now, unsaved editor buffers included. It builds, and its checks \
+pass. Below is what changed since the last look. Find what this change left inconsistent that a build cannot see: \
+callers, other code, tests, the README, docs, CLAUDE.md, help or comments that still say the old thing; a name \
+renamed or removed in one place and still used in another; a change done in one place and not in its twin. Read \
+the files around the change (Read, Grep, Glob) before you say anything. Do not report style, taste, ideas for \
+more work, or anything you have not seen in a file.
+
+Answer with the list of problems, empty when there are none. For each: `path` relative to the current \
+directory, `line` (from 1) where it should change, `severity` (error: wrong or broken; warning: stale or \
+misleading; info: worth a look), and `text`: one sentence, what is wrong and with what.{more}
+
+{diff}"""
 
 
 def say(*args):
@@ -62,23 +107,28 @@ def read(path):
         return None
 
 
+def home(path, here, wt, root, cwd):
+    """A path the worktree's programs gave (relative to `here`) as the
+    working tree's: relative to the session's directory when it is in it."""
+    path = os.path.normpath(os.path.join(here, path))
+    for top in (wt, os.path.realpath(wt)):
+        if path == top or path.startswith(top + os.sep):
+            path = root + path[len(top):]
+            break
+    rel = os.path.relpath(path, cwd)
+    return path if rel.startswith("..") else rel
+
+
 def problems(output, here, wt, root, cwd):
     """The problems in a command's output: `file:line:col: text` lines, the
     file given back as the working tree's (relative to the session's
     directory when it is in it)."""
     out, seen = [], set()
-    real_wt = os.path.realpath(wt)
     for line in output.splitlines():
         m = LINE.match(line)
         if not m:
             continue
-        path = os.path.normpath(os.path.join(here, m["file"]))
-        for top in (wt, real_wt):
-            if path == top or path.startswith(top + os.sep):
-                path = root + path[len(top):]
-                break
-        rel = os.path.relpath(path, cwd)
-        path = path if rel.startswith("..") else rel
+        path = home(m["file"], here, wt, root, cwd)
         text, severity = m["text"], "error"
         lv = LEVEL.match(text)
         if lv:
@@ -218,6 +268,134 @@ class Check:
                     self.sess.call("report", items=items)
 
 
+class Review(Check):
+    """Stage 2: the check, then, when it passes and enough has changed since
+    the last look, Claude Code reads the change and what is around it."""
+
+    def __init__(self, sess, args):
+        super().__init__(sess, args)
+        self.seen_head = None   # HEAD at the last look
+        self.looked = {}        # path (from the top) -> its bytes at the last look (None: no file)
+        self.found = []         # (problem, its file from the top or None, the file's bytes when found)
+        self.spent = 0.0
+
+    def start(self):
+        super().start()
+        self.seen_head = self.head
+
+    def then(self, p):
+        """File `p` (from the top) as it was at the last look; None: none."""
+        if p in self.looked:
+            return self.looked[p]
+        r = subprocess.run(["git", "-C", self.wt, "show", f"{self.seen_head}:{p}"], capture_output=True)
+        return r.stdout if r.returncode == 0 else None
+
+    def change(self):
+        """What changed since the last look, in the worktree as the check
+        left it: the paths that may have, the unified diff's lines, and how
+        many lines it adds and removes."""
+        paths = set(self.laid) | set(self.looked)
+        if self.head != self.seen_head:
+            moved = git(self.wt, "diff", "--no-renames", "--name-only", "-z", self.seen_head, self.head).split(b"\0")
+            paths |= {os.fsdecode(p) for p in moved if p}
+        lines, size = [], 0
+        for p in sorted(paths):
+            a, b = self.then(p), read(os.path.join(self.wt, p))
+            if a == b:
+                continue
+            try:
+                old = (a or b"").decode().splitlines(keepends=True)
+                new = (b or b"").decode().splitlines(keepends=True)
+            except UnicodeDecodeError:
+                lines.append(f"Binary file {p} changed\n")
+                size += 1
+                continue
+            d = list(difflib.unified_diff(old, new, f"a/{p}" if a is not None else "/dev/null",
+                                          f"b/{p}" if b is not None else "/dev/null"))
+            size += sum(1 for x in d[2:] if x[:1] in "+-")
+            lines.extend(x if x.endswith("\n") else x + "\n\\ No newline at end of file\n" for x in d)
+        return paths, lines, size
+
+    def kept(self):
+        """What the looks found, but for the problems whose file changed."""
+        return [it for it, p, data in self.found if p is None or read(os.path.join(self.wt, p)) == data]
+
+    def run(self, st):
+        items = super().run(st)
+        if not any(i["severity"] == "error" for i in items):
+            self.look()
+        return (items + self.kept())[:REPORT_MAX]
+
+    def look(self):
+        paths, lines, size = self.change()
+        if size < self.args.min_lines:
+            if size:
+                say(f"review: {size} line{'' if size == 1 else 's'} changed since the last look; it looks at {self.args.min_lines}")
+            return
+        left = self.args.budget - self.spent
+        if left <= 0:
+            say(f"review: the budget (${self.args.budget:.2f}) is spent: no more looks")
+            return
+        more = ""
+        if len(lines) > DIFF_MAX:
+            more = f"\n\nThe change is {len(lines)} lines long; here are the first {DIFF_MAX}. Read the files for the rest."
+            lines = lines[:DIFF_MAX]
+        cap = min(self.args.max_usd, left)
+        cmd = [self.args.claude, "-p", "--output-format", "json", "--json-schema", json.dumps(REVIEW_SCHEMA),
+               "--tools", "Read,Grep,Glob", "--allowedTools", "Read,Grep,Glob", "--strict-mcp-config",
+               "--max-budget-usd", f"{cap:.2f}"]
+        if self.args.model:
+            cmd += ["--model", self.args.model]
+        # Run as no session's: the kiri plugin's hooks find no kiri from the
+        # worktree, so this Claude is not shown as one of the agents.
+        env = {k: v for k, v in os.environ.items() if k not in ("KIRI_SOCKET", "KIRI_CELL", "KIRI_ROLE")}
+        say(f"review: {size} lines changed since the last look; asking {self.args.claude} (up to ${cap:.2f})")
+        t, out, why = time.time(), None, None
+        try:
+            r = subprocess.run(cmd, input=REVIEW_PROMPT.format(more=more, diff="".join(lines)), cwd=self.wt, env=env,
+                               capture_output=True, text=True, errors="replace", timeout=self.args.review_timeout)
+            out = json.loads(r.stdout)
+            if not isinstance(out, dict):
+                raise ValueError("not an object")
+        except subprocess.TimeoutExpired:
+            why = f"no answer in {self.args.review_timeout:g}s"
+        except OSError as e:
+            why = f"cannot run {self.args.claude}: {e}"
+        except ValueError:
+            last = next((x.strip() for x in reversed((r.stderr or r.stdout).splitlines()) if x.strip()), "")
+            why = f"{self.args.claude} failed (exit {r.returncode})" + (f": {last}" if last else "")
+        # Looked at, answered or not: the same change is not paid for twice.
+        self.seen_head = self.head
+        self.looked = {p: read(os.path.join(self.wt, p)) for p in paths}
+        if out is not None:
+            self.spent += float(out.get("total_cost_usd") or 0)
+            got = out.get("structured_output")
+            if out.get("is_error") or not isinstance(got, dict) or not isinstance(got.get("items"), list):
+                why = f"{self.args.claude} gave no list ({out.get('subtype') or 'no result'})"
+        if why:
+            say(f"review: {why}")
+            self.found = [({"path": None, "line": None, "col": None, "severity": "warning", "text": f"review: {why}"}, None, None)]
+            return
+        self.found = []
+        for it in got["items"][:REPORT_MAX]:
+            if not isinstance(it, dict) or not str(it.get("text") or "").strip():
+                continue
+            top = None
+            if it.get("path"):
+                top = os.path.relpath(os.path.normpath(os.path.join(self.wt, str(it["path"]))), self.wt)
+            line = it.get("line")
+            item = {"path": home(top, self.wt, self.wt, self.root, self.cwd) if top else None,
+                    "line": line if isinstance(line, int) and line > 0 else None, "col": None,
+                    "severity": it.get("severity") if it.get("severity") in ("error", "warning", "info") else "warning",
+                    "text": str(it["text"]).strip()}
+            inside = top is not None and not top.startswith("..")
+            self.found.append((item, top if inside else None, read(os.path.join(self.wt, top)) if inside else None))
+            say(f"{item['path'] or '-'}:{item['line'] or '-'}: {item['text']}")
+        n = len(self.found)
+        say(f"review: {n or 'no'} problem{'' if n == 1 else 's'} (${float(out.get('total_cost_usd') or 0):.2f}, "
+            f"{time.time() - t:.0f}s; ${self.spent:.2f} of ${self.args.budget:.2f} spent)")
+
+
 class Watch:
     """The ghost that looks at the agents and the fog."""
 
@@ -268,12 +446,18 @@ class Watch:
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="A ghost in a kiri session (#102): it looks, and reports what it finds.")
-    ap.add_argument("purpose", choices=["check", "watch"])
+    ap.add_argument("purpose", choices=["check", "review", "watch"])
     ap.add_argument("--socket", help="the session's socket (default: the `kiri --listen` session working in this directory)")
     ap.add_argument("--name", help="the name the ghost gives (default: its purpose)")
     ap.add_argument("--cmd", default="cargo check --message-format short", help="check: what to run in the worktree")
     ap.add_argument("--quiet", type=float, default=5.0, help="check: seconds without a change before checking")
     ap.add_argument("--target-dir", help="check: CARGO_TARGET_DIR (default: one of the ghost's, removed at the end)")
+    ap.add_argument("--min-lines", type=int, default=20, help="review: lines changed since the last look before looking again")
+    ap.add_argument("--max-usd", type=float, default=1.0, help="review: dollars one look may spend")
+    ap.add_argument("--budget", type=float, default=5.0, help="review: dollars the ghost spends at most, then looks no more")
+    ap.add_argument("--model", default="sonnet", help="review: the model Claude Code uses (empty: its default)")
+    ap.add_argument("--claude", default="claude", help="review: the Claude Code to run")
+    ap.add_argument("--review-timeout", type=float, default=600.0, help="review: seconds one look may take")
     ap.add_argument("--idle", type=float, default=120.0, help="watch: seconds an agent may be quiet in the deep fog")
     ap.add_argument("--every", type=float, default=5.0, help="watch: seconds between looks")
     args = ap.parse_args(argv)
@@ -287,12 +471,12 @@ def main(argv=None):
         sess = Session(sock)
         sess.call("hello", name=args.name or args.purpose, role="ghost")
         sess.call("subscribe")
-        ghost = (Check if args.purpose == "check" else Watch)(sess, args)
+        ghost = {"check": Check, "review": Review, "watch": Watch}[args.purpose](sess, args)
     except (OSError, Gone) as e:
         sys.exit(f"cannot reach kiri at {sock}: {str(e) or 'it closed the connection'}")
     except RuntimeError as e:
         sys.exit(f"ghost: {e}")
-    say(f"{args.purpose} in {sock}" + (f" ({shlex.quote(args.cmd)})" if args.purpose == "check" else ""))
+    say(f"{args.purpose} in {sock}" + (f" ({shlex.quote(args.cmd)})" if isinstance(ghost, Check) else ""))
     try:
         if isinstance(ghost, Check):
             ghost.start()

@@ -11,6 +11,12 @@ screen (a PTY) and `--listen`, and two ghosts on it:
   target/; the worktree is gone when kiri ends.
 - `watch`: two agents at one file, an agent quiet in the deep fog, a fog
   left with nobody in it.
+- `review`, with a stand-in for `claude` (it notes how it was run, and
+  finds a problem when the change adds a STALE line): it does not look
+  while the check fails nor for a change smaller than `--min-lines`, it
+  runs in its worktree with only the reading tools and without the
+  session's KIRI_SOCKET, a problem goes when its file changes, and the
+  budget caps one look and then stops the looks.
 
 Exits 1 if a check fails. A few seconds.
 """
@@ -173,12 +179,79 @@ bob.s.shutdown(socket.SHUT_RDWR)
 got = report(obs, "watch", lambda r: any("nobody" in i["text"] for i in r or []))
 check("watch: a fog left with nobody", any("nobody in it" in i["text"] for i in got or []), True)
 
+# ---- review: Claude Code looks once the check passes -------------------------
+aside = tempfile.mkdtemp(prefix="kghost-claude-")   # out of the repository: not part of the change
+fake, calls = os.path.join(aside, "claude"), os.path.join(aside, "calls")
+open(fake, "w").write(f"""#!{sys.executable}
+import json, os, sys
+prompt = sys.stdin.read()
+stale = "\\n+STALE" in prompt
+with open({calls!r}, "a") as f:
+    f.write(json.dumps({{"args": sys.argv[1:], "cwd": os.getcwd(), "socket": "KIRI_SOCKET" in os.environ, "stale": stale}}) + "\\n")
+items = [{{"path": "a.txt", "line": 2, "severity": "warning", "text": "the doc is stale"}}] if stale else []
+print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "total_cost_usd": 0.4,
+                  "structured_output": {{"items": items}}}}))
+""")
+os.chmod(fake, 0o755)
+
+
+def looks():
+    return [json.loads(x) for x in open(calls)] if os.path.exists(calls) else []
+
+
+def until(pred, timeout=8):
+    end = time.time() + timeout
+    while time.time() < end and not pred():
+        time.sleep(0.05)
+    return pred()
+
+
+os.environ["KIRI_SOCKET"] = os.path.join(work, "k.sock")   # as a ghost in a Ghostty cell has it
+review = Ghost("review", "--quiet", "0.3", "--cmd", f"{sys.executable} check.py", "--claude", fake,
+               "--min-lines", "3", "--max-usd", "0.5", "--budget", "0.6")
+del os.environ["KIRI_SOCKET"]
+got = report(obs, "review", lambda r: r is not None and len(r) == 1)
+check("review: the check fails first", where(got), [("a.txt", 1, 1)])
+check("review: no look while it fails", looks(), [])
+# a.txt +3 lines, u.txt (untracked, fixed in kiri) +1: one look.
+alice.call("set_lines", path="a.txt", start=0, end=1, lines=["fine", "STALE doc", "x1", "x2"])
+got = report(obs, "review", lambda r: any(i["text"] == "the doc is stale" for i in r or []))
+check("review: what Claude found", got, [{"path": "a.txt", "line": 2, "col": None, "severity": "warning", "text": "the doc is stale"}])
+seen = looks()
+tree = next((x.split(" at ", 1)[1].strip() for x in review.out if " a worktree of its own at " in x), "")
+check("review: one look", len(seen), 1)
+if seen:
+    a = seen[0]["args"]
+    check("review: in its worktree", os.path.realpath(seen[0]["cwd"]), os.path.realpath(tree))
+    check("review: not as the session's", seen[0]["socket"], False)
+    check("review: only the reading tools", a[a.index("--tools") + 1], "Read,Grep,Glob")
+    check("review: the cap of one look", a[a.index("--max-budget-usd") + 1], "0.50")
+    check("review: the answer's shape", "--json-schema" in a and "-p" in a, True)
+# A change of 2 lines: no look, and the problem in a.txt goes with its text.
+alice.call("set_lines", path="a.txt", start=3, end=4, lines=["y2"])
+check("review: the problem goes when its file changes", report(obs, "review", lambda r: r == []), [])
+time.sleep(0.5)
+check("review: no look for a small change", len(looks()), 1)
+# 5 lines: a look with what is left of the budget.
+alice.call("set_lines", path="a.txt", start=2, end=4, lines=["z1", "z2", "z3"])
+until(lambda: len(looks()) == 2)
+seen = looks()
+check("review: a second look", len(seen), 2)
+if len(seen) == 2:
+    a = seen[1]["args"]
+    check("review: the rest of the budget", a[a.index("--max-budget-usd") + 1], "0.20")
+# The budget is spent: no more looks.
+alice.call("set_lines", path="a.txt", start=5, end=5, lines=["w1", "w2", "w3"])
+check("review: says the budget is spent", until(lambda: any("budget" in x and "spent:" in x for x in review.out)), True)
+check("review: no look after the budget", len(looks()), 2)
+shutil.rmtree(aside, ignore_errors=True)
+
 # ---- the session ends: the ghosts go, and the worktree with them -------------
 try:
     alice.call("quit", force=True)
 except ValueError:
     pass   # gone before it answered
-for name, p in (("check", ghost), ("watch", watch)):
+for name, p in (("check", ghost), ("watch", watch), ("review", review)):
     try:
         p.p.wait(timeout=5)
     except subprocess.TimeoutExpired:

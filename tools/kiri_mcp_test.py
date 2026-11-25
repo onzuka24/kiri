@@ -217,6 +217,37 @@ check("the screen still shows s.py", a.tool("kiri_list_buffers")[0].splitlines()
 a.tool("kiri_save", path="s.py"); a.tool("kiri_save", path="other.txt")
 check("the session's file", open("s.py").read(), "alpha = 10\nbeta = 200\ngamma = 30\n")
 check("the other file", open("other.txt").read(), "hello\n")
+# A ghost's bridge (#102, KIRI_ROLE=ghost as the plugin's gets it): the
+# tools that read and kiri_report; kiri refuses its writes anyway.
+g = Client("--socket", "k.sock", env=dict(os.environ, KIRI_ROLE="ghost"))
+r = g.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
+check("ghost: told it is one", "You are a ghost" in r["result"]["instructions"], True)
+check("ghost: its tools", sorted(t["name"] for t in g.send("tools/list")["result"]["tools"]),
+      ["kiri_agents", "kiri_help", "kiri_list_buffers", "kiri_read", "kiri_report", "kiri_search", "kiri_wait_changes"])
+check("ghost: no kiri_report for an agent", "kiri_report" in [t["name"] for t in a.send("tools/list")["result"]["tools"]], False)
+check("ghost: reads", g.tool("kiri_read", path="s.py")[0].splitlines()[0], "     1\talpha = 10")
+check("ghost: cannot replace", g.send("tools/call", {"name": "kiri_replace", "arguments": {}})["error"]["code"], -32602)
+text, err = g.tool("kiri_report", items=[{"path": os.path.realpath("s.py"), "line": 2, "severity": "warning", "text": "beta is stale"},
+                                          {"text": "no file"}])
+check("ghost: reports", (text, err), ("reported 2 problems", False))
+rows = a.tool("kiri_agents")[0].splitlines()
+check("ghost: not an agent, but in the list", (rows[0], [r for r in rows[1:] if "(a ghost)" in r and r.startswith("ghost-")][0].split("\t")[1]),
+      ("2 agent(s) connected now:", "2 problems reported"))
+obs = socket.socket(socket.AF_UNIX); obs.connect("k.sock")
+obs_r, obs_w = obs.makefile("r", encoding="utf-8"), obs.makefile("w", encoding="utf-8")
+obs_w.write(json.dumps({"id": 1, "method": "hello", "params": {"name": "o", "role": "viewer"}}) + "\n")
+obs_w.write(json.dumps({"id": 2, "method": "agents"}) + "\n"); obs_w.flush()
+obs_r.readline()
+ghosts = [x for x in json.loads(obs_r.readline())["result"]["agents"] if x["role"] == "ghost"]
+check("ghost: its report, the path from the session's directory", [x["report"] for x in ghosts],
+      [[{"path": "s.py", "line": 2, "col": None, "severity": "warning", "text": "beta is stale"},
+        {"path": None, "line": None, "col": None, "severity": "error", "text": "no file"}]])
+obs.shutdown(socket.SHUT_RDWR)
+g.close()
+lonely = subprocess.run([sys.executable, BRIDGE, "--role", "ghost"], cwd="/", capture_output=True, text=True,
+                        env={k: v for k, v in os.environ.items() if k != "KIRI_SOCKET"},
+                        input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "kiri_list_buffers", "arguments": {}}}) + "\n")
+check("ghost: no kiri of its own", "a ghost looks at a shared kiri" in lonely.stdout, True)
 a.close(); b.close()
 os.write(fd, b":qa!\r")
 for _ in range(50):

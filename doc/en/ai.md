@@ -263,6 +263,13 @@ Who is connected now; wait until someone changes a file.
 This help: a topic by name (`gc`, `:s`, `'deepfog'`, `kiri_fog`) or a word.
 English unless `lang` is `ja`.
 
+### `kiri_report`
+
+A ghost's only (a bridge started with `--role ghost`, or `KIRI_ROLE=ghost`):
+replace the list of problems the ghost tells of now (`rpc-report`), the
+whole list each time. A ghost's bridge offers only the tools that read, and
+this one.
+
 ## Ghosts
 
 A ghost is a program that lives in a session with one purpose
@@ -277,6 +284,18 @@ ghost's list at its top.
   short`). The lines `file:line:col: …` of the output are the problems. It
   touches neither the working tree nor the buffers, and builds into a
   directory of its own. The worktree goes when the ghost ends
+- `python3 tools/kiri_ghost.py review`: does what `check` does, and when
+  the check passes and 20 lines (`--min-lines`) or more changed since its
+  last look, has Claude Code (`claude -p`, sonnet by `--model`) read the
+  change and the files around it in the worktree, with Read, Grep and Glob
+  only. It finds what a build cannot: callers, tests, the README or the help
+  still saying the old thing, a name renamed in one place only. One look may
+  spend $1 (`--max-usd`); after $5 (`--budget`) it looks no more. A problem
+  it found goes once its file changes
 - `python3 tools/kiri_ghost.py watch`: tells of an agent that has sent
   nothing for 2 minutes (`--idle`) in the deep fog, of a fog left with nobody
   in it (`[fog 0]`), and of two or more agents at one file
+- `KIRI_ROLE=ghost claude --agent kiri:kiri-ghost`: Claude Code as a ghost
+  you can talk to. Its bridge says it is a ghost, so kiri refuses its
+  writes; it reads with the kiri tools and tells what it finds with
+  `kiri_report`

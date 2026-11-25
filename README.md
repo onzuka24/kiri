@@ -253,7 +253,7 @@ claude --plugin-dir /path/to/kiri/plugin
   { "permissions": { "deny": ["Edit", "Write", "NotebookEdit"] } }
   ```
 - **スキル**: `kiri`（往復を減らす使い方、断られたときの直し方）と `deep-fog`（霧を立てる → 子のエージェントに分ける → テスト → 晴らして差分を見る → まとめてコミット）。
-- **エージェント**: `kiri:kiri-worker`。使える道具は kiri の編集の道具（と Grep、Glob）だけで、`kiri_fog`、`kiri_commit`、`kiri_agents` は持たない。
+- **エージェント**: `kiri:kiri-worker`。使える道具は kiri の編集の道具（と Grep、Glob）だけで、`kiri_fog`、`kiri_commit`、`kiri_agents` は持たない。`kiri:kiri-ghost` は読むだけのゴースト（下の「ゴースト」）で、`KIRI_ROLE=ghost claude --agent kiri:kiri-ghost` で起動する。
 - 同じ Claude Code の中のサブエージェントは、ブリッジを 1 つ共有します。そのため、エージェントごとのコミット（`kiri_commit`）が分かれるのは、エージェントを別の `claude -p` として起動したときだけです。サブエージェントで分けるときは deep fog を使います。
 
 #### 手で登録する
@@ -283,6 +283,7 @@ claude mcp add kiri -- python3 /path/to/kiri/plugin/kiri_mcp.py --embed /path/to
 | `kiri_fog` | deep fog を立てる・様子を見る・晴らす（晴らすと差分が返る）。エージェントを動かす側が使う。対等なセッションは加わる（`join`）・抜ける（`leave`）を使う |
 | `kiri_wait_changes` | 誰かが変えるまで待つ（`--socket` のときだけ） |
 | `kiri_help` | kiri のヘルプを引く（キー、Ex コマンド、オプション、deep fog、道具）。既定は英語で、`lang: "ja"` で日本語 |
+| `kiri_report` | ゴーストだけ（`--role ghost` か `KIRI_ROLE=ghost`）。今見つけている問題の一覧を置き換える。ゴーストのブリッジは、読む道具とこれだけを見せる |
 
 `kiri_replace` と `kiri_edit` は、置き換える文字列が読んだときのままのときだけ通ります。ほかのエージェントが先に変えていたら断られ、今の中身が返るので、エージェントはそれを見て考え直します。行番号は、エディタの表示と同じく 1 から数えます。正規表現は Python の書き方です。
 
@@ -335,10 +336,13 @@ python3 tools/kiri_view.py --socket /tmp/k.sock --port 8765
 ```sh
 python3 tools/kiri_ghost.py check                       # 静かになったら、保存していない中身まで含めてビルドする
 python3 tools/kiri_ghost.py check --cmd "cargo clippy --message-format short"
+python3 tools/kiri_ghost.py review                      # check が通ったら、ビルドで分からない食い違いを Claude Code に探させる
 python3 tools/kiri_ghost.py watch                       # 止まったエージェント、残された霧、同じファイルのエージェント
 ```
 
 - **check**: 編集が 5 秒（`--quiet`）静かになると、ゴースト専用の git worktree を、作業ツリーの今の姿（コミットしていない変更と、追跡していないファイル）に kiri の保存していないバッファを重ねたものにそろえ、`--cmd`（既定は `cargo check --message-format short`）を走らせます。出力の `ファイル:行:列: …` の行が問題になります。作業ツリーにも人やエージェントのバッファにも触らず、ビルドの出力先もゴースト専用です（人の `target/` のロックを取り合いません）。worktree は使い回して変わったファイルだけを書き直し、終わるときに消します
+- **review**: `check` と同じことをして、通ったときに、前に見たときから 20 行（`--min-lines`）以上変わっていれば、Claude Code（`claude -p`、`--model` の既定は sonnet）に worktree の中で変更とその周りを読ませ、ビルドでは分からない食い違い（古いままの呼び出し側やテスト、README、CLAUDE.md、ヘルプ、1 か所だけ変えた名前）を探させます。使える道具は Read、Grep、Glob だけで、答えは同じ問題の一覧の形（`--json-schema`）で受け取り、`check` の問題の後ろに並べます。比べる相手は前に見たときの中身（最初は `HEAD`）なので、間のコミットも含みます。1 回に使うのは 1 ドル（`--max-usd`）まで、合わせて 5 ドル（`--budget`）使ったら、もう見ません。見つけた問題は、そのファイルが変わると消えます。走らせる Claude Code には `KIRI_SOCKET` を渡さないので、エージェントの一覧には出ません
+- **話しかけられるゴースト**: `KIRI_ROLE=ghost claude --agent kiri:kiri-ghost` で、Claude Code を読むだけのゴーストとして起動します。ブリッジが `ghost` の役割で名乗るので、kiri が書き込みを断ります。見せる道具は読むもの（`kiri_read`、`kiri_search` など）と `kiri_report` だけで、見つけたものは `kiri --status` と kiri view に出ます。フックが送る状態（作業中、返事を待っている）も同じ行に付きます
 - **watch**: 霧の中で 2 分（`--idle`）要求を送っていないエージェント、誰もいないのに残った霧（`[fog 0]`）、同じファイルにいる 2 つ以上のエージェントを知らせます。誰がどの行を変えたかは見ません（#49）
 - deep fog の途中の不整合は問題ではないので、ゴーストは知らせるだけで、エージェントを止めたり割り込んだりはしません
 
