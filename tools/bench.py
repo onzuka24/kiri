@@ -4,7 +4,12 @@ usage: python3 tools/bench.py target/release/kiri <work dir> [--ai]
 With --ai only the path that AI agents use is measured (`--embed`: start to
 quit, one RPC round trip, memory), which takes a few seconds. Without it
 that comes last. Generates a ~79MB / 1M-line file in <work dir>. Reports median wall time and
-max RSS (/usr/bin/time -l, macOS). The TUI timing at the end includes Vim /
+max RSS (/usr/bin/time -l, macOS), and the peak memory footprint of starting
+and quitting and of the AI path: the budget of #10 is in the footprint. Max RSS
+also counts the pages of the binary that were read in (clean and shared, which
+macOS drops when memory is short), so it grows with the binary alone: from
+1.86MB to 2.51MB for starting and quitting between the first commit and
+2026-11-25, while the footprint went from 1.12MB to 1.20MB. The TUI timing at the end includes Vim /
 Neovim waiting for terminal query replies that the PTY never sends, so it is
 not a fair comparison.
 """
@@ -12,6 +17,11 @@ import json, os, pty, re, select, shutil, statistics, struct, fcntl, termios, su
 # Resolve before chdir: accepts a relative path or a name on PATH.
 KIRI, D = os.path.abspath(shutil.which(sys.argv[1]) or sys.argv[1]), sys.argv[2]
 os.chdir(D)
+
+def mem(stderr):
+    """Max RSS and peak memory footprint (MB) from `/usr/bin/time -l`."""
+    get = lambda name: (m := re.search(rf"(\d+)\s+{name}", stderr)) and int(m.group(1)) / 1e6 or float("nan")
+    return get("maximum resident set size"), get("peak memory footprint")
 
 def ai_path():
     """The path agents use (#52): `kiri --embed` from start to quit, one RPC
@@ -39,11 +49,11 @@ def ai_path():
     # The same session again under time(1), for the memory.
     script = "".join(json.dumps({"id": i, "method": m, "params": q}) + "\n" for i, (m, q) in ((i, request(i)) for i in range(2001))) + quit
     r = subprocess.run(["/usr/bin/time", "-l", KIRI, "--embed"], input=script, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-    rss = int(re.search(r"(\d+)\s+maximum resident set size", r.stderr).group(1)) / 1e6
+    rss, foot = mem(r.stderr)
     print("\nAI から使う経路 (kiri --embed)")
     print(f"  起動→終了            中央値 {statistics.median(starts):5.1f}ms  (90% が {starts[int(len(starts) * 0.9)]:.1f}ms 以内)")
     print(f"  RPC の 1 往復         中央値 {statistics.median(lat):5.0f}µs  (99% が {lat[int(len(lat) * 0.99)]:.0f}µs 以内)")
-    print(f"  最大メモリ (2000 往復) {rss:5.1f}MB")
+    print(f"  メモリ (2000 往復)     footprint {foot:4.2f}MB  (最大 RSS {rss:.1f}MB)")
     print(f"  release バイナリ      {os.path.getsize(KIRI) / 1e6:5.1f}MB")
 
 if "--ai" in sys.argv:
@@ -66,15 +76,15 @@ def cmd(base, cmds, f):
     return out + ([f] if f else [])
 
 def measure(argv, prep=None, n=5):
-    times, rss = [], []
+    times, rss, foot = [], [], []
     for _ in range(n):
         if prep: prep()
         t = time.perf_counter()
         r = subprocess.run(["/usr/bin/time", "-l"] + argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         times.append(time.perf_counter() - t)
-        m = re.search(r"(\d+)\s+maximum resident set size", r.stderr)
-        rss.append(int(m.group(1)) / 1e6 if m else float("nan"))
-    return statistics.median(times), statistics.median(rss)
+        m, f = mem(r.stderr)
+        rss.append(m); foot.append(f)
+    return statistics.median(times), statistics.median(rss), statistics.median(foot)
 
 def copy_big(): shutil.copy(BIG, "work.txt")
 def copy_small(): shutil.copy(SMALL, "work.txt")
@@ -89,13 +99,14 @@ cases = [
 ]
 eds = [("kiri", KI, "qa!"), ("vim", VIM, "qa!"), ("nvim", NVIM, "qa!")]
 print(f"{'ケース':<38} " + "".join(f"{n:>18}" for n, _, _ in eds))
-results = {}
+results, feet = {}, {}
 for name, mk, prep, n in cases:
     row = []
     for en, base, q in eds:
-        t, r = measure(mk(base, q), prep, n)
-        row.append((t, r)); results[(name, en)] = (t, r)
+        t, r, f = measure(mk(base, q), prep, n)
+        row.append((t, r)); results[(name, en)] = (t, r); feet[(name, en)] = f
     print(f"{name:<38} " + "".join(f"{t*1000:>9.0f}ms {r:>5.0f}MB" for t, r in row))
+print(f"{'起動→終了の footprint (#10 の予算)':<38} " + "".join(f"{feet[(cases[0][0], en)]:>16.2f}MB" for en, _, _ in eds))
 
 # correctness cross-check: substitution outputs identical
 outs = {}
