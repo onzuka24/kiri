@@ -81,6 +81,10 @@ pub struct Settings {
     /// off, plain ones. Vim's own messages never change. kiri only; on.
     /// Pick the text with `Settings::humor`.
     pub humor: bool,
+    /// What `:Fog` without an argument leaves clear (#106): a number N (the
+    /// cursor's line and N lines above and below it), `paragraph` or
+    /// `indent`. kiri only (`silent! set …`); `5`.
+    pub fogfocus: String,
     /// Look at the open files again when a buffer is shown and when the
     /// terminal gets the focus back (#39, `builtin::gaslight`). kiri only
     /// (Vim always does); on. `:checktime` works either way.
@@ -295,6 +299,7 @@ impl Default for Settings {
             imecmd: String::new(),
             autoread: true,
             humor: true,
+            fogfocus: "5".into(),
             gaslight: true,
             brainfog: true,
             claudelog: false,
@@ -330,7 +335,7 @@ pub const ALL: &[&str] = &[
     "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir", "timeout", "timeoutlen", "softtabstop", "smarttab", "list", "listchars", "clipboard",
     "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks", "showagents",
     "makeprg", "errorformat", "lint", "signcolumn", "termguicolors", "imeauto", "imerestore", "imeabc", "imecmd",
-    "autoread", "humor", "gaslight", "brainfog", "claudelog", "explorerdotfiles", "openprg", "diagramprg", "diagramtext", "imageprotocol",
+    "autoread", "humor", "fogfocus", "gaslight", "brainfog", "claudelog", "explorerdotfiles", "openprg", "diagramprg", "diagramtext", "imageprotocol",
     "helplang", "ghosttygrid",
 ];
 
@@ -373,6 +378,8 @@ pub trait Options {
                         "clipboard" | "cb" if v.split(',').any(|x| !matches!(x, "" | "unnamed" | "unnamedplus")) => return Err(format!("E474: Invalid argument: {a}")),
                         "signcolumn" | "scl" if !matches!(v, "auto" | "yes" | "no") => return Err(format!("E474: Invalid argument: {a}")),
                         "imageprotocol" if !matches!(v, "auto" | "kitty" | "none") => return Err(format!("E474: Invalid argument: {a}")),
+                        // Checked in every build, as `:Fog` reads it (#106).
+                        "fogfocus" if !(matches!(v, "paragraph" | "indent") || v.parse::<usize>().is_ok_and(|n| n > 0)) => return Err(format!("E474: Invalid argument: {a}")),
                         // A build without the grid takes any value (one kirirc for all).
                         #[cfg(feature = "ghostty")]
                         "ghosttygrid" => {
@@ -476,6 +483,7 @@ impl Options for Settings {
             "imecmd" => ("imecmd", Opt::Str(&mut self.imecmd)),
             "autoread" | "ar" => ("autoread", Opt::Bool(&mut self.autoread)),
             "humor" => ("humor", Opt::Bool(&mut self.humor)),
+            "fogfocus" => ("fogfocus", Opt::Str(&mut self.fogfocus)),
             "gaslight" => ("gaslight", Opt::Bool(&mut self.gaslight)),
             "brainfog" => ("brainfog", Opt::Bool(&mut self.brainfog)),
             "claudelog" => ("claudelog", Opt::Bool(&mut self.claudelog)),
@@ -545,6 +553,12 @@ mod tests {
         s.apply("scl=yes").unwrap();
         assert_eq!(s.signcolumn, "yes");
         assert!(s.apply("scl=sometimes").is_err());
+        s.apply("fogfocus=indent fogfocus=12").unwrap();
+        assert_eq!(s.fogfocus, "12");
+        for bad in ["fogfocus=0", "fogfocus=-3", "fogfocus=lines", "fogfocus="] {
+            assert!(s.apply(bad).is_err(), "{bad}");
+        }
+        assert_eq!(s.fogfocus, "12");
         s.apply("tm=300 noto \" a comment").unwrap();
         assert!(s.timeoutlen == 300 && !s.timeout);
     }
