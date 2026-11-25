@@ -6,7 +6,7 @@ a screen (a PTY) and `--listen`, and joins it with two bridges, as two agents
 would; a bridge given neither finds that session (the plugin's way, #80).
 Exits 1 if a check fails.
 """
-import glob, json, os, pty, select, shutil, socket, statistics, subprocess, sys, tempfile, threading, time
+import glob, json, os, pty, re, select, shutil, socket, statistics, subprocess, sys, tempfile, threading, time
 
 KIRI = os.path.abspath(shutil.which(sys.argv[1]) or sys.argv[1])
 BRIDGE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugin", "kiri_mcp.py")
@@ -16,6 +16,10 @@ def check(what, got, want):
     if got != want:
         failures.append(what)
         print(f"FAIL {what}\n   got:  {got!r}\n   want: {want!r}")
+
+def version(text):
+    """The version of the file a tool's answer tells (the last one in it)."""
+    return int(re.findall(r"version (\d+)", text)[-1])
 
 class Client:
     """An MCP client over the stdio of one bridge process."""
@@ -123,17 +127,26 @@ check("substitute: bad regex", "bad regular expression" in c.tool("kiri_substitu
 check("substitute: bad group", "bad replacement" in c.tool("kiri_substitute", path="m.py", pattern="x", replacement="\\9")[0], True)
 check("one undo step for a whole call", c.tool("kiri_read", path="m.py", start_line=1, end_line=2)[0].splitlines()[:2], ["     1\tdef fn_1(x):", "     2\t    assert x >= 0"])
 check("insert and save at once", (c.tool("kiri_insert", path="m.py", line=1, text="# m", save=True)[0].endswith(", saved"), open("m.py").read().startswith("# m\ndef fn_1")), (True, True))
-# Writing a whole file: only one whose whole content the caller has seen.
+# Writing a whole file: only one whose whole content the caller has seen, at
+# the version it says it read.
 check("write a new file", (c.tool("kiri_write", path="w.txt", content="one\ntwo\n", save=True)[1], open("w.txt").read()), (False, "one\ntwo\n"))
 text, err = c.tool("kiri_write", path="m.py", content="x\n")
 check("write without reading first", ("read the whole file with kiri_read first" in text, err), (True, True))
 c.tool("kiri_read", path="m.py", start_line=1, end_line=2)
 check("a partial read is not enough", c.tool("kiri_write", path="m.py", content="x\n")[1], True)
 c.tool("kiri_read", path="m.py")
-c.tool("kiri_replace", path="m.py", old_text="return x * 3", new_text="return x * 33")
-check("own edits keep the right to write", c.tool("kiri_write", path="m.py", content="# all new\n", save=True)[1], False)
+text, err = c.tool("kiri_write", path="m.py", content="x\n")
+check("a write without the version read is refused", ("pass in `version`" in text, err), (True, True))
+v = version(c.tool("kiri_replace", path="m.py", old_text="return x * 3", new_text="return x * 33")[0])
+check("own edits keep the right to write", c.tool("kiri_write", path="m.py", content="# all new\n", version=v, save=True)[1], False)
 check("written", open("m.py").read(), "# all new\n")
 check("edit and save at once", (c.tool("kiri_edit", path="m.py", start_line=1, end_line=1, new_text="# M", expect="# all new", save=True)[1], open("m.py").read()), (False, "# M\n"))
+# Subagents of one Claude Code share one bridge: one's whole read must not
+# let another write over what the first one changed since.
+v = version(c.tool("kiri_read", path="m.py")[0])   # A and B both read it
+c.tool("kiri_replace", path="m.py", old_text="# M", new_text="# M by A")   # A edits: the bridge has seen the whole file since
+text, err = c.tool("kiri_write", path="m.py", content="# by B\n", version=v)   # B writes from its own read
+check("a write from an older read is refused through the same bridge too", ("changed after you last read it" in text, err, c.tool("kiri_read", path="m.py")[0].splitlines()[0]), (True, True, "     1\t# M by A"))
 listing = c.tool("kiri_list_buffers")[0]
 check("list buffers", (os.path.realpath("a.py") in listing, "b.txt\tversion" in listing and "(unsaved changes)" in listing), (True, True))
 check("wait needs a shared session", c.tool("kiri_wait_changes", timeout_seconds=0.1)[1], True)
@@ -209,8 +222,8 @@ check("B's edit of line 2 is refused", ("     2\tbeta = 20" in text, err), (True
 check("B retries on what is there", b.tool("kiri_edit", path="s.py", start_line=2, end_line=2, new_text="beta = 200", expect="beta = 20")[1], False)
 # A file that is not on screen; the screen stays where it was.
 check("A makes another file", a.tool("kiri_insert", path="other.txt", line=1, text="hello")[1], False)
-a.tool("kiri_read", path="s.py"); b.tool("kiri_replace", path="s.py", old_text="gamma = 30", new_text="gamma = 31")
-text, err = a.tool("kiri_write", path="s.py", content="wiped\n")
+v = version(a.tool("kiri_read", path="s.py")[0]); b.tool("kiri_replace", path="s.py", old_text="gamma = 30", new_text="gamma = 31")
+text, err = a.tool("kiri_write", path="s.py", content="wiped\n", version=v)
 check("a write after someone else's change is refused", ("changed after you last read it" in text, err), (True, True))
 b.tool("kiri_replace", path="s.py", old_text="gamma = 31", new_text="gamma = 30")
 check("the screen still shows s.py", a.tool("kiri_list_buffers")[0].splitlines()[-2], f"on screen: {os.path.realpath('s.py')}")
@@ -311,7 +324,7 @@ check("only B's line in B's commit", [l for l in git("show", "--format=", "HEAD"
 b.tool("kiri_read", path="f.py")
 whole = b.tool("kiri_read", path="f.py")[0]
 body = "\n".join(l.split("\t", 1)[1] for l in whole.split("\n\n(")[0].splitlines())
-check("B rewrites the whole file", b.tool("kiri_write", path="f.py", content=body.replace("return 30", "return 31") + "\n")[1], False)
+check("B rewrites the whole file", b.tool("kiri_write", path="f.py", content=body.replace("return 30", "return 31") + "\n", version=version(whole))[1], False)
 check("B commits", b.tool("kiri_commit", message="B: 31")[1], False)
 check("only the changed line", [l for l in git("show", "--format=", "HEAD").splitlines() if l[:1] in "+-" and l[:3] not in ("+++", "---")], ["-    return 30", "+    return 31"])
 # The user undoes an agent's change in the editor: it is not committed.

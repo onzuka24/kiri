@@ -15,7 +15,7 @@ Each tool call costs you seconds, the editor microseconds. So:
 - The same change in many places (a rename, a pattern): `kiri_substitute` with a regular expression (Python's `re`), and `count` when you know how many matches to expect.
 - Save in the same call: `save: true` on any editing tool. Builds and tests read the disk.
 - Read a file once, whole, rather than in pieces.
-- A new file, or a whole file only you are editing: `kiri_write`.
+- A new file, or a whole file only you are editing: `kiri_write`, with `version` set to the version you read it at (`kiri_read` shows it, and so does the answer of your own last edit).
 
 ## Place by content, not by line number
 

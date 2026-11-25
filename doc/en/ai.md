@@ -248,7 +248,9 @@ Replace lines saying what they hold (`expect`); insert lines before a line.
 ### `kiri_write`
 
 Write a whole file: a new one, or one you have read whole and nobody changed
-since.
+since. Pass in `version` the version you read (from `kiri_read`, or from the
+answer of your own last edit); nothing is written if the file is at another
+version now.
 
 ### `kiri_search` `kiri_save`
 
