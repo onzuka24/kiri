@@ -150,6 +150,7 @@ groups! {
     KiriModeInsert = c(BOLD, 0, 10),
     KiriModeReplace = c(BOLD, 0, 9),
     KiriModeVisual = c(BOLD, 0, 13),
+    KiriAgentsWaiting = c(BOLD, 0, 11),
     KiriFog = c(0, 244, -1),
     KiriIdeographicSpace = c(0, -1, 2),
     KiriMark = c(0, 14, -1),

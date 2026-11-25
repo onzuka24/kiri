@@ -387,6 +387,17 @@ fn ghostty_input_line() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The kiri of a cell's input line in the Ghostty grid (#103, `kiri
+/// --input-for`): the input line is its one window, named by its cell.
+#[cfg(feature = "ghostty")]
+#[test]
+fn grid_input_line() {
+    let mut e = ed("", 40, 5, ":set nonu<CR>");
+    kiri::builtin::grid::input_for(&mut e, "A3", Some("/nonexistent/k.sock".into()), Some("3".into()));
+    e.feed_str("ifix it");
+    check(&e, &["fix it", "~", "~", " INSERT  [input 3] text  unix  1:7  All", "-- INSERT --"], (6, 0));
+}
+
 /// The agents connected now (#81): their number on the status line of the
 /// active window, none when there are none or with 'noshowagents'.
 #[test]
@@ -398,6 +409,13 @@ fn agents() {
     check(&e, &["one", "~", " NORMAL  [No Name]", ""], (0, 0));
     e.feed_str(":set showagents<CR>");
     e.agents = 0;
+    check(&e, &["one", "~", " NORMAL  [No Name]", ""], (0, 0));
+    // The Claude Code sessions waiting for the person (#104), in yellow.
+    e.agents = 3;
+    e.waiting = 2;
+    let f = check(&e, &["one", "~", " NORMAL  [No Name] 霧 3 !2", ""], (0, 0));
+    assert_eq!(styles(&f, 2), format!("{}{}ss{}", "m".repeat(8), "r".repeat(15), "r".repeat(4)));
+    e.feed_str(":silent! set noshowagents<CR>");
     check(&e, &["one", "~", " NORMAL  [No Name]", ""], (0, 0));
 }
 
@@ -1164,3 +1182,63 @@ fn help() {
     );
     assert!(styles(&f, 0).starts_with("ccccccccccc"), "{}", styles(&f, 0));
 }
+
+/// The status cell of the Ghostty grid (#103, `kiri --status`): the agents
+/// by cell (not the viewers), those waiting for the person in the error
+/// colour and counted as `!N`; the fog with its members and files; a
+/// ghost's problems (#102). Paths under kiri's directory are relative.
+#[cfg(feature = "ghostty")]
+#[test]
+fn status_cell() {
+    use kiri::builtin::status::Status;
+    use serde_json::json;
+    let st = Status {
+        agents: vec![
+            json!({"connection": 3, "name": "worker-2", "role": "agent", "cell": 2, "state": "working", "file": "/w/src/ex.rs", "idle_s": 3.2}),
+            json!({"connection": 2, "name": "worker-1", "role": "agent", "cell": "1", "state": "permission", "file": "/w/src/editor.rs", "idle_s": 12.0}),
+            json!({"connection": 5, "name": "kiri status", "role": "viewer", "idle_s": 0.0}),
+            json!({"connection": 6, "name": "check", "role": "ghost", "idle_s": 1.0, "report": [
+                {"path": "/w/src/ex.rs", "line": 12, "col": 5, "severity": "error", "text": "mismatched types"},
+                {"path": null, "line": null, "col": null, "severity": "warning", "text": "slow"},
+            ]}),
+            json!({"connection": 7, "role": "agent", "file": "/elsewhere/a/very/long/path/notes.md", "idle_s": 75.0}),
+            // A session the hooks told of, whose bridge has not connected.
+            json!({"connection": null, "name": null, "role": "agent", "claude_pid": 4242, "cell": null, "state": "reply", "state_s": 30.0, "idle_s": null, "file": null}),
+        ],
+        fog: json!({"deepfog": true, "members": 2, "files": [{"path": "/w/src/ex.rs", "added": 12, "removed": 3}]}),
+        cwd: Some("/w".into()),
+    };
+    let pal = kiri::builtin::highlight::Highlights::default().palette(false);
+    let f = st.frame(44, 13, &pal, 0.5);
+    assert_eq!(
+        text(&f),
+        [
+            "agents 4  !2  [fog 2]",
+            " 1 worker-1    permission src/editor.rs  12s",
+            " 2 worker-2    working    src/ex.rs       3s",
+            " - check       ghost                      1s",
+            " - #7          -          …ath/notes.md   1m",
+            " - claude 4242 reply                     30s",
+            "",
+            "fog: 1 file changed",
+            "  +12 -3 src/ex.rs",
+            "",
+            "check: 2 problems",
+            "  E src/ex.rs:12:5 mismatched types",
+            "  W slow",
+        ]
+        .join("\n")
+    );
+    assert_eq!(styles(&f, 1), "e".repeat(26) + &".".repeat(13) + "ccccc");
+    assert!(styles(&f, 2).starts_with(&".".repeat(26)), "{}", styles(&f, 2));
+    assert!(styles(&f, 5).starts_with(&"e".repeat(26)), "{}", styles(&f, 5));
+    assert_eq!(&styles(&f, 0)[10..12], "ee");
+    assert_eq!(&styles(&f, 11)[2..3], "c");
+    // Too many lines for the cell: the last row counts the rest.
+    let f = st.frame(44, 4, &pal, 0.5);
+    assert_eq!(f.row_text(3).trim_end(), "… 10 more");
+    // Nobody, no fog.
+    let f = Status::default().frame(20, 2, &pal, 0.0);
+    assert_eq!(text(&f), "agents 0\nno agents");
+}
+

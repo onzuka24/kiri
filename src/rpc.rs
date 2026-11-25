@@ -39,7 +39,7 @@ use crate::key::Key;
 use crate::search;
 
 pub const METHODS: &[&str] = &[
-    "state", "keys", "ex", "get_lines", "get_text", "set_lines", "edit", "edits", "insert", "search", "fog", "hello", "agents", "open", "save", "set_cursor", "registers", "subscribe", "quit", "help",
+    "state", "keys", "ex", "get_lines", "get_text", "set_lines", "edit", "edits", "insert", "search", "fog", "hello", "agents", "agent_state", "report", "open", "save", "set_cursor", "registers", "subscribe", "quit", "help",
 ];
 
 /// Code, message, and for a conflict what the caller needs to go on.
@@ -387,6 +387,16 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
         #[cfg(not(feature = "help"))]
         "help" => Err(RpcError::new(400, "help is not in this build of kiri (feature help)".to_string())),
         "agents" => Ok(json!({"agents": []})),
+        // The Ghostty grid (#103): its cells, and moving between them.
+        #[cfg(feature = "ghostty")]
+        "grid" => crate::builtin::grid::rpc(ed, p).map_err(|e| RpcError::new(400, e)),
+        #[cfg(not(feature = "ghostty"))]
+        "grid" => Err(RpcError::new(400, "grid is not in this build of kiri (feature ghostty)".to_string())),
+        // A Claude Code hook's state (#104) is for the hub of `--listen`.
+        "agent_state" => Ok(json!({})),
+        // A ghost's list of problems (#102) is kept per connection by the
+        // socket's hub; here there is no connection to keep it on.
+        "report" => Err(RpcError::new(400, "report is for a ghost on a --listen socket")),
         "fog" => {
             // The deep fog: bring it, look at it, clear it. The diff of every
             // file is in the answer when it clears, unless it is large: then
@@ -485,10 +495,15 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
     }
 }
 
-/// The fog now: whether there is one, and the files changed in it.
+/// The fog now: whether there is one, and the files changed in it; with
+/// `members` once sessions have joined it (#88: `[fog N]` on the status line).
 fn fog_report(ed: &Editor) -> Value {
     let list: Vec<Value> = ed.fog_files().iter().map(|f| json!({"path": f.name, "added": f.added, "removed": f.removed})).collect();
-    json!({"deepfog": ed.set.deepfog, "files": list})
+    let mut out = json!({"deepfog": ed.set.deepfog, "files": list});
+    if let (true, Some(m)) = (ed.set.deepfog, &ed.fog_peers.members) {
+        out["members"] = json!(m.len());
+    }
+    out
 }
 
 /// The fog clears; `out` gets the diff of every file, unless it is large.

@@ -77,7 +77,7 @@ pub struct Frame {
 }
 
 impl Frame {
-    fn new(w: usize, h: usize, style: Style) -> Frame {
+    pub(crate) fn new(w: usize, h: usize, style: Style) -> Frame {
         Frame { w, h, cells: vec![Cell { sym: " ".into(), style }; w * h], cursor: (0, 0), shape: Shape::Block }
     }
 
@@ -93,7 +93,7 @@ impl Frame {
     }
 
     /// Write a string, clipped before column `end`; returns the next x.
-    fn text_until(&mut self, mut x: usize, y: usize, s: &str, style: Style, end: usize) -> usize {
+    pub(crate) fn text_until(&mut self, mut x: usize, y: usize, s: &str, style: Style, end: usize) -> usize {
         for c in s.chars() {
             let w = char_width(c, 0, 1).max(1);
             if x + w > end.min(self.w) {
@@ -831,11 +831,14 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
     let flag = format!("{}{fog}{war}", if b.modified() { " [+]" } else { "" });
     // The agents working in this session now (#81), on the active window.
     let flag = if active && ed.set.showagents && ed.agents > 0 { format!("{flag} 霧 {}", ed.agents) } else { flag };
+    // The Claude Code sessions waiting for the person (#104), where it stands out.
+    let wait = if active && ed.set.showagents && ed.waiting > 0 { format!("!{}", ed.waiting) } else { String::new() };
+    let wait_w = if wait.is_empty() { 0 } else { wait.width() + 1 };
     let mut name = b.display_name();
     // Room for " name[+]". Like Vim, a long name is cut from the left to keep
     // the right part; only when that would leave the name fewer than 8
     // columns (narrow windows) is the right part dropped instead.
-    let room = text_w.saturating_sub(x - ox + flag.width() + 1);
+    let room = text_w.saturating_sub(x - ox + flag.width() + wait_w + 1);
     let show_right = room >= rw + 1 + name.width().min(8);
     let avail = if show_right { room - rw - 1 } else { room };
     if name.width() > avail {
@@ -848,6 +851,9 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
         name = std::iter::once('<').chain(tail.into_iter().rev()).collect();
     }
     x = f.text_until(x, sy, &format!(" {name}{flag}"), bar, end);
+    if !wait.is_empty() {
+        x = f.text_until(x + 1, sy, &wait, pal.full(Hl::KiriAgentsWaiting), end);
+    }
     if show_right && x + rw < end {
         f.text_until(end - rw, sy, &right, bar, end);
     }

@@ -24,6 +24,9 @@ const USAGE: &str = "usage: kiri [options] [+N] [file ...]
   --headless        no UI: run -c/--keys then exit (messages go to stderr)
   --embed           no UI: JSON-lines RPC on stdin/stdout
   --listen <sock>   interactive UI plus JSON-lines RPC on a Unix socket
+  --status          show the agents, the fog and the ghosts of a session
+  --socket <sock>   the session for --status and --input-for (default: the one for this directory)
+  --input-for <id>  be the input line of a Ghostty grid's cell, sending to split <id>
   -h, --help        show this help
   -V, --version     show version";
 
@@ -44,6 +47,13 @@ struct Args {
     split: Option<bool>,
     /// `-p`: one tab page per file.
     tabs: bool,
+    /// `--status`: the status cell of the Ghostty grid (#103), not an editor.
+    status: bool,
+    /// `--socket`: the session `--status` reads (else found by directory).
+    socket: Option<PathBuf>,
+    /// `--input-for`: the input line of a cell of the Ghostty grid (#103),
+    /// sending to this split; `--socket` is the editing kiri.
+    input_for: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -85,6 +95,9 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Cli, String> {
             "-p" => a.tabs = true,
             "--embed" => a.embed = true,
             "--listen" => a.listen = Some(it.next().ok_or("--listen needs a socket path")?.into()),
+            "--status" => a.status = true,
+            "--socket" => a.socket = Some(it.next().ok_or("--socket needs a socket path")?.into()),
+            "--input-for" => a.input_for = Some(it.next().ok_or("--input-for needs the id of a Ghostty split")?),
             "--" => a.files.extend(it.by_ref().map(PathBuf::from)),
             _ if s.starts_with('+') => a.line = Some(s[1..].parse().unwrap_or(usize::MAX)),
             _ if s.starts_with('-') && s.len() > 1 => return Err(format!("unknown option: {s}\n{USAGE}")),
@@ -391,6 +404,18 @@ fn main() {
             std::process::exit(2);
         }
     };
+    if args.status {
+        // No editor and no kirirc: it only reads the session.
+        #[cfg(feature = "ghostty")]
+        let res = kiri::builtin::status::run(args.socket);
+        #[cfg(not(feature = "ghostty"))]
+        let res: io::Result<()> = Err(io::Error::other("--status is not in this build of kiri (feature ghostty)"));
+        if let Err(e) = res {
+            eprintln!("kiri: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let mut ed = Editor::new();
     // Where the files were left (#40): only for the person at the screen,
     // and not with `--clean` (as Neovim's ShaDa).
@@ -405,6 +430,22 @@ fn main() {
         ed.resize(w as usize, h as usize);
     }
     setup(&args, &mut ed);
+    // The Ghostty grid (#103): a cell's input line, or the editing kiri
+    // whose socket the cells' kiris are given.
+    #[cfg(feature = "ghostty")]
+    {
+        if let Some(id) = &args.input_for {
+            kiri::builtin::grid::input_for(&mut ed, id, args.socket.clone(), std::env::var("KIRI_CELL").ok());
+        }
+        if let Some(p) = &args.listen {
+            ed.ghostty.grid.socket = std::env::current_dir().ok().map(|d| d.join(p));
+        }
+    }
+    #[cfg(not(feature = "ghostty"))]
+    if args.input_for.is_some() {
+        eprintln!("kiri: --input-for is not in this build of kiri (feature ghostty)");
+        std::process::exit(2);
+    }
 
     if args.embed {
         if let Err(e) = run_embed(ed) {
@@ -463,6 +504,10 @@ mod tests {
         assert_eq!(a.split, Some(false));
         assert_eq!(a.files, [PathBuf::from("-x"), PathBuf::from("+1")]);
         assert_eq!(run(&["--listen", "/tmp/s", "--embed"]).listen, Some(PathBuf::from("/tmp/s")));
+        let a = run(&["--input-for", "A-1", "--socket", "/tmp/s"]);
+        assert_eq!((a.input_for.as_deref(), a.socket), (Some("A-1"), Some(PathBuf::from("/tmp/s"))));
+        let a = run(&["--status", "--socket", "/tmp/s"]);
+        assert!(a.status && a.socket == Some(PathBuf::from("/tmp/s")));
     }
 
     #[test]
@@ -470,6 +515,8 @@ mod tests {
         assert!(args(&["--nope"]).unwrap_err().starts_with("unknown option: --nope"));
         assert_eq!(args(&["-c"]).unwrap_err(), "-c needs an argument");
         assert_eq!(args(&["--listen"]).unwrap_err(), "--listen needs a socket path");
+        assert_eq!(args(&["--input-for"]).unwrap_err(), "--input-for needs the id of a Ghostty split");
+        assert_eq!(args(&["--socket"]).unwrap_err(), "--socket needs a socket path");
         assert_eq!(args(&["-h", "--nope"]), Ok(Cli::Print(USAGE.to_string())));
         assert!(matches!(args(&["-V"]), Ok(Cli::Print(v)) if v.starts_with("kiri ")));
     }

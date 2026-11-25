@@ -57,7 +57,9 @@ The tools (lines are numbered from 1, as editors show them):
 
 In a shared session the bridge says who it is (`hello`, the name from
 `--name`, else `agent-<pid>`), so that the person at the screen and the
-agent that runs the others can see who is there now (kiri_agents).
+agent that runs the others can see who is there now (kiri_agents). It also
+says the pid of the `claude` it runs under, which ties it to the state the
+plugin's hooks send (kiri_hook.py, #104).
 
 Edits never clobber someone else's work: `kiri_replace` and `kiri_edit` go in
 only if the text they replace is still what the caller read. If it is not,
@@ -265,7 +267,8 @@ TOOLS = [
         "name": "kiri_agents",
         "description": (
             "Who is working in this session now, for whoever runs a team of agents: each connected agent's name, how long it "
-            "has been quiet, and the file it was last at. An agent that disconnected is gone from the list (it is done)."
+            "has been quiet, and the file it was last at; for a Claude Code session with the kiri plugin, also whether it is at work "
+            "or waiting for the person (to allow a tool, or for the next prompt). An agent that disconnected is gone from the list (it is done)."
         ),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
@@ -341,6 +344,14 @@ PEER_FOG = {
 }
 
 
+# What a Claude Code session is doing, as its hooks told kiri (#104).
+CLAUDE_STATES = {
+    "working": "at work",
+    "permission": "waiting for the person to allow a tool",
+    "reply": "waiting for the person's next prompt",
+}
+
+
 class ToolError(Exception):
     """A failure the agent should read and act on (not a broken bridge)."""
 
@@ -391,6 +402,36 @@ def connect_unix(path):
     return s
 
 
+def is_claude(args):
+    """Whether a command line (as `ps` shows it) is Claude Code's: the
+    `claude` program, or a script by that name run by node (or a shell)."""
+    argv = args.split()
+    return any(os.path.basename(a) == "claude" for a in argv[:2]) or (len(argv) > 1 and argv[1].endswith("claude-code/cli.js"))
+
+
+def claude_pid():
+    """The pid of the `claude` process this one runs under, or None. Claude
+    Code starts both the bridge and the hooks (kiri_hook.py), and neither
+    is told the other's session: the pid of their `claude` ties them
+    (#104). One `ps` for all processes, then up the parents."""
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,args="], capture_output=True, text=True, timeout=2).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    procs = {}
+    for line in out.splitlines():
+        f = line.split(None, 2)
+        if len(f) >= 2 and f[0].isdigit() and f[1].isdigit():
+            procs[int(f[0])] = (int(f[1]), f[2] if len(f) > 2 else "")
+    pid, seen = os.getppid(), set()
+    while pid in procs and pid > 1 and pid not in seen:
+        seen.add(pid)
+        if is_claude(procs[pid][1]):
+            return pid
+        pid = procs[pid][0]
+    return None
+
+
 class Kiri:
     """A connection to kiri's JSON-lines RPC: a `--listen` socket, or the
     stdio of a `kiri --embed` started here. With neither, the first call
@@ -430,9 +471,13 @@ class Kiri:
             self.sock = s
             self.r = s.makefile("r", encoding="utf-8")
             self.w = s.makefile("w", encoding="utf-8")
-            # Say who this is (a kiri from before #81 does not know `hello`).
+            # Say who this is (a kiri from before #81 does not know `hello`),
+            # and which Claude Code runs it: its hooks say its state (#104).
+            who = {"name": self.name or f"agent-{os.getpid()}", "role": self.role}
+            if self.role == "agent":
+                who.update(claude_pid=claude_pid(), cell=os.environ.get("KIRI_CELL"))
             try:
-                self.call("hello", name=self.name or f"agent-{os.getpid()}", role=self.role)
+                self.call("hello", **who)
             except ToolError:
                 pass
 
@@ -1018,10 +1063,14 @@ class Bridge:
         for a in self.kiri.call("agents")["agents"]:
             if a["role"] == "viewer":
                 continue
-            name = a["name"] or f"(no name, connection {a['connection']})"
+            if a.get("connection") is None:   # a Claude Code session whose bridge has not connected (#104)
+                name, quiet = f"(Claude Code {a.get('cell') or a.get('claude_pid')})", "not connected yet"
+            else:
+                name, quiet = a["name"] or f"(no name, connection {a['connection']})", f"quiet for {a['idle_s']:g} s"
             me = " (you)" if a["name"] == (self.name or f"agent-{os.getpid()}") else ""
             fog = "\tin the deep fog" if a.get("fog") else ""
-            rows.append(f"{name}{me}\tquiet for {a['idle_s']:g} s\t{a['file'] or '-'}{fog}")
+            state = f"\t{CLAUDE_STATES[a['state']]}" if a.get("state") in CLAUDE_STATES else ""
+            rows.append(f"{name}{me}\t{quiet}\t{a['file'] or '-'}{fog}{state}")
         return f"{len(rows)} agent(s) connected now:\n" + "\n".join(rows)
 
     def kiri_help(self, args):

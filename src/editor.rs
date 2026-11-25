@@ -155,6 +155,9 @@ pub struct Editor {
     pub has_screen: bool,
     /// The agents connected to this session now (`server::Hub`, #81).
     pub agents: usize,
+    /// Of the Claude Code sessions, those waiting for the person: to allow
+    /// a tool, or for the next prompt (#104).
+    pub waiting: usize,
     /// Who is in the deep fog, for sessions working as equals (#88).
     pub fog_peers: crate::deepfog::Peers,
     /// The file marks `A`-`Z` (`jumps.rs`).
@@ -349,6 +352,7 @@ impl Editor {
             has_screen: false,
             file_marks: std::collections::HashMap::new(),
             agents: 0,
+            waiting: 0,
             fog_peers: Default::default(),
             jumps_off: 0,
             ex_vertical: false,

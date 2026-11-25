@@ -15,13 +15,14 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use crate::buffer::{Buffer, Pos};
+use crate::builtin::grid::{self, Step};
 use crate::builtin::inputline::{self, Owner};
 use crate::editor::{Editor, Mode, Waker};
 use crate::key::{Builtin, Key};
 
 /// What the thread is told to do.
 #[derive(Debug)]
-enum Job {
+pub(crate) enum Job {
     /// Split kiri's terminal (the one on tty `tty`) and send to the new one.
     Open { tty: String },
     Send(Vec<Act>),
@@ -29,6 +30,8 @@ enum Job {
     Log,
     /// Close the split (its input line was closed, or kiri quits).
     Close,
+    /// A script of the grid (#103, `builtin::grid`), and what it is for.
+    Grid(String, Step),
 }
 
 /// One thing sent to the terminal.
@@ -49,11 +52,12 @@ enum Done {
     Log(String),
     Failed { err: String, open: bool },
     Closed,
+    Grid(Step, Result<String, String>),
 }
 
 /// The words of the error a script stops with when the terminal it looks
 /// for is not one of Ghostty's.
-const GONE: &str = "kiri: no such terminal in Ghostty";
+pub(crate) const GONE: &str = "kiri: no such terminal in Ghostty";
 
 /// The state: empty at start; `TERM_PROGRAM` and the tty are read at the
 /// first command.
@@ -66,16 +70,19 @@ pub struct Ghostty {
     pub osascript: PathBuf,
     /// Ghostty's `id` of the terminal things go to, once it is known.
     pub target: Option<String>,
-    /// A split was asked for and has not failed (its id may not be back).
-    open: bool,
+    /// A split was asked for and has not failed (its id may not be back);
+    /// or this kiri is a cell's input line (#103), sending to `target`.
+    pub(crate) open: bool,
     thread: Option<(Sender<Job>, Receiver<Done>)>,
+    /// The grid of cells (#103).
+    pub grid: grid::Grid,
 }
 
 impl Default for Ghostty {
     fn default() -> Self {
         // The unit tests never run the real one, whatever terminal they run in.
         let osascript = if cfg!(test) { "kiri-tests-run-no-osascript" } else { "osascript" };
-        Ghostty { term: None, tty: None, osascript: osascript.into(), target: None, open: false, thread: None }
+        Ghostty { term: None, tty: None, osascript: osascript.into(), target: None, open: false, thread: None, grid: Default::default() }
     }
 }
 
@@ -100,7 +107,7 @@ pub fn quote(s: &str) -> String {
 
 /// Lines that set `t` to Ghostty's terminal whose `prop` is `value`, or
 /// stop the script with `GONE`.
-fn find(prop: &str, value: &str) -> String {
+pub(crate) fn find(prop: &str, value: &str) -> String {
     format!(
         "\tset t to missing value\n\
          \trepeat with x in terminals\n\
@@ -123,12 +130,20 @@ pub fn open_script(tty: &str) -> String {
 
 /// Send `acts` to the terminal `id`.
 pub fn send_script(id: &str, acts: &[Act]) -> String {
-    let mut s = format!("tell application \"Ghostty\"\n{}", find("id", id));
-    for a in acts {
-        match a {
-            Act::Text(t) => s.push_str(&format!("\tinput text {} to t\n", quote(t))),
-            Act::Key(k, "") => s.push_str(&format!("\tsend key {} to t\n", quote(k))),
-            Act::Key(k, m) => s.push_str(&format!("\tsend key {} modifiers {} to t\n", quote(k), quote(m))),
+    send_all_script(&[(id.to_string(), acts.to_vec())])
+}
+
+/// Send to several terminals: to each id its acts.
+pub fn send_all_script(to: &[(String, Vec<Act>)]) -> String {
+    let mut s = String::from("tell application \"Ghostty\"\n");
+    for (id, acts) in to {
+        s.push_str(&find("id", id));
+        for a in acts {
+            match a {
+                Act::Text(t) => s.push_str(&format!("\tinput text {} to t\n", quote(t))),
+                Act::Key(k, "") => s.push_str(&format!("\tsend key {} to t\n", quote(k))),
+                Act::Key(k, m) => s.push_str(&format!("\tsend key {} modifiers {} to t\n", quote(k), quote(m))),
+            }
         }
     }
     s.push_str("end tell\n");
@@ -233,7 +248,7 @@ fn osascript(prg: &Path, script: &str) -> Result<String, String> {
 }
 
 /// kiri's words for what went wrong in a script.
-fn failure(err: &str) -> String {
+pub(crate) fn failure(err: &str) -> String {
     if err.contains("-1743") {
         "Ghostty: kiri may not control Ghostty; allow it in System Settings > Privacy & Security > Automation".into()
     } else {
@@ -269,6 +284,7 @@ fn work(prg: &Path, target: &mut Option<String>, job: Job) -> Done {
             }
             Done::Closed
         }
+        Job::Grid(script, step) => Done::Grid(step, osascript(prg, &script)),
         Job::Log => match osascript(prg, &log_script(target.as_deref().unwrap_or_default())) {
             Ok(p) if !p.is_empty() => Done::Log(p),
             Ok(_) => Done::Failed { err: "Ghostty: no scrollback file came back".into(), open: false },
@@ -281,11 +297,10 @@ fn work(prg: &Path, target: &mut Option<String>, job: Job) -> Done {
     }
 }
 
-fn start(prg: PathBuf, wake: Option<Waker>) -> (Sender<Job>, Receiver<Done>) {
+fn start(prg: PathBuf, wake: Option<Waker>, mut target: Option<String>) -> (Sender<Job>, Receiver<Done>) {
     let (jobs, rx) = mpsc::channel::<Job>();
     let (tx, done) = mpsc::channel();
     std::thread::spawn(move || {
-        let mut target = None;
         while let Ok(mut job) = rx.recv() {
             // What was sent while the last script ran goes in one script.
             let mut next = None;
@@ -327,10 +342,11 @@ fn own_tty() -> Option<String> {
 
 /// Hand `job` to the thread (made now if it is not there). Without a
 /// screen (`--embed`, the tests) wait for it to be done.
-fn submit(ed: &mut Editor, job: Job) {
+pub(crate) fn submit(ed: &mut Editor, job: Job) {
     let wake = ed.waker.clone();
     let prg = ed.ghostty.osascript.clone();
-    let (jobs, _) = ed.ghostty.thread.get_or_insert_with(|| start(prg, wake));
+    let target = ed.ghostty.target.clone();
+    let (jobs, _) = ed.ghostty.thread.get_or_insert_with(|| start(prg, wake, target));
     let _ = jobs.send(job);
     if ed.waker.is_none() {
         if let Some(d) = ed.ghostty.thread.as_ref().and_then(|(_, rx)| rx.recv().ok()) {
@@ -359,6 +375,7 @@ fn done(ed: &mut Editor, d: Done) {
             ed.input_line.passthrough = None;
             ed.msg = Some(("the Ghostty split is gone; :Ghostty opens a new one".into(), true));
         }
+        Done::Grid(step, res) => grid::done(ed, step, res),
         Done::Log(p) => {
             if let Err(e) = show_log(ed, Path::new(&p)) {
                 ed.msg = Some((e, true));
@@ -397,7 +414,7 @@ fn show_log(ed: &mut Editor, p: &Path) -> Result<(), String> {
 }
 
 /// Ready to send: kiri runs in Ghostty and its tty is known.
-fn ready(ed: &mut Editor) -> Result<String, String> {
+pub(crate) fn ready(ed: &mut Editor) -> Result<String, String> {
     let g = &mut ed.ghostty;
     let term = g.term.get_or_insert_with(|| std::env::var("TERM_PROGRAM").unwrap_or_default());
     if !term.eq_ignore_ascii_case("ghostty") {
@@ -454,21 +471,32 @@ pub fn close(ed: &mut Editor) {
     submit(ed, Job::Close);
 }
 
-/// On quit: close the split and wait for it (a little), as the thread
-/// ends with kiri.
+/// On quit: close the split and the grid's cells (#103) and wait for it
+/// (a little), as the thread ends with kiri.
 pub fn quit(ed: &mut Editor) {
-    if !ed.ghostty.open {
+    let mut jobs = Vec::new();
+    if std::mem::take(&mut ed.ghostty.open) {
+        jobs.push(Job::Close);
+    }
+    if let Some(s) = grid::closing(ed) {
+        jobs.push(Job::Grid(s, Step::Close));
+    }
+    if jobs.is_empty() {
         return;
     }
-    ed.ghostty.open = false;
-    let Some((jobs, done)) = &ed.ghostty.thread else { return };
-    if jobs.send(Job::Close).is_err() {
-        return;
+    // A cell's input line that never sent anything has no thread yet.
+    let (prg, target) = (ed.ghostty.osascript.clone(), ed.ghostty.target.clone());
+    let (tx, done) = ed.ghostty.thread.get_or_insert_with(|| start(prg, None, target));
+    let mut left = 0;
+    for j in jobs {
+        left += usize::from(tx.send(j).is_ok());
     }
     let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
-        match done.recv_timeout(left) {
-            Ok(Done::Closed) | Err(_) => break,
+    while left > 0 {
+        let Some(wait) = until.checked_duration_since(std::time::Instant::now()) else { break };
+        match done.recv_timeout(wait) {
+            Ok(Done::Closed | Done::Grid(Step::Close, _)) => left -= 1,
+            Err(_) => break,
             Ok(_) => {}
         }
     }
@@ -506,7 +534,8 @@ pub fn log(ed: &mut Editor) -> Result<(), String> {
 /// line without one).
 pub fn ex(ed: &mut Editor, name: &str, range: Option<(usize, usize)>, arg: &str) -> Option<Result<(), String>> {
     let res = match name {
-        "Ghostty" | "Claude" | "GhosttyLog" if !arg.is_empty() => Err(format!("{name}: takes no argument")),
+        "Ghostty" | "Claude" | "GhosttyLog" | "GhosttyGridClose" if !arg.is_empty() => Err(format!("{name}: takes no argument")),
+        "GhosttyGridClose" => grid::close(ed),
         "Ghostty" => open(ed),
         "Claude" => claude(ed),
         "GhosttyLog" => log(ed),
@@ -525,7 +554,7 @@ pub fn ex(ed: &mut Editor, name: &str, range: Option<(usize, usize)>, arg: &str)
 /// mode `run` sends what is selected.
 pub fn key(ed: &mut Editor, key: Key) -> bool {
     let Key::Builtin(b) = key else { return false };
-    if !matches!(b, Builtin::GhosttyOpen | Builtin::GhosttyRun | Builtin::GhosttyInterrupt | Builtin::GhosttyPassthrough) {
+    if !matches!(b, Builtin::GhosttyOpen | Builtin::GhosttyRun | Builtin::GhosttyInterrupt | Builtin::GhosttyPassthrough | Builtin::GridClaude | Builtin::GridShell) {
         return false;
     }
     ed.pending.clear();
@@ -541,6 +570,8 @@ pub fn key(ed: &mut Editor, key: Key) -> bool {
         Builtin::GhosttyOpen => open(ed),
         Builtin::GhosttyRun => run(ed, &text),
         Builtin::GhosttyInterrupt => interrupt(ed),
+        Builtin::GridClaude => grid::open(ed, true),
+        Builtin::GridShell => grid::open(ed, false),
         _ => split(ed, false).map(|_| inputline::pass_through(ed, Owner::Ghostty)),
     };
     if let Err(e) = res {

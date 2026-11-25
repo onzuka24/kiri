@@ -1,0 +1,843 @@
+//! Panels in a Ghostty grid (#103): one key opens every cell of
+//! 'ghosttygrid' at once in kiri's Ghostty window. The agents' cells (`c`)
+//! and the ghost's (`g`, #102) are a split for the program and, below it, a
+//! split for its input line, which runs a small kiri of its own (`kiri
+//! --input-for <split id>`: the input line of #91 as its one window). The
+//! status cell (`s`) runs `kiri --status`; `k` is the editing kiri.
+//!
+//! The editing kiri (`--listen`) keeps the table of the cells; the
+//! input-line kiris ask it, through its socket (the `grid` RPC), where
+//! `<C-w>h/j/k/l` goes from the edge of their window, and it moves Ghostty's
+//! focus. The focus only goes to kiris (the input lines and the editing
+//! area), never to a program's split, and passes over the status cell.
+//!
+//! The scripts are made by plain functions (`open_script`, `focus_script`,
+//! `close_script`) that the tests check; they go to Ghostty through the
+//! thread of `builtin::ghostty`.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+
+use crate::builtin::ghostty::{self, Act, Job};
+use crate::builtin::inputline::{self, Owner};
+use crate::editor::Editor;
+
+/// 'ghosttygrid' when it is not set.
+pub const DEFAULT: &str = "cccc/kksg";
+/// The rows the input line's split keeps: three lines of text, the status
+/// line and the command line of its kiri.
+const INPUT_ROWS: u32 = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// `c`: Claude Code, or a shell.
+    Agent,
+    /// `k`: the editing kiri's own terminal.
+    Kiri,
+    /// `s`: `kiri --status`.
+    Status,
+    /// `g`: the ghost (#102).
+    Ghost,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Agent => "agent",
+            Kind::Kiri => "kiri",
+            Kind::Status => "status",
+            Kind::Ghost => "ghost",
+        }
+    }
+}
+
+/// A part of the grid, in the letters of the option: rows `top..bottom`,
+/// columns `left..right`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub top: usize,
+    pub left: usize,
+    pub bottom: usize,
+    pub right: usize,
+}
+
+impl Rect {
+    fn within(self, r: Rect) -> bool {
+        r.top <= self.top && self.bottom <= r.bottom && r.left <= self.left && self.right <= r.right
+    }
+
+    /// Whether the point `x` (a column) `y` (a row) is in it.
+    fn has(self, x: f64, y: f64) -> bool {
+        self.left as f64 <= x && x < self.right as f64 && self.top as f64 <= y && y < self.bottom as f64
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub kind: Kind,
+    pub rect: Rect,
+    /// `1`, `2`, ... for the agents in reading order; `K`, `S`, `G`.
+    pub label: String,
+}
+
+impl Cell {
+    /// Has an input line under its program.
+    pub fn has_input(&self) -> bool {
+        matches!(self.kind, Kind::Agent | Kind::Ghost)
+    }
+}
+
+/// How the cells are made: a part is a cell, or it is cut in two halves.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Plan {
+    Cell(usize),
+    /// `across`: side by side (`first` on the left); else `first` on top.
+    Split { across: bool, first: Box<Plan>, second: Box<Plan> },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Layout {
+    /// In reading order of their top left corner.
+    pub cells: Vec<Cell>,
+    pub plan: Plan,
+    pub rows: usize,
+}
+
+/// Read 'ghosttygrid': rows split by `/`, each the same number of letters.
+/// Every `c` is a cell; the `k` (one, required), `s` and `g` (at most one
+/// each) may span several letters that make one rectangle. Ghostty's splits
+/// halve a split, so every cut must halve a part through no cell.
+pub fn parse(spec: &str) -> Result<Layout, String> {
+    let rows: Vec<Vec<char>> = spec.split('/').map(|r| r.chars().collect()).collect();
+    let cols = rows[0].len();
+    if cols == 0 || rows.iter().any(|r| r.len() != cols) {
+        return Err("every row needs the same number of cells".into());
+    }
+    if let Some(c) = rows.iter().flatten().find(|c| !"cksg".contains(**c)) {
+        return Err(format!("{c} is not a cell (c, k, s or g)"));
+    }
+    let at = |ch: char| rows.iter().enumerate().flat_map(move |(r, row)| row.iter().enumerate().filter(move |x| *x.1 == ch).map(move |(c, _)| (r, c)));
+    let mut cells: Vec<Cell> = at('c').enumerate().map(|(i, (r, c))| Cell { kind: Kind::Agent, rect: Rect { top: r, left: c, bottom: r + 1, right: c + 1 }, label: (i + 1).to_string() }).collect();
+    for (ch, kind, label) in [('k', Kind::Kiri, "K"), ('s', Kind::Status, "S"), ('g', Kind::Ghost, "G")] {
+        let all: Vec<(usize, usize)> = at(ch).collect();
+        if all.is_empty() {
+            if ch == 'k' {
+                return Err("there must be a k: the editing kiri's own terminal".into());
+            }
+            continue;
+        }
+        let rect = Rect {
+            top: all.iter().map(|p| p.0).min().unwrap_or(0),
+            left: all.iter().map(|p| p.1).min().unwrap_or(0),
+            bottom: all.iter().map(|p| p.0 + 1).max().unwrap_or(0),
+            right: all.iter().map(|p| p.1 + 1).max().unwrap_or(0),
+        };
+        if (rect.bottom - rect.top) * (rect.right - rect.left) != all.len() {
+            return Err(format!("the {ch} cells must make one rectangle"));
+        }
+        cells.push(Cell { kind, rect, label: label.into() });
+    }
+    cells.sort_by_key(|c| (c.rect.top, c.rect.left));
+    let whole = Rect { top: 0, left: 0, bottom: rows.len(), right: cols };
+    let plan = cut(whole, &cells).ok_or("Ghostty cannot make it: each split halves a part, through no cell")?;
+    Ok(Layout { cells, plan, rows: rows.len() })
+}
+
+/// The cuts of part `r`: in two halves, the top and bottom first (as the
+/// issue draws it), through no cell.
+fn cut(r: Rect, cells: &[Cell]) -> Option<Plan> {
+    let inside: Vec<usize> = (0..cells.len()).filter(|&i| cells[i].rect.within(r)).collect();
+    if let [i] = inside[..] {
+        return (cells[i].rect == r).then_some(Plan::Cell(i));
+    }
+    for across in [false, true] {
+        let (lo, hi) = if across { (r.left, r.right) } else { (r.top, r.bottom) };
+        if hi - lo < 2 || (hi - lo) % 2 != 0 {
+            continue;
+        }
+        let mid = lo + (hi - lo) / 2;
+        let crosses = |c: &Cell| {
+            let (a, b) = if across { (c.rect.left, c.rect.right) } else { (c.rect.top, c.rect.bottom) };
+            a < mid && mid < b
+        };
+        if inside.iter().any(|&i| crosses(&cells[i])) {
+            continue;
+        }
+        let (first, second) = if across { (Rect { right: mid, ..r }, Rect { left: mid, ..r }) } else { (Rect { bottom: mid, ..r }, Rect { top: mid, ..r }) };
+        if let (Some(a), Some(b)) = (cut(first, cells), cut(second, cells)) {
+            return Some(Plan::Split { across, first: Box::new(a), second: Box::new(b) });
+        }
+    }
+    None
+}
+
+fn has_kiri(plan: &Plan, cells: &[Cell]) -> bool {
+    match plan {
+        Plan::Cell(i) => cells[*i].kind == Kind::Kiri,
+        Plan::Split { first, second, .. } => has_kiri(first, cells) || has_kiri(second, cells),
+    }
+}
+
+/// The splits of `plan`, whose part is the terminal in variable `var`:
+/// kiri's terminal stays where it is and the new split takes the other
+/// half. `vars` gets the variable of each cell.
+fn splits(plan: &Plan, cells: &[Cell], var: String, s: &mut String, n: &mut usize, vars: &mut [String]) {
+    match plan {
+        Plan::Cell(i) => vars[*i] = var,
+        Plan::Split { across, first, second } => {
+            *n += 1;
+            let new = format!("p{n}");
+            let kiri_second = has_kiri(second, cells);
+            let dir = match (kiri_second, across) {
+                (true, false) => "up",
+                (true, true) => "left",
+                (false, false) => "down",
+                (false, true) => "right",
+            };
+            s.push_str(&format!("\tset {new} to split {var} direction {dir}\n"));
+            let (a, b) = if kiri_second { (new, var) } else { (var, new) };
+            splits(first, cells, a, s, n, vars);
+            splits(second, cells, b, s, n, vars);
+        }
+    }
+}
+
+/// Split the terminal on `tty` (kiri's) into the cells of `l`, each input
+/// line under its program moved down by `shrink`, give the focus back to
+/// kiri, and print one line per cell: the id of its split (kiri's own for
+/// `k`) and, after a tab, that of its input line.
+pub fn open_script(tty: &str, l: &Layout, shrink: u32) -> String {
+    let mut s = format!("tell application \"Ghostty\"\n{}", ghostty::find("tty", tty));
+    let mut vars = vec![String::new(); l.cells.len()];
+    splits(&l.plan, &l.cells, "t".into(), &mut s, &mut 0, &mut vars);
+    let mut out = Vec::new();
+    for (i, c) in l.cells.iter().enumerate() {
+        if c.has_input() {
+            s.push_str(&format!("\tset i{i} to split {} direction down\n", vars[i]));
+            if shrink > 0 {
+                s.push_str(&format!("\tperform action \"resize_split:down,{shrink}\" on {}\n", vars[i]));
+            }
+            out.push(format!("(id of {}) & tab & (id of i{i})", vars[i]));
+        } else {
+            out.push(format!("(id of {})", vars[i]));
+        }
+    }
+    s.push_str(&format!("\tfocus t\n\treturn {}\nend tell\n", out.join(" & linefeed & ")));
+    s
+}
+
+/// Give the focus to the terminal `id`.
+pub fn focus_script(id: &str) -> String {
+    format!("tell application \"Ghostty\"\n{}\tfocus t\nend tell\n", ghostty::find("id", id))
+}
+
+/// Close the terminals `ids`, those already closed passed over.
+pub fn close_script(ids: &[String]) -> String {
+    let mut s = String::from("tell application \"Ghostty\"\n");
+    for id in ids {
+        s.push_str(&format!("\ttry\n{}\tclose t\n\tend try\n", ghostty::find("id", id)));
+    }
+    s.push_str("end tell\n");
+    s
+}
+
+/// How far to move the line between a program and its input line down,
+/// in Ghostty's units (pixels), for the input line to keep `INPUT_ROWS`
+/// rows: kiri's terminal is the whole window before the grid (`rows` rows,
+/// `px` pixels high), the cell `cell_rows` of the grid's `grid_rows`.
+pub fn shrink(px: u32, rows: u32, grid_rows: usize, cell_rows: usize) -> u32 {
+    let row = px / rows.max(1);
+    let half = (px as u64 * cell_rows as u64 / grid_rows.max(1) as u64 / 2) as u32;
+    half.saturating_sub(INPUT_ROWS * row)
+}
+
+/// The ids the open script printed, per cell.
+fn parse_ids(out: &str, l: &Layout) -> Result<Vec<(String, Option<String>)>, String> {
+    let lines: Vec<&str> = out.lines().collect();
+    if lines.len() != l.cells.len() {
+        return Err(format!("Ghostty: the grid gave {} ids for {} cells", lines.len(), l.cells.len()));
+    }
+    let ids: Vec<(String, Option<String>)> = lines
+        .iter()
+        .map(|x| match x.split_once('\t') {
+            Some((a, b)) => (a.trim().to_string(), Some(b.trim().to_string())),
+            None => (x.trim().to_string(), None),
+        })
+        .collect();
+    if ids.iter().zip(&l.cells).any(|(id, c)| id.0.is_empty() || c.has_input() != id.1.is_some()) {
+        return Err("Ghostty: the grid gave the ids out of order".into());
+    }
+    Ok(ids)
+}
+
+/// `s` quoted for the shell.
+pub fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// `tools/kiri_ghost.py` (#102), next to the kiri that runs (its build in
+/// the repository) or under the working directory.
+fn ghost_tool() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok();
+    let cwd = std::env::current_dir().ok();
+    exe.iter().flat_map(|e| e.ancestors().skip(1)).chain(cwd.as_deref()).map(|d| d.join("tools/kiri_ghost.py")).find(|p| p.is_file())
+}
+
+/// What is typed in each terminal once the grid is made: Claude Code (in
+/// its shell, for the shell's PATH) told its cell, the input lines' and
+/// the status cell's kiris (with `exec`: when they quit, their split
+/// closes), the ghost's check.
+pub fn starts(l: &Layout, ids: &[(String, Option<String>)], claude: bool, exe: &Path, sock: &Path, ghost: Option<&Path>) -> Vec<(String, Vec<Act>)> {
+    let (exe, sock) = (sh_quote(&exe.to_string_lossy()), sh_quote(&sock.to_string_lossy()));
+    let mut v = Vec::new();
+    for (c, (top, input)) in l.cells.iter().zip(ids) {
+        let program = match c.kind {
+            Kind::Agent if claude => Some(format!("KIRI_CELL={} claude", c.label)),
+            Kind::Ghost => Some(match ghost {
+                Some(g) => format!("python3 {} check --socket {sock}", sh_quote(&g.to_string_lossy())),
+                None => "echo 'kiri: tools/kiri_ghost.py is not next to kiri nor here'".into(),
+            }),
+            Kind::Status => Some(format!("exec {exe} --status --socket {sock}")),
+            _ => None,
+        };
+        if let Some(p) = program {
+            v.push((top.clone(), ghostty::line(&p)));
+        }
+        if let Some(i) = input {
+            v.push((i.clone(), ghostty::line(&format!("exec env KIRI_CELL={} {exe} --input-for {} --socket {sock}", c.label, sh_quote(top)))));
+        }
+    }
+    v
+}
+
+/// The cell to go to from cell `from` in direction `dir` (`h` `j` `k`
+/// `l`), leaving it at `along` (in the option's letters, across the way it
+/// goes): the next cell a kiri is in, the status cell passed over; none at
+/// the edge.
+pub fn step(cells: &[Cell], from: usize, dir: char, along: f64) -> Option<usize> {
+    let mut at = from;
+    loop {
+        let r = cells[at].rect;
+        let (x, y) = match dir {
+            'h' => (r.left as f64 - 0.5, along),
+            'l' => (r.right as f64 + 0.5, along),
+            'k' => (along, r.top as f64 - 0.5),
+            _ => (along, r.bottom as f64 + 0.5),
+        };
+        let next = cells.iter().position(|c| c.rect.has(x, y))?;
+        if cells[next].kind != Kind::Status {
+            return Some(next);
+        }
+        at = next;
+    }
+}
+
+/// What a script of the grid was for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Open,
+    Start,
+    Focus,
+    Close,
+}
+
+/// The grid this kiri opened.
+pub struct Table {
+    pub layout: Layout,
+    /// Per cell: Ghostty's id of its split (kiri's own for `k`), and of its
+    /// input line's. Empty while the grid is being made.
+    pub ids: Vec<(String, Option<String>)>,
+    /// Claude Code in the agents' cells (else shells).
+    pub claude: bool,
+    /// The cell whose input line kiri went to last.
+    pub last: Option<usize>,
+}
+
+/// An input-line kiri's way to the editing kiri: its socket, asked when
+/// first needed.
+pub struct Peer {
+    sock: PathBuf,
+    label: String,
+    conn: Option<BufReader<UnixStream>>,
+}
+
+#[derive(Default)]
+pub struct Grid {
+    pub table: Option<Table>,
+    /// This kiri's `--listen` socket, for the kiris of the cells.
+    pub socket: Option<PathBuf>,
+    /// This kiri is the input line of a cell (`--input-for`).
+    pub peer: Option<Peer>,
+}
+
+/// `<Plug>(kiri-grid-claude)` / `<Plug>(kiri-grid-shell)`: make every cell
+/// of 'ghosttygrid', or go to the input line last gone to when the grid is
+/// open.
+pub fn open(ed: &mut Editor, claude: bool) -> Result<(), String> {
+    if let Some(t) = &ed.ghostty.grid.table {
+        let Some(i) = t.last.or_else(|| t.layout.cells.iter().position(Cell::has_input)) else { return Ok(()) };
+        let Some(id) = t.ids.get(i).and_then(|x| x.1.clone()) else { return Err("the Ghostty grid is still being made".into()) };
+        ghostty::submit(ed, Job::Grid(focus_script(&id), Step::Focus));
+        return Ok(());
+    }
+    if ed.ghostty.grid.peer.is_some() {
+        return Err("this kiri is the input line of a cell: open the grid from the editing kiri".into());
+    }
+    let layout = parse(&ed.set.ghosttygrid).map_err(|e| format!("ghosttygrid: {e}"))?;
+    let tty = ghostty::ready(ed)?;
+    if ed.ghostty.grid.socket.is_none() {
+        return Err("the Ghostty grid needs kiri started with --listen: the kiris of its cells talk to it".into());
+    }
+    let rows = ed.screen.1.max(1) as u32;
+    let px = match crossterm::terminal::window_size() {
+        Ok(s) if s.height > 0 => s.height as u32,
+        _ => rows * 20,
+    };
+    let cell_rows = layout.cells.iter().find(|c| c.has_input()).map_or(1, |c| c.rect.bottom - c.rect.top);
+    let script = open_script(&tty, &layout, shrink(px, rows, layout.rows, cell_rows));
+    ed.ghostty.grid.table = Some(Table { layout, ids: Vec::new(), claude, last: None });
+    ghostty::submit(ed, Job::Grid(script, Step::Open));
+    Ok(())
+}
+
+/// `:GhosttyGridClose`: every cell closes (kiri's own terminal stays).
+pub fn close(ed: &mut Editor) -> Result<(), String> {
+    let script = closing(ed).ok_or("no Ghostty grid is open")?;
+    ghostty::submit(ed, Job::Grid(script, Step::Close));
+    Ok(())
+}
+
+/// The grid is forgotten; the script that closes its cells, if it has any.
+pub fn closing(ed: &mut Editor) -> Option<String> {
+    let t = ed.ghostty.grid.table.take()?;
+    Some(close_script(&cell_ids(&t)))
+}
+
+/// The terminals of the grid but kiri's, the input lines first.
+fn cell_ids(t: &Table) -> Vec<String> {
+    let inputs = t.ids.iter().filter_map(|x| x.1.clone());
+    let tops = t.ids.iter().zip(&t.layout.cells).filter(|(_, c)| c.kind != Kind::Kiri).map(|(x, _)| x.0.clone());
+    inputs.chain(tops).collect()
+}
+
+/// A script of the grid is done.
+pub fn done(ed: &mut Editor, step: Step, res: Result<String, String>) {
+    match (step, res) {
+        (Step::Open, Ok(out)) => {
+            let Some(t) = &mut ed.ghostty.grid.table else {
+                // Closed while it was being made.
+                return;
+            };
+            match parse_ids(&out, &t.layout) {
+                Ok(ids) => {
+                    t.ids = ids;
+                    let exe = std::env::current_exe().unwrap_or_else(|_| "kiri".into());
+                    let sock = ed.ghostty.grid.socket.clone().unwrap_or_default();
+                    let v = starts(&t.layout, &t.ids, t.claude, &exe, &sock, ghost_tool().as_deref());
+                    ghostty::submit(ed, Job::Grid(ghostty::send_all_script(&v), Step::Start));
+                }
+                Err(e) => {
+                    ed.ghostty.grid.table = None;
+                    ed.msg = Some((e, true));
+                }
+            }
+        }
+        (Step::Open, Err(e)) => {
+            ed.ghostty.grid.table = None;
+            ed.msg = Some((ghostty::failure(&e), true));
+        }
+        (Step::Focus, Err(e)) if e.contains(ghostty::GONE) => ed.msg = Some(("that cell of the Ghostty grid is closed".into(), true)),
+        (Step::Start | Step::Focus, Err(e)) => ed.msg = Some((ghostty::failure(&e), true)),
+        _ => {}
+    }
+}
+
+/// From cell `from` in direction `dir`, the cursor at `fx` `fy` (parts of
+/// the width and height of that kiri's terminal): Ghostty's focus to the
+/// kiri of the next cell. Its label, or none at the edge.
+fn go(ed: &mut Editor, from: usize, dir: char, fx: f64, fy: f64) -> Result<Option<String>, String> {
+    let Some(t) = &mut ed.ghostty.grid.table else { return Err("no Ghostty grid is open".into()) };
+    let c = &t.layout.cells[from];
+    let (r, fx, fy) = (c.rect, fx.clamp(0.0, 0.99), fy.clamp(0.0, 0.99));
+    let along = match dir {
+        'j' | 'k' => r.left as f64 + fx * (r.right - r.left) as f64,
+        // An input line is the bottom of its cell.
+        _ if c.has_input() => r.bottom as f64 - 0.5,
+        _ => r.top as f64 + fy * (r.bottom - r.top) as f64,
+    };
+    let Some(to) = step(&t.layout.cells, from, dir, along) else { return Ok(None) };
+    let Some(id) = t.ids.get(to).and_then(|x| x.1.clone().or_else(|| Some(x.0.clone()))) else { return Err("the Ghostty grid is still being made".into()) };
+    if t.layout.cells[to].has_input() {
+        t.last = Some(to);
+    }
+    let label = t.layout.cells[to].label.clone();
+    ghostty::submit(ed, Job::Grid(focus_script(&id), Step::Focus));
+    Ok(Some(label))
+}
+
+/// `<C-w>h/j/k/l` with no window that way: in the editing kiri, to the
+/// next cell of the grid; in an input line's kiri, the same asked of the
+/// editing kiri. Nothing when there is no grid.
+pub fn edge(ed: &mut Editor, dir: char) {
+    let (cx, cy) = ed.cursor_screen();
+    let (fx, fy) = (cx as f64 / ed.screen.0.max(1) as f64, cy as f64 / ed.screen.1.max(1) as f64);
+    let res = if let Some(t) = &ed.ghostty.grid.table {
+        match t.layout.cells.iter().position(|c| c.kind == Kind::Kiri) {
+            Some(k) => go(ed, k, dir, fx, fy).map(drop),
+            None => Ok(()),
+        }
+    } else if ed.ghostty.grid.peer.is_some() {
+        let from = ed.ghostty.target.clone().unwrap_or_default();
+        ask(ed, "grid", json!({"move": dir.to_string(), "from": from, "x": fx, "y": fy})).map(drop)
+    } else {
+        Ok(())
+    };
+    if let Err(e) = res {
+        ed.error(e);
+    }
+}
+
+/// The RPC `grid`: the table of the cells, or with `move` (`h` `j` `k`
+/// `l`) and `from` (the id of a cell's split, as `--input-for` got it) and
+/// `x` `y` (where the cursor is in that input line), the focus to the next
+/// cell.
+pub fn rpc(ed: &mut Editor, p: &Value) -> Result<Value, String> {
+    if let Some(dir) = p.get("move") {
+        let dir = dir.as_str().and_then(|d| d.chars().next()).filter(|d| "hjkl".contains(*d)).ok_or("move is h, j, k or l")?;
+        let from = p.get("from").and_then(Value::as_str).ok_or("move needs from: the id of a cell's split")?;
+        let t = ed.ghostty.grid.table.as_ref().ok_or("no Ghostty grid is open")?;
+        let i = t.ids.iter().position(|x| x.0 == from).ok_or_else(|| format!("no cell of the grid has the split {from}"))?;
+        let f = |k| p.get(k).and_then(Value::as_f64).unwrap_or(0.5);
+        let to = go(ed, i, dir, f("x"), f("y"))?;
+        return Ok(json!({"to": to}));
+    }
+    let Some(t) = &ed.ghostty.grid.table else { return Ok(json!({"open": false, "cells": []})) };
+    let cells: Vec<Value> = t
+        .layout
+        .cells
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let id = t.ids.get(i);
+            json!({"cell": c.label, "kind": c.kind.name(), "split": id.map(|x| &x.0), "input": id.and_then(|x| x.1.as_ref())})
+        })
+        .collect();
+    Ok(json!({"open": true, "claude": t.claude, "cells": cells}))
+}
+
+/// `kiri --input-for <id>`: this kiri is the input line of the cell whose
+/// program is in Ghostty's split `id`; its one window is the input line,
+/// what it sends goes to that split, and quitting closes it. The editing
+/// kiri is at `socket` (else the session of the working directory).
+pub fn input_for(ed: &mut Editor, id: &str, socket: Option<PathBuf>, cell: Option<String>) {
+    ed.ghostty.target = Some(id.to_string());
+    ed.ghostty.open = true;
+    let label = cell.unwrap_or_default();
+    let sock = socket.or_else(|| std::env::current_dir().ok().and_then(|d| crate::server::find_session(&d)));
+    ed.ghostty.grid.peer = sock.map(|sock| Peer { sock, label: label.clone(), conn: None });
+    let name = if label.is_empty() { "[input]".to_string() } else { format!("[input {label}]") };
+    inputline::here(ed, Owner::Ghostty, name);
+}
+
+/// Ask the editing kiri (an input line's kiri): one request on the
+/// connection, made (and named, as a viewer) the first time, and once more
+/// if it broke.
+fn ask(ed: &mut Editor, method: &str, params: Value) -> Result<Value, String> {
+    let peer = ed.ghostty.grid.peer.as_mut().ok_or("not the input line of a cell")?;
+    let mut last = String::new();
+    for _ in 0..2 {
+        if peer.conn.is_none() {
+            let s = crate::server::connect(&peer.sock).map_err(|e| format!("{}: {e}", peer.sock.display()))?;
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+            let mut conn = BufReader::new(s);
+            let name = format!("input {}", peer.label).trim_end().to_string();
+            if call(&mut conn, "hello", json!({"name": name, "role": "viewer"})).is_ok() {
+                peer.conn = Some(conn);
+            }
+        }
+        let Some(conn) = &mut peer.conn else { continue };
+        match call(conn, method, params.clone()) {
+            Ok(v) => {
+                return match v.get("error") {
+                    Some(e) => Err(e["message"].as_str().unwrap_or("error").to_string()),
+                    None => Ok(v["result"].clone()),
+                }
+            }
+            Err(e) => {
+                last = e.to_string();
+                peer.conn = None;
+            }
+        }
+    }
+    Err(format!("the editing kiri does not answer: {last}"))
+}
+
+fn call(conn: &mut BufReader<UnixStream>, method: &str, params: Value) -> std::io::Result<Value> {
+    writeln!(conn.get_mut(), "{}", json!({"id": 1, "method": method, "params": params}))?;
+    loop {
+        let mut line = String::new();
+        if conn.read_line(&mut line)? == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        if let Ok(v) = serde_json::from_str::<Value>(&line) {
+            if v["id"] == 1 {
+                return Ok(v);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::Mode;
+
+    fn labels(l: &Layout) -> Vec<(&str, Kind, [usize; 4])> {
+        l.cells.iter().map(|c| (c.label.as_str(), c.kind, [c.rect.top, c.rect.left, c.rect.bottom, c.rect.right])).collect()
+    }
+
+    #[test]
+    fn layouts() {
+        let l = parse(DEFAULT).unwrap();
+        assert_eq!(
+            labels(&l),
+            vec![
+                ("1", Kind::Agent, [0, 0, 1, 1]),
+                ("2", Kind::Agent, [0, 1, 1, 2]),
+                ("3", Kind::Agent, [0, 2, 1, 3]),
+                ("4", Kind::Agent, [0, 3, 1, 4]),
+                ("K", Kind::Kiri, [1, 0, 2, 2]),
+                ("S", Kind::Status, [1, 2, 2, 3]),
+                ("G", Kind::Ghost, [1, 3, 2, 4]),
+            ]
+        );
+        assert!(matches!(l.plan, Plan::Split { across: false, .. }));
+        assert!(parse("cc/kk").is_ok() && parse("k").is_ok() && parse("kc").is_ok() && parse("cccc/cccc/kkss/kkgg").is_ok());
+        let err = |s| parse(s).unwrap_err();
+        assert_eq!(err("ccc/kkk"), "Ghostty cannot make it: each split halves a part, through no cell");
+        assert_eq!(err("cccc/kkkg"), "Ghostty cannot make it: each split halves a part, through no cell");
+        assert_eq!(err("cc/k"), "every row needs the same number of cells");
+        assert_eq!(err(""), "every row needs the same number of cells");
+        assert_eq!(err("cx/kk"), "x is not a cell (c, k, s or g)");
+        assert_eq!(err("cc/cc"), "there must be a k: the editing kiri's own terminal");
+        assert_eq!(err("kc/ck"), "the k cells must make one rectangle");
+        assert_eq!(err("sc/ks"), "the s cells must make one rectangle");
+    }
+
+    /// The default: top and bottom, the top in four, kiri's half and the
+    /// two quarters; kiri's terminal is never the new one.
+    #[test]
+    fn scripts() {
+        let l = parse(DEFAULT).unwrap();
+        let s = open_script("/dev/ttys003", &l, 300);
+        assert!(s.starts_with("tell application \"Ghostty\"\n\tset t to missing value\n\trepeat with x in terminals\n\t\tif (tty of x) is \"/dev/ttys003\" then\n"), "{s}");
+        let made: Vec<&str> = s.lines().filter(|x| x.contains("split") || x.contains("perform")).collect();
+        assert_eq!(
+            made,
+            vec![
+                "\tset p1 to split t direction up",
+                "\tset p2 to split p1 direction right",
+                "\tset p3 to split p1 direction right",
+                "\tset p4 to split p2 direction right",
+                "\tset p5 to split t direction right",
+                "\tset p6 to split p5 direction right",
+                "\tset i0 to split p1 direction down",
+                "\tperform action \"resize_split:down,300\" on p1",
+                "\tset i1 to split p3 direction down",
+                "\tperform action \"resize_split:down,300\" on p3",
+                "\tset i2 to split p2 direction down",
+                "\tperform action \"resize_split:down,300\" on p2",
+                "\tset i3 to split p4 direction down",
+                "\tperform action \"resize_split:down,300\" on p4",
+                "\tset i6 to split p6 direction down",
+                "\tperform action \"resize_split:down,300\" on p6",
+            ]
+        );
+        assert!(s.ends_with("\tfocus t\n\treturn (id of p1) & tab & (id of i0) & linefeed & (id of p3) & tab & (id of i1) & linefeed & (id of p2) & tab & (id of i2) & linefeed & (id of p4) & tab & (id of i3) & linefeed & (id of t) & linefeed & (id of p5) & linefeed & (id of p6) & tab & (id of i6)\nend tell\n"), "{s}");
+        // kiri on top or on the right: the new split goes the other way.
+        let made = |spec| open_script("/dev/x", &parse(spec).unwrap(), 0).lines().filter(|x| x.contains("split")).map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(made("k/c"), vec!["\tset p1 to split t direction down", "\tset i1 to split p1 direction down"]);
+        assert_eq!(made("ck"), vec!["\tset p1 to split t direction left", "\tset i0 to split p1 direction down"]);
+        assert!(!open_script("/dev/x", &parse("ck").unwrap(), 0).contains("perform"));
+        assert_eq!(focus_script("A\"1"), format!("tell application \"Ghostty\"\n{}\tfocus t\nend tell\n", ghostty::find("id", "A\"1")));
+        assert!(focus_script("A\"1").contains("(id of x) is \"A\\\"1\""));
+        let s = close_script(&["a".into(), "b".into()]);
+        assert_eq!(s.matches("\ttry\n").count(), 2);
+        assert!(s.ends_with("\tclose t\n\tend try\nend tell\n") && s.contains("(id of x) is \"b\""), "{s}");
+        assert_eq!(sh_quote("it's"), "'it'\\''s'");
+        // 1000 pixels, 50 rows: a top cell of two rows is 250 high, the
+        // input line keeps 5 rows of 20.
+        assert_eq!(shrink(1000, 50, 2, 1), 150);
+        assert_eq!(shrink(100, 50, 2, 1), 15);
+        assert_eq!(shrink(100, 10, 2, 1), 0);
+    }
+
+    /// What is typed in the cells once they are made.
+    #[test]
+    fn starting() {
+        let l = parse(DEFAULT).unwrap();
+        let ids: Vec<(String, Option<String>)> = (0..7).map(|i| (format!("T{i}"), l.cells[i].has_input().then(|| format!("I{i}")))).collect();
+        let v = starts(&l, &ids, true, Path::new("/bin/ki ri"), Path::new("/tmp/s.sock"), Some(Path::new("/r/tools/kiri_ghost.py")));
+        let text = |id: &str| v.iter().find(|x| x.0 == id).map(|x| x.1.clone());
+        assert_eq!(text("T0"), Some(ghostty::line("KIRI_CELL=1 claude")));
+        assert_eq!(text("I3"), Some(ghostty::line("exec env KIRI_CELL=4 '/bin/ki ri' --input-for 'T3' --socket '/tmp/s.sock'")));
+        assert_eq!(text("T4"), None);
+        assert_eq!(text("T5"), Some(ghostty::line("exec '/bin/ki ri' --status --socket '/tmp/s.sock'")));
+        assert_eq!(text("T6"), Some(ghostty::line("python3 '/r/tools/kiri_ghost.py' check --socket '/tmp/s.sock'")));
+        assert_eq!(text("I6"), Some(ghostty::line("exec env KIRI_CELL=G '/bin/ki ri' --input-for 'T6' --socket '/tmp/s.sock'")));
+        // Shells: nothing typed in the agents' cells.
+        let v = starts(&l, &ids, false, Path::new("k"), Path::new("s"), None);
+        assert!(!v.iter().any(|x| x.0 == "T0"));
+        assert!(v.iter().any(|x| x.0 == "T6" && x.1 == ghostty::line("echo 'kiri: tools/kiri_ghost.py is not next to kiri nor here'")));
+    }
+
+    /// The moves of the issue, in the default grid.
+    #[test]
+    fn moves() {
+        let l = parse(DEFAULT).unwrap();
+        let c = &l.cells;
+        let to = |from: usize, dir, along| step(c, from, dir, along).map(|i| c[i].label.as_str());
+        // The editing area: up to the cell above the cursor; right past the
+        // status cell to the ghost's.
+        assert_eq!(to(4, 'k', 0.3), Some("1"));
+        assert_eq!(to(4, 'k', 1.7), Some("2"));
+        assert_eq!(to(4, 'l', 1.5), Some("G"));
+        assert_eq!(to(4, 'h', 1.5), None);
+        assert_eq!(to(4, 'j', 1.5), None);
+        // Input 1: right to input 2, down to the editing area, not up.
+        assert_eq!(to(0, 'l', 0.5), Some("2"));
+        assert_eq!(to(0, 'j', 0.5), Some("K"));
+        assert_eq!(to(0, 'k', 0.5), None);
+        // Input 4 down to the ghost's; input 3 down stays (only the status
+        // cell below); the ghost's up to 4 and left past the status to kiri.
+        assert_eq!(to(3, 'j', 3.5), Some("G"));
+        assert_eq!(to(2, 'j', 2.5), None);
+        assert_eq!(to(6, 'k', 3.5), Some("4"));
+        assert_eq!(to(6, 'h', 1.5), Some("K"));
+    }
+
+    /// An editor whose `osascript` is a stand-in: it logs each script and
+    /// prints the ids of the default grid for the one that makes it.
+    fn editor(dir: &Path) -> Editor {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        let fake = dir.join("osascript");
+        let d = dir.display();
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\ns=$(cat)\nprintf -- '----\\n%s\\n' \"$s\" >> '{d}/log'\n\
+                 case \"$s\" in *'direction up'*) printf 'A1\\tI1\\nA2\\tI2\\nA3\\tI3\\nA4\\tI4\\nK\\nS\\nG\\tIG\\n' ;; *) echo term-1 ;; esac\n"
+            ),
+        )
+        .unwrap();
+        let mut perm = std::fs::metadata(&fake).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
+        std::fs::set_permissions(&fake, perm).unwrap();
+        let mut e = Editor::new();
+        e.regs.no_clipboard = true;
+        e.resize(40, 10);
+        e.ghostty.term = Some("ghostty".into());
+        e.ghostty.tty = Some("/dev/ttys999".into());
+        e.ghostty.osascript = fake;
+        e
+    }
+
+    fn sent(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("log")).unwrap_or_default()
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("kiri-grid-{name}-{}", std::process::id()))
+    }
+
+    /// Opening, moving, going back to the last input line, closing, and
+    /// closing on quit.
+    #[test]
+    fn open_move_close() {
+        let dir = tmp("open");
+        let mut e = editor(&dir);
+        e.run_ex("nmap <Space>c <Plug>(kiri-grid-claude)");
+        e.feed_str("<Space>c");
+        assert_eq!(e.msg, Some(("the Ghostty grid needs kiri started with --listen: the kiris of its cells talk to it".into(), true)));
+        assert_eq!(e.exec_ex("set ghosttygrid=ccc/kkk"), Err("E474: Invalid argument: ghosttygrid=ccc/kkk (Ghostty cannot make it: each split halves a part, through no cell)".into()));
+        assert_eq!(e.set.ghosttygrid, DEFAULT);
+        e.ghostty.grid.socket = Some("/tmp/k.sock".into());
+        e.feed_str("<Space>c");
+        let s = sent(&dir);
+        assert_eq!(s.matches("direction up").count(), 1);
+        assert!(s.contains("\tinput text \"KIRI_CELL=1 claude\" to t\n") && s.contains("--input-for 'A2' --socket '/tmp/k.sock'") && s.contains("--status --socket '/tmp/k.sock'"), "{s}");
+        assert_eq!(rpc(&mut e, &json!({})).unwrap()["cells"][6], json!({"cell": "G", "kind": "ghost", "split": "G", "input": "IG"}));
+        // Up from the editing area, the cursor on the left: input 1.
+        e.feed_str("<C-w>k");
+        assert!(sent(&dir).ends_with(&focus_script("I1")), "{}", sent(&dir));
+        assert_eq!(e.mode, Mode::Normal);
+        // An input line's kiri asks: input 1 to the right is input 2.
+        assert_eq!(rpc(&mut e, &json!({"move": "l", "from": "A1"})).unwrap(), json!({"to": "2"}));
+        assert!(sent(&dir).ends_with(&focus_script("I2")));
+        assert_eq!(rpc(&mut e, &json!({"move": "k", "from": "A1"})).unwrap(), json!({"to": null}));
+        assert_eq!(rpc(&mut e, &json!({"move": "j", "from": "A3", "x": 0.5})).unwrap(), json!({"to": null}));
+        assert!(rpc(&mut e, &json!({"move": "x", "from": "A1"})).is_err());
+        assert!(rpc(&mut e, &json!({"move": "j", "from": "nope"})).is_err());
+        // Again: to the input line last gone to, nothing made.
+        e.feed_str("<Space>c");
+        assert!(sent(&dir).ends_with(&focus_script("I2")));
+        assert_eq!(sent(&dir).matches("direction up").count(), 1);
+        // Closed: every cell but kiri's, the input lines first.
+        assert_eq!(e.exec_ex("GhosttyGridClose"), Ok(()));
+        assert!(sent(&dir).ends_with(&close_script(&["I1", "I2", "I3", "I4", "IG", "A1", "A2", "A3", "A4", "S", "G"].map(String::from))));
+        assert_eq!(e.exec_ex("GhosttyGridClose"), Err("no Ghostty grid is open".into()));
+        assert_eq!(rpc(&mut e, &json!({})).unwrap(), json!({"open": false, "cells": []}));
+        // No grid: the window keys are Vim's.
+        let n = sent(&dir).len();
+        e.feed_str("<C-w>k");
+        assert_eq!(sent(&dir).len(), n);
+        // Quitting closes it.
+        e.feed_str(":nmap <Space>t <lt>Plug>(kiri-grid-shell)<CR><Space>t");
+        assert_eq!((sent(&dir).matches("direction up").count(), sent(&dir).matches("claude\" to t").count()), (2, 4));
+        ghostty::quit(&mut e);
+        assert_eq!(sent(&dir).matches("\tclose t\n").count(), 22);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `kiri --input-for`: the one window is the input line, `<CR>` sends
+    /// to the cell's split, `<C-w>` at the edge asks the editing kiri.
+    #[test]
+    fn input_line_kiri() {
+        let dir = tmp("input");
+        let mut e = editor(&dir);
+        let sock = dir.join("s.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            let mut w = s.try_clone().unwrap();
+            let mut got = Vec::new();
+            for line in BufReader::new(s).lines().map_while(Result::ok).take(2) {
+                let v: Value = serde_json::from_str(&line).unwrap();
+                writeln!(w, "{}", json!({"id": v["id"], "result": {"to": "K"}})).unwrap();
+                got.push(v);
+            }
+            got
+        });
+        input_for(&mut e, "A3", Some(sock), Some("3".into()));
+        assert_eq!((e.wins.len(), e.buf().display_name()), (1, "[input 3]".to_string()));
+        e.feed_str("ifix it<CR><Esc>");
+        assert!(sent(&dir).ends_with(&ghostty::send_script("A3", &ghostty::line("fix it"))), "{}", sent(&dir));
+        assert!(!sent(&dir).contains("direction"));
+        e.feed_str("<C-w>j");
+        assert_eq!(e.msg, None);
+        let got = server.join().unwrap();
+        assert_eq!(got[0]["params"], json!({"name": "input 3", "role": "viewer"}));
+        assert_eq!((got[1]["method"].clone(), got[1]["params"]["move"].clone(), got[1]["params"]["from"].clone()), (json!("grid"), json!("j"), json!("A3")));
+        // The editing kiri gone: said, and nothing else.
+        e.feed_str("<C-w>j");
+        assert!(e.msg.as_ref().is_some_and(|m| m.1 && m.0.contains("s.sock")), "{:?}", e.msg);
+        // Quitting closes the cell's split.
+        ghostty::quit(&mut e);
+        assert!(sent(&dir).ends_with(&ghostty::close_script("A3")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

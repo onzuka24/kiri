@@ -22,6 +22,9 @@ pub mod gaslight;
 pub mod ghostty;
 #[cfg(feature = "git")]
 pub mod git;
+// The Ghostty grid (#103), part of the ghostty feature.
+#[cfg(feature = "ghostty")]
+pub mod grid;
 #[cfg(feature = "help")]
 pub mod help;
 pub mod highlight;
@@ -40,6 +43,9 @@ pub mod picture;
 pub mod preview;
 #[cfg(feature = "quickfix")]
 pub mod quickfix;
+// `kiri --status`, the status cell of the Ghostty grid (#103).
+#[cfg(feature = "ghostty")]
+pub mod status;
 
 /// The Ex commands of the features a build can leave out: the feature,
 /// whether it is built, Vim's commands (name, shortest abbreviation) and
@@ -55,7 +61,7 @@ const GATED: &[Gated] = &[
     ("finder", cfg!(feature = "finder"), &[], &["Files", "Buffers"]),
     ("diagram", cfg!(feature = "diagram"), &[], &["Diagram"]),
     ("preview", cfg!(feature = "preview"), &[], &["Preview"]),
-    ("ghostty", cfg!(feature = "ghostty"), &[], &["Ghostty", "GhosttyRun", "GhosttyLog", "Claude"]),
+    ("ghostty", cfg!(feature = "ghostty"), &[], &["Ghostty", "GhosttyRun", "GhosttyLog", "Claude", "GhosttyGridClose"]),
     ("help", cfg!(feature = "help"), &[("help", 1)], &[]),
     ("quickfix", cfg!(feature = "quickfix"), &[("cc", 2), ("cnext", 2), ("cNext", 2), ("cprevious", 2), ("crewind", 2), ("clist", 2), ("cfirst", 4), ("clast", 3), ("copen", 4), ("cclose", 3), ("make", 3)], &[]),
 ];

@@ -382,7 +382,7 @@ Neovim と共有する kirirc のために受け付けて、何もしません�
 
 ## kiri の機能
 
-kiri にしかないコマンドです。詳しくはそれぞれの機能のページにあります。Ghostty の分割で動くプログラムのコマンド（`:Ghostty`、`:Claude`、`:GhosttyRun`、`:GhosttyLog`）は [ghostty.md](ghostty.md) にあります。
+kiri にしかないコマンドです。詳しくはそれぞれの機能のページにあります。Ghostty の分割で動くプログラムのコマンド（`:Ghostty`、`:Claude`、`:GhosttyRun`、`:GhosttyLog`、`:GhosttyGridClose`）は [ghostty.md](ghostty.md) にあります。
 
 ### `:Git` `:G`
 

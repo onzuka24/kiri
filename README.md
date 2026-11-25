@@ -104,6 +104,9 @@ kiri -O a.rs b.rs             # 左右に並べて開く
 | `--headless` | 画面を出さずに `-c` / `--keys` を実行して終了する（メッセージは標準エラー出力へ） |
 | `--embed` | 画面を出さずに、標準入出力で JSON-lines の RPC を受け付ける |
 | `--listen <sock>` | 通常の画面に加えて、Unix ソケットで RPC を受け付ける |
+| `--status` | エディタではなく、`--listen` のセッションの様子（エージェント、霧、ゴースト）を端末に出す（下の「端末で様子を見る」） |
+| `--socket <sock>` | `--status` と `--input-for` で読むセッション（付けなければ、このディレクトリで動いているもの） |
+| `--input-for <id>` | Ghostty に並べたマスの入力欄の kiri になる（Ghostty の分割 `<id>` へ送る。並べるときに kiri が起動する） |
 
 設定ファイル `~/.config/kiri/kirirc` には、1 行に 1 つ Ex コマンドを書きます（`"` で始まる行はコメント、`\` で始まる行は前の行の続き）。エラーのある行があっても残りの行は実行し、最初のエラーを表示します。Neovim でも読める書き方（Vim script の Ex コマンド）なので、同じファイルを `nvim -u` に渡せます。kiri にしかない設定は `silent! set …` と書くと、Neovim ではエラーになりません。
 
@@ -112,8 +115,10 @@ set nonumber relativenumber
 set ts=4 sw=2
 let mapleader = " "
 nmap <leader>n <Plug>(kiri-explore-here)
-nmap <leader>f <Plug>(kiri-find-files)
+nmap <leader>ff <Plug>(kiri-find-files)
 nmap <leader>b <Plug>(kiri-find-buffers)
+nmap <leader>fc <Plug>(kiri-grid-claude)
+nmap <leader>ft <Plug>(kiri-grid-shell)
 ```
 
 ## できること
@@ -131,7 +136,7 @@ nmap <leader>b <Plug>(kiri-find-buffers)
 - **コメントの切り替え（`gc` / `gcc`）**: Neovim の組み込みと同じ動き。`gc{モーション}`、`gcc`（カウント付き）、ビジュアルモードの `gc`、オペレータの後の `gc`（カーソルのまわりのコメント行。`dgc`、`gcgc`）。範囲の行がすべてコメントならはずし、そうでなければ付ける。印は範囲の中で一番浅いインデントの位置に入れ、空行には印だけを入れる。印は `commentstring`（ファイルタイプごとの既定値は Neovim と同じ）から取る。キーは `<Plug>(kiri-comment)` `<Plug>(kiri-comment-line)` `<Plug>(kiri-comment-object)` への既定のマッピングなので、`:nmap <leader>/ gc` のように別のキーを足せて、`:nunmap gcc` で消せる
 - **Git（`:Git` / `:G`）**: vim-fugitive の代わり。`:Git {引数}` は、今のファイルのリポジトリの最上位で `git {引数}` を実行する（ファイルがなければ作業ディレクトリのリポジトリ）。出力が 1 行ならメッセージに出し、2 行以上なら上に分割したウィンドウの一時的なバッファ（ファイルではなく、変更なし扱い）に開く。差分は `diff`、ほかは `git` のファイルタイプで色が付く。git が失敗したら、git のメッセージをエラーとして出す。引数の `%` は今のファイル。`:Gread` はバッファを索引（index）にある中身に置き換え（Undo の 1 手順。バッファは変更ありになる）、`:Gwrite` はバッファを保存して `git add` する。git がエディタを開いたりパスワードを聞いたりはしないので、`:Git commit` には `-m` を付ける。`:Git blame`（`:G blame`。後ろに `git blame` のオプションを書ける）は、ファイルのウィンドウの左に細いウィンドウを開き、各行を最後に変えたコミット（短い形）、作者、日付を並べる。保存していないバッファの中身で調べるので、まだコミットしていない行は `0000000 Not Committed Yet` となり、行がずれない。2 つのウィンドウは `scrollbind` で一緒にスクロールする。blame の行で `<CR>` を押すと、そのコミットを `git show` してファイルのウィンドウの上に開く。blame のウィンドウは `:q` で閉じ、ファイルのウィンドウを閉じると一緒に閉じる（最後のウィンドウになるときは残す）。`:Gdiffsplit [rev]`（`:Gvdiffsplit` は左右に並べる）は、索引にある（`rev` を書けば `HEAD` や `HEAD~1` にある）ファイルの中身を上（左）の一時的なバッファに開き、今のバッファと 2 つを差分モードにする
 - **差分モード**: `:diffthis`、`:diffoff[!]`、`:diffupdate`、`]c` / `[c`（次 / 前の変更へ。カウントを取り、ジャンプになる）、`do` / `dp`（`:diffget` / `:diffput`。Ex のコマンドは範囲も取れる）。同じタブページの `diff` のウィンドウ 2 つのバッファを行ごとに比べ、変えた行（中の変わった文字は別の色）と足した行に色を付け、相手にしかない行の所に `-` の行を入れて、2 つのウィンドウの行をそろえる。`:diffthis` は `scrollbind` と `cursorbind` も立てるので、2 つは行をそろえたまま一緒にスクロールし、カーソルも向かいの行へ動く。動きは Neovim と同じ（n 行と m 行の変更は、Neovim の linematch と同じく、少ない方の行数だけを並べて比べ、残りを足した行にする）。差分モードの折りたたみと、3 つ以上のバッファの比較はない
-- **ファイルとバッファの絞り込み（`:Files` / `:Buffers`）**: Telescope などの代わり。画面の中央に重ねて開く一覧（ポップアップ）で、名前の一部を打つと絞り込まれる。続けて一致する文字が多いものほど上に来る（あいまいな一致。大文字を打たなければ大文字と小文字を区別しない）。`Ctrl-N` / `Ctrl-P`（矢印、`<Tab>`）で選び、`<CR>` で開き、`<Esc>` で閉じる。`<BS>` で 1 文字、`Ctrl-U` で全部消す。`:Files`（`<Plug>(kiri-find-files)`）は今のディレクトリの下のファイルで、`.gitignore`（よく使う書き方）を読み、`.git/` は除く。一覧は開いたときに別のスレッドで作るので、大きなディレクトリでも打つのは止まらない（1 万ファイルで、1 文字の絞り込みは 20ms ほど）。`:Buffers`（`<Plug>(kiri-find-buffers)`）は開いているバッファで、今のバッファは最後に並ぶ。既定のキーはない（上の kirirc の例では `<leader>f` と `<leader>b`）
+- **ファイルとバッファの絞り込み（`:Files` / `:Buffers`）**: Telescope などの代わり。画面の中央に重ねて開く一覧（ポップアップ）で、名前の一部を打つと絞り込まれる。続けて一致する文字が多いものほど上に来る（あいまいな一致。大文字を打たなければ大文字と小文字を区別しない）。`Ctrl-N` / `Ctrl-P`（矢印、`<Tab>`）で選び、`<CR>` で開き、`<Esc>` で閉じる。`<BS>` で 1 文字、`Ctrl-U` で全部消す。`:Files`（`<Plug>(kiri-find-files)`）は今のディレクトリの下のファイルで、`.gitignore`（よく使う書き方）を読み、`.git/` は除く。一覧は開いたときに別のスレッドで作るので、大きなディレクトリでも打つのは止まらない（1 万ファイルで、1 文字の絞り込みは 20ms ほど）。`:Buffers`（`<Plug>(kiri-find-buffers)`）は開いているバッファで、今のバッファは最後に並ぶ。既定のキーはない（上の kirirc の例では `<leader>ff` と `<leader>b`）
 - **ディレクトリの一覧（`:e {ディレクトリ}` / `:Explore` / `:Lexplore`）**: netrw や nvim-tree の代わり。`kiri {ディレクトリ}`、`:e {ディレクトリ}`、`:Explore`（`:Ex`。今のファイルのディレクトリを、カーソルをそのファイルに置いて開く）で、ディレクトリを先、ファイルを後にそれぞれ名前の順で並べたバッファを開く（ディレクトリは末尾に `/` を付けて青で描く）。`:Lexplore`（`:Lex`）は左端の細いウィンドウにツリーを開き、もう一度打つと閉じる。ツリーは 1 行目が根のディレクトリで、フォルダーはその場で開いて閉じる（閉じたフォルダーは `+ `、開いたフォルダーは `- `、1 段ごとに空白 2 つで字下げする）。そこで開いたファイルは隣のウィンドウに出る。開いたフォルダーは、窓を閉じて開き直しても、`R` で読み直しても開いたまま。`<Plug>(kiri-explore-here)` は、そのツリーを今のファイルまでのフォルダーを開いて、カーソルをそのファイルに置いて開く（根は作業ディレクトリ。ファイルがその下になければファイルのディレクトリ。既定のキーはない。上の kirirc の例では `<leader>n`）。一覧ではカーソルの行全体に `CursorLine` の色が付く（`cursorline` によらず。ツリーはほかの窓に移っても残る）。一覧の中だけで効くキー: `<CR>` / `o` 開く・入る（ツリーではフォルダーを開く・閉じる。1 行目では `-`）、`<BS>`（ツリーだけ）カーソルの項目が入っているフォルダーを閉じてそこへ戻る、`O` 上に分割して開く、`-` 親へ（ツリーでは根を 1 つ上にし、開いたフォルダーはそのまま）、`gh` ドットファイルを見せる / 隠す、`R` 読み直す、`a` 新しいファイル（名前が `/` で終わればディレクトリ）、`A` 新しいディレクトリ、`r` 名前を変える（開いているバッファもついていく）、`d` 消す（いつも数を示して確かめる。`y` だけが消す）、`y` コピーし `p` で貼る（カーソルの下のディレクトリ、または一覧のディレクトリへ。同じ名前があれば「 copy」を付ける）、`c` 印を付ける / はずす、`x` 印をすべてはずす、`J` / `K` 印を下 / 上へ広げる。印があれば `y` と `d` は印の付いたものに効く。ツリーでは `a` `A` `p` は、カーソルの項目がフォルダーならその中、ファイルならそれが入っているフォルダーで行う。名前はコマンド行で聞く。ファイルシステムの変化は見張らない（`R` で読み直す）
 - **quickfix と `:make`、保存時の lint**: ALE などの代わり。`:make [引数]` は `makeprg`（既定は `make`。`%` は今のファイル名、`$*` は引数）をシェルで実行し、出力を `errorformat`（既定値は Neovim と同じ。`%f %l %c %m %t %n`、`%*[...]`、`%E` `%C` `%Z` の複数行、`%D` `%X` のディレクトリ、`%-G` など）で読んで quickfix の一覧を作り、最初のエラーへ移る（`:make!` は移らない）。`:cnext` `:cprev`（`:cNext`）`:cc [N]` `:cfirst` `:clast` `:clist[!]` で一覧をたどり、別のファイルなら開く（ジャンプとして記録する）。`:copen [高さ]` は下端に全幅のウィンドウで一覧を出し、`<CR>` でその項目へ、`:cclose` で閉じる。動きとエラー（`E42` `E553`）は Neovim と同じ。`makeprg` と `errorformat` は Neovim と同じくバッファごとにも持てる（`:setlocal`）。`lint`（kiri だけのオプション、既定はオフ）を入れると、ファイルを書いたあと、そのバッファの `makeprg` を別のスレッドで実行し、終わったら一覧を置き換えて件数をメッセージに出す（書き込みも打鍵も待たない。スレッドは最初に使ったときに作る）。例: `autocmd FileType rust setlocal makeprg=cargo\ clippy\ -q\ --message-format=short`。一覧の項目がある行には、行番号の左の 2 桁（サインの列）に `E>`（エラー、赤）`W>`（警告、黄）`I>`（そのほか、青）を出す。`signcolumn` は Neovim と同じく `auto`（サインのあるバッファだけ、既定）`yes` `no`。`showmarks` のマークと同じ 2 桁を使い、同じ行ではサインを出す。`lint` を入れていると、項目のある行にカーソルを置いたとき、その項目の文をメッセージの行に出す（ほかのメッセージが出ているときは出さない）
 - **マークとジャンプ**: `m{a-z}` はバッファごと、`m{A-Z}` はファイルをまたぐマークで、別のファイルにあるマークへ `'A` で飛ぶと、そのファイルを開く（バッファを消していても、ファイルから開き直す）。ジャンプの履歴はウィンドウごとに 100 件まで持ち、`Ctrl-O` で戻り、`Ctrl-I`（`<Tab>`）で進む。ファイルもまたぐ。同じ行の古い記録を消すなど、記録の仕方は Neovim の既定（`jumpoptions=clean`）と同じ。`:jumps`、`:clearjumps`、`:marks`、`:delmarks`、代わりのファイル（`Ctrl-^`、`:e #`、`:b#`）。マークとジャンプの記録は、行を足したり消したりすると同じ文についていき、行ごと消えたマークは消える（Vim の `mark_adjust` と同じ）。`u` で戻すと、その変更で消えたマークも戻る。オペレータは別のファイルにあるマークまでは届かない（Vim と同じく `E20`。Neovim はそのファイルに移って実行する）。`showmarks`（kiri だけのオプション、既定はオフ）で、マークの名前を行番号の左に出す
@@ -148,7 +153,7 @@ nmap <leader>b <Plug>(kiri-find-buffers)
 - **入力ソースの自動切り替え**（macOS）: im-select やプラグインの代わり。`imeauto`（kiri だけのオプション、既定はオフ）を入れると、挿入モードやコマンド行（`:` `/`）からノーマル・ビジュアルモードに戻ったとき、起動したとき、端末にフォーカスが戻ったときに、入力ソースを英数（`imeabc`、既定は `com.apple.keylayout.ABC`。「U.S.」を使っているなら `com.apple.keylayout.US`）に切り替える。macOS の入力ソースの API を直接呼ぶ（最初に使ったときに読み込むので、オフなら起動に何も足さない）。`imerestore`（既定はオフ）を入れると、挿入モードに入ったとき、前に挿入モードで使っていた入力ソースに戻す。ただし、日本語の入力ソースは API で選んでもメニューバーの表示しか変わらないことがあり、確実ではない。`imecmd` に外部のコマンドを書くと、API の代わりにそれをシェルで実行する（別のスレッドで動くので、打鍵を待たせない。`%s` は切り替える先の入力ソースの名前）。例: `silent! set imeauto imerestore imecmd=macism\ %s`。macOS 以外では `imecmd` があるときだけ動く。ノーマルモードで打った全角の英字（`ｊ` など）は、Neovim と同じく半角のキーとしては扱わない（使いたいときは `nnoremap ｊ j` のように書く）
 - **ファイル**: 改行コード（LF / CRLF）を保持、末尾の改行の扱いは Vim と同じ（空のファイルと「空行 1 行」を区別する）、`:set fileformat=unix` / `dos` で変えられる、一時ファイルに書いてから rename する保存（シンボリックリンクの先と権限を保つ）、不正な UTF-8 は置換文字に変えて読み込む
 - **外で変わったファイル（gaslight）**: エージェントや `git checkout`、別のエディタが開いているファイルを変えたら知らせる。読んだとき・書いたときのファイルの時刻と大きさを覚えておき、バッファに切り替えたとき、端末にフォーカスが戻ったとき、`:checktime` のときに 1 回だけ調べる。変わっていて、バッファに変更がなければ読み直し（`autoread`、既定でオン。読み直しは `u` で戻せる）、そうでなければ Vim と同じ W11 / W12 / W13 の警告を出す。中身が同じなら（`touch` だけなら）黙っている。外で変わったファイルに `:w` で上書きするときは、Vim と同じく `(y/n)` で聞く（画面がないときはエラーにし、`:w!` で書ける）。`:Gaslight` は、読んだときの中身と今のファイルの差分と、ファイルと保存していない変更の差分を、それぞれ新しいタブページの差分モードで見せる。自動で調べるのは `gaslight`（kiri だけのオプション、既定でオン）で切れる。kiri のメッセージは `humor`（kiri だけ、既定でオン）で遊び心のある言い回しになり、切ると素っ気ない言い回しになる（Vim の警告の文はどちらでも変わらない）
-- **配色（`:colorscheme` / `:highlight`）**: 画面の色はすべて、Vim と同じ名前の強調グループ（`Normal` `Comment` `String` `Statement` `Type` `LineNr` `CursorLine` `StatusLine` `Search` `Visual` `NonText` `Whitespace` `DiffAdd` など）と、kiri だけのグループ（`KiriFog` 深い霧と `:Fog`、`KiriIdeographicSpace` 全角空白、`KiriMark` マーク、`KiriSignError` `KiriSignWarning` `KiriSignInfo` サイン、`KiriMarked` 一覧の印、`KiriModeNormal` などステータス行のモード）から取る。`:highlight {グループ} ctermfg= ctermbg= cterm= guifg= guibg= gui=`（`bold` `italic` `underline` `undercurl` `reverse` `standout` `strikethrough` `NONE`）、`:highlight {グループ}` で今の値を見る、`:highlight` で一覧、`:highlight clear [グループ]`、`:highlight[!] [default] link {グループ} {先}`。動きとエラーは Neovim と同じ。配色は組み込みの `default`（kiri のいつもの色）と `desert`（Neovim の desert と同じ色）で、`:colorscheme desert` で切り替え、`:colorscheme` で今の名前を見る。配色のファイル（Vim script / Lua）は読まない。`termguicolors` を入れると `gui` の色を 24 ビットの色で、切ると `cterm` の色（256 色の番号）で描く。既定は環境変数で決め、`COLORTERM` が `truecolor` / `24bit` ならオン、ターミナル.app ならオフ（端末には問い合わせない）。片方の色しかないグループはそちらで描き、`gui` の色しかないときは 256 色のうち最も近い色にする
+- **配色（`:colorscheme` / `:highlight`）**: 画面の色はすべて、Vim と同じ名前の強調グループ（`Normal` `Comment` `String` `Statement` `Type` `LineNr` `CursorLine` `StatusLine` `Search` `Visual` `NonText` `Whitespace` `DiffAdd` など）と、kiri だけのグループ（`KiriFog` 深い霧と `:Fog`、`KiriIdeographicSpace` 全角空白、`KiriMark` マーク、`KiriSignError` `KiriSignWarning` `KiriSignInfo` サイン、`KiriMarked` 一覧の印、`KiriModeNormal` などステータス行のモード、`KiriAgentsWaiting` 人を待っている Claude Code の数）から取る。`:highlight {グループ} ctermfg= ctermbg= cterm= guifg= guibg= gui=`（`bold` `italic` `underline` `undercurl` `reverse` `standout` `strikethrough` `NONE`）、`:highlight {グループ}` で今の値を見る、`:highlight` で一覧、`:highlight clear [グループ]`、`:highlight[!] [default] link {グループ} {先}`。動きとエラーは Neovim と同じ。配色は組み込みの `default`（kiri のいつもの色）と `desert`（Neovim の desert と同じ色）で、`:colorscheme desert` で切り替え、`:colorscheme` で今の名前を見る。配色のファイル（Vim script / Lua）は読まない。`termguicolors` を入れると `gui` の色を 24 ビットの色で、切ると `cterm` の色（256 色の番号）で描く。既定は環境変数で決め、`COLORTERM` が `truecolor` / `24bit` ならオン、ターミナル.app ならオフ（端末には問い合わせない）。片方の色しかないグループはそちらで描き、`gui` の色しかないときは 256 色のうち最も近い色にする
 - **表示**: 長い行の折り返し（`wrap`、既定。全角文字が入らないセルは `>`、収まらない最後の行は `@@@`、画面より長い行の途中からの表示は `<<<` で、Neovim と同じ。`nowrap` なら横スクロール）、`list` と `listchars`（`eol` `tab` `trail` `lead` `space` `nbsp`。タブの上のカーソルは先頭のセルに置く）、行番号、相対行番号、シンタックスハイライト（Rust、C/C++、Go、JS/TS、Python、Elixir、sh、Lua、TOML、YAML、JSON、SQL、Terraform / HCL、Markdown、Mermaid、diff）、検索結果の強調、インクリメンタルサーチ、カーソル行の強調、前のフレームとの差分だけを描画（synchronized update でちらつかない）、モードごとのカーソル形状、ブラケットペースト
 - **霧（`:Fog` / `:FogOfWar`）**: `:Fog` は、カーソルのある段落（空行で区切られた行）の外を霧に沈め（`KiriFog` の淡い色で、構文の色も淡くする）、カーソルについて動く。`:Fog indent` は段落の代わりに、カーソルの行と同じインデントのかたまりと、それを開く行・閉じる行（関数の本体と、その頭と終わり）を残す。ビジュアルモードで打つ（`:'<,'>Fog`）と、選んだ行の外を霧にする。もう一度 `:Fog` と打つと晴れる。`:FogOfWar` は、それから先、まだ画面に出ていない行を霧とし、画面に出た行を晴らす。読んだ割合はステータス行に `[read 62%]` と出る。読んだ後で変わった行は霧に戻る（エージェントが変えた行は、画面の中でも、人が次のキーを打つまで霧に沈んで見える）。記録は行の範囲で持ち、行の追加や削除についていく。もう一度打つと止まり、霧は晴れる。メッセージは `humor` に従う
 - **休憩の後に戻る（brain fog）**: 変更の履歴（`g;` で古い方へ、`g,` で新しい方へ、`:changes` で一覧）は Neovim と同じ規則で記録する（バッファごとに 100 件。近い場所の変更は 1 件にまとめ、行の追加や削除についていく）。`:BrainFog` は、今の状況を上の分割に出す: 最後に編集した場所（新しい順に、ファイル・行・その行の文）、保存していないバッファ、このセッションで足した TODO / FIXME の行、最後の検索と Ex コマンド、記録中のマクロ、最後の編集からの時間。項目の上で `<CR>` を押すと、そこへ移る。ファイルを閉じたとき（バッファを消したとき、kiri を終えたとき）にカーソルの位置と最後の編集の時刻を `~/.local/state/kiri/brainfog.json` に書き、次に開いたときにそこへ戻って「you were here 3 days ago」と知らせる。`brainfog`（kiri だけのオプション、既定でオン）で切れる。Neovim の ShaDa と同じく、`--clean`、`--embed`、`--headless` では読みも書きもしない
@@ -157,6 +162,7 @@ nmap <leader>b <Plug>(kiri-find-buffers)
 - **Markdown のプレビュー（`:Preview`）**: 今のウィンドウの右に、そのバッファを整えて見せる読むだけのウィンドウを開く（`<Plug>(kiri-preview)`。既定のキーはない）。もう一度打つと（どちらのウィンドウでも）閉じる。見出し（段の数だけ `#` を残し、段ごとの色の太字）、強調・打ち消し・コード、リンク（文字の後に URL を淡く）、入れ子と番号のリスト、引用、横線、言語の色で塗ったコードのブロック、表示の幅で列をそろえた表（全角の文字も）を、端末で描ける形で見せる。画像 `![説明](path)` は「image: path (幅×高さ)」の 1 行になり（PNG / JPEG / GIF のヘッダーから読む）、その行で `<CR>` を打つと `openprg`（kiri だけのオプション。既定は macOS で `open`、ほかで `xdg-open`。`qlmanage -p` や `code` も使える）のアプリで開く。```` ```mermaid ```` のブロックは `diagramtext` があれば図を文字で描き、なければ元をコードとして見せる（`<CR>` で `:Diagram` と同じく画像を開く）。打つたびに作り直し（1 万行の Markdown で 1 回 3ms ほど）、元のウィンドウの先頭の行についてスクロールする。色は `KiriPreviewHeading1`〜`6` `KiriPreviewCode` `KiriPreviewLink` などのグループ
 - **画像**: 画像のファイル（PNG / JPEG / GIF / WebP / BMP。拡張子ではなく先頭のバイトで見分ける。SVG はテキストのまま）を開くと、中身をテキストとして読まず、ファイルの名前、形式、縦横の画素数、大きさを出すバッファになる。このバッファは変えられず、`:w` しても画像のファイルには何も書かない（ほかのファイルへの `:w` はエラー）。`<CR>` で `openprg` のアプリで開く。`gx` は Neovim と同じく、カーソルの下のパスや URL を開く（Markdown ではリンクや `![](path)` の行き先、ディレクトリの一覧では項目、ビジュアルモードでは選んだ文字。キーは `<Plug>(kiri-open-external)` への既定のマッピング）。Ghostty と Kitty では、PNG を端末の中に描く（画像のバッファでは情報の下、Markdown のプレビューでは画像の行の下）。`imageprotocol`（kiri だけのオプション、既定は `auto`）が `auto` なら環境変数で Ghostty / Kitty と分かったときだけ描き、ターミナル.app や VS Code では描かない。`kitty` で必ず描き、`none` で描かない。描くのは Kitty の画像の方式で、ファイルのパスを端末に渡し、画像を文字のマス（Unicode のプレースホルダ）に結びつけるので、スクロールや分割にそのまま乗る。端末に問い合わせて待つことはしない
 - **Ghostty の分割で対話するプログラムを動かす（`:Ghostty`）**: kiri の端末の上に Ghostty の分割を開き（中はシェル）、kiri の一番上に入力欄の窓を開く。入力欄の窓を閉じると分割も閉じる（kiri を終えたときも）。分割は表示だけでフォーカスせず、入力欄で書いたものを `<CR>`（ノーマルモードでも挿入モードでも）で分割へ送って実行する（Ghostty の AppleScript を `osascript` で走らせる。打ちかけの行を `Ctrl-U` で消し、文字を貼り付け、Enter をキーで送る）。入力欄は Vim の操作で編集でき、`<C-p>` / `<C-n>` で送ったものをたどれる。`:GhosttyRun`（`<Plug>(kiri-ghostty-run)`）はどのバッファからでも今の行や選択範囲を送り、`:Claude` は新しい分割で Claude Code を起動し（kiri を `--listen` で起動していれば、プラグインがこのセッションを使う）、`:GhosttyLog` は分割のスクロールバックをファイルのないバッファで開く。Tab 補完、`Ctrl-C`、`top`、パスワードは素通しモード（`<Plug>(kiri-ghostty-passthrough)`。打ったキーをそのまま送る。`<C-\><C-n>` で戻る）で打つ。`Ctrl-C` だけなら `<Plug>(kiri-ghostty-interrupt)`。既定のキーはない（例: `nmap <leader>t <Plug>(kiri-ghostty-open)`、`nmap <leader>r <Plug>(kiri-ghostty-run)`、`xmap <leader>r <Plug>(kiri-ghostty-run)`）。Ghostty でない端末ではメッセージが出るだけ。初回は macOS が Ghostty の操作の許可を尋ねる
+- **Ghostty にマスを並べる（`<Plug>(kiri-grid-claude)`）**: キー 1 つで、Ghostty の窓を `ghosttygrid`（kiri だけのオプション。既定は `cccc/kksg`: 上の段に Claude Code が 4 つ、下の段に kiri の編集領域、管理用のマス、ゴーストのマス）の形に一度に分ける。Claude Code のマスとゴーストのマスは、すぐ下に専用の入力欄を持ち、入力欄はそれぞれが小さな kiri（`kiri --input-for`）なので、Vim の操作と自分のマッピングで指示を書いて、そのマスへ送れる。`Ctrl-W h/j/k/l` で窓の端から隣のマスへ 1 マスずつ移り、フォーカスはいつも kiri（入力欄か編集領域）にあって、プログラムの分割には移らない。`<Plug>(kiri-grid-shell)` は Claude の代わりにシェルを並べる。`:GhosttyGridClose` と kiri を終えたときに、全部を閉じる。kiri を `--listen` で起動しておく（マスの kiri がそのソケットにつなぐ）
 
 `:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace deepfog showmarks showagents makeprg errorformat lint signcolumn termguicolors imeauto imerestore imeabc imecmd autoread humor gaslight brainfog diagramprg diagramtext openprg imageprotocol scrollbind cursorbind diff foldmethod foldenable foldlevel foldignore foldminlines foldnestmax foldmarker foldcolumn`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` `deepfog` `showmarks` `showagents` `lint` `imeauto` `imerestore` `imeabc` `imecmd` `humor` `gaslight` `brainfog` `diagramprg` `diagramtext` `openprg` `imageprotocol` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` のように書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
 
@@ -200,8 +206,9 @@ $ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | k
 | `set_cursor` / `quit` | | カーソルを動かす / 終了（`force`） |
 | `registers` | | 中身のあるレジスタ（`"` `0`〜`9` `-` `a`〜`z`）の `{text, linewise, blockwise}` |
 | `fog` | `enter`?, `clear`?, `path`?, `join`?, `leave`? | deep fog（下の「深い霧」）。`enter: true` で霧を立て、`clear: true` で晴らす。どちらの場合も、霧が立ってから変わったファイルと、追加・削除した行の数（`files`）を返す。`path` を付けるとそのファイルの差分（unified 形式）、`clear` のときは全ファイルの差分（`diff`）も返す。`join: true` は霧に加わり（霧がなければ立てる）、加わっている数（`members`）を返す。`leave: true` は霧から抜け、まだ残りがいれば `last: false`、最後なら `last: true` と `clear` と同じ答えを返す（下の「対等なセッション」） |
-| `hello` | `name`?, `role`? | `--listen` のセッションに名乗る。`role` は `agent`（既定）か `viewer`（見るだけの窓。数に入れない） |
-| `agents` | | 今つながっている接続の一覧（名前、役割、つないだ時刻、何秒動いていないか `idle_s`、最後に `path` で触ったファイル）。切れた接続は忘れる |
+| `hello` | `name`?, `role`? | `--listen` のセッションに名乗る。`role` は `agent`（既定）か `viewer`（見るだけの窓。数に入れない）か `ghost`（下の「ゴースト」。数に入れず、変える要求はすべて 403 で断る） |
+| `agents` | | 今つながっている接続の一覧（名前、役割、つないだ時刻、何秒動いていないか `idle_s`、最後に `path` で触ったファイル。ゴーストの行には今の報告 `report`）。切れた接続は忘れる |
+| `report` | `items` | ゴーストが今見つけている問題の一覧を置き換える。項目は `{path, line, col, severity, text}`（`line` `col` は 1 から、`severity` は `error` `warning` `info`）。接続が切れたら消える |
 | `help` | `topic`?, `lang`? | ヘルプの項目を Markdown で返す（`text`）。いくつも一致すれば名前の一覧（`matches`）、`topic` がなければ目次。`lang` の既定は `en`（`helplang` は見ない） |
 | `subscribe` | | 今の状態を返し、以後、変更のたびに `{"method":"changed","params":<state>}` が届く（通知は `--listen` のときだけ）。接続の一覧が変わると `{"method":"agents_changed","params":{"agents":[…]}}` も届く |
 
@@ -237,6 +244,7 @@ claude --plugin-dir /path/to/kiri/plugin
 
 - **使わないセッションでは何も起こさない**: ブリッジは Claude Code と一緒に起動しますが、kiri につなぐのは最初に道具が呼ばれたときです。
 - **共有のセッションを自分で見つける**: `kiri --listen` は、ソケットの場所と作業ディレクトリを `~/.local/state/kiri/sessions/<pid>.json`（`$XDG_STATE_HOME` があればその下）に書き、終わるときに消します。ブリッジは、Claude Code の作業ディレクトリと同じか、それを含むディレクトリのセッションを選びます（いちばん近いもの、次に新しいもの）。なければ、自分専用の `kiri --embed` を起動します。
+- **今の状態を kiri に知らせる（フック）**: 指示を送った・道具が走った（作業中）、許可を求めた（許可を待っている）、応答が終わった（返事を待っている）、セッションが終わった、を Claude Code のフック（`plugin/kiri_hook.py`）が作業ディレクトリの kiri に送ります。kiri は今の状態だけを持ち、人を待っているセッションの数をステータス行のエージェントの数の横に黄色で `!2` のように出します。kiri がなければ何もせずに終わります。
 - **スキル**: `kiri`（往復を減らす使い方、断られたときの直し方）と `deep-fog`（霧を立てる → 子のエージェントに分ける → テスト → 晴らして差分を見る → まとめてコミット）。
 - **エージェント**: `kiri:kiri-worker`。使える道具は kiri の編集の道具（と Grep、Glob）だけで、`kiri_fog`、`kiri_commit`、`kiri_agents` は持たない。
 - 同じ Claude Code の中のサブエージェントは、ブリッジを 1 つ共有します。そのため、エージェントごとのコミット（`kiri_commit`）が分かれるのは、エージェントを別の `claude -p` として起動したときだけです。サブエージェントで分けるときは deep fog を使います。
@@ -273,7 +281,7 @@ claude mcp add kiri -- python3 /path/to/kiri/plugin/kiri_mcp.py --embed /path/to
 
 複数のエージェントが同じファイルを同時に編集しても、コミットはエージェントごとに分けられます。ブリッジはエージェントごとに 1 つ動いていて、自分が通した編集を覚えています。`kiri_commit` は、`HEAD` のファイルに自分の編集だけを当てたものをコミットします（kiri 本体は、誰が変えたかを記録しません）。ほかのエージェントがまだコミットしていない変更の上に重ねた編集（相手が足した行を直した、など）は、単独ではコミットできないので断ります。相手がコミットした後なら通ります。`wait_seconds` を付けると、断る代わりに相手のコミットをその秒数まで待ちます。実際の Claude Code のエージェント 3 つに、1 つのファイルの別々の関数を同時に実装させると、コミットは 3 つに分かれ、それぞれ自分の担当の関数だけを含んでいました。
 
-画面つきの kiri につながっているエージェントの数は、ステータス行に `霧 3` のように出ます（`showagents`、kiri だけのオプションで既定はオン）。ブリッジはつないだときに名乗ります（`--name`、なければ `agent-<pid>`）。誰が何をしたかの履歴は持たず、今の様子だけです。
+画面つきの kiri につながっているエージェントの数は、ステータス行に `霧 3` のように出ます（`showagents`、kiri だけのオプションで既定はオン）。ブリッジはつないだときに名乗ります（`--name`、なければ `agent-<pid>`）。プラグインのフックが入った Claude Code は、許可か次の指示を待っている間、その数が `!2` のように横に出ます。誰が何をしたかの履歴は持たず、今の様子だけです。
 
 ブリッジに `--tools kiri_read,kiri_replace,…` を付けると、名前を挙げた道具だけを見せます。小さなモデルに道具を絞って渡すときや、deep fog の中で働くエージェントに `kiri_fog` と `kiri_commit` を渡さないときに使います。
 
@@ -307,11 +315,38 @@ python3 tools/kiri_view.py --socket /tmp/k.sock --port 8765
 
 - **霧の地図**: セッションのファイルを 1 つずつ縦の列にして、行を細い線で描きます。変わった行は濃い霧に覆われ、30 秒かけて晴れていきます。誰が変えたかは出しません（#49）
 - **差分**: ファイルごとに、最後に保存してからの変更を unified 形式で出します（`:Gaslight` と同じ見方）
-- 上の欄に、深い霧（deep fog）の有無と、その中で変わったファイル、つながっているエージェント（名前、最後に触ったファイル、黙っている秒数）を出します。窓自身は `viewer` として名乗るので、エージェントの数には入りません
+- 上の欄に、深い霧（deep fog）の有無と、その中で変わったファイル、つながっているエージェント（名前、最後に触ったファイル、黙っている秒数）、ゴースト（下）ごとの今の報告を出します。窓自身は `viewer` として名乗るので、エージェントの数には入りません
 - Markdown の ```` ```mermaid ```` のブロックと `.mmd` のファイルは、図にして描きます。mermaid.js は、描く図があるときにだけ CDN から（版は固定）読みます。`--mermaid PATH` で手元の `mermaid.min.js` を使えます
 - 起動のたびに作る合言葉（token）が URL に入っていて、それがない要求と、Host が `127.0.0.1` / `localhost` でない要求には答えません（ファイルの中身を流すため）
 
 見ている間も、エージェントの RPC はほとんど遅くなりません。窓は変わったバッファだけを読み直し（1 秒に 10 回まで）、差分は窓の側の Python で取ります。`python3 tools/kiri_view_test.py target/release/kiri --bench` で、画面つきの kiri への `edit` の往復を測ると、中央値で窓なし 124µs、窓あり 150µs でした。増えた分は、変更を知らせる相手がいるときに kiri が `changed` を作る費用で、何もしない購読者 1 つでも同じだけ増えます（145µs）。
+
+### ゴースト
+
+[tools/kiri_ghost.py](tools/kiri_ghost.py) は、目的を 1 つだけ持って `--listen` のセッションに住みつく見張り役です（#102。Python の標準ライブラリだけ）。**自分では書かず**（kiri が `ghost` の役割の書き込みを断ります）、見つけたものを `report` で知らせます。一覧は今の問題だけで、調べるたびに置き換わり、ゴーストが去れば消えます。kiri view の上の欄に、ゴーストごとに出ます。
+
+```sh
+python3 tools/kiri_ghost.py check                       # 静かになったら、保存していない中身まで含めてビルドする
+python3 tools/kiri_ghost.py check --cmd "cargo clippy --message-format short"
+python3 tools/kiri_ghost.py watch                       # 止まったエージェント、残された霧、同じファイルのエージェント
+```
+
+- **check**: 編集が 5 秒（`--quiet`）静かになると、ゴースト専用の git worktree を、作業ツリーの今の姿（コミットしていない変更と、追跡していないファイル）に kiri の保存していないバッファを重ねたものにそろえ、`--cmd`（既定は `cargo check --message-format short`）を走らせます。出力の `ファイル:行:列: …` の行が問題になります。作業ツリーにも人やエージェントのバッファにも触らず、ビルドの出力先もゴースト専用です（人の `target/` のロックを取り合いません）。worktree は使い回して変わったファイルだけを書き直し、終わるときに消します
+- **watch**: 霧の中で 2 分（`--idle`）要求を送っていないエージェント、誰もいないのに残った霧（`[fog 0]`）、同じファイルにいる 2 つ以上のエージェントを知らせます。誰がどの行を変えたかは見ません（#49）
+- deep fog の途中の不整合は問題ではないので、ゴーストは知らせるだけで、エージェントを止めたり割り込んだりはしません
+
+### 端末で様子を見る（kiri --status）
+
+`kiri --status` は、`--listen` のセッションに `viewer` としてつなぎ、ブラウザの窓と同じ様子を文字で端末に出します（#103。Ghostty の分割を並べたときの管理用のマスで動きます）。kirirc を読まず、読むだけで、変わったら描き直します。`q` で終わります。
+
+- エージェントごと（並べたマスの番号の順）に、名前、今の状態（作業中、許可を待っている、返事を待っている。Claude Code のフックで知る）、最後に触ったファイル、黙っている秒数。人を待っているものはエラーの色で描き、1 行目にその数（`!2`）を出します
+- 深い霧（`[fog]`、加わったセッションがあれば `[fog 3]`）と、その中で変わったファイル
+- ゴーストごとの今の問題
+
+```sh
+kiri --status                       # このディレクトリで動いているセッション
+kiri --status --socket /tmp/k.sock
+```
 
 Elixir（BEAM）で協働用のハブを作る案もありましたが、3 つのエージェントと人 1 人なら 1 つのソケットで足りたので、保留にしています（#7。経緯は [docs/history.md](docs/history.md)）。
 
@@ -345,7 +380,7 @@ Elixir（BEAM）で協働用のハブを作る案もありましたが、3 つ�
 - ディレクトリの一覧の木の表示（その場でディレクトリを開く）、ファイルシステムの見張り、一覧の文字を書き換えて名前を変えること
 - quickfix: ロケーションリスト（`:lmake` など）、`:cfile` `:cwindow` `:colder` `:cdo`、`]q` `[q`、`errorformat` の `%O` `%P` `%Q`、一覧の色分け。項目の行番号は、後でファイルに行を足したり消したりしても追わない（Vim は追う）
 - Git: 引数なしの `:Git` の状態の画面（`:Git` は git を実行して出力を見せるだけ）
-- Ghostty の分割（#91）: `Ctrl-W h/j/k/l` で端から Ghostty の隣の分割へ移ること、`kiri --scrollback`、入力欄でのパスの補完、伏せ字の入力（パスワードは素通しモードで打つ）、分割の大きさのオプション
+- Ghostty の分割（#91）: マスを並べていないときに、`Ctrl-W h/j/k/l` で端から Ghostty の隣の分割へ移ること、マスを並べたときの入力欄の分割の大きさの調整（作るときに 5 行ほどに縮めるだけ）、`kiri --scrollback`、入力欄でのパスの補完、伏せ字の入力（パスワードは素通しモードで打つ）、分割の大きさのオプション
 - ウィンドウごとのオプション（ウィンドウごとに持つのは `scrollbind` `cursorbind` `diff` と折りたたみのオプションだけで、`number` `wrap` `list` などは、`:setlocal` で変えても全体に効く）。`scrollopt`（いつも Neovim の既定の `ver,jump`）、`:syncbind`。`:autocmd` のほかのイベント（`BufWritePre`、`VimEnter` など。`E216` になる）。ファイルタイプごとの設定ファイル（ftplugin）はなく、Neovim が ftplugin で入れる値（YAML の `sw=2` など）は kirirc の `:autocmd` で書く（`commentstring` と、Terraform / HCL のインデントの値 `ts=2 sts=2 sw=2 et` だけは組み込みで入る）
 - `:normal` の中でのマクロの記録、`:s` の確認フラグ `c`、バッファごとのマッピング（`<buffer>`）、式のマッピング（`<expr>`）、略語（`:abbreviate`）
 - 自分自身を呼ぶマクロは 100 段まで、自分自身を呼び続けるマッピングは 10 万回の展開で `E223` にして止める（Vim は `Ctrl-C` を押すまで続ける）

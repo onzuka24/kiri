@@ -108,6 +108,10 @@ pub struct Settings {
     /// The languages of `:help`, the first first (#94): `ja,en` when the
     /// locale's variables say Japanese, else `en,ja`.
     pub helplang: String,
+    /// The cells of the Ghostty grid (#103, `builtin::grid`): rows split by
+    /// `/`, `c` an agent (Claude Code or a shell), `k` this kiri, `s` the
+    /// status, `g` the ghost. kiri only; `cccc/kksg`.
+    pub ghosttygrid: String,
     /// The global values of the options each buffer has its own copy of:
     /// what a new buffer starts with.
     pub buf: BufOpts,
@@ -290,6 +294,7 @@ impl Default for Settings {
             diagramtext: String::new(),
             imageprotocol: "auto".into(),
             helplang: helplang_default(),
+            ghosttygrid: "cccc/kksg".into(),
             buf: BufOpts::default(),
             win: Default::default(),
         }
@@ -316,7 +321,7 @@ pub const ALL: &[&str] = &[
     "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks", "showagents",
     "makeprg", "errorformat", "lint", "signcolumn", "termguicolors", "imeauto", "imerestore", "imeabc", "imecmd",
     "autoread", "humor", "gaslight", "brainfog", "openprg", "diagramprg", "diagramtext", "imageprotocol",
-    "helplang",
+    "helplang", "ghosttygrid",
 ];
 
 /// A set of options that `:set` arguments can be applied to.
@@ -358,6 +363,13 @@ pub trait Options {
                         "clipboard" | "cb" if v.split(',').any(|x| !matches!(x, "" | "unnamed" | "unnamedplus")) => return Err(format!("E474: Invalid argument: {a}")),
                         "signcolumn" | "scl" if !matches!(v, "auto" | "yes" | "no") => return Err(format!("E474: Invalid argument: {a}")),
                         "imageprotocol" if !matches!(v, "auto" | "kitty" | "none") => return Err(format!("E474: Invalid argument: {a}")),
+                        // A build without the grid takes any value (one kirirc for all).
+                        #[cfg(feature = "ghostty")]
+                        "ghosttygrid" => {
+                            if let Err(e) = crate::builtin::grid::parse(v) {
+                                return Err(format!("E474: Invalid argument: {a} ({e})"));
+                            }
+                        }
                         _ => {}
                     }
                     *s = v.to_string();
@@ -461,6 +473,7 @@ impl Options for Settings {
             "diagramtext" => ("diagramtext", Opt::Str(&mut self.diagramtext)),
             "imageprotocol" => ("imageprotocol", Opt::Str(&mut self.imageprotocol)),
             "helplang" | "hlg" => ("helplang", Opt::Str(&mut self.helplang)),
+            "ghosttygrid" => ("ghosttygrid", Opt::Str(&mut self.ghosttygrid)),
             _ => return None,
         })
     }

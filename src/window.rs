@@ -1124,7 +1124,7 @@ impl Editor {
     }
 
     /// Screen cell of the active window's cursor.
-    fn cursor_screen(&self) -> (usize, usize) {
+    pub(crate) fn cursor_screen(&self) -> (usize, usize) {
         let r = self.win_rect(self.win);
         let b = self.buf();
         let gw = gutter_width(b, &self.set, self.wins[self.win_idx(self.win)].fold_width());
@@ -1207,7 +1207,12 @@ impl Editor {
                 for _ in 0..n {
                     match self.neighbor(c) {
                         Some(id) => self.goto_win(id),
-                        None => break,
+                        None => {
+                            // On to the next cell of a Ghostty grid (#103).
+                            #[cfg(feature = "ghostty")]
+                            crate::builtin::grid::edge(self, c);
+                            break;
+                        }
                     }
                 }
             }
