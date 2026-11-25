@@ -46,6 +46,8 @@ pub mod quickfix;
 // `kiri --status`, the status cell of the Ghostty grid (#103).
 #[cfg(feature = "ghostty")]
 pub mod status;
+#[cfg(feature = "toggles")]
+pub mod toggles;
 
 /// The Ex commands of the features a build can leave out: the feature,
 /// whether it is built, Vim's commands (name, shortest abbreviation) and
@@ -63,6 +65,7 @@ const GATED: &[Gated] = &[
     ("preview", cfg!(feature = "preview"), &[], &["Preview"]),
     ("ghostty", cfg!(feature = "ghostty"), &[], &["Ghostty", "GhosttyRun", "GhosttyLog", "Claude", "GhosttyGridClose"]),
     ("help", cfg!(feature = "help"), &[("help", 1)], &[]),
+    ("toggles", cfg!(feature = "toggles"), &[], &["Toggles"]),
     ("quickfix", cfg!(feature = "quickfix"), &[("cc", 2), ("cnext", 2), ("cNext", 2), ("cprevious", 2), ("crewind", 2), ("clist", 2), ("cfirst", 4), ("clast", 3), ("copen", 4), ("cclose", 3), ("make", 3)], &[]),
 ];
 

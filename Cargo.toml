@@ -22,7 +22,7 @@ serde_json = "1"
 # Vim built without it; options are still accepted, so one kirirc fits any
 # build.
 [features]
-default = ["explorer", "finder", "git", "diff", "quickfix", "gaslight", "brainfog", "fogofwar", "ime", "preview", "diagram", "image", "help", "ghostty"]
+default = ["explorer", "finder", "git", "diff", "quickfix", "gaslight", "brainfog", "fogofwar", "ime", "preview", "diagram", "image", "help", "ghostty", "toggles"]
 explorer = []          # #14 directory listings (:Explore, :Lexplore)
 finder = []            # #33 finding files and buffers in a popup (:Files, :Buffers)
 git = ["diff"]         # #15 :Git, :Gread, :Gwrite, :Git blame, :Gdiffsplit
@@ -37,6 +37,7 @@ diagram = []           # #36 Mermaid diagrams drawn by an external program (:Dia
 image = []             # #34 images: the image buffer, gx, pictures in the terminal (Ghostty, Kitty)
 ghostty = []           # #91 programs in a Ghostty split, typed to from kiri's input line (:Ghostty, :Claude)
 help = []              # #94 the help in Japanese and English (:help, the RPC help), doc/ja and doc/en
+toggles = []           # #43 the switches: a popup (:Toggles), the RPC's toggles / toggle and toggled
 
 [profile.release]
 lto = true

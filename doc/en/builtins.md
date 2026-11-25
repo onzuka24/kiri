@@ -68,6 +68,19 @@ directory, or the buffers. Letters narrow it (in order, not next to each
 other), `<C-n>` and `<C-p>` choose, `<CR>` opens, `<Esc>` closes. No default
 keys: map them in the kirirc (`nmap <Space>f <Plug>(kiri-find-files)`).
 
+## Switches
+
+### `:Toggles` `<Plug>(kiri-toggles)`
+
+What can be turned on and off, in a popup with a check mark on the ones that
+are on: the fog (`:Fog`, `:FogOfWar`, `'deepfog'`), the Markdown preview of
+the window, and boolean options (`'number'`, `'list'`, `'wrap'`,
+`'hlsearch'`, `'lint'`, `'humor'`, ...). Typing narrows the list as in
+`:Files`; `<CR>` turns the chosen one over as typing its command does, and the
+list stays open; `<Esc>` closes it. No default key: map it in the kirirc
+(`nmap <Space>o <Plug>(kiri-toggles)`). Programs read and turn the same
+switches through the RPC (`rpc-toggles`).
+
 ## Quickfix and lint
 
 ### `'lint'`

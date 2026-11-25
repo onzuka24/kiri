@@ -949,6 +949,12 @@ pub fn doc(ed: &Editor, id: usize) -> Option<&Doc> {
     ed.preview.0.iter().find(|p| p.buf == id).map(|p| &p.doc)
 }
 
+/// Whether the current window has a preview, or is one: what `:Preview`
+/// would close (the switches of #43).
+pub fn here(ed: &Editor) -> bool {
+    ed.preview.0.iter().any(|p| p.win == ed.win || p.src_win == ed.win)
+}
+
 /// `:Preview`.
 pub fn ex(ed: &mut Editor, name: &str, arg: &str) -> Option<Result<(), String>> {
     (name == "Preview").then(|| if arg.is_empty() { toggle(ed) } else { Err("Preview: takes no argument".into()) })

@@ -75,6 +75,8 @@ nnoremap <leader>E <Cmd>Lexplore<CR>
 " Narrow down files and buffers
 nmap <leader>ff <Plug>(kiri-find-files)
 nmap <leader>fb <Plug>(kiri-find-buffers)
+" The switches (fog, preview, options) in a list, turned with <CR>
+nmap <leader>o <Plug>(kiri-toggles)
 " Open or close the Markdown preview
 nmap <leader>m <Plug>(kiri-preview)
 " Git

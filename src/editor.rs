@@ -1008,6 +1008,12 @@ impl Editor {
             }
             return;
         }
+        #[cfg(feature = "toggles")]
+        if key == Key::Builtin(crate::key::Builtin::Toggles) {
+            self.pending.clear();
+            crate::builtin::toggles::open(self);
+            return;
+        }
         #[cfg(feature = "brainfog")]
         if key == Key::Enter && self.pending.is_empty() && crate::builtin::brainfog::enter(self) {
             return;

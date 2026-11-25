@@ -201,6 +201,17 @@ to join carries on with it.
 matches give their names (`matches`); no topic gives the contents. English
 unless `lang` says otherwise (the user's `'helplang'` is not read).
 
+### `rpc-toggles` `rpc-toggle`
+
+The switches of `:Toggles`. `toggles` lists them: `name`, `label`, `kind`
+(`option` for an option of `:set`, `command` for a state a command brings,
+as `:Fog`), the `command` that turns it, and whether it is `on`.
+`{"name": "fog", "on": true}` turns one on (`false` off, no `on` over) as
+typing its command does, and answers its state after. A subscriber
+(`rpc-subscribe`) hears `toggled` when a switch turns, by a key, a command
+or another connection: `changed` names the ones that turned, `toggles` is the
+list as it is now.
+
 ## The MCP tools
 
 `plugin/kiri_mcp.py` is a bridge between an MCP client (Claude Code) and

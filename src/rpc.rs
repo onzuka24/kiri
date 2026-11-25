@@ -389,6 +389,11 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
         #[cfg(not(feature = "help"))]
         "help" => Err(RpcError::new(400, "help is not in this build of kiri (feature help)".to_string())),
         "agents" => Ok(json!({"agents": []})),
+        // The switches (#43): listed, and one turned.
+        #[cfg(feature = "toggles")]
+        "toggles" | "toggle" => crate::builtin::toggles::rpc(ed, method, p).map_err(|(c, m)| RpcError::new(c, m)),
+        #[cfg(not(feature = "toggles"))]
+        "toggles" | "toggle" => Err(RpcError::new(400, format!("{method} is not in this build of kiri (feature toggles)"))),
         // The Ghostty grid (#103): its cells, and moving between them.
         #[cfg(feature = "ghostty")]
         "grid" => crate::builtin::grid::rpc(ed, p).map_err(|e| RpcError::new(400, e)),

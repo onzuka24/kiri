@@ -38,7 +38,7 @@ pub const COMMANDS: &[&str] = &[
     // kiri's own.
     "BrainFog", "Buffers", "Claude", "Diagram", "Ex[plore]", "Files", "Fog", "FogOfWar", "G", "Gaslight", "Gdiffsplit", "Ghostty",
     "GhosttyGridClose", "GhosttyLog", "GhosttyRun", "Git", "Gread",
-    "Gvdiffsplit", "Gwrite", "Lex[plore]", "Listen", "Preview",
+    "Gvdiffsplit", "Gwrite", "Lex[plore]", "Listen", "Preview", "Toggles",
 ];
 
 pub fn expand_tilde(s: &str) -> String {
@@ -408,6 +408,10 @@ impl Editor {
         }
         #[cfg(feature = "preview")]
         if let Some(res) = crate::builtin::preview::ex(self, &name, &arg) {
+            return res;
+        }
+        #[cfg(feature = "toggles")]
+        if let Some(res) = crate::builtin::toggles::ex(self, &name, &arg) {
             return res;
         }
         #[cfg(feature = "ghostty")]

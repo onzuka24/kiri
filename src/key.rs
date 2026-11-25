@@ -89,6 +89,9 @@ pub enum Builtin {
     /// `CTRL-]` in the help: the topic under the cursor (#94).
     #[cfg(feature = "help")]
     HelpFollow,
+    /// The switches in a popup (#43).
+    #[cfg(feature = "toggles")]
+    Toggles,
 }
 
 impl Builtin {
@@ -136,6 +139,8 @@ impl Builtin {
         (Builtin::GridShell, "kiri-grid-shell"),
         #[cfg(feature = "help")]
         (Builtin::HelpFollow, "kiri-help-follow"),
+        #[cfg(feature = "toggles")]
+        (Builtin::Toggles, "kiri-toggles"),
     ];
 
     pub fn name(self) -> &'static str {

@@ -305,7 +305,8 @@ fn draw_popup(f: &mut Frame, pal: &Palette, p: &crate::popup::Popup) {
                 f.put(x, y, " ", sel);
             }
         }
-        f.text_until(x0 + 2, y, &fit_tail(&p.items[i], bw - 4), st, x0 + bw - 1);
+        let item = if p.tail { fit_tail(&p.items[i], bw - 4) } else { fit_head(&p.items[i], bw - 4) };
+        f.text_until(x0 + 2, y, &item, st, x0 + bw - 1);
     }
     let yb = y0 + bh - 1;
     line(f, yb, "└", "─", "┘");
@@ -334,6 +335,25 @@ fn fit_tail(s: &str, width: usize) -> String {
         out.push(c);
     }
     std::iter::once('…').chain(out.into_iter().rev()).collect()
+}
+
+/// `s` in `width` columns: whole if it fits, else its start and `…`.
+fn fit_head(s: &str, width: usize) -> String {
+    if s.width() <= width {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut used = 1;
+    for c in s.chars() {
+        let cw = char_width(c, 0, 1).max(1);
+        if used + cw > width {
+            break;
+        }
+        used += cw;
+        out.push(c);
+    }
+    out.push('…');
+    out
 }
 
 /// Draw one window (text, status line, separator) into its rectangle.
