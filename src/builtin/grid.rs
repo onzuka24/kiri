@@ -220,12 +220,14 @@ pub fn open_script(tty: &str, l: &Layout, shrink: u32) -> String {
             if shrink > 0 {
                 s.push_str(&format!("\tperform action \"resize_split:down,{shrink}\" on {}\n", vars[i]));
             }
-            out.push(format!("(id of {}) & tab & (id of i{i})", vars[i]));
+            // `tab` and `linefeed` would be Ghostty's words here (`tab` is a
+            // class of its dictionary): the characters by their codes.
+            out.push(format!("(id of {}) & (character id 9) & (id of i{i})", vars[i]));
         } else {
             out.push(format!("(id of {})", vars[i]));
         }
     }
-    s.push_str(&format!("\tfocus t\n\treturn {}\nend tell\n", out.join(" & linefeed & ")));
+    s.push_str(&format!("\tfocus t\n\treturn {}\nend tell\n", out.join(" & (character id 10) & ")));
     s
 }
 
@@ -656,7 +658,7 @@ mod tests {
                 "\tperform action \"resize_split:down,300\" on p6",
             ]
         );
-        assert!(s.ends_with("\tfocus t\n\treturn (id of p1) & tab & (id of i0) & linefeed & (id of p3) & tab & (id of i1) & linefeed & (id of p2) & tab & (id of i2) & linefeed & (id of p4) & tab & (id of i3) & linefeed & (id of t) & linefeed & (id of p5) & linefeed & (id of p6) & tab & (id of i6)\nend tell\n"), "{s}");
+        assert!(s.ends_with("\tfocus t\n\treturn (id of p1) & (character id 9) & (id of i0) & (character id 10) & (id of p3) & (character id 9) & (id of i1) & (character id 10) & (id of p2) & (character id 9) & (id of i2) & (character id 10) & (id of p4) & (character id 9) & (id of i3) & (character id 10) & (id of t) & (character id 10) & (id of p5) & (character id 10) & (id of p6) & (character id 9) & (id of i6)\nend tell\n"), "{s}");
         // kiri on top or on the right: the new split goes the other way.
         let made = |spec| open_script("/dev/x", &parse(spec).unwrap(), 0).lines().filter(|x| x.contains("split")).map(str::to_string).collect::<Vec<_>>();
         assert_eq!(made("k/c"), vec!["\tset p1 to split t direction down", "\tset i1 to split p1 direction down"]);
