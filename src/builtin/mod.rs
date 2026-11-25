@@ -165,6 +165,8 @@ mod tests {
         let mut e = crate::editor::Editor::new();
         assert_eq!(e.exec_ex("Fog"), Err("Fog is not in this build of kiri (feature fogofwar)".into()));
         assert_eq!(e.exec_ex("FogOfWar"), Err("FogOfWar is not in this build of kiri (feature fogofwar)".into()));
+        // One kirirc for every build (#106).
+        assert_eq!(e.exec_ex("set fogfocus=5"), Ok(()));
     }
 
     /// Without diff mode, `do` is an unknown key (it deletes nothing) and
