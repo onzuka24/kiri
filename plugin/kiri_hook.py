@@ -44,8 +44,14 @@ again in the same cell goes on in the same file. The session's file keeps
 how far the record was written (`log <offset> <section>`), so only what
 is new is added; then kiri is told the file (`log`), to read it again if
 it is open.
+
+At SessionStart, in a repository where kiri keeps its files
+(`<git dir>/kiri/`, the fog's pull requests, #123), the branch is brought
+up to its upstream when a pull request was merged (#133): `kiri_fog_pr.py
+sync --log` runs in the background, as `git fetch` may take longer than
+the hook's time.
 """
-import json, os, sys
+import json, os, subprocess, sys
 
 PERMISSION = ("permission_prompt", "elicitation_dialog")
 GUIDE = ("This session shares a kiri editor with a person (socket {}). Read and change files with the kiri tools "
@@ -71,6 +77,21 @@ def state_of(event):
     return None
 
 
+def sync_later(cwd):
+    """Start `kiri_fog_pr.py sync --log` in the repository at `cwd`, without
+    waiting, if kiri keeps its files there (#133)."""
+    try:
+        p = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
+                           capture_output=True, text=True, timeout=1)
+        if p.returncode != 0 or not os.path.isdir(os.path.join(p.stdout.strip(), "kiri")):
+            return
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kiri_fog_pr.py")
+        subprocess.Popen([sys.executable, script, "sync", "--log"], cwd=cwd, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def last_file(session_id):
     """Where the last state of a session is kept, or None."""
     sid = "".join(c for c in str(session_id or "") if c.isalnum() or c in "-_")
@@ -91,6 +112,8 @@ def main():
     if state is None:
         return
     name = event.get("hook_event_name")
+    if name == "SessionStart":
+        sync_later(event.get("cwd") or os.getcwd())
     # The file: the state on the first line, then `guided` once GUIDE was
     # given, and how far the log got (#113).
     last, guided, was = last_file(event.get("session_id")), False, []

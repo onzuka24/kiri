@@ -5,7 +5,7 @@ A bare repository stands for GitHub's, and a stand-in `gh` on PATH records
 what it is asked. The fog runs on a real `kiri --embed` through the bridge,
 as a team's leader would run it. Exits 1 if a check fails.
 """
-import json, os, shutil, subprocess, sys, tempfile
+import json, os, shutil, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KIRI = os.path.abspath(shutil.which(sys.argv[1]) or sys.argv[1])
@@ -197,6 +197,85 @@ sys.path.insert(0, os.path.join(ROOT, "plugin"))
 from kiri_fog_pr import files_of  # noqa: E402
 two = "--- a/x.sql\n+++ b/x.sql\n@@ -1,2 +0,0 @@\n--- comment\n-++ two\n--- a/y\n+++ b/y\n@@ -0,0 +1 @@\n+y\n"
 check("a removed `-- ` line is not the next file", [(o, n, len(h)) for o, n, h in files_of(two)], [("a/x.sql", "b/x.sql", 3), ("a/y", "b/y", 2)])
+
+# ---- sync: after a merge, the same changes in the working tree (#133) -------
+remote2 = os.path.join(work, "remote2.git")
+sh("git", "init", "-q", "--bare", "-b", "main", remote2)
+mine = os.path.join(work, "mine")
+sh("git", "clone", "-q", remote2, mine)
+os.chdir(mine)
+for name, text in {"a.py": "a = 1\n", "b.py": "b = 1\n", "g.py": "g = 1\n"}.items():
+    open(name, "w").write(text)
+sh("git", "add", ".")
+sh("git", "commit", "-q", "-m", "first")
+sh("git", "push", "-q", "-u", "origin", "main")
+first = sh("git", "rev-parse", "HEAD").stdout.strip()
+r = fog_pr("sync")
+check("sync with nothing new", (r.returncode, r.stdout.strip()), (0, "main is up to date with origin/main"))
+# Here: a.py as the merged pull request has it (made from this working
+# tree, #123), g.py changed further, a new file. Elsewhere: b.py gone, e.py
+# new, g.py changed.
+open("a.py", "w").write("a = 2\n")
+open("g.py", "w").write("g = 'mine'\n")
+open("n.py", "w").write("n = 1\n")
+theirs = os.path.join(work, "theirs2")
+sh("git", "clone", "-q", remote2, theirs)
+open(os.path.join(theirs, "a.py"), "w").write("a = 2\n")
+open(os.path.join(theirs, "g.py"), "w").write("g = 2\n")
+open(os.path.join(theirs, "e.py"), "w").write("e = 1\n")
+os.remove(os.path.join(theirs, "b.py"))
+sh("git", "add", "-A", cwd=theirs)
+sh("git", "commit", "-q", "-m", "merged", cwd=theirs)
+sh("git", "push", "-q", "origin", "main", cwd=theirs)
+merged = sh("git", "rev-parse", "HEAD", cwd=theirs).stdout.strip()
+check("git pull would refuse", sh("git", "pull", "-q").returncode != 0, True)
+r = fog_pr("sync")
+check("sync", (r.returncode, r.stderr), (0, ""))
+check("sync says what it did", r.stdout.strip(), f"main: {first[:9]}..{merged[:9]} from origin/main, 4 file(s): 1 were so in the working tree already, "
+      "2 brought up; changed here too, the working tree's kept (see git diff): g.py")
+check("HEAD moved", sh("git", "rev-parse", "HEAD").stdout.strip(), merged)
+check("the working tree keeps its own", sh("git", "status", "--short").stdout.splitlines(), [" M g.py", "?? n.py"])
+check("the files", (open("a.py").read(), os.path.exists("b.py"), open("e.py").read(), open("g.py").read()), ("a = 2\n", False, "e = 1\n", "g = 'mine'\n"))
+# Not brought up: a commit of its own, the index, a branch with no upstream.
+open(os.path.join(theirs, "a.py"), "w").write("a = 3\n")
+sh("git", "commit", "-q", "-am", "later", cwd=theirs)
+sh("git", "push", "-q", "origin", "main", cwd=theirs)
+sh("git", "add", "n.py")
+r = fog_pr("sync")
+check("not with the index changed", (r.stdout.strip(), sh("git", "rev-parse", "HEAD").stdout.strip()), ("main: the index has changes, nothing changed", merged))
+sh("git", "commit", "-q", "-m", "mine")
+r = fog_pr("sync")
+check("not with a commit of its own", (r.stdout.strip(), open("a.py").read()), ("main has commits that origin/main has not: nothing changed (pull by hand)", "a = 2\n"))
+sh("git", "reset", "-q", merged)   # (n.py untracked again)
+sh("git", "switch", "-q", "-c", "loose")
+check("not on a branch with no upstream", fog_pr("sync").stdout.strip(), "loose has no upstream: nothing to bring up")
+# `start` brings it up first, and says so only then.
+sh("git", "switch", "-q", "main")
+r = fog_pr("start", "--title", "Sync", "--branch", "fog/s")
+check("start syncs first", (r.returncode, r.stdout.startswith("sync: main: "), open("a.py").read()), (0, True, "a = 3\n"))
+r = fog_pr("drop")
+r = fog_pr("start", "--title", "Sync again", "--branch", "fog/s2")
+check("start says nothing of an up-to-date branch", (r.returncode, r.stdout.startswith("branch: fog/s2")), (0, True))
+fog_pr("drop")
+
+# ---- the SessionStart hook runs sync, where kiri keeps its files ------------
+HOOK = os.path.join(ROOT, "plugin", "kiri_hook.py")
+open(os.path.join(theirs, "a.py"), "w").write("a = 4\n")
+sh("git", "commit", "-q", "-am", "for the hook", cwd=theirs)
+sh("git", "push", "-q", "origin", "main", cwd=theirs)
+plain = os.path.join(work, "plain")   # a repository kiri never wrote in
+sh("git", "clone", "-q", remote2, plain)
+sh("git", "reset", "-q", "--hard", "HEAD~1", cwd=plain)
+for cwd in (plain, mine):
+    subprocess.run([sys.executable, HOOK], input=json.dumps({"hook_event_name": "SessionStart", "session_id": "s1", "cwd": cwd}),
+                   capture_output=True, text=True, cwd=cwd)
+log = os.path.join(mine, ".git", "kiri", "sync.log")
+for _ in range(100):
+    if os.path.exists(log):
+        break
+    time.sleep(0.1)
+check("the hook brings it up, in the background", (os.path.exists(log) and "from origin/main" in open(log).read(), open("a.py").read()), (True, "a = 4\n"))
+check("not where kiri keeps no files", (os.path.exists(os.path.join(plain, ".git", "kiri")), open(os.path.join(plain, "a.py")).read()), (False, "a = 3\n"))
 
 shutil.rmtree(work, ignore_errors=True)
 print(f"{len(failures)} failure(s)" if failures else "all passed")
