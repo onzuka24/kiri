@@ -6,7 +6,7 @@ a screen (a PTY) and `--listen`, and joins it with two bridges, as two agents
 would; a bridge given neither finds that session (the plugin's way, #80).
 Exits 1 if a check fails.
 """
-import json, os, pty, select, shutil, socket, statistics, subprocess, sys, tempfile, threading, time
+import glob, json, os, pty, select, shutil, socket, statistics, subprocess, sys, tempfile, threading, time
 
 KIRI = os.path.abspath(shutil.which(sys.argv[1]) or sys.argv[1])
 BRIDGE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugin", "kiri_mcp.py")
@@ -39,6 +39,7 @@ work = tempfile.mkdtemp(prefix="kmcp-")   # the socket is named relative to it: 
 os.chdir(work)
 # Sessions announce themselves under the state directory: a private one.
 os.environ["XDG_STATE_HOME"] = os.path.join(work, "state")
+os.environ.pop("KIRI_SOCKET", None)   # given by a kiri this runs under (#108): not ours
 SESSIONS = os.path.join(work, "state", "kiri", "sessions")
 
 # ---- 0. the plugin's bridge starts nothing until a tool is called (#80) ---
@@ -46,7 +47,13 @@ lazy = Client("--kiri", KIRI)
 lazy.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
 lazy.send("tools/list")
 check("no editor before the first call", subprocess.run(["pgrep", "-P", str(lazy.p.pid)], capture_output=True, text=True).stdout, "")
-check("no session here: a private kiri", lazy.tool("kiri_agents")[0], "only you: this editor is private to you (--embed)")
+# ... and says so once, with the first result (#112).
+text = lazy.tool("kiri_agents")[0]
+check("no session here: a private kiri, and the first result says so",
+      (text.startswith("only you: this editor is private to you (--embed)\n\n"), f"No shared kiri session for {os.getcwd()}: using a private kiri." in text),
+      (True, True))
+check("said only once", lazy.tool("kiri_agents")[0], "only you: this editor is private to you (--embed)")
+check("the buffers say private", lazy.tool("kiri_list_buffers")[0].splitlines()[-1].startswith("session: private to you"), True)
 check("now there is one", bool(subprocess.run(["pgrep", "-P", str(lazy.p.pid)], capture_output=True, text=True).stdout), True)
 lazy.close()
 
@@ -165,8 +172,22 @@ os.makedirs("sub", exist_ok=True)
 json.dump({"socket": "/nonexistent.sock", "cwd": work, "pid": 999999, "started": 0}, open(os.path.join(SESSIONS, "999999.json"), "w"))
 found = subprocess.Popen([sys.executable, BRIDGE, "--kiri", "/nonexistent"], cwd="sub", stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 found.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "kiri_list_buffers", "arguments": {}}}) + "\n"); found.stdin.flush()
-check("found the session", json.loads(found.stdout.readline())["result"]["content"][0]["text"].splitlines()[-1], f"on screen: {os.path.realpath('s.py')}")
+check("found the session", json.loads(found.stdout.readline())["result"]["content"][0]["text"].splitlines()[-2:],
+      [f"on screen: {os.path.realpath('s.py')}", f"session: shared (socket {os.path.join(os.path.realpath(work), 'k.sock')})"])
 found.stdin.close(); found.wait(timeout=5)
+# KIRI_SOCKET (#108) comes before the search: here from a directory no
+# session works in, and with no word of a private kiri.
+def session_of(cwd, given):
+    p = subprocess.Popen([sys.executable, BRIDGE, "--kiri", "/nonexistent"], cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                         env=dict(os.environ, KIRI_SOCKET=given))
+    p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "kiri_list_buffers", "arguments": {}}}) + "\n"); p.stdin.flush()
+    text = json.loads(p.stdout.readline())["result"]["content"][0]["text"]
+    p.stdin.close(); p.wait(timeout=5)
+    return text.splitlines()[-1]
+check("KIRI_SOCKET first", session_of("/", os.path.join(work, "k.sock")), f"session: shared (socket {os.path.join(work, 'k.sock')})")
+# A socket left by a kiri that died (nobody answers): looked for by directory.
+dead = socket.socket(socket.AF_UNIX); dead.bind("dead.sock"); dead.close()
+check("a dead KIRI_SOCKET is passed over", session_of("sub", os.path.join(work, "dead.sock")), f"session: shared (socket {os.path.join(os.path.realpath(work), 'k.sock')})")
 check("a gone session's file is removed", sorted(os.listdir(SESSIONS)), [f"{pid}.json"])
 # Who is here (#81): both agents, by name; A was last at s.py, B nowhere yet.
 b.tool("kiri_list_buffers")
@@ -192,7 +213,7 @@ a.tool("kiri_read", path="s.py"); b.tool("kiri_replace", path="s.py", old_text="
 text, err = a.tool("kiri_write", path="s.py", content="wiped\n")
 check("a write after someone else's change is refused", ("changed after you last read it" in text, err), (True, True))
 b.tool("kiri_replace", path="s.py", old_text="gamma = 31", new_text="gamma = 30")
-check("the screen still shows s.py", a.tool("kiri_list_buffers")[0].splitlines()[-1], f"on screen: {os.path.realpath('s.py')}")
+check("the screen still shows s.py", a.tool("kiri_list_buffers")[0].splitlines()[-2], f"on screen: {os.path.realpath('s.py')}")
 a.tool("kiri_save", path="s.py"); a.tool("kiri_save", path="other.txt")
 check("the session's file", open("s.py").read(), "alpha = 10\nbeta = 200\ngamma = 30\n")
 check("the other file", open("other.txt").read(), "hello\n")
@@ -396,9 +417,12 @@ FAKE = ["/bin/sh", os.path.join(work, "fake", "claude")]
 env = dict(os.environ, PY=sys.executable, HOOK=HOOK, BRIDGE=BRIDGE, KIRI_CELL="c2")
 def ev(name, sid="s-1", **kw):
     return {"session_id": sid, "cwd": work, "hook_event_name": name, **kw}
-def hook_alone(event):
-    r = subprocess.run([sys.executable, HOOK], input=event if isinstance(event, str) else json.dumps(event), capture_output=True, text=True)
+def hook_alone(event, env=None):
+    r = subprocess.run([sys.executable, HOOK], input=event if isinstance(event, str) else json.dumps(event), capture_output=True, text=True, env=env)
     return r.returncode, r.stdout, r.stderr
+sys.path.insert(0, os.path.dirname(HOOK))
+from kiri_hook import GUIDE, clock, log_path, one_line, write_log
+GUIDED = GUIDE.format(os.path.join(os.path.realpath(work), "h.sock"))
 check("no kiri here: the hook says nothing and exits 0", hook_alone(ev("UserPromptSubmit", sid="s-0", prompt="hi")), (0, "", ""))
 check("not JSON: nothing, and 0", hook_alone("{oops"), (0, "", ""))
 open("h.py", "w").write("x = 1\n")
@@ -416,11 +440,25 @@ def ask(method, **params):
     return r.get("result", r)
 claude = subprocess.Popen(FAKE + ["hooks"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
 def hook(name, **kw):
+    """What the hook printed (it goes into the conversation), then its exit code."""
     claude.stdin.write(json.dumps(ev(name, **kw)) + "\n"); claude.stdin.flush()
-    return claude.stdout.readline().strip()   # anything the hook printed would come first
+    said = []
+    while not said or not said[-1].startswith("exit "):
+        said.append(claude.stdout.readline().strip())
+    return "\n".join(said)
 def mine():
     return [(a["state"], a["session_id"], a["cell"], a["connection"]) for a in ask("agents")["agents"] if a.get("claude_pid") == claude.pid]
-check("SessionStart: waiting for a prompt, before any bridge", (hook("SessionStart", source="startup"), mine()), ("exit 0", [("reply", "s-1", "c2", None)]))
+check("SessionStart: waiting for a prompt, before any bridge; told to use kiri", (hook("SessionStart", source="startup"), mine()),
+      (GUIDED + "\nexit 0", [("reply", "s-1", "c2", None)]))
+# A session started before kiri (s-0 above): told at its next prompt, once.
+check("told at the first prompt that finds kiri", hook("UserPromptSubmit", sid="s-0", prompt="again"), GUIDED + "\nexit 0")
+check("and not again", hook("UserPromptSubmit", sid="s-0", prompt="more"), "exit 0")
+w = ev("SessionStart", sid="s-9", cwd="/")
+given = dict(os.environ, KIRI_SOCKET=os.path.join(work, "h.sock"))
+check("KIRI_SOCKET first", hook_alone(w, env=given)[:2], (0, GUIDE.format(os.path.join(work, "h.sock")) + "\n"))
+hook_alone(dict(w, hook_event_name="SessionEnd"), env=given)   # run under a real Claude Code, the state went to its pid
+check("elsewhere, nothing", hook_alone(w), (0, "", ""))
+check("a dead KIRI_SOCKET: nothing", hook_alone(w, env=dict(os.environ, KIRI_SOCKET=os.path.join(work, "dead.sock"))), (0, "", ""))
 for name, kw, want in [
     ("UserPromptSubmit", {"prompt": "go"}, "working"),
     ("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "ls"}}, "permission"),
@@ -449,7 +487,55 @@ rows = br.tool("kiri_agents")[0].splitlines()
 check("kiri_agents: the states", (rows[0], sorted(r.split("\t")[0::3] for r in rows[1:])),
       ("2 agent(s) connected now:", [["(Claude Code c2)", "waiting for the person's next prompt"], ["b1 (you)", "waiting for the person to allow a tool"]]))
 br.close()
+check("a compacted conversation is told again", hook("SessionStart", source="compact"), GUIDED + "\nexit 0")
 check("SessionEnd: forgotten", (hook("SessionEnd", reason="exit"), mine()), ("exit 0", []))
+# The conversation written into the project (#113): only with 'claudelog',
+# only what is new, and an open log is read again.
+REC = os.path.join(work, "rec.jsonl")
+def said(*entries):
+    with open(REC, "a") as f:
+        for e in entries:
+            f.write(json.dumps(e) + "\n")
+said({"type": "user", "timestamp": "2026-11-25T05:30:00Z", "message": {"role": "user", "content": "fix the test"}},
+     {"type": "assistant", "timestamp": "2026-11-25T05:30:05Z", "message": {"model": "claude-x", "content": [
+         {"type": "thinking", "thinking": "hmm"}, {"type": "text", "text": "Looking."},
+         {"type": "tool_use", "name": "Bash", "input": {"command": "cargo test " + "x" * 300}}]}},
+     {"type": "user", "timestamp": "2026-11-25T05:30:09Z", "message": {"role": "user", "content": [{"type": "tool_result", "content": "ok"}]}},
+     {"type": "assistant", "isSidechain": True, "message": {"content": [{"type": "text", "text": "a subagent"}]}})
+hook("Stop", sid="s-4", transcript_path=REC)
+check("'claudelog' off: nothing in the project", os.path.exists(os.path.join(work, ".kiri")), False)
+ask("ex", cmd="silent! set claudelog")
+hook("PermissionRequest", sid="s-4", transcript_path=REC, tool_name="Bash")
+logs = glob.glob(os.path.join(work, ".kiri", "claude", "*", "*.md"))
+check("one log, by session outside a grid", [os.path.basename(p) for p in logs], ["session-s-4.md"])
+LOG = logs[0] if logs else os.path.join(work, "none")
+first = open(LOG).read() if logs else ""
+check("the log so far", first.split("\n", 1)[1:], ["\n- session: `s-4`\n- model: `claude-x`\n\n## 人 (" + clock({"timestamp": "2026-11-25T05:30:00Z"}) + ")\n\nfix the test\n\n"
+      "## Claude (" + clock({"timestamp": "2026-11-25T05:30:05Z"}) + ")\n\nLooking.\n\n- `Bash` " + one_line({"command": "cargo test " + "x" * 300}) + "\n"])
+check("a tool's input cut on one line", len(one_line({"command": "x" * 300})), 200)
+ask("open", path=LOG)
+said({"type": "assistant", "timestamp": "2026-11-25T05:30:12Z", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"file_path": "a.rs"}},
+                                                                                         {"type": "text", "text": "Done."}]}})
+open(REC, "a").write('{"type": "user", "message": {"content": "half')   # being written: not yet
+hook("Stop", sid="s-4", transcript_path=REC)
+now = open(LOG).read()
+check("only what is new is added", now[len(first):], "- `Read` {\"file_path\": \"a.rs\"}\n\nDone.\n")
+check("the open log read again", ask("get_text", path=LOG)["text"] + "\n", now)
+open(REC, "a").write(' written"}}\n')
+said({"type": "user", "isCompactSummary": True, "message": {"content": "This session is being continued"}},
+     {"type": "user", "message": {"content": "<task-notification>\n<status>completed</status>\n</task-notification>\nand this"}})
+hook("SessionEnd", sid="s-4", transcript_path=REC, reason="exit")
+rest = open(LOG).read()[len(now):]
+check("SessionEnd: the rest, without Claude Code's own words", (rest.startswith("\n## 人 ("), rest.count("## 人"), "half written" in rest, "and this" in rest, "<" in rest or "continued" in rest),
+      (True, 2, True, True, False))
+os.environ["KIRI_CELL"] = "2"
+check("in a cell of the grid: by the grid's time and the cell",
+      os.path.relpath(log_path({"session_id": "s-5"}, {"dir": "/d", "grid": 1764051000}), "/d"), time.strftime("%Y-%m-%d-%H%M", time.localtime(1764051000)) + "/cell-2.md")
+grid_log = {"dir": os.path.join(work, "g"), "grid": 1764051000}
+again = [write_log({"session_id": s, "transcript_path": REC}, grid_log, None)[0] for s in ("s-5", "s-6")]
+check("Claude started again in the cell: the same file, a heading each", (again[0] == again[1], open(again[0]).read().count("# Claude Code ")), (True, 2))
+del os.environ["KIRI_CELL"]
+ask("ex", cmd="set noclaudelog")
 # What a hook costs: Claude Code runs PostToolUse after every tool.
 def timed(name, n=10, **kw):
     ts = []

@@ -25,12 +25,31 @@ tools/kiri_mcp_test.py).
 
 With no kiri session for the directory, or one that cannot be reached, it
 says nothing and exits 0: Claude Code without kiri goes on as before.
-Nothing is ever written to standard output (Claude Code would add what
-SessionStart and UserPromptSubmit print to the conversation).
+
+What SessionStart and UserPromptSubmit print goes into the conversation,
+so only one thing is ever printed (#112): when a shared kiri is found, a
+short note telling Claude to edit through the kiri tools (`GUIDE`). It is
+printed at SessionStart (a new conversation, or one cleared or compacted),
+else at the first UserPromptSubmit that finds kiri (kiri started after
+Claude Code), and the session's file keeps that it was.
+
+With 'claudelog' set in that kiri (#113), the conversation is written into
+the project as Markdown, from Claude Code's own record (`transcript_path`):
+when an answer is done (Stop), when a tool waits to be allowed, and at
+SessionEnd; never after each tool. kiri's answer to `agent_state` says
+where (null when the option is off, so nothing is written): under its
+`dir`, `<when the grid was laid>/cell-<KIRI_CELL>.md` for a session in a
+cell of kiri's grid, else `<date>/session-<id>.md`. A session started
+again in the same cell goes on in the same file. The session's file keeps
+how far the record was written (`log <offset> <section>`), so only what
+is new is added; then kiri is told the file (`log`), to read it again if
+it is open.
 """
 import json, os, sys
 
 PERMISSION = ("permission_prompt", "elicitation_dialog")
+GUIDE = ("This session shares a kiri editor with a person (socket {}). Read and change files with the kiri tools "
+         "(mcp__plugin_kiri_kiri__*), not Read/Edit/Write: the person sees your edits as you make them, and edits are not clobbered.")
 
 
 def state_of(event):
@@ -71,28 +90,40 @@ def main():
     state = state_of(event)
     if state is None:
         return
-    last = last_file(event.get("session_id"))
+    name = event.get("hook_event_name")
+    # The file: the state on the first line, then `guided` once GUIDE was
+    # given, and how far the log got (#113).
+    last, guided, was = last_file(event.get("session_id")), False, []
     if last:
         try:
+            with open(last) as f:
+                was = f.read().split("\n")
             if state == "ended":
                 os.remove(last)
-            else:
-                with open(last) as f:
-                    was = f.read()
-                if state == was and event.get("hook_event_name") == "PostToolUse":
-                    return   # still at work: nothing to say
         except OSError:
             pass
-        if state != "ended":
+        if was and state == was[0] and name == "PostToolUse":
+            return   # still at work: nothing to say
+        guided = "guided" in was[1:]
+    logged = next((w for w in was[1:] if w.startswith("log ")), None)
+
+    def keep():
+        if last and state != "ended":
             try:
                 os.makedirs(os.path.dirname(last), exist_ok=True)
                 with open(last, "w") as f:
-                    f.write(state)
+                    f.write(state + ("\nguided" if guided else "") + ("\n" + logged if logged else ""))
             except OSError:
                 pass
+    if name == "SessionStart":
+        guided = False   # a new conversation: whatever was said is gone
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from kiri_mcp import claude_pid, connect_unix, find_session
     sock = find_session(event.get("cwd") or os.getcwd())
+    if sock and not guided and name in ("SessionStart", "UserPromptSubmit"):
+        print(GUIDE.format(os.path.abspath(sock)))
+        guided = True
+    keep()
     pid = sock and claude_pid()
     if not pid:
         return
@@ -102,10 +133,136 @@ def main():
         s = connect_unix(sock)
         s.settimeout(1)
         s.sendall((json.dumps({"id": 1, "method": "agent_state", "params": params}) + "\n").encode())
-        s.makefile("r", encoding="utf-8").readline()   # the answer: kiri has it
+        answer = s.makefile("r", encoding="utf-8").readline()   # kiri has it
+        log = (json.loads(answer or "{}").get("result") or {}).get("log")
+        if log and (name in ("Stop", "SessionEnd") or state == "permission"):
+            path, now = write_log(event, log, logged)
+            if now != logged:
+                logged = now
+                keep()
+            if path:
+                params["log"] = path
+                s.sendall((json.dumps({"id": 2, "method": "agent_state", "params": params}) + "\n").encode())
+                s.makefile("r", encoding="utf-8").readline()
         s.close()
-    except OSError:
+    except (OSError, ValueError, AttributeError):
         pass
+
+
+def safe(s):
+    """`s` as a piece of a file name."""
+    return "".join(c for c in str(s or "") if c.isalnum() or c in "-_.").lstrip(".") or "x"
+
+
+def log_path(event, log):
+    """The file of this session's conversation under kiri's `log` answer."""
+    import time
+    cell = os.environ.get("KIRI_CELL")
+    if cell and log.get("grid"):
+        return os.path.join(log["dir"], time.strftime("%Y-%m-%d-%H%M", time.localtime(log["grid"])), f"cell-{safe(cell)}.md")
+    return os.path.join(log["dir"], time.strftime("%Y-%m-%d"), f"session-{safe(event.get('session_id'))[:8]}.md")
+
+
+def clock(entry, form="%H:%M"):
+    """The local time of a record's entry."""
+    import datetime
+    try:
+        t = datetime.datetime.fromisoformat(str(entry.get("timestamp")).replace("Z", "+00:00"))
+    except ValueError:
+        t = datetime.datetime.now()
+    return t.astimezone().strftime(form)
+
+
+def one_line(value, width=200):
+    """A tool's input on one line, cut at `width`."""
+    s = json.dumps(value, ensure_ascii=False)
+    return s if len(s) <= width else s[:width - 1] + "…"
+
+
+def render(entries, section, first):
+    """Markdown for the record's `entries`, after a log that ended in
+    `section` ("", "person", "claude" or "tool"); `first`: the session's
+    start, with a heading. Returns the text and the section it ends in.
+    The person's words and Claude's go as they are, a tool call as its
+    name and input on one line; tool results, thinking, subagents' and
+    Claude Code's own entries are left out."""
+    import re
+    out = []
+    talk = [e for e in entries if e.get("type") in ("user", "assistant") and isinstance(e.get("message"), dict)
+            and not any(e.get(k) for k in ("isSidechain", "isMeta", "isCompactSummary", "isVisibleInTranscriptOnly"))]
+    if first and talk:
+        model = next((e["message"].get("model") for e in talk if e["type"] == "assistant" and e["message"].get("model")), None)
+        out.append(f"# Claude Code {clock(talk[0], '%Y-%m-%d %H:%M')}\n\n- session: `{first}`\n" + (f"- model: `{model}`\n" if model else ""))
+        section = ""
+    for e in talk:
+        msg = e["message"]
+        content = msg.get("content")
+        parts = [{"type": "text", "text": content}] if isinstance(content, str) else content if isinstance(content, list) else []
+        if e.get("type") == "user":
+            texts = (str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("type") == "text")
+            texts = (re.sub(r"(?s)<(task-notification|system-reminder)>.*?</\1>", "", t).strip() for t in texts)
+            said = "\n\n".join(t for t in texts if t)
+            if said:   # else tool results
+                out.append(f"\n## 人 ({clock(e)})\n\n{said}\n")
+                section = "person"
+        elif e.get("type") == "assistant":
+            for p in parts:
+                if not isinstance(p, dict):
+                    continue
+                text = str(p.get("text") or "").strip() if p.get("type") == "text" else None
+                tool = p.get("type") == "tool_use"
+                if not text and not tool:
+                    continue
+                if section not in ("claude", "tool"):
+                    out.append(f"\n## Claude ({clock(e)})\n")
+                if tool:
+                    out.append(("" if section == "tool" else "\n") + f"- `{p.get('name')}` {one_line(p.get('input'))}\n")
+                    section = "tool"
+                else:
+                    out.append(f"\n{text}\n")
+                    section = "claude"
+    return "".join(out), section
+
+
+def write_log(event, log, logged):
+    """Add what is new in the session's record to its log. Returns the
+    log's path (None when nothing was added) and the new `log ...` line of
+    the session's file."""
+    record = event.get("transcript_path")
+    if not record or not isinstance(log, dict) or not log.get("dir"):
+        return None, logged
+    try:
+        offset, section = (logged or "log 0 ").split(" ", 2)[1:]
+        offset = int(offset)
+    except ValueError:
+        offset, section = 0, ""
+    with open(record, "rb") as f:
+        if offset > os.fstat(f.fileno()).st_size:
+            offset, section = 0, ""   # not the record it was
+        f.seek(offset)
+        data = f.read()
+    data = data[:data.rfind(b"\n") + 1]   # whole lines: the last may be half written
+    entries = []
+    for line in data.splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict):
+            entries.append(e)
+    text, section = render(entries, section, offset == 0 and (event.get("session_id") or "?"))
+    line = f"log {offset + len(data)} {section}"
+    path = log_path(event, log)
+    if not text:
+        return None, line
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        if f.tell() == 0:
+            text = text.lstrip("\n")
+        elif text.startswith("#"):
+            text = "\n" + text   # a session started again in the cell
+        f.write(text)
+    return path, line
 
 
 if __name__ == "__main__":

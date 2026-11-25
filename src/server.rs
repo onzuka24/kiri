@@ -51,12 +51,14 @@ pub fn register_session(sock: &std::path::Path) -> Option<PathBuf> {
 }
 
 /// The socket of the session for directory `cwd`, as the MCP bridge finds
-/// it (`find_session` in `plugin/kiri_mcp.py`): of the sessions working in
-/// it or in a directory above it, the closest, then the newest. A session
-/// whose socket does not answer (killed, its file left) is skipped; the
-/// bridge removes such files, this does not.
+/// it (`find_session` in `plugin/kiri_mcp.py`): `KIRI_SOCKET` if it answers
+/// (the kiri that started this program, #108), else of the sessions working
+/// in it or in a directory above it, the closest, then the newest. A
+/// session whose socket does not answer (killed, its file left) is skipped;
+/// the bridge removes such files, this does not.
 pub fn find_session(cwd: &std::path::Path) -> Option<PathBuf> {
-    find_session_in(&crate::undo::state_dir().join("sessions"), cwd)
+    let mine = std::env::var_os("KIRI_SOCKET").filter(|s| !s.is_empty()).map(PathBuf::from);
+    mine.filter(|s| connect(s).is_ok()).or_else(|| find_session_in(&crate::undo::state_dir().join("sessions"), cwd))
 }
 
 pub fn find_session_in(dir: &std::path::Path, cwd: &std::path::Path) -> Option<PathBuf> {
@@ -166,6 +168,146 @@ pub fn spawn_listener<T: Send + 'static>(
     Ok(made)
 }
 
+/// A socket this kiri listens on, and its session's file: what to remove
+/// when it quits (`end`).
+pub struct Listening {
+    path: PathBuf,
+    made: SocketId,
+    session: Option<PathBuf>,
+}
+
+impl Listening {
+    pub fn end(self) {
+        remove_socket(&self.path, self.made);
+        if let Some(f) = self.session {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+}
+
+/// Listen on `path` (absolute), for those looking by directory too
+/// (`register_session`), and give it to what this kiri starts from now on
+/// in `KIRI_SOCKET` (#108). Setting the variable with threads about is
+/// safe as long as only Rust reads it (std locks the environment); C code
+/// reading it (`getenv`) at the same time could see it torn.
+pub fn listen<T: Send + 'static>(path: &std::path::Path, tx: Sender<T>, wrap: fn(Request) -> T) -> io::Result<Listening> {
+    let made = spawn_listener(path.to_path_buf(), tx, wrap)?;
+    let session = register_session(path);
+    std::env::set_var("KIRI_SOCKET", path);
+    Ok(Listening { path: path.to_path_buf(), made, session })
+}
+
+fn uid() -> u32 {
+    extern "C" {
+        fn getuid() -> u32;
+    }
+    // SAFETY: getuid cannot fail and touches no memory of ours.
+    unsafe { getuid() }
+}
+
+/// Where `:Listen` makes its socket when given no path (#108): `<pid>.sock`
+/// in `kiri/` under `$TMPDIR` (on macOS each user's own), else in
+/// `/tmp/kiri-<uid>/` (no `$TMPDIR`, or the path too long for a socket).
+/// The directory is made for this user alone; one that others may enter is
+/// refused: whoever reaches the socket can run commands as this user.
+pub fn auto_socket() -> Result<PathBuf, String> {
+    let name = format!("{}.sock", std::process::id());
+    let tmp = std::env::var_os("TMPDIR").filter(|t| !t.is_empty()).map(|t| PathBuf::from(t).join("kiri"));
+    let dir = tmp.filter(|d| d.join(&name).as_os_str().len() < 100).unwrap_or_else(|| PathBuf::from(format!("/tmp/kiri-{}", uid())));
+    private_dir(&dir)?;
+    Ok(dir.join(name))
+}
+
+/// Make `dir` (mode 0700), or make sure that it is this user's and no one
+/// else's.
+fn private_dir(dir: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(dir);
+    let m = std::fs::symlink_metadata(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if !m.is_dir() || m.uid() != uid() || m.mode() & 0o077 != 0 {
+        return Err(format!("{}: not a directory of yours alone: kiri does not put its socket there", dir.display()));
+    }
+    Ok(())
+}
+
+impl Editor {
+    /// `:Listen [path]` (#108): listen on `path` (made absolute), or on
+    /// `auto_socket` without one. Already listening, it is that socket
+    /// (and an error with another path). Needs the screen's loop.
+    pub fn listen(&mut self, path: Option<&str>) -> Result<PathBuf, String> {
+        if let Some(s) = &self.socket {
+            return match path {
+                Some(p) if std::env::current_dir().map(|d| d.join(p)).ok().as_ref() != Some(s) => Err(format!("Listen: already listening on {}", s.display())),
+                _ => Ok(s.clone()),
+            };
+        }
+        let Some(start) = self.listener.as_mut() else {
+            return Err("Listen: only kiri with a screen listens (not --embed or --headless)".into());
+        };
+        let p = match path {
+            Some(p) => std::env::current_dir().map_err(|e| e.to_string())?.join(crate::ex::expand_tilde(p)),
+            None => auto_socket()?,
+        };
+        start(&p)?;
+        self.socket = Some(p.clone());
+        Ok(p)
+    }
+}
+
+/// `kiri {files}` run by a program a listening kiri started (`KIRI_SOCKET`,
+/// #108): the files open in that kiri, the first one in its window, and
+/// this one waits until none of them is in a window there (`:q`, `:bd`),
+/// or that kiri ends; so it can be `git commit`'s editor. `s` is connected
+/// to it, at `sock`. `line`: `+N`.
+pub fn remote(s: std::os::unix::net::UnixStream, sock: &std::path::Path, files: &[PathBuf], line: Option<usize>) -> io::Result<()> {
+    let mut r = BufReader::new(s.try_clone()?);
+    let mut w = s;
+    let mut n = 0;
+    let mut call = |method: &str, params: Value| -> io::Result<Value> {
+        n += 1;
+        writeln!(w, "{}", json!({"id": n, "method": method, "params": params}))?;
+        let mut l = String::new();
+        loop {
+            l.clear();
+            if r.read_line(&mut l)? == 0 {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the kiri ended"));
+            }
+            let v: Value = serde_json::from_str(&l).unwrap_or_default();
+            if v["id"] == json!(n) {
+                return match v.get("error") {
+                    Some(e) => Err(io::Error::other(e["message"].as_str().unwrap_or("error").to_string())),
+                    None => Ok(v["result"].clone()),
+                };
+            }
+        }
+    };
+    call("hello", json!({"name": format!("kiri {}", std::process::id()), "role": "viewer"}))?;
+    let here = std::env::current_dir()?;
+    let there = PathBuf::from(call("state", json!({}))?["cwd"].as_str().unwrap_or_default());
+    let paths: Vec<PathBuf> = files.iter().map(|f| here.join(f)).collect();
+    // The first file last, to be the one in the window.
+    for (k, p) in paths.iter().enumerate().rev() {
+        let shown = p.strip_prefix(&there).unwrap_or(p);
+        call("open", json!({"path": shown, "focus": k == 0}))?;
+    }
+    if let Some(l) = line {
+        call("ex", json!({"cmd": l.to_string()}))?;
+    }
+    eprintln!("kiri: opened in the kiri at {}; waiting for it to close them there (Ctrl-C to stop)", sock.display());
+    let same = |a: &std::path::Path, b: &std::path::Path| a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y);
+    loop {
+        // The kiri ended (or broke): nothing more to wait for.
+        let Ok(st) = call("state", json!({})) else { return Ok(()) };
+        let open = st["buffers"].as_array().into_iter().flatten().any(|b| {
+            b["shown"] == json!(true) && b["path"].as_str().is_some_and(|bp| paths.iter().any(|p| same(&there.join(bp), p)))
+        });
+        if !open {
+            return Ok(());
+        }
+        thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
 /// One connection as it is now (#81). Nothing of its past is kept: when
 /// it goes, it is forgotten (#49).
 pub struct Conn {
@@ -216,6 +358,57 @@ fn alive(pid: u32) -> bool {
     const ESRCH: i32 = 3; // the same on macOS and Linux
     // SAFETY: signal 0 sends nothing; it only asks whether the process is there.
     pid > 0 && pid <= i32::MAX as u32 && (unsafe { kill(pid as i32, 0) } == 0 || io::Error::last_os_error().raw_os_error() != Some(ESRCH))
+}
+
+/// Where the hooks write the Claude Code logs (#113), for the answer of
+/// `agent_state`: null with 'claudelog' off; else the directory, and for a
+/// session in a cell of the grid this kiri opened, when the grid was
+/// opened (the hook names the grid's directory after it, in local time).
+fn log_answer(ed: &Editor, in_cell: bool) -> Value {
+    if !ed.set.claudelog {
+        return Value::Null;
+    }
+    let dir = std::env::current_dir().unwrap_or_default().join(".kiri").join("claude");
+    #[cfg(feature = "ghostty")]
+    let grid = ed.ghostty.grid.table.as_ref().filter(|_| in_cell).map(|t| t.opened);
+    #[cfg(not(feature = "ghostty"))]
+    let grid: Option<u64> = {
+        let _ = in_cell;
+        None
+    };
+    json!({"dir": dir.display().to_string(), "grid": grid})
+}
+
+/// A Claude Code log the hook just wrote to (#113): read it again if it is
+/// open with no changes (one undo step). A window whose cursor was on its
+/// last line stays on the last line, as `tail -f`; one scrolled up to read
+/// stays where it is.
+fn follow_log(ed: &mut Editor, path: &std::path::Path) {
+    let Some(i) = ed.bufs.iter().position(|b| b.path.as_deref().is_some_and(|p| crate::editor::same_file(p, path))) else { return };
+    if ed.bufs[i].modified() {
+        return;
+    }
+    let Ok((new, _)) = crate::buffer::Buffer::open(path) else { return };
+    if new.text == ed.bufs[i].text {
+        return;
+    }
+    let last = ed.bufs[i].last_line();
+    let (active, cur) = (ed.win, ed.cur);
+    let mine = |w: &crate::window::Window| w.id != active && w.buf == i && w.view.cursor.line == last;
+    let tails: Vec<usize> = ed.wins.iter().chain(ed.tabs.iter().flat_map(|t| t.wins.iter())).filter(|w| mine(w)).map(|w| w.id).collect();
+    let here = cur == i && ed.bufs[i].cursor.line == last;
+    ed.external_edit_in(i, move |b| b.read_again(new));
+    let end = crate::buffer::Pos::new(ed.bufs[i].last_line(), 0);
+    for w in ed.wins.iter_mut().chain(ed.tabs.iter_mut().flat_map(|t| t.wins.iter_mut())).filter(|w| tails.contains(&w.id)) {
+        w.view.cursor = end;
+        w.view.want_dirty = true;
+    }
+    if here {
+        ed.bufs[i].cursor = end;
+        ed.bufs[i].want_dirty = true;
+    }
+    // Every window of this tab page scrolls to its cursor.
+    ed.sync_layout();
 }
 
 /// Answers requests and notifies subscribers when the buffer changes, or
@@ -270,7 +463,9 @@ impl Hub {
     /// `agent_state` from a Claude Code hook (#104): the session's state
     /// replaces the one before; `ended` forgets it. The same state again
     /// (`PostToolUse` after each tool) changes nothing and tells nobody.
-    fn agent_state(&mut self, p: &Value) -> Result<Value, String> {
+    /// With `log`, the hook wrote that Claude Code log (#113), which is read
+    /// again; the answer says where the logs go (`log_answer`).
+    fn agent_state(&mut self, ed: &mut Editor, p: &Value) -> Result<Value, String> {
         let pid = p.get("claude_pid").and_then(Value::as_u64).filter(|&n| n > 0 && n <= i32::MAX as u64);
         let Some(pid) = pid.map(|n| n as u32) else { return Err("claude_pid: the pid of the claude process".to_string()) };
         let state = p.get("state").and_then(Value::as_str).unwrap_or("");
@@ -291,7 +486,10 @@ impl Hub {
         // Sessions whose `claude` is gone (it crashed, or was killed before
         // `SessionEnd`) go too.
         self.prune();
-        Ok(json!({}))
+        if let Some(log) = p.get("log").and_then(Value::as_str) {
+            follow_log(ed, std::path::Path::new(log));
+        }
+        Ok(json!({"log": log_answer(ed, p.get("cell").is_some_and(Value::is_string))}))
     }
 
     /// Forget the Claude Code sessions whose process is gone.
@@ -356,7 +554,7 @@ impl Hub {
                 if let Some(c) = self.conns.get_mut(&conn) {
                     c.viewer = true;
                 }
-                self.agent_state(&params)
+                self.agent_state(ed, &params)
             }
             "report" if !ghost => Err("report is for a ghost (hello with role ghost)".to_string()),
             "report" => report_items(&params).map(|items| {
@@ -709,6 +907,89 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// `:Listen` (#108): its directory is the user's alone, and it listens
+    /// once.
+    #[test]
+    fn listen_later() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("kiri-listen-later-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mine = dir.join("mine");
+        private_dir(&mine).unwrap();
+        assert_eq!(std::fs::metadata(&mine).unwrap().permissions().mode() & 0o777, 0o700);
+        private_dir(&mine).unwrap();
+        let open = dir.join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(private_dir(&open).unwrap_err().contains("not a directory of yours alone"));
+        std::fs::write(dir.join("file"), "").unwrap();
+        assert!(private_dir(&dir.join("file")).is_err());
+        let auto = auto_socket().unwrap();
+        assert_eq!(auto.file_name().unwrap().to_string_lossy(), format!("{}.sock", std::process::id()));
+        assert!(auto.as_os_str().len() < 100);
+        let mut ed = Editor::new();
+        assert_eq!(ed.listen(None).unwrap_err(), "Listen: only kiri with a screen listens (not --embed or --headless)");
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let a = asked.clone();
+        ed.listener = Some(Box::new(move |p: &std::path::Path| {
+            a.lock().unwrap().push(p.to_path_buf());
+            Ok(())
+        }));
+        let sock = dir.join("k.sock");
+        assert_eq!(ed.exec_ex(&format!("Listen {}", sock.display())), Ok(()));
+        assert_eq!(ed.msg, Some((format!("listening on {}", sock.display()), false)));
+        assert_eq!(ed.listen(None), Ok(sock.clone()));
+        assert_eq!(ed.listen(Some("other.sock")).unwrap_err(), format!("Listen: already listening on {}", sock.display()));
+        assert_eq!(*asked.lock().unwrap(), vec![sock]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `kiri {file}` under `KIRI_SOCKET` (#108): the file opens in that
+    /// kiri, and the caller waits until it is in no window there.
+    #[test]
+    fn remote_waits_till_closed() {
+        let dir = std::env::temp_dir().join(format!("kiri-remote-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (sock, file) = (dir.join("k.sock"), dir.join("msg.txt"));
+        std::fs::write(&file, "hello\n").unwrap();
+        let (tx, rx) = mpsc::channel::<Request>();
+        spawn_listener(sock.clone(), tx, |r| r).unwrap();
+        thread::spawn(move || {
+            let mut ed = Editor::new();
+            let mut hub = Hub::default();
+            for req in rx {
+                hub.handle(&mut ed, req);
+            }
+        });
+        let (s, f) = (sock.clone(), file.clone());
+        let waiting = thread::spawn(move || remote(connect(&s).unwrap(), &s, &[f], Some(1)));
+        let mut c = BufReader::new(connect(&sock).unwrap());
+        let mut ask = |method: &str, params: Value| -> Value {
+            writeln!(c.get_mut(), "{}", json!({"id": 1, "method": method, "params": params})).unwrap();
+            let mut l = String::new();
+            c.read_line(&mut l).unwrap();
+            serde_json::from_str::<Value>(&l).unwrap()["result"].clone()
+        };
+        let shown = |st: &Value| st["buffers"].as_array().unwrap().iter().any(|b| b["path"].as_str().is_some_and(|p| p.ends_with("msg.txt")) && b["shown"] == json!(true));
+        let t = Instant::now();
+        while !shown(&ask("state", json!({}))) {
+            assert!(t.elapsed().as_secs() < 5, "never opened");
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        thread::sleep(std::time::Duration::from_millis(400));
+        assert!(!waiting.is_finished(), "it waits while the file is in a window");
+        ask("ex", json!({"cmd": "bd"}));
+        let t = Instant::now();
+        while !waiting.is_finished() {
+            assert!(t.elapsed().as_secs() < 5, "still waiting after :bd");
+            thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(waiting.join().unwrap().is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// One request from connection `conn`, straight to the hub; the result.
     fn ask(hub: &mut Hub, ed: &mut Editor, conn: usize, method: &str, params: Value) -> Value {
         let (tx, rx) = mpsc::channel();
@@ -891,7 +1172,8 @@ mod tests {
         };
         heard(&mut hub, &ed);
         // SessionStart: waiting for a prompt, before the bridge connects.
-        assert_eq!(state(&mut hub, &mut ed, me, "reply"), json!({}));
+        // 'claudelog' is off: no log to write (#113).
+        assert_eq!(state(&mut hub, &mut ed, me, "reply"), json!({"log": null}));
         assert_eq!((ed.agents, ed.waiting), (1, 1));
         assert!(heard(&mut hub, &ed));
         let rows = agents(&mut hub, &mut ed);
@@ -938,5 +1220,64 @@ mod tests {
         assert_eq!(agents(&mut hub, &mut ed).len(), 1);
         assert!(hub.claudes.is_empty());
         assert!(heard(&mut hub, &ed));
+    }
+
+    /// The Claude Code logs (#113): where they go, in the answer of
+    /// `agent_state` ('claudelog' on, the grid's time for a session in a
+    /// cell), and a log the hook wrote is read again when it is open with no
+    /// changes, a window at its last line staying at the last line.
+    #[test]
+    fn claude_logs() {
+        let dir = std::env::temp_dir().join(format!("kiri-claudelog-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("cell-1.md");
+        std::fs::write(&log, "# a\nb\n").unwrap();
+        let mut ed = Editor::new();
+        ed.resize(30, 12);
+        let mut hub = Hub::default();
+        hub.handle(&mut ed, Request::Open(9));
+        let me = std::process::id();
+        let state = |hub: &mut Hub, ed: &mut Editor, more: Value| {
+            let mut p = json!({"claude_pid": me, "session_id": "s1", "state": "reply", "cell": "1"});
+            p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            ask(hub, ed, 9, "agent_state", p)
+        };
+        assert_eq!(state(&mut hub, &mut ed, json!({})), json!({"log": null}));
+        ed.run_ex("set claudelog");
+        let r = state(&mut hub, &mut ed, json!({}));
+        let want = std::env::current_dir().unwrap().join(".kiri/claude");
+        assert_eq!(r["log"]["dir"], json!(want.display().to_string()));
+        assert_eq!(r["log"]["grid"], Value::Null, "no grid open");
+        #[cfg(feature = "ghostty")]
+        {
+            ed.ghostty.grid.table = Some(crate::builtin::grid::Table { layout: crate::builtin::grid::parse("kc").unwrap(), ids: Vec::new(), claude: true, last: None, opened: 1764051000 });
+            assert_eq!(state(&mut hub, &mut ed, json!({}))["log"]["grid"], 1764051000);
+            assert_eq!(state(&mut hub, &mut ed, json!({"cell": null}))["log"]["grid"], Value::Null, "not in a cell");
+        }
+        // Open in two windows: one at the last line, one above it.
+        ed.run_ex(&format!("e {}", log.display()));
+        ed.run_ex("split");
+        ed.feed_str("G");
+        let other = ed.wins.iter().find(|w| w.id != ed.win).unwrap().id;
+        std::fs::write(&log, "# a\nb\nc\nd\n").unwrap();
+        state(&mut hub, &mut ed, json!({"log": log.display().to_string()}));
+        assert_eq!(ed.buf().contents(), "# a\nb\nc\nd\n");
+        assert!(!ed.buf().modified());
+        assert_eq!(ed.buf().cursor.line, 3, "at the last line: follows");
+        assert_eq!(ed.win_state(other).1.cursor.line, 0, "above it: stays");
+        // One undo step.
+        ed.feed_str("u");
+        assert_eq!(ed.buf().contents(), "# a\nb\n");
+        ed.feed_str("<C-r>");
+        // With changes, it is not read again.
+        ed.feed_str("ggx");
+        std::fs::write(&log, "# a\nb\nc\nd\ne\n").unwrap();
+        state(&mut hub, &mut ed, json!({"log": log.display().to_string()}));
+        assert_eq!(ed.buf().contents(), " a\nb\nc\nd\n");
+        // A file that is not open is not opened.
+        let n = ed.bufs.len();
+        state(&mut hub, &mut ed, json!({"log": dir.join("cell-2.md").display().to_string()}));
+        assert_eq!(ed.bufs.len(), n);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

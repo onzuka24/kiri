@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 /// Wakes the screen's loop from another thread (`Editor::waker`).
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
+/// Listens on a socket (`Editor::listener`).
+pub type Listener = Box<dyn FnMut(&Path) -> Result<(), String> + Send>;
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
@@ -153,6 +155,13 @@ pub struct Editor {
     /// There is a screen (the terminal UI): what the deep fog shows when
     /// it clears goes there. False for `--embed` and `--headless`.
     pub has_screen: bool,
+    /// The socket this kiri listens on (`--listen`, `:Listen`, #108),
+    /// which the programs it starts get in `KIRI_SOCKET`.
+    pub socket: Option<PathBuf>,
+    /// Starts listening on a socket (`server::Editor::listen`): given by
+    /// the screen's loop, which takes what comes through it. None without
+    /// a screen.
+    pub listener: Option<Listener>,
     /// The agents connected to this session now (`server::Hub`, #81).
     pub agents: usize,
     /// Of the Claude Code sessions, those waiting for the person: to allow
@@ -350,6 +359,8 @@ impl Editor {
             tabs: vec![crate::tabpage::Tab::current()],
             tab: 0,
             has_screen: false,
+            socket: None,
+            listener: None,
             file_marks: std::collections::HashMap::new(),
             agents: 0,
             waiting: 0,
@@ -1158,6 +1169,15 @@ impl Editor {
                 let older = cmd.act == Act::Earlier;
                 let seq = self.buf().undo.seq_by_count(if older { -(n as i64) } else { n as i64 });
                 self.undo_goto(seq, older);
+            }
+            // In the input line of a Ghostty grid's cell, the editing kiri's (#103).
+            #[cfg(feature = "ghostty")]
+            Act::TabNext | Act::TabPrev if self.ghostty.grid.peer.is_some() => {
+                let name = if cmd.act == Act::TabNext { "tabnext" } else { "tabprevious" };
+                let ex = cmd.count.map_or(name.to_string(), |c| format!("{name} {c}"));
+                if let Some(Err(e)) = crate::builtin::grid::elsewhere(self, &ex) {
+                    self.error(e);
+                }
             }
             Act::TabNext => self.tab_next(cmd.count),
             Act::TabPrev => self.tab_prev(cmd.count),

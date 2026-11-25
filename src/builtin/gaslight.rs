@@ -171,13 +171,7 @@ pub(crate) fn check(ed: &mut Editor, i: usize) {
     }
     let n = lines(changed(&d.text, &new.text));
     if !modified && ed.set.autoread {
-        ed.external_edit_in(i, move |b| {
-            b.crlf = new.crlf;
-            b.disk = new.disk;
-            b.set_rope(new.text);
-            b.empty = new.empty;
-            b.mark_saved();
-        });
+        ed.external_edit_in(i, move |b| b.read_again(new));
         let s = ed.set.humor(format!("\"{name}\" shifted in the fog: read again ({n})"), format!("\"{name}\" changed on disk and was read again ({n})"));
         ed.info(s);
         return;

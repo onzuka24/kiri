@@ -84,10 +84,12 @@ pub fn state(ed: &Editor) -> Value {
         "cursor": {"line": b.cursor.line, "col": b.cursor.col},
         "message": ed.msg.as_ref().map(|(m, err)| json!({"text": m, "error": err})),
         "pending": ed.pending_display(),
-        "buffers": ed.bufs.iter().map(|b| json!({
+        "buffers": ed.bufs.iter().enumerate().map(|(i, b)| json!({
             "path": b.path.as_ref().map(|p| p.display().to_string()),
             "modified": b.modified(),
             "version": b.version,
+            // In a window of some tab page (what `kiri {file}` waits on, #108).
+            "shown": i == ed.cur || ed.shown_elsewhere(i),
         })).collect::<Vec<_>>(),
         "window": ed.win,
         // The tab page shown (from 1) and how many there are; `windows` are
@@ -445,6 +447,12 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
                 return Ok(done(ed, i, p));
             }
             ed.open(Path::new(str_param(p, "path")?))?;
+            // `focus`: Ghostty's focus to this kiri's terminal (`kiri {file}`
+            // typed in a split, #108).
+            #[cfg(feature = "ghostty")]
+            if p.get("focus").and_then(Value::as_bool).unwrap_or(false) {
+                crate::builtin::ghostty::focus_self(ed);
+            }
             Ok(state(ed))
         }
         "save" => {

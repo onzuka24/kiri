@@ -26,8 +26,11 @@ const USAGE: &str = "usage: kiri [options] [+N] [file ...]
   -l, --listen <sock>  interactive UI plus JSON-lines RPC on a Unix socket
                     (made there; a file at that path is never replaced)
   --status          show the agents, the fog and the ghosts of a session
-  --socket <sock>   the session for --status and --input-for (default: the one for this directory)
+  --socket <sock>   the session for --status and --input-for
+                    (default: $KIRI_SOCKET, else the one for this directory)
   --input-for <id>  be the input line of a Ghostty grid's cell, sending to split <id>
+  --new             a kiri of its own: with $KIRI_SOCKET (in a split of a kiri),
+                    `kiri {files}` opens them in that kiri and waits till they close
   -h, --help        show this help
   -V, --version     show version";
 
@@ -55,6 +58,16 @@ struct Args {
     /// `--input-for`: the input line of a cell of the Ghostty grid (#103),
     /// sending to this split; `--socket` is the editing kiri.
     input_for: Option<String>,
+    /// An option was given (any but `+N` and `--`; `--new` says only this):
+    /// a kiri of its own, even with `KIRI_SOCKET` (#108).
+    own: bool,
+}
+
+/// Whether `kiri {files}` opens them in the kiri of `KIRI_SOCKET` (#108):
+/// files (and `+N`) only. Any option asks for a kiri of its own, those
+/// added later too (`--clean` is a test's or a script's kiri).
+fn remote_files(a: &Args) -> bool {
+    !a.files.is_empty() && !a.own
 }
 
 #[derive(Debug, PartialEq)]
@@ -78,6 +91,9 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Cli, String> {
     let mut a = Args::default();
     let mut it = argv.into_iter();
     while let Some(s) = it.next() {
+        if s.starts_with('-') && s != "--" {
+            a.own = true;
+        }
         match s.as_str() {
             "-h" | "--help" => return Ok(Cli::Print(USAGE.to_string())),
             "-V" | "--version" => return Ok(Cli::Print(version())),
@@ -99,6 +115,7 @@ fn parse_args(argv: impl IntoIterator<Item = String>) -> Result<Cli, String> {
             "--status" => a.status = true,
             "--socket" => a.socket = Some(it.next().ok_or("--socket needs a socket path")?.into()),
             "--input-for" => a.input_for = Some(it.next().ok_or("--input-for needs the id of a Ghostty split")?),
+            "--new" => {}
             "--" => a.files.extend(it.by_ref().map(PathBuf::from)),
             _ if s.starts_with('+') => a.line = Some(s[1..].parse().unwrap_or(usize::MAX)),
             _ if s.starts_with('-') && s.len() > 1 => return Err(format!("unknown option: {s}\n{USAGE}")),
@@ -229,15 +246,25 @@ fn restore_terminal() {
     let _ = terminal::disable_raw_mode();
 }
 
-fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
+/// The sockets this kiri listens on (`--listen`, `:Listen`): removed when
+/// it quits.
+type Ends = std::sync::Arc<std::sync::Mutex<Vec<server::Listening>>>;
+
+/// Let `:Listen` listen (#108): what comes through the socket goes to the
+/// screen's loop, through `tx`.
+fn listener(ed: &mut Editor, tx: &mpsc::Sender<Msg>, ends: &Ends) {
+    let (tx, ends) = (tx.clone(), ends.clone());
+    ed.listener = Some(Box::new(move |p: &std::path::Path| {
+        let l = server::listen(p, tx.clone(), Msg::Server).map_err(|e| e.to_string())?;
+        if let Ok(mut ends) = ends.lock() {
+            ends.push(l);
+        }
+        Ok(())
+    }));
+}
+
+fn run_tui(mut ed: Editor, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg>, ends: Ends) -> io::Result<()> {
     ed.has_screen = true;
-    let (tx, rx) = mpsc::channel::<Msg>();
-    let mut session = None;
-    let mut made = None;
-    if let Some(p) = &listen {
-        made = Some(server::spawn_listener(p.clone(), tx.clone(), Msg::Server)?);
-        session = server::register_session(p);
-    }
     terminal::enable_raw_mode()?;
     let mut out = io::BufWriter::with_capacity(1 << 16, io::stdout());
     execute!(out, EnterAlternateScreen, EnableBracketedPaste)?;
@@ -366,11 +393,8 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
     kiri::builtin::ghostty::quit(&mut ed);
     #[cfg(feature = "brainfog")]
     kiri::builtin::brainfog::quit(&mut ed);
-    if let (Some(p), Some(made)) = (&listen, made) {
-        server::remove_socket(p, made);
-    }
-    if let Some(f) = session {
-        let _ = std::fs::remove_file(f);
+    if let Ok(mut ends) = ends.lock() {
+        ends.drain(..).for_each(server::Listening::end);
     }
     res
 }
@@ -418,7 +442,40 @@ fn main() {
         }
         return;
     }
+    // `KIRI_SOCKET` is the socket of the kiri that started this one (#108),
+    // in one of its Ghostty splits say. `kiri {files}` there opens them in
+    // that kiri, unless it is gone. What this kiri starts (`:!`, `:make`,
+    // its own splits) is told its own socket once it listens
+    // (`server::listen`), and none before: not the one this kiri was given.
+    // Removed before any thread starts.
+    let inherited = std::env::var_os("KIRI_SOCKET").filter(|s| !s.is_empty()).map(PathBuf::from);
+    std::env::remove_var("KIRI_SOCKET");
+    let screen = !args.headless && !args.embed;
+    if screen && !io::IsTerminal::is_terminal(&io::stdout()) {
+        eprintln!("kiri: stdout is not a terminal (use --headless or --embed)");
+        std::process::exit(2);
+    }
+    if let Some(sock) = inherited.as_ref().filter(|_| remote_files(&args)) {
+        if let Ok(s) = server::connect(sock) {
+            if let Err(e) = server::remote(s, sock, &args.files, args.line) {
+                eprintln!("kiri: {}: {e}", sock.display());
+                std::process::exit(1);
+            }
+            return;
+        }
+    }
     let mut ed = Editor::new();
+    let (tx, rx) = mpsc::channel::<Msg>();
+    let ends = Ends::default();
+    if screen {
+        listener(&mut ed, &tx, &ends);
+        if let Some(p) = &args.listen {
+            if let Err(e) = ed.listen(Some(&p.to_string_lossy())) {
+                eprintln!("kiri: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     // Where the files were left (#40): only for the person at the screen,
     // and not with `--clean` (as Neovim's ShaDa).
     #[cfg(feature = "brainfog")]
@@ -438,10 +495,7 @@ fn main() {
     {
         if let Some(id) = &args.input_for {
             kiri::builtin::grid::fit_input();
-            kiri::builtin::grid::input_for(&mut ed, id, args.socket.clone(), std::env::var("KIRI_CELL").ok());
-        }
-        if let Some(p) = &args.listen {
-            ed.ghostty.grid.socket = std::env::current_dir().ok().map(|d| d.join(p));
+            kiri::builtin::grid::input_for(&mut ed, id, args.socket.clone().or(inherited), std::env::var("KIRI_CELL").ok());
         }
     }
     #[cfg(not(feature = "ghostty"))]
@@ -466,11 +520,7 @@ fn main() {
         }
         return;
     }
-    if !io::IsTerminal::is_terminal(&io::stdout()) {
-        eprintln!("kiri: stdout is not a terminal (use --headless or --embed)");
-        std::process::exit(2);
-    }
-    if let Err(e) = run_tui(ed, args.listen) {
+    if let Err(e) = run_tui(ed, tx, rx, ends) {
         eprintln!("kiri: {e}");
         std::process::exit(1);
     }
@@ -511,6 +561,21 @@ mod tests {
         assert_eq!((a.input_for.as_deref(), a.socket), (Some("A-1"), Some(PathBuf::from("/tmp/s"))));
         let a = run(&["--status", "--socket", "/tmp/s"]);
         assert!(a.status && a.socket == Some(PathBuf::from("/tmp/s")));
+    }
+
+    /// `kiri {files}` under `KIRI_SOCKET` opens them in that kiri (#108):
+    /// files and `+N` only: any option, `--new` and `--clean` too, is a kiri
+    /// of its own.
+    #[test]
+    fn files_for_the_kiri_of_kiri_socket() {
+        assert!(remote_files(&run(&["a.txt"])));
+        assert!(remote_files(&run(&["+3", "a.txt", "b.txt"])));
+        assert!(remote_files(&run(&["--", "-a.txt"])));
+        assert!(!remote_files(&run(&[])));
+        assert!(!remote_files(&run(&["+3"])));
+        for other in [&["--new", "a"][..], &["--clean", "a"], &["-u", "NONE", "a"], &["-c", "q", "a"], &["--keys", "x", "a"], &["-O", "a", "b"], &["-p", "a"], &["-u", "rc", "a"], &["--headless", "a"], &["--embed", "a"], &["-l", "s", "a"]] {
+            assert!(!remote_files(&run(other)), "{other:?}");
+        }
     }
 
     #[test]

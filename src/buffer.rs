@@ -474,6 +474,20 @@ impl Buffer {
         self.saved_crlf = self.crlf;
     }
 
+    /// Take `new`, its own file read again ('autoread', a Claude Code log
+    /// the hook wrote): its text, with no changes. Called inside
+    /// `Editor::external_edit_in`, so that it is one undo step.
+    pub fn read_again(&mut self, new: Buffer) {
+        self.crlf = new.crlf;
+        #[cfg(feature = "gaslight")]
+        {
+            self.disk = new.disk;
+        }
+        self.set_rope(new.text);
+        self.empty = new.empty;
+        self.mark_saved();
+    }
+
     // ---- geometry -------------------------------------------------------
 
     pub fn line_count(&self) -> usize {

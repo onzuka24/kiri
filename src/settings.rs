@@ -88,6 +88,11 @@ pub struct Settings {
     /// Opening a file goes back to where its cursor was when it was last
     /// closed (#40, `builtin::brainfog`). kiri only; on.
     pub brainfog: bool,
+    /// The kiri plugin's hooks write each Claude Code conversation into
+    /// `.kiri/claude/` under kiri's working directory, a file per cell of
+    /// the grid (#113). Only the answer of `agent_state` reads it. kiri
+    /// only (`silent! set …`); off.
+    pub claudelog: bool,
     /// The program that opens a file in another application (images and
     /// diagrams of the previews, #34-#36; `builtin::open_external`): a
     /// command, the path added after it. kiri only; `open` on macOS,
@@ -289,6 +294,7 @@ impl Default for Settings {
             humor: true,
             gaslight: true,
             brainfog: true,
+            claudelog: false,
             openprg: if cfg!(target_os = "macos") { "open" } else { "xdg-open" }.into(),
             diagramprg: "mmdc -i %i -o %o".into(),
             diagramtext: String::new(),
@@ -320,7 +326,7 @@ pub const ALL: &[&str] = &[
     "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir", "timeout", "timeoutlen", "softtabstop", "smarttab", "list", "listchars", "clipboard",
     "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks", "showagents",
     "makeprg", "errorformat", "lint", "signcolumn", "termguicolors", "imeauto", "imerestore", "imeabc", "imecmd",
-    "autoread", "humor", "gaslight", "brainfog", "openprg", "diagramprg", "diagramtext", "imageprotocol",
+    "autoread", "humor", "gaslight", "brainfog", "claudelog", "openprg", "diagramprg", "diagramtext", "imageprotocol",
     "helplang", "ghosttygrid",
 ];
 
@@ -468,6 +474,7 @@ impl Options for Settings {
             "humor" => ("humor", Opt::Bool(&mut self.humor)),
             "gaslight" => ("gaslight", Opt::Bool(&mut self.gaslight)),
             "brainfog" => ("brainfog", Opt::Bool(&mut self.brainfog)),
+            "claudelog" => ("claudelog", Opt::Bool(&mut self.claudelog)),
             "openprg" => ("openprg", Opt::Str(&mut self.openprg)),
             "diagramprg" => ("diagramprg", Opt::Str(&mut self.diagramprg)),
             "diagramtext" => ("diagramtext", Opt::Str(&mut self.diagramtext)),

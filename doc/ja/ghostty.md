@@ -16,7 +16,7 @@ kiri の端末の上に Ghostty の分割を開き（中ではシェルが動く
 
 ## `:Claude`
 
-新しい分割を開き、そのシェルで `claude` を起動して、入力欄へ移る。kiri を `--listen` で起動していれば、Claude Code の kiri のプラグインがこのセッションを見つけて使う（[ai.md](ai.md)）。
+新しい分割を開き、そのシェルで `claude` を起動して、入力欄へ移る。kiri がまだ聞いていなければ先に聞き始め（`:Listen`）、分割にソケットを `KIRI_SOCKET` で渡すので、Claude Code の kiri のプラグインはこのセッションを使う（[ai.md](ai.md)）。
 
 ## `:GhosttyRun` `<Plug>(kiri-ghostty-run)`
 
@@ -52,7 +52,7 @@ kiri の端末の上に Ghostty の分割を開き（中ではシェルが動く
 
 ## マスを並べる
 
-キー 1 つで、Ghostty の窓をマスに分けて並べる（`'ghosttygrid'`）。上の段に Claude Code（かシェル）が並び、それぞれのすぐ下に専用の入力欄があり、下の段に kiri の編集領域、管理用のマス、ゴーストのマスがある。入力欄はそれぞれが小さな kiri で、フォーカスは kiri にだけ移り、プログラムの分割には移らない。kiri を `--listen` で起動しておく（マスの kiri がそこにつなぐ）。kirirc では次のように書く。
+キー 1 つで、Ghostty の窓をマスに分けて並べる（`'ghosttygrid'`）。上の段に Claude Code（かシェル）が並び、それぞれのすぐ下に専用の入力欄があり、下の段に kiri の編集領域、管理用のマス、ゴーストのマスがある。入力欄はそれぞれが小さな kiri で、フォーカスは kiri にだけ移り、プログラムの分割には移らない。kiri がまだ聞いていなければ、先に聞き始める（`:Listen`。マスの kiri がそこにつなぐ）。kirirc では次のように書く。
 
 ```vim
 nmap <leader>fc <Plug>(kiri-grid-claude)
@@ -77,11 +77,11 @@ kiri の窓の端で `<C-w>h` `<C-w>j` `<C-w>k` `<C-w>l`（とそれに割り当
 
 ### `--input-for`
 
-`kiri --input-for {id} --socket {パス}` は、マスの入力欄の kiri。窓は入力欄 1 つだけで（キー、履歴、素通しモードは上の入力欄と同じで、kirirc も読む）、送ったものは Ghostty の分割 `{id}` へ行き、窓の端の `<C-w>` は `{パス}` の kiri に行き先を聞く。終えるとマスが閉じる。並べるときに kiri が起動するので、自分で起動することはない。
+`kiri --input-for {id} --socket {パス}` は、マスの入力欄の kiri。窓は入力欄 1 つだけで（キー、履歴、素通しモードは上の入力欄と同じで、kirirc も読む）、送ったものは Ghostty の分割 `{id}` へ行き、窓の端の `<C-w>` は `{パス}` の kiri に行き先を聞く。タブページのコマンド（`:tabnew`、`:tabnext` など `tab` で始まる Ex コマンドと、`gt` `gT`）は `{パス}` の kiri が実行し、フォーカスもそちらへ移る。入力欄の窓を分けること（`:split`、`<C-w>v` など）は断る。終えるとマスが閉じる。並べるときに kiri が起動するので、自分で起動することはない。
 
 ### `rpc-grid`
 
-RPC の `grid` は並べたマスを返す: `{"open": true, "claude": …, "cells": [{"cell": "1", "kind": "agent", "split": id, "input": id}, …]}`（`kind` は `agent`、`kiri`、`status`、`ghost`。id は Ghostty のもの）。並べていなければ `{"open": false, "cells": []}`。`move`（`h` `j` `k` `l`）、`from`（マスの分割の id）、`x` `y`（カーソルの位置を端末の幅と高さに対する割合で）を付けると、Ghostty のフォーカスを隣のマスへ移し、`{"to": "2"}` を返す（端なら `{"to": null}`）。
+RPC の `grid` は並べたマスを返す: `{"open": true, "claude": …, "cells": [{"cell": "1", "kind": "agent", "split": id, "input": id}, …]}`（`kind` は `agent`、`kiri`、`status`、`ghost`。id は Ghostty のもの）。並べていなければ `{"open": false, "cells": []}`。`move`（`h` `j` `k` `l`）、`from`（マスの分割の id）、`x` `y`（カーソルの位置を端末の幅と高さに対する割合で）を付けると、Ghostty のフォーカスを隣のマスへ移し、`{"to": "2"}` を返す（端なら `{"to": null}`）。`ex`（Ex コマンド）と `from` を付けると、そのコマンドをこの kiri で実行し、Ghostty のフォーカスをこの kiri の端末へ移し、そのマスの入力欄を `<Plug>(kiri-grid-claude)` で戻る先にして、`{}` を返す（コマンドが失敗すればエラー）。
 
 ## 管理用のマス
 
@@ -99,5 +99,5 @@ RPC の `grid` は並べたマスを返す: `{"open": true, "claude": …, "cell
 
 ### `--socket`
 
-`kiri --status --socket {パス}` は、`{パス}` で待ち受けているセッションを読む。付けなければ、このディレクトリか、一番近い上のディレクトリで動いているセッション（同じなら新しいもの）を使う。Claude Code の kiri のプラグインと同じ見つけ方。
+`kiri --status --socket {パス}` は、`{パス}` で待ち受けているセッションを読む。付けなければ、`KIRI_SOCKET` のセッション（kiri が Ghostty の分割に渡す）、なければこのディレクトリか、一番近い上のディレクトリで動いているセッション（同じなら新しいもの）を使う。Claude Code の kiri のプラグインと同じ見つけ方。
 

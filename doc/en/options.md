@@ -263,6 +263,10 @@ On/off, global, on. kiri only. Looks for files changed outside when a buffer is 
 
 On/off, global, on. kiri only. Opening a file goes back to where the cursor was when it was last closed. [fog.md](fog.md)
 
+### `'claudelog'`
+
+On/off, global, off. kiri only. The kiri plugin's hooks write each Claude Code conversation as Markdown into `.kiri/claude/` under kiri's working directory: when an answer is done, when a tool waits to be allowed, and when the session ends. A session in a cell of the Ghostty grid goes to `<when the grid was laid>/cell-<cell>.md`, any other to `<date>/session-<id>.md`; Claude started again in the same cell goes on in the same file. The person's words and Claude's are written as they are, a tool call as its name and input on one line, tool results not at all. A log open in kiri with no changes is read again, and a cursor on its last line stays on the last line. Whether it goes into git is yours to decide (kiri does not touch `.gitignore`). [ai.md](ai.md)
+
 ### `'imeauto'`
 
 On/off, global, off. kiri only. Switches the input source to the alphanumeric one ('imeabc') when Insert mode or the command line is left, and at a few other times. [builtins.md](builtins.md)
