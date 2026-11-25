@@ -1,0 +1,148 @@
+" A sample of kiri's settings file (the kirirc).
+" Copy it to ~/.config/kiri/kirirc, then delete the lines you do not want and
+" uncomment the ones you do.
+"   mkdir -p ~/.config/kiri && cp doc/en/kirirc.example ~/.config/kiri/kirirc
+"
+" It is written so that Neovim reads it too (nvim --clean -u ~/.config/kiri/kirirc).
+"   - options only kiri has are set with silent! set … (Neovim gives no error)
+"   - mappings that call a command only kiri has, or a <Plug>(kiri-…) name, give
+"     Neovim no error as long as they are only defined
+"
+" kiri's built-in features have no default keys, but for a few such as gc. The keys
+" below are examples: pick your own. When one key starts another (<leader>f and
+" <leader>ff), kiri waits 'timeoutlen' after <leader>f, so choose keys that do not.
+" Every item is in :help (:help 'imeauto', :help <Plug>(kiri-preview)).
+" Keep comments off the lines of commands (in a mapping they become part of it).
+
+" ---- 1. Basic options ----
+
+" Indenting (the values for some file types are in 5.)
+set expandtab tabstop=4 softtabstop=4 shiftwidth=4
+set number
+" set relativenumber
+set scrolloff=5
+set ignorecase smartcase
+set list listchars=tab:>-,trail:_,nbsp:+
+set splitbelow splitright
+" Keep the undo history in a file, so that u still works after reopening
+set undofile
+" The languages of the help, the first one first
+set helplang=en,ja
+" The color scheme (default: default)
+" colorscheme desert
+" Draw in true color: by default from COLORTERM and so on (Terminal.app has 256)
+" set termguicolors
+" Share yanks and puts with the macOS clipboard
+" set clipboard=unnamedplus
+let mapleader = " "
+
+" ---- 2. Moving, windows, tab pages ----
+
+nnoremap <leader>w <Cmd>write<CR>
+nnoremap <leader>q <Cmd>quit<CR>
+" Clear the search highlighting
+nnoremap <leader>n <Cmd>nohlsearch<CR>
+" Keep the selection after indenting in Visual mode
+xnoremap < <gv
+xnoremap > >gv
+" The previous and next buffer, and quickfix item
+nnoremap [b <Cmd>bprevious<CR>
+nnoremap ]b <Cmd>bnext<CR>
+nnoremap [q <Cmd>cprevious<CR>
+nnoremap ]q <Cmd>cnext<CR>
+" Between windows (<leader>, as some terminals send <C-h> as <BS>)
+nnoremap <leader>h <C-w>h
+nnoremap <leader>j <C-w>j
+nnoremap <leader>k <C-w>k
+nnoremap <leader>l <C-w>l
+" Splitting, and sizes
+nnoremap <leader>sv <Cmd>vsplit<CR>
+nnoremap <leader>ss <Cmd>split<CR>
+nnoremap <leader>= <C-w>=
+" Tab pages (besides gt / gT)
+nnoremap <leader>T <Cmd>tabnew<CR>
+nnoremap ]t gt
+nnoremap [t gT
+
+" ---- 3. Keys for the built-in features ----
+
+" Toggle comments (the default gc / gcc stay)
+nmap <leader>/ <Plug>(kiri-comment-line)
+xmap <leader>/ <Plug>(kiri-comment)
+" The file tree: open it at the current file / open or close it
+nmap <leader>e <Plug>(kiri-explore-here)
+nnoremap <leader>E <Cmd>Lexplore<CR>
+" Narrow down files and buffers
+nmap <leader>ff <Plug>(kiri-find-files)
+nmap <leader>fb <Plug>(kiri-find-buffers)
+" Open or close the Markdown preview
+nmap <leader>m <Plug>(kiri-preview)
+" Git
+nnoremap <leader>gb <Cmd>Git blame<CR>
+nnoremap <leader>gd <Cmd>Gdiffsplit<CR>
+" Fog for reading: everything but the cursor's paragraph (in Visual mode, the lines)
+nnoremap <leader>z <Cmd>Fog<CR>
+xnoremap <leader>z :Fog<CR>
+" The lines not yet seen on the screen
+nnoremap <leader>Z <Cmd>FogOfWar<CR>
+" Raise or clear the deep fog (clearing opens the diff since it rose in a new tab page)
+nnoremap <leader>D <Cmd>set deepfog!<CR>
+" The help's contents
+nnoremap <leader>? <Cmd>help<CR>
+
+" From here, for Ghostty (other terminals show a message only)
+" Open the split and the input line / run the line or the selection / send Ctrl-C /
+" the pass-through mode
+nmap <leader>t <Plug>(kiri-ghostty-open)
+nmap <leader>r <Plug>(kiri-ghostty-run)
+xmap <leader>r <Plug>(kiri-ghostty-run)
+nmap <leader>c <Plug>(kiri-ghostty-interrupt)
+nmap <leader>p <Plug>(kiri-ghostty-passthrough)
+" Start Claude Code in a split (it gets kiri's socket, so the plugin uses this kiri)
+nnoremap <leader>a <Cmd>Claude<CR>
+" Lay out the cells of 'ghosttygrid' (Claude Code / shells), and close them
+nmap <leader>fc <Plug>(kiri-grid-claude)
+nmap <leader>ft <Plug>(kiri-grid-shell)
+nnoremap <leader>fq <Cmd>GhosttyGridClose<CR>
+
+" ---- 4. Options only kiri has ----
+" The commented ones are examples of values other than the default.
+
+" Switch the input source to ABC when leaving Insert mode or the command line, and
+" back to the one used before when entering Insert mode (macOS)
+silent! set imeauto imerestore
+" When the ABC input source is "U.S."
+" silent! set imeabc=com.apple.keylayout.US
+" Plain wording for the fog features' messages
+" silent! set nohumor
+" No color on ideographic spaces (on by default)
+" silent! set noideographicspace
+" Show the names of marks left of the line numbers
+" silent! set showmarks
+" Run 'makeprg' in the background on each write, into quickfix and the sign column
+" silent! set lint
+" Do not look for files changed outside / do not go back to where a file was left
+" silent! set nogaslight nobrainfog
+" The command that opens images and diagrams in another app (default: open)
+" silent! set openprg=qlmanage\ -p
+" Never draw images in the terminal (the default auto draws in Ghostty and Kitty)
+" silent! set imageprotocol=none
+" Draw Mermaid diagrams as text in the Markdown preview (the source on its stdin)
+" silent! set diagramtext=mermaid-ascii
+" The cells laid out in Ghostty (c: agent, k: this kiri, s: status, g: ghost)
+" silent! set ghosttygrid=cc/kk
+" Write Claude Code's conversations as Markdown into .kiri/claude/ of the working directory
+" silent! set claudelog
+" Listen on a socket from the start, without --listen (Claude Code's plugin connects)
+" silent! Listen
+
+" ---- 5. Settings for file types ----
+" kiri has no ftplugins: put here the values Neovim's ftplugins would set.
+
+augroup kirirc
+  autocmd!
+  autocmd FileType yaml,json,javascript,typescript,lua setlocal tabstop=2 softtabstop=2 shiftwidth=2
+  autocmd FileType yaml setlocal foldmethod=indent
+  autocmd FileType go setlocal noexpandtab
+  autocmd FileType markdown setlocal textwidth=80
+augroup END

@@ -12,6 +12,14 @@ kiri は、Vim のキーで使える独立したエディタです。このヘ�
 - [ai.md](ai.md): プログラムや AI のエージェントから使う（`--embed`、`--listen`、RPC、MCP の道具）
 - [ghostty.md](ghostty.md): Ghostty の分割と一緒に使う
 
+## 設定ファイル kirirc
+
+kiri は起動したときに `~/.config/kiri/kirirc` を読みます（`XDG_CONFIG_HOME` があれば `$XDG_CONFIG_HOME/kiri/kirirc`。`--clean` なら読まず、`-u {ファイル}` ならそのファイルを読みます）。Vim と同じく 1 行に 1 つ Ex コマンドを書きます。`"` で始まる行はコメント、`\` で始まる行は前の行の続きです。エラーのある行があっても残りの行は実行し、最初のエラーを表示します。
+
+同じファイルを Neovim でも読めます（`nvim -u`）。kiri にしかないオプションは `silent! set …` と書くと、Neovim は読み飛ばします。組み込みの機能は、`gc` などを除いて既定のキーを持たないので、`<Plug>(kiri-…)` の名前かコマンドを好きなキーに割り当てます。
+
+リポジトリに、節ごとにコメントを付けたサンプル `doc/ja/kirirc.example`（英語は `doc/en/kirirc.example`）があります。`~/.config/kiri/kirirc` に写して、要るものを残します。
+
 ## ヘルプの使い方
 
 ### `:h[elp]`

@@ -1,0 +1,146 @@
+" kiri の設定ファイル（kirirc）のサンプル。
+" ~/.config/kiri/kirirc に写して、要らない行を消す・要る行のコメントをはずす。
+"   mkdir -p ~/.config/kiri && cp doc/ja/kirirc.example ~/.config/kiri/kirirc
+"
+" Neovim でも読める書き方にしてある（nvim --clean -u ~/.config/kiri/kirirc）。
+"   - kiri にしかないオプションは silent! set … と書く（Neovim はエラーを出さない）
+"   - kiri にしかないコマンドや <Plug>(kiri-…) を呼ぶマッピングは、定義するだけなら
+"     Neovim でもエラーにならない
+"
+" kiri の組み込みの機能は、gc などを除いて既定のキーを持たない。下のキーは例なので、
+" 好きなキーに変えてよい。<leader>f と <leader>ff のように一方がもう一方の頭になると、
+" <leader>f を打った後に 'timeoutlen' だけ待つので、そうならないように選ぶ。
+" どの項目も :help で引ける（:help 'imeauto'、:help <Plug>(kiri-preview)）。
+" コメントはコマンドと同じ行に書かない（マッピングの右辺に入ってしまう）。
+
+" ---- 1. 基本のオプション ----
+
+" 字下げ（ファイルタイプごとの値は 5. で）
+set expandtab tabstop=4 softtabstop=4 shiftwidth=4
+set number
+" set relativenumber
+set scrolloff=5
+set ignorecase smartcase
+set list listchars=tab:>-,trail:_,nbsp:+
+set splitbelow splitright
+" Undo の履歴をファイルに残し、閉じて開き直しても u で戻れるようにする
+set undofile
+" ヘルプの言葉（先に使うものから）
+set helplang=ja,en
+" 配色（既定は default）
+" colorscheme desert
+" True Color で描くか。既定は COLORTERM などから決まる（ターミナル.app は 256 色）
+" set termguicolors
+" ヤンクと貼り付けを macOS のクリップボードと共有する
+" set clipboard=unnamedplus
+let mapleader = " "
+
+" ---- 2. 移動・窓・タブページ ----
+
+nnoremap <leader>w <Cmd>write<CR>
+nnoremap <leader>q <Cmd>quit<CR>
+" 検索の強調を消す
+nnoremap <leader>n <Cmd>nohlsearch<CR>
+" ビジュアルモードで字下げした後も選択を残す
+xnoremap < <gv
+xnoremap > >gv
+" バッファと quickfix の項目を前後へ
+nnoremap [b <Cmd>bprevious<CR>
+nnoremap ]b <Cmd>bnext<CR>
+nnoremap [q <Cmd>cprevious<CR>
+nnoremap ]q <Cmd>cnext<CR>
+" 窓の移動（<C-h> は端末によって <BS> として届くので <leader> で）
+nnoremap <leader>h <C-w>h
+nnoremap <leader>j <C-w>j
+nnoremap <leader>k <C-w>k
+nnoremap <leader>l <C-w>l
+" 分割と大きさ
+nnoremap <leader>sv <Cmd>vsplit<CR>
+nnoremap <leader>ss <Cmd>split<CR>
+nnoremap <leader>= <C-w>=
+" タブページ（gt / gT のほかに）
+nnoremap <leader>T <Cmd>tabnew<CR>
+nnoremap ]t gt
+nnoremap [t gT
+
+" ---- 3. 組み込みの機能のキー ----
+
+" コメントの切り替え（既定の gc / gcc も残る）
+nmap <leader>/ <Plug>(kiri-comment-line)
+xmap <leader>/ <Plug>(kiri-comment)
+" ファイルのツリー: 今のファイルの所で開く / 開け閉めする
+nmap <leader>e <Plug>(kiri-explore-here)
+nnoremap <leader>E <Cmd>Lexplore<CR>
+" ファイルとバッファの絞り込み
+nmap <leader>ff <Plug>(kiri-find-files)
+nmap <leader>fb <Plug>(kiri-find-buffers)
+" Markdown のプレビューを開く / 閉じる
+nmap <leader>m <Plug>(kiri-preview)
+" Git
+nnoremap <leader>gb <Cmd>Git blame<CR>
+nnoremap <leader>gd <Cmd>Gdiffsplit<CR>
+" 読むための霧: カーソルの段落（ビジュアルモードでは選んだ行）のほかを沈める
+nnoremap <leader>z <Cmd>Fog<CR>
+xnoremap <leader>z :Fog<CR>
+" まだ画面で見ていない行を沈める
+nnoremap <leader>Z <Cmd>FogOfWar<CR>
+" deep fog を立てる / 晴らす（晴らすと、立ててからの差分が新しいタブページに開く）
+nnoremap <leader>D <Cmd>set deepfog!<CR>
+" ヘルプの目次
+nnoremap <leader>? <Cmd>help<CR>
+
+" ここから Ghostty の中で使うもの（ほかの端末ではメッセージが出るだけ）
+" 分割と入力欄を開く / 行か選択を送って実行する / Ctrl-C を送る / 素通しモード
+nmap <leader>t <Plug>(kiri-ghostty-open)
+nmap <leader>r <Plug>(kiri-ghostty-run)
+xmap <leader>r <Plug>(kiri-ghostty-run)
+nmap <leader>c <Plug>(kiri-ghostty-interrupt)
+nmap <leader>p <Plug>(kiri-ghostty-passthrough)
+" 分割で Claude Code を起動する（kiri のソケットを渡すので、プラグインがこの kiri を使う）
+nnoremap <leader>a <Cmd>Claude<CR>
+" 'ghosttygrid' のマスを並べる（Claude Code / シェル）、閉じる
+nmap <leader>fc <Plug>(kiri-grid-claude)
+nmap <leader>ft <Plug>(kiri-grid-shell)
+nnoremap <leader>fq <Cmd>GhosttyGridClose<CR>
+
+" ---- 4. kiri だけのオプション ----
+" コメントにしてあるのは、既定と違う値の例。
+
+" 挿入モードやコマンド行を抜けたら入力ソースを英数に、挿入モードに入ったら前の入力
+" ソースに戻す（macOS）
+silent! set imeauto imerestore
+" 英数の入力ソースが「U.S.」なら
+" silent! set imeabc=com.apple.keylayout.US
+" 霧の機能のメッセージを素っ気ない言い回しにする
+" silent! set nohumor
+" 全角空白に色を付けない（既定は付ける）
+" silent! set noideographicspace
+" マークの名前を行番号の左に出す
+" silent! set showmarks
+" ファイルを書くたびに 'makeprg' を裏で走らせ、quickfix とサインの列に出す
+" silent! set lint
+" 外で変わったファイルを調べない / 前に閉じた位置へ戻らない（どちらも既定はする）
+" silent! set nogaslight nobrainfog
+" 画像と図をほかのアプリで開くコマンド（既定は open）
+" silent! set openprg=qlmanage\ -p
+" 画像を端末の中に描かない（既定の auto は Ghostty と Kitty で描く）
+" silent! set imageprotocol=none
+" Markdown のプレビューで Mermaid の図を文字で描く（図の元を標準入力で渡す）
+" silent! set diagramtext=mermaid-ascii
+" Ghostty に並べるマス（c: エージェント、k: この kiri、s: 様子、g: ゴースト）
+" silent! set ghosttygrid=cc/kk
+" Claude Code の会話を作業ディレクトリの .kiri/claude/ に Markdown で書き出す
+" silent! set claudelog
+" 起動したら --listen を付けなくてもソケットで聞く（Claude Code のプラグインがつなぐ）
+" silent! Listen
+
+" ---- 5. ファイルタイプごとの設定 ----
+" kiri には ftplugin がないので、Neovim が ftplugin で入れる値はここに書く。
+
+augroup kirirc
+  autocmd!
+  autocmd FileType yaml,json,javascript,typescript,lua setlocal tabstop=2 softtabstop=2 shiftwidth=2
+  autocmd FileType yaml setlocal foldmethod=indent
+  autocmd FileType go setlocal noexpandtab
+  autocmd FileType markdown setlocal textwidth=80
+augroup END

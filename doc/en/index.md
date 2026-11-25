@@ -14,6 +14,23 @@ The same help is in Japanese (`:help @ja`).
 - [ai.md](ai.md): kiri for programs and AI agents (`--embed`, `--listen`, the RPC, the MCP tools)
 - [ghostty.md](ghostty.md): working with a Ghostty split
 
+## Settings: the kirirc
+
+kiri reads `~/.config/kiri/kirirc` when it starts (`$XDG_CONFIG_HOME/kiri/kirirc`
+when that is set; `--clean` skips it, `-u {file}` reads another file). It holds
+one Ex command a line, as in Vim: `"` starts a comment line, `\` at the start of
+a line continues the one before. A line with an error does not stop the rest;
+the first error is shown.
+
+The same file can be Neovim's (`nvim -u`): set the options only kiri has with
+`silent! set …`, which Neovim reads past. The built-in features have no keys of
+their own but for a few (`gc`): map their `<Plug>(kiri-…)` names or commands to
+keys you choose.
+
+The repository has a sample to start from, with every section commented:
+`doc/en/kirirc.example` (in Japanese, `doc/ja/kirirc.example`). Copy it to
+`~/.config/kiri/kirirc` and keep what you want.
+
 ## Using the help
 
 ### `:h[elp]`
