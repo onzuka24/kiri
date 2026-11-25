@@ -905,6 +905,11 @@ impl Editor {
     /// buffer, with the same view) and becomes active. `size` is its height
     /// (or width) in text cells.
     pub fn split_window(&mut self, vertical: bool, buf: Option<usize>, size: Option<usize>) -> Result<(), String> {
+        // The input line of a Ghostty grid's cell is its kiri's one window (#103).
+        #[cfg(feature = "ghostty")]
+        if self.ghostty.grid.peer.is_some() {
+            return Err("the input line of a cell has one window: split in the editing kiri".into());
+        }
         let after = if vertical { self.set.splitright } else { self.set.splitbelow };
         let id = self.next_win;
         self.layout.split(self.win, id, vertical, after)?;

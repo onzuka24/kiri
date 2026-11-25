@@ -77,11 +77,11 @@ kiri の窓の端で `<C-w>h` `<C-w>j` `<C-w>k` `<C-w>l`（とそれに割り当
 
 ### `--input-for`
 
-`kiri --input-for {id} --socket {パス}` は、マスの入力欄の kiri。窓は入力欄 1 つだけで（キー、履歴、素通しモードは上の入力欄と同じで、kirirc も読む）、送ったものは Ghostty の分割 `{id}` へ行き、窓の端の `<C-w>` は `{パス}` の kiri に行き先を聞く。終えるとマスが閉じる。並べるときに kiri が起動するので、自分で起動することはない。
+`kiri --input-for {id} --socket {パス}` は、マスの入力欄の kiri。窓は入力欄 1 つだけで（キー、履歴、素通しモードは上の入力欄と同じで、kirirc も読む）、送ったものは Ghostty の分割 `{id}` へ行き、窓の端の `<C-w>` は `{パス}` の kiri に行き先を聞く。タブページのコマンド（`:tabnew`、`:tabnext` など `tab` で始まる Ex コマンドと、`gt` `gT`）は `{パス}` の kiri が実行し、フォーカスもそちらへ移る。入力欄の窓を分けること（`:split`、`<C-w>v` など）は断る。終えるとマスが閉じる。並べるときに kiri が起動するので、自分で起動することはない。
 
 ### `rpc-grid`
 
-RPC の `grid` は並べたマスを返す: `{"open": true, "claude": …, "cells": [{"cell": "1", "kind": "agent", "split": id, "input": id}, …]}`（`kind` は `agent`、`kiri`、`status`、`ghost`。id は Ghostty のもの）。並べていなければ `{"open": false, "cells": []}`。`move`（`h` `j` `k` `l`）、`from`（マスの分割の id）、`x` `y`（カーソルの位置を端末の幅と高さに対する割合で）を付けると、Ghostty のフォーカスを隣のマスへ移し、`{"to": "2"}` を返す（端なら `{"to": null}`）。
+RPC の `grid` は並べたマスを返す: `{"open": true, "claude": …, "cells": [{"cell": "1", "kind": "agent", "split": id, "input": id}, …]}`（`kind` は `agent`、`kiri`、`status`、`ghost`。id は Ghostty のもの）。並べていなければ `{"open": false, "cells": []}`。`move`（`h` `j` `k` `l`）、`from`（マスの分割の id）、`x` `y`（カーソルの位置を端末の幅と高さに対する割合で）を付けると、Ghostty のフォーカスを隣のマスへ移し、`{"to": "2"}` を返す（端なら `{"to": null}`）。`ex`（Ex コマンド）と `from` を付けると、そのコマンドをこの kiri で実行し、Ghostty のフォーカスをこの kiri の端末へ移し、そのマスの入力欄を `<Plug>(kiri-grid-claude)` で戻る先にして、`{}` を返す（コマンドが失敗すればエラー）。
 
 ## 管理用のマス
 

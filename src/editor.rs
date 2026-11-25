@@ -1159,6 +1159,15 @@ impl Editor {
                 let seq = self.buf().undo.seq_by_count(if older { -(n as i64) } else { n as i64 });
                 self.undo_goto(seq, older);
             }
+            // In the input line of a Ghostty grid's cell, the editing kiri's (#103).
+            #[cfg(feature = "ghostty")]
+            Act::TabNext | Act::TabPrev if self.ghostty.grid.peer.is_some() => {
+                let name = if cmd.act == Act::TabNext { "tabnext" } else { "tabprevious" };
+                let ex = cmd.count.map_or(name.to_string(), |c| format!("{name} {c}"));
+                if let Some(Err(e)) = crate::builtin::grid::elsewhere(self, &ex) {
+                    self.error(e);
+                }
+            }
             Act::TabNext => self.tab_next(cmd.count),
             Act::TabPrev => self.tab_prev(cmd.count),
             #[cfg(feature = "brainfog")]

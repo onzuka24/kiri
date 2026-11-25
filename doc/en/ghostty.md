@@ -77,11 +77,11 @@ Closes every cell of the grid (kiri's terminal stays). Quitting kiri closes them
 
 ### `--input-for`
 
-`kiri --input-for {id} --socket {path}` is the kiri of a cell's input line: its one window is the input line (the same keys, history and pass-through mode as above, and your kirirc), what it sends goes to Ghostty's split `{id}`, and `<C-w>` at its edge asks the kiri at `{path}` where to go. Quitting it closes the cell. The grid starts it; you do not need to.
+`kiri --input-for {id} --socket {path}` is the kiri of a cell's input line: its one window is the input line (the same keys, history and pass-through mode as above, and your kirirc), what it sends goes to Ghostty's split `{id}`, and `<C-w>` at its edge asks the kiri at `{path}` where to go. The commands of tab pages (`:tabnew`, `:tabnext`, every Ex command starting with `tab`, and `gt` `gT`) are done by the kiri at `{path}`, which then takes the focus; splitting the input line (`:split`, `<C-w>v`, ...) is refused. Quitting it closes the cell. The grid starts it; you do not need to.
 
 ### `rpc-grid`
 
-The RPC `grid` gives the grid: `{"open": true, "claude": …, "cells": [{"cell": "1", "kind": "agent", "split": id, "input": id}, …]}` (`kind` is `agent`, `kiri`, `status` or `ghost`; the ids are Ghostty's), or `{"open": false, "cells": []}`. With `move` (`h` `j` `k` `l`), `from` (the id of a cell's split) and `x` `y` (where the cursor is, as parts of the terminal's width and height), it gives Ghostty's focus to the next cell and answers `{"to": "2"}`, or `{"to": null}` at the edge.
+The RPC `grid` gives the grid: `{"open": true, "claude": …, "cells": [{"cell": "1", "kind": "agent", "split": id, "input": id}, …]}` (`kind` is `agent`, `kiri`, `status` or `ghost`; the ids are Ghostty's), or `{"open": false, "cells": []}`. With `move` (`h` `j` `k` `l`), `from` (the id of a cell's split) and `x` `y` (where the cursor is, as parts of the terminal's width and height), it gives Ghostty's focus to the next cell and answers `{"to": "2"}`, or `{"to": null}` at the edge. With `ex` (an Ex command) and `from`, it runs the command in this kiri, gives Ghostty's focus to this kiri's terminal, makes that cell's input line the one `<Plug>(kiri-grid-claude)` goes back to, and answers `{}` (an error if the command fails).
 
 ## The status cell
 

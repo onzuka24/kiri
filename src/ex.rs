@@ -294,6 +294,11 @@ impl Editor {
         let (count, rest) = s.split_at(s.find(|c: char| !"+-$.0123456789".contains(c)).unwrap_or(s.len()));
         let (word, after) = rest.split_at(rest.find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(rest.len()));
         if word.starts_with("tab") {
+            // In the input line of a Ghostty grid's cell, the editing kiri's (#103).
+            #[cfg(feature = "ghostty")]
+            if let Some(res) = crate::builtin::grid::elsewhere(self, s) {
+                return res;
+            }
             if let Some(res) = self.ex_tab(count, word, after.trim_start_matches('!').trim()) {
                 return res;
             }

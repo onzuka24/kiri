@@ -536,11 +536,39 @@ pub fn edge(ed: &mut Editor, dir: char) {
     }
 }
 
+/// In an input line's kiri, the Ex command `cmd` of tab pages (`:tabnew`,
+/// and `gt` `gT` as `:tabnext` `:tabprevious`): done by the editing kiri,
+/// which then takes the focus. The input line is its kiri's one window,
+/// with no tab pages of its own. None in any other kiri.
+pub fn elsewhere(ed: &mut Editor, cmd: &str) -> Option<Result<(), String>> {
+    ed.ghostty.grid.peer.as_ref()?;
+    let from = ed.ghostty.target.clone().unwrap_or_default();
+    Some(ask(ed, "grid", json!({"ex": cmd, "from": from})).map(drop))
+}
+
 /// The RPC `grid`: the table of the cells, or with `move` (`h` `j` `k`
 /// `l`) and `from` (the id of a cell's split, as `--input-for` got it) and
 /// `x` `y` (where the cursor is in that input line), the focus to the next
-/// cell.
+/// cell. With `ex`, that Ex command here and the focus to this kiri, `from`
+/// the input line `<Plug>(kiri-grid-claude)` goes back to.
 pub fn rpc(ed: &mut Editor, p: &Value) -> Result<Value, String> {
+    if let Some(cmd) = p.get("ex") {
+        let cmd = cmd.as_str().ok_or("ex is an Ex command")?;
+        ed.msg = None;
+        ed.run_ex(cmd);
+        if let Some((m, true)) = &ed.msg {
+            return Err(m.clone());
+        }
+        let Some(t) = &mut ed.ghostty.grid.table else { return Ok(json!({})) };
+        if let Some(i) = p.get("from").and_then(Value::as_str).and_then(|f| t.ids.iter().position(|x| x.0 == f)) {
+            t.last = Some(i);
+        }
+        let k = t.layout.cells.iter().position(|c| c.kind == Kind::Kiri);
+        if let Some(id) = k.and_then(|k| t.ids.get(k)).map(|x| x.0.clone()) {
+            ghostty::submit(ed, Job::Grid(focus_script(&id), Step::Focus));
+        }
+        return Ok(json!({}));
+    }
     if let Some(dir) = p.get("move") {
         let dir = dir.as_str().and_then(|d| d.chars().next()).filter(|d| "hjkl".contains(*d)).ok_or("move is h, j, k or l")?;
         let from = p.get("from").and_then(Value::as_str).ok_or("move needs from: the id of a cell's split")?;
@@ -813,7 +841,16 @@ mod tests {
         assert_eq!(rpc(&mut e, &json!({"move": "j", "from": "A3", "x": 0.5})).unwrap(), json!({"to": null}));
         assert!(rpc(&mut e, &json!({"move": "x", "from": "A1"})).is_err());
         assert!(rpc(&mut e, &json!({"move": "j", "from": "nope"})).is_err());
+        // An input line's command of tab pages: here, and the focus here.
+        assert_eq!(rpc(&mut e, &json!({"ex": "tabnew", "from": "A3"})), Ok(json!({})));
+        assert_eq!((e.tabs.len(), e.tab), (2, 1));
+        assert!(sent(&dir).ends_with(&focus_script("K")));
+        assert_eq!(rpc(&mut e, &json!({"ex": "tabnext 5", "from": "A3"})), Err("E16: Invalid range".into()));
+        assert_eq!(e.exec_ex("tabclose"), Ok(()));
         // Again: to the input line last gone to, nothing made.
+        e.feed_str("<Space>c");
+        assert!(sent(&dir).ends_with(&focus_script("I3")));
+        assert_eq!(rpc(&mut e, &json!({"move": "l", "from": "A1"})).unwrap(), json!({"to": "2"}));
         e.feed_str("<Space>c");
         assert!(sent(&dir).ends_with(&focus_script("I2")));
         assert_eq!(sent(&dir).matches("direction up").count(), 1);
@@ -835,7 +872,8 @@ mod tests {
     }
 
     /// `kiri --input-for`: the one window is the input line, `<CR>` sends
-    /// to the cell's split, `<C-w>` at the edge asks the editing kiri.
+    /// to the cell's split, `<C-w>` at the edge and the commands of tab
+    /// pages ask the editing kiri, splits are refused.
     #[test]
     fn input_line_kiri() {
         let dir = tmp("input");
@@ -846,7 +884,7 @@ mod tests {
             let (s, _) = listener.accept().unwrap();
             let mut w = s.try_clone().unwrap();
             let mut got = Vec::new();
-            for line in BufReader::new(s).lines().map_while(Result::ok).take(2) {
+            for line in BufReader::new(s).lines().map_while(Result::ok).take(4) {
                 let v: Value = serde_json::from_str(&line).unwrap();
                 writeln!(w, "{}", json!({"id": v["id"], "result": {"to": "K"}})).unwrap();
                 got.push(v);
@@ -860,9 +898,14 @@ mod tests {
         assert!(!sent(&dir).contains("direction"));
         e.feed_str("<C-w>j");
         assert_eq!(e.msg, None);
+        e.feed_str("<C-w>v");
+        assert_eq!((e.wins.len(), e.msg.clone()), (1, Some(("the input line of a cell has one window: split in the editing kiri".into(), true))));
+        e.feed_str(":-tabnew<CR>2gt");
+        assert_eq!((e.tabs.len(), e.msg.clone()), (1, None));
         let got = server.join().unwrap();
         assert_eq!(got[0]["params"], json!({"name": "input 3", "role": "viewer"}));
         assert_eq!((got[1]["method"].clone(), got[1]["params"]["move"].clone(), got[1]["params"]["from"].clone()), (json!("grid"), json!("j"), json!("A3")));
+        assert_eq!((got[2]["params"].clone(), got[3]["params"].clone()), (json!({"ex": "-tabnew", "from": "A3"}), json!({"ex": "tabnext 2", "from": "A3"})));
         // The editing kiri gone: said, and nothing else.
         e.feed_str("<C-w>j");
         assert!(e.msg.as_ref().is_some_and(|m| m.1 && m.0.contains("s.sock")), "{:?}", e.msg);
