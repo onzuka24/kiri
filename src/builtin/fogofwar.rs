@@ -1,5 +1,6 @@
-//! Fog (#41): `:Fog` puts all but the paragraph around the cursor (or the
-//! block of its indentation, or the lines selected) in fog; `:FogOfWar`
+//! Fog (#41): `:Fog` puts all but the lines around the cursor (N above and
+//! below it, its paragraph or the block of its indentation, as 'fogfocus'
+//! says; #106), or the lines selected, in fog; `:FogOfWar`
 //! puts in fog the lines not seen on the screen yet, and brings back the
 //! ones that change after they were seen. Both draw with `KiriFog`.
 //!
@@ -22,6 +23,8 @@ pub struct Fogs {
 /// What `:Fog` leaves clear.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
+    /// The cursor's line and this many lines above and below it (#106).
+    Around(usize),
     /// The paragraph of the cursor (lines between blank ones).
     Paragraph,
     /// The block of the cursor's indentation, with the lines around it.
@@ -122,6 +125,7 @@ fn indent(b: &Buffer, l: usize, ts: usize) -> Option<usize> {
 fn clear_lines(b: &Buffer, focus: Focus, cur: usize, lo: usize, hi: usize) -> (usize, usize) {
     let ok: Box<dyn Fn(usize) -> bool> = match focus {
         Focus::Lines { first, last, .. } => return (first, last),
+        Focus::Around(n) => return (cur.saturating_sub(n), (cur + n).min(b.last_line())),
         Focus::Paragraph => {
             let empty = blank(b, cur);
             Box::new(move |l| blank(b, l) == empty)
@@ -214,15 +218,29 @@ pub fn seen(ed: &mut Editor) {
     }
 }
 
-/// `:Fog [indent]`, `:{range}Fog` and `:FogOfWar`.
+/// What `:Fog {arg}` and 'fogfocus' name: a number of lines (1 or more),
+/// `paragraph` or `indent`.
+pub fn parse_focus(arg: &str) -> Option<Focus> {
+    match arg {
+        "paragraph" => Some(Focus::Paragraph),
+        "indent" => Some(Focus::Indent),
+        _ => arg.parse().ok().filter(|&n| n > 0).map(Focus::Around),
+    }
+}
+
+/// `:Fog [N|paragraph|indent]`, `:{range}Fog` and `:FogOfWar`.
 pub fn ex(ed: &mut Editor, name: &str, range: Option<(usize, usize)>, arg: &str) -> Option<Result<(), String>> {
     match name {
         "Fog" => {
             let focus = match (range, arg) {
-                (Some((first, last)), "") => Focus::Lines { buf: ed.buf().id, first, last },
-                (None, "" | "paragraph") => Focus::Paragraph,
-                (None, "indent") => Focus::Indent,
-                _ => return Some(Err(format!("Fog: takes a range of lines, \"paragraph\" or \"indent\", not: {arg}"))),
+                (Some((first, last)), "") => Some(Focus::Lines { buf: ed.buf().id, first, last }),
+                // `:set` has checked 'fogfocus'.
+                (None, "") => Some(parse_focus(&ed.set.fogfocus).unwrap_or(Focus::Around(5))),
+                (None, _) => parse_focus(arg),
+                _ => None,
+            };
+            let Some(focus) = focus else {
+                return Some(Err(format!("Fog: takes a range of lines, a number of lines, \"paragraph\" or \"indent\", not: {arg}")));
             };
             let again = ed.fogs.focus.is_some() && (arg.is_empty() || ed.fogs.focus == Some(focus)) && range.is_none();
             ed.fogs.focus = (!again).then_some(focus);
@@ -348,10 +366,50 @@ mod tests {
     }
 
     #[test]
+    fn around() {
+        let mut e = ed(20);
+        let fog = |e: &Editor| {
+            let b = e.buf();
+            let s = shade(e, b, b.cursor.line, 0, 20).unwrap();
+            (0..20).filter(|&l| !s.fogged(l)).collect::<Vec<_>>()
+        };
+        // The default: 5 lines above and below, fewer at the ends.
+        e.feed_str(":Fog<CR>");
+        assert_eq!(e.fogs.focus, Some(Focus::Around(5)));
+        assert_eq!(fog(&e), (0..=5).collect::<Vec<_>>());
+        e.feed_str("10G");
+        assert_eq!(fog(&e), (4..=14).collect::<Vec<_>>());
+        e.feed_str("G");
+        assert_eq!(fog(&e), (14..=19).collect::<Vec<_>>());
+        // Off again; `:Fog 2` after `:Fog 2` too, and `:Fog` after `:Fog 5`.
+        e.feed_str(":Fog<CR>");
+        assert!(e.fogs.focus.is_none());
+        e.feed_str("10G:Fog 2<CR>");
+        assert_eq!(fog(&e), (7..=11).collect::<Vec<_>>());
+        e.feed_str(":Fog 2<CR>");
+        assert!(e.fogs.focus.is_none());
+        e.feed_str(":Fog 5<CR>:Fog<CR>");
+        assert!(e.fogs.focus.is_none());
+        // Another way of clearing replaces it.
+        e.feed_str(":Fog 1<CR>:Fog 3<CR>");
+        assert_eq!(e.fogs.focus, Some(Focus::Around(3)));
+        e.feed_str(":Fog<CR>");
+        // 'fogfocus' picks the default.
+        e.feed_str(":set fogfocus=paragraph<CR>:Fog<CR>");
+        assert_eq!(e.fogs.focus, Some(Focus::Paragraph));
+        e.feed_str(":Fog<CR>:set fogfocus=1<CR>:Fog<CR>");
+        assert_eq!(fog(&e), vec![8, 9, 10]);
+        for bad in ["Fog 0", "Fog -1", "Fog 2x", "set fogfocus=0", "set fogfocus=line", "set fogfocus="] {
+            assert!(e.exec_ex(bad).is_err(), "{bad}");
+        }
+        assert_eq!(e.set.fogfocus, "1");
+    }
+
+    #[test]
     fn focus() {
         let mut e = ed(0);
         e.bufs[0] = Buffer::from_text("a\nb\n\nc\n  d\n    e\n\n    f\n  g\nh");
-        e.feed_str(":Fog<CR>");
+        e.feed_str(":set fogfocus=paragraph<CR>:Fog<CR>");
         let at = |e: &Editor, l| {
             let b = e.buf();
             shade(e, b, b.cursor.line, 0, 10).unwrap().fogged(l)
