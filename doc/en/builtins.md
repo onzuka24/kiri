@@ -38,7 +38,7 @@ mode, split above or beside.
 
 ## Listings of directories
 
-### `:Ex[plore]` `:Lex[plore]` `<Plug>(kiri-explore-here)`
+### `:Ex[plore]` `:Lex[plore]` `<Plug>(kiri-explore-here)` `'explorerdotfiles'`
 
 `:Explore` (or `:e {directory}`, `kiri {directory}`) lists a directory in the
 window, directories first. `:Lexplore` keeps a tree in a narrow window on the
@@ -48,9 +48,16 @@ key).
 
 In a listing: `<CR>` or `o` opens (`O` in a split), `-` goes up, `R` reads
 the directory again, `a` makes a file (`A` a directory), `r` renames, `d`
-deletes (after asking). `c` marks an entry, `x` clears the marks, `y` takes
-the marked entries (or the one under the cursor) and `p` copies them here.
-The file system is read only when a listing is made.
+deletes (after asking). `c` marks an entry, `x` clears the marks, `J` / `K`
+spread the marks down / up, `y` takes the marked entries (or the one under
+the cursor) and `p` copies them here. In a tree, `<BS>` closes the folder the
+entry under the cursor is in and goes back to it. The file system is read
+only when a listing is made.
+
+Names that start with `.` (dot files) are not listed by default. `gh` in a
+listing shows or hides them (in every open listing). Its value is
+`'explorerdotfiles'` (on/off, off by default, kiri only), which `gh` flips; to
+always see them, put `silent! set explorerdotfiles` in your kirirc.
 
 ## Finding files and buffers
 

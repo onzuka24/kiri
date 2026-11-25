@@ -124,7 +124,8 @@ enum Ask {
 #[derive(Default)]
 pub struct Explorer {
     listings: Vec<Listing>,
-    /// `gh`: dot files are listed too.
+    /// Dot files are listed too: 'explorerdotfiles', which `gh` flips,
+    /// copied here by `Editor::list` before each reading.
     hidden: bool,
     /// `c`, `J`, `K`: the marked entries, by full path (they stay when a
     /// listing moves to another directory).
@@ -371,6 +372,7 @@ impl Editor {
         if let Some(f) = focus.filter(|_| tree) {
             self.explorer.open_to(dir, f);
         }
+        self.explorer.hidden = self.set.explorerdotfiles;
         self.explorer.rows(dir, tree).map_err(|e| io_err(dir, e))
     }
 
@@ -450,7 +452,7 @@ impl Editor {
 
     /// Read every listing again (the file system changed), each keeping
     /// its cursor on the same entry. The current one's goes to `focus`.
-    fn refresh_listings(&mut self, focus: Option<&Path>) {
+    pub(crate) fn refresh_listings(&mut self, focus: Option<&Path>) {
         self.explorer.read.clear();
         self.explorer.open.retain(|p| p.is_dir());
         for bi in 0..self.bufs.len() {
@@ -609,9 +611,9 @@ impl Editor {
         self.want = Want::Update;
         let res = match key {
             _ if gh => {
-                self.explorer.hidden = !self.explorer.hidden;
+                self.set.explorerdotfiles = !self.set.explorerdotfiles;
                 self.refresh_listings(None);
-                self.info(if self.explorer.hidden { "dot files shown" } else { "dot files hidden" });
+                self.info(if self.set.explorerdotfiles { "dot files shown" } else { "dot files hidden" });
                 Ok(())
             }
             Key::Enter | Key::Char('o') => self.open_entry(false),
@@ -981,7 +983,14 @@ mod tests {
         // Dot files come and go with `gh`.
         e.feed_str("gh");
         assert_eq!(lines(&e), "Adir/\nsub/\n.hidden\na.rs\nb.txt");
+        assert!(e.set.explorerdotfiles);
         e.feed_str("gh");
+        assert!(!e.set.explorerdotfiles);
+        // 'explorerdotfiles' reads the open listings again.
+        assert_eq!(e.exec_ex("set explorerdotfiles"), Ok(()));
+        assert_eq!(lines(&e), "Adir/\nsub/\n.hidden\na.rs\nb.txt");
+        assert_eq!(e.exec_ex("set noexplorerdotfiles"), Ok(()));
+        assert_eq!(lines(&e), "Adir/\nsub/\na.rs\nb.txt");
         // Into `sub/`, and back up with the cursor on it.
         e.feed_str("j<CR>");
         assert_eq!(lines(&e), "deep/\nx.txt");

@@ -1057,8 +1057,14 @@ impl Editor {
     /// ('fileformat' is the buffer's line ending).
     fn ex_set(&mut self, arg: &str, scope: Scope) -> Result<(), String> {
         let fog_was = self.set.deepfog;
+        #[cfg(feature = "explorer")]
+        let dots_were = self.set.explorerdotfiles;
         let res = self.ex_set_args(arg, scope);
         self.fog_switched(fog_was);
+        #[cfg(feature = "explorer")]
+        if self.set.explorerdotfiles != dots_were {
+            self.refresh_listings(None);
+        }
         res
     }
 
