@@ -430,6 +430,9 @@ pub struct Hub {
     /// The fog and its members when `agents_changed` was last sent: the
     /// person may clear it, which takes everyone out.
     last_fog: (bool, usize),
+    /// The switches when `notify` last looked (#43, `toggles::states`).
+    #[cfg(feature = "toggles")]
+    last_toggles: Option<u64>,
 }
 
 impl Hub {
@@ -628,6 +631,16 @@ impl Hub {
             self.subscribers.retain(|(_, s)| s.send(n.clone()).is_ok());
         }
         self.last_seen = Some(seen);
+        // A switch turned (#43), by whoever: `toggled`.
+        #[cfg(feature = "toggles")]
+        {
+            let now = crate::builtin::toggles::states(ed);
+            if let Some(before) = self.last_toggles.filter(|&b| b != now && !self.subscribers.is_empty()) {
+                let n = crate::builtin::toggles::toggled(ed, before, now);
+                self.subscribers.retain(|(_, s)| s.send(n.clone()).is_ok());
+            }
+            self.last_toggles = Some(now);
+        }
         let fog = (ed.set.deepfog, ed.fog_peers.members.as_ref().map_or(0, |m| m.len()));
         if fog != self.last_fog {
             self.last_fog = fog;
@@ -647,7 +660,7 @@ impl Hub {
 fn ghost_may(method: &str, params: &Value) -> bool {
     let flag = |k: &str| params.get(k).and_then(Value::as_bool).unwrap_or(false);
     match method {
-        "state" | "subscribe" | "get_lines" | "get_text" | "search" | "registers" | "help" | "agents" | "hello" | "report" => true,
+        "state" | "subscribe" | "get_lines" | "get_text" | "search" | "registers" | "help" | "agents" | "hello" | "report" | "toggles" => true,
         "fog" => !["enter", "clear", "join", "leave"].iter().any(|k| flag(k)),
         _ => false,
     }
@@ -1002,6 +1015,39 @@ mod tests {
         }
     }
 
+    /// A switch turned (#43) by a key, by `:set`, or by another connection's
+    /// `toggle`: subscribers hear `toggled` once, naming it. Nothing is sent
+    /// when nothing turned.
+    #[cfg(feature = "toggles")]
+    #[test]
+    fn toggled() {
+        let mut ed = Editor::new();
+        let mut hub = Hub::default();
+        let (tx, rx) = mpsc::channel();
+        hub.handle(&mut ed, Request::Open(1));
+        hub.handle(&mut ed, Request::Subscribe(1, tx));
+        hub.notify(&ed);
+        while rx.try_recv().is_ok() {}
+        let heard = |rx: &mpsc::Receiver<String>| -> Vec<Value> {
+            rx.try_iter().map(|l| serde_json::from_str::<Value>(&l).unwrap()).filter(|m| m["method"] == "toggled").collect()
+        };
+        ed.feed_str(":set list<CR>");
+        hub.notify(&ed);
+        let got = heard(&rx);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["params"]["changed"], json!(["list"]));
+        hub.notify(&ed);
+        assert!(heard(&rx).is_empty());
+        assert_eq!(ask(&mut hub, &mut ed, 2, "toggle", json!({"name": "list", "on": false})), json!({"name": "list", "on": false}));
+        hub.notify(&ed);
+        let got = heard(&rx);
+        assert_eq!(got[0]["params"]["changed"], json!(["list"]));
+        assert!(got[0]["params"]["toggles"].as_array().unwrap().iter().any(|r| r["name"] == "list" && r["on"] == false));
+        ed.feed_str("j");
+        hub.notify(&ed);
+        assert!(heard(&rx).is_empty());
+    }
+
     /// Sessions as equals in the deep fog (#88): the first `join` brings it,
     /// the last `leave` clears it and alone gets the diff, and one that goes
     /// without leaving does not clear it.
@@ -1099,6 +1145,7 @@ mod tests {
             ("set_cursor", json!({"at": {"line": 1, "col": 0}})),
             ("fog", json!({"enter": true})),
             ("fog", json!({"join": true})),
+            ("toggle", json!({"name": "number"})),
             ("quit", json!({"force": true})),
         ] {
             assert_eq!(ask(&mut hub, &mut ed, 1, m, p)["error"]["code"], 403, "{m}");

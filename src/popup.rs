@@ -22,6 +22,9 @@ pub enum Owner {
     /// Topics of the help, in its index (`builtin::help`, #94).
     #[cfg(feature = "help")]
     Help(Vec<usize>),
+    /// The switches (`builtin::toggles`, #43), in the order of its table.
+    #[cfg(feature = "toggles")]
+    Toggles,
 }
 
 #[derive(Clone, Debug)]
@@ -38,11 +41,14 @@ pub struct Popup {
     pub sel: usize,
     /// More items are still coming (a list made on another thread).
     pub loading: bool,
+    /// An item too long for the box keeps its end (a path its file name);
+    /// false, its start.
+    pub tail: bool,
 }
 
 impl Popup {
     pub fn new(title: &str, owner: Owner, items: Vec<String>) -> Popup {
-        let mut p = Popup { title: title.into(), owner, items, query: String::new(), shown: Vec::new(), sel: 0, loading: false };
+        let mut p = Popup { title: title.into(), owner, items, query: String::new(), shown: Vec::new(), sel: 0, loading: false, tail: true };
         p.narrow();
         p
     }
@@ -60,7 +66,7 @@ impl Popup {
 
     /// The items that match the query, best first; the choice goes to the
     /// first.
-    fn narrow(&mut self) {
+    pub(crate) fn narrow(&mut self) {
         if self.query.is_empty() {
             self.shown = (0..self.items.len()).collect();
         } else {
@@ -182,6 +188,10 @@ impl Editor {
 
     /// `<CR>` on item `i` of popup `p` (closed by now).
     fn popup_take(&mut self, p: Popup, i: usize) {
+        #[cfg(feature = "toggles")]
+        if p.owner == Owner::Toggles {
+            return crate::builtin::toggles::take(self, p, i);
+        }
         match p.owner {
             Owner::Info => {}
             #[cfg(feature = "finder")]
@@ -194,6 +204,8 @@ impl Editor {
                     self.error(e);
                 }
             }
+            #[cfg(feature = "toggles")]
+            Owner::Toggles => {}
         }
         let _ = (p.items, i);
     }

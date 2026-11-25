@@ -595,6 +595,41 @@ fn popup() {
         "",
     ], (8, 3));
 }
+/// The switches in a popup (#43): a mark on the ones on, the name, what
+/// it is; a long line keeps its start. `<CR>` turns one and the popup
+/// stays, the mark moved.
+#[cfg(feature = "toggles")]
+#[test]
+fn toggles() {
+    let mut e = ed("one\ntwo", 44, 12, ":set nonu<CR>:Toggles<CR>number");
+    let screen = |mark: &str| {
+        let nu = if mark == " " { "" } else { "  1 " };
+        vec![
+            format!("{nu}one"),
+            format!("{}two", nu.replace('1', "2")),
+            "~ ┌─ Toggles ────────────────────────────┐".into(),
+            "~ │ > number                             │".into(),
+            format!("~ │ {mark} number            line numbers     │"),
+            "~ │   relativenumber    relative line n… │".into(),
+            "~ │   showmarks         marks beside th… │".into(),
+            // How many there are depends on the features built.
+            format!("~ └─────────────────────────────── 3/{} ─┘", kiri::builtin::toggles::ROWS.len()),
+            "~".into(),
+            "~".into(),
+            " NORMAL  [No Name]     text  unix  1:1  All".into(),
+            "".into(),
+        ]
+    };
+    let lines = screen(" ");
+    check(&e, &lines.iter().map(String::as_str).collect::<Vec<_>>(), (12, 3));
+    // On: the line numbers are drawn under the popup at once.
+    e.feed_str("<CR>");
+    let lines = screen("✓");
+    check(&e, &lines.iter().map(String::as_str).collect::<Vec<_>>(), (12, 3));
+    e.feed_str("<Esc>");
+    assert!(e.popup.is_none() && e.set.number);
+}
+
 /// `:Diagram` without its program (#36): the Mermaid source in a popup and
 /// how to get the program on the message line, not an error. The source
 /// has its colours.

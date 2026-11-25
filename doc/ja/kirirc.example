@@ -74,6 +74,8 @@ nnoremap <leader>E <Cmd>Lexplore<CR>
 " ファイルとバッファの絞り込み
 nmap <leader>ff <Plug>(kiri-find-files)
 nmap <leader>fb <Plug>(kiri-find-buffers)
+" 切り替え（霧、プレビュー、オプション）の一覧。<CR> で切り替える
+nmap <leader>o <Plug>(kiri-toggles)
 " Markdown のプレビューを開く / 閉じる
 nmap <leader>m <Plug>(kiri-preview)
 " Git

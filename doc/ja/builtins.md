@@ -42,6 +42,12 @@ Neovim がプラグインに任せている機能を、kiri は本体に組み�
 
 作業ディレクトリの下のファイル、またはバッファを、ポップアップの一覧に出し、文字を打って絞り込みます。打った文字は順に出てくればよく、続いていなくてもかまいません。`<C-n>` と `<C-p>` で選び、`<CR>` で開き、`<Esc>` で閉じます。既定のキーはないので、kirirc で割り当てます（`nmap <Space>f <Plug>(kiri-find-files)`）。
 
+## 切り替え
+
+### `:Toggles` `<Plug>(kiri-toggles)`
+
+オンとオフを切り替えられるものを、ポップアップの一覧に出します。オンのものには印が付きます。霧（`:Fog`、`:FogOfWar`、`'deepfog'`）、今の窓の Markdown のプレビュー、真偽値のオプション（`'number'`、`'list'`、`'wrap'`、`'hlsearch'`、`'lint'`、`'humor'` など）です。文字を打つと `:Files` と同じく絞り込み、`<CR>` で選んだものを、そのコマンドを打ったときと同じに切り替えます。一覧は開いたままで、`<Esc>` で閉じます。既定のキーはないので、kirirc で割り当てます（`nmap <Space>o <Plug>(kiri-toggles)`）。プログラムは RPC（`rpc-toggles`）で同じものを読み、切り替えます。
+
 ## quickfix と lint
 
 ### `'lint'`
