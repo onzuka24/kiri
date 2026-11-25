@@ -67,7 +67,9 @@ git pull
 cargo install --path . --locked    # パスから入れたものは、毎回ビルドして入れ直す
 ```
 
-消すときは、`cargo uninstall kiri` を打ち、リポジトリのディレクトリを消します。kiri が作るファイルは次の 3 か所にあり（`XDG_CONFIG_HOME`、`XDG_STATE_HOME`、`XDG_CACHE_HOME` があればその下）、要らなければ消します。
+Claude Code のプラグイン（下の「Claude Code のプラグインを入れる」）を手元のディレクトリから入れているなら、`git pull` だけで新しくなります。プラグインはそのディレクトリから直に読まれるので、`claude plugin update` は要りません（打っても「更新するものはない」と答えます）。新しいものが効くのは、次に起動した Claude Code のセッションからです。動いているセッションでは、`/reload-plugins` を打つか、起動し直します。`claude plugin list` の版の欄は入れたときのコミットのままですが、動きには関わりません。このディレクトリでほかのブランチをチェックアウトすると、その後に起動したセッションは、そのブランチのプラグインを使います。
+
+消すときは、`cargo uninstall kiri` を打ち、リポジトリのディレクトリを消します。プラグインを入れていれば、先に `claude plugin uninstall kiri@kiri` と `claude plugin marketplace remove kiri` で外します。kiri が作るファイルは次の 3 か所にあり（`XDG_CONFIG_HOME`、`XDG_STATE_HOME`、`XDG_CACHE_HOME` があればその下）、要らなければ消します。
 
 - `~/.config/kiri/kirirc`: 設定（自分で書いたもの）
 - `~/.local/state/kiri/`: Undo ファイル（`undofile`）、ファイルを離れた位置（`brainfog.json`）、`--listen` のセッションの記録
@@ -81,7 +83,7 @@ cargo install --path . --locked    # パスから入れたものは、毎回ビ�
 
 Claude が kiri を道具として使うためのプラグイン（MCP のブリッジが入っています）は、Claude Code の `/plugin` で入れます。このリポジトリ（手元のディレクトリ）を配布元（marketplace）として足し、`kiri` のプラグインを範囲「ユーザー」で入れると、どのディレクトリで `claude` を起動しても読み込まれた状態で始まります。プラグインは道具が呼ばれたときに `kiri` を起動するので、上の手順で `kiri` が PATH にあることが前提です。コマンドで入れる方法と、プラグインの中身は「[Claude Code のプラグイン](#claude-code-のプラグイン)」にあります。
 
-手元のディレクトリを配布元にした場合、プラグインはその場所から読まれるので、`git pull` の後に始めたセッションから新しいものが使われます（kiri 本体も合わせて `cargo install --path . --locked` で入れ直します）。MCP のブリッジは PATH には置きません。プラグインを使わずに `claude mcp add` で登録するときは、リポジトリの中のパスを渡します（「[手で登録する](#手で登録する)」）。
+手元のディレクトリを配布元にした場合、プラグインはその場所から読まれるので、更新は `git pull` だけです（「[更新と削除](#更新と削除)」。kiri 本体も合わせて入れ直します）。MCP のブリッジは PATH には置きません。プラグインを使わずに `claude mcp add` で登録するときは、リポジトリの中のパスを渡します（「[手で登録する](#手で登録する)」）。
 
 ### Neovim から移る
 
@@ -263,7 +265,7 @@ claude plugin install kiri@kiri --scope user
 claude --plugin-dir /path/to/kiri/plugin
 ```
 
-手元のディレクトリを配布元にした場合、プラグインはその場所から読まれるので、直したものが次のセッションから効きます。道具の名前は `mcp__plugin_kiri_kiri__kiri_read` のようになります。
+手元のディレクトリを配布元にした場合、プラグインはその場所から読まれるので、直したものが次のセッションから効きます（動いているセッションでは `/reload-plugins`）。道具の名前は `mcp__plugin_kiri_kiri__kiri_read` のようになります。
 
 - **使わないセッションでは何も起こさない**: ブリッジは Claude Code と一緒に起動しますが、kiri につなぐのは最初に道具が呼ばれたときです。
 - **共有のセッションを自分で見つける**: `kiri --listen` は、ソケットの場所と作業ディレクトリを `~/.local/state/kiri/sessions/<pid>.json`（`$XDG_STATE_HOME` があればその下）に書き、終わるときに消します。ブリッジは、環境変数 `KIRI_SOCKET` があればそのセッションを使い、なければ Claude Code の作業ディレクトリと同じか、それを含むディレクトリのセッションを選びます（いちばん近いもの、次に新しいもの）。なければ、自分専用の `kiri --embed` を起動し、最初の道具の結果に「共有の kiri がなく、人にはこの編集が見えない」と 1 行添えます（`kiri_list_buffers` にも、共有か専用かが出ます）。
