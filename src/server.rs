@@ -91,14 +91,33 @@ pub fn connect(sock: &std::path::Path) -> io::Result<std::os::unix::net::UnixStr
     s
 }
 
-/// Listen on `path` (replacing a stale socket file). Requests are passed to
-/// `tx` wrapped by `wrap`, so the owner can mix them with other events.
+/// Remove the socket at `path`, and only a socket: `kiri --listen
+/// README.md` (meant as "README.md, with a socket") once took README.md for
+/// the socket's path and removed the file.
+pub fn remove_socket(path: &std::path::Path) {
+    use std::os::unix::fs::FileTypeExt;
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Listen on `path`: a stale socket there is replaced; anything else (a
+/// file, a socket another kiri listens on) is an error.
 pub fn spawn_listener<T: Send + 'static>(
     path: PathBuf,
     tx: Sender<T>,
     wrap: fn(Request) -> T,
 ) -> io::Result<()> {
-    let _ = std::fs::remove_file(&path);
+    use std::os::unix::fs::FileTypeExt;
+    if let Ok(m) = std::fs::symlink_metadata(&path) {
+        if !m.file_type().is_socket() {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} is not a socket: --listen takes the path of a socket to make (kiri does not replace a file)", path.display())));
+        }
+        if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+            return Err(io::Error::new(io::ErrorKind::AddrInUse, format!("{}: another kiri listens there", path.display())));
+        }
+        let _ = std::fs::remove_file(&path);
+    }
     let listener = UnixListener::bind(&path)?;
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
@@ -637,6 +656,30 @@ mod tests {
         a.recv();
         editor.join().unwrap();
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// `--listen` never removes what is not a socket, nor a live one.
+    #[test]
+    fn listen_path() {
+        let dir = std::env::temp_dir().join(format!("kiri-listen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("README.md");
+        std::fs::write(&file, "keep me").unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel::<Request>();
+        let e = spawn_listener(file.clone(), tx.clone(), |r| r).unwrap_err();
+        assert!(e.to_string().contains("is not a socket"), "{e}");
+        remove_socket(&file);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep me");
+        // A stale socket is replaced; a live one is not.
+        let sock = dir.join("s");
+        drop(UnixListener::bind(&sock).unwrap());
+        spawn_listener(sock.clone(), tx.clone(), |r| r).unwrap();
+        let e = spawn_listener(sock.clone(), tx, |r| r).unwrap_err();
+        assert!(e.to_string().contains("another kiri"), "{e}");
+        remove_socket(&sock);
+        assert!(!sock.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// One request from connection `conn`, straight to the hub; the result.

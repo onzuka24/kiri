@@ -246,14 +246,53 @@ pub fn close_script(ids: &[String]) -> String {
     s
 }
 
-/// How far to move the line between a program and its input line down,
-/// in Ghostty's units (pixels), for the input line to keep `INPUT_ROWS`
-/// rows: kiri's terminal is the whole window before the grid (`rows` rows,
-/// `px` pixels high), the cell `cell_rows` of the grid's `grid_rows`.
-pub fn shrink(px: u32, rows: u32, grid_rows: usize, cell_rows: usize) -> u32 {
-    let row = px / rows.max(1);
-    let half = (px as u64 * cell_rows as u64 / grid_rows.max(1) as u64 / 2) as u32;
-    half.saturating_sub(INPUT_ROWS * row)
+/// `kiri --input-for` in Ghostty, before its screen: make its own split
+/// `INPUT_ROWS` high. Ghostty's `resize_split` moves a divider by an amount
+/// whose unit is not the terminal's pixels (on a Retina screen half of
+/// them, so a split made from the pixels came out 2 rows high and showed
+/// nothing; #103): move half the way, see how many rows that was, and move
+/// the rest by that measure. Nothing outside Ghostty, or when it fails.
+pub fn fit_input() {
+    if !std::env::var("TERM_PROGRAM").is_ok_and(|t| t.eq_ignore_ascii_case("ghostty")) {
+        return;
+    }
+    let Some(tty) = ghostty::own_tty() else { return };
+    let rows = || crossterm::terminal::size().ok().map(|s| s.1 as i64);
+    let Some(r0) = rows() else { return };
+    let want = INPUT_ROWS as i64;
+    if r0 == want {
+        return;
+    }
+    let row_px = crossterm::terminal::window_size().ok().filter(|s| s.rows > 0 && s.height > 0).map_or(20, |s| (s.height / s.rows) as i64);
+    let script = |by: i64| {
+        let dir = if by > 0 { "down" } else { "up" };
+        format!("tell application \"Ghostty\"\n{}\tperform action \"resize_split:{dir},{}\" on t\nend tell\n", ghostty::find("tty", &tty), by.abs())
+    };
+    let moved = |from: i64| {
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            match rows() {
+                Some(r) if r != from => return r,
+                _ => {}
+            }
+        }
+        from
+    };
+    let prg = std::path::Path::new("osascript");
+    let d1 = ((r0 - want) * row_px / 2).clamp(-100_000, 100_000);
+    let d1 = if d1 == 0 { (r0 - want).signum() } else { d1 };
+    if ghostty::osascript(prg, &script(d1)).is_err() {
+        return;
+    }
+    let r1 = moved(r0);
+    if r1 == r0 || r1 == want {
+        return;
+    }
+    let per_row = d1.abs() as f64 / (r0 - r1).abs() as f64;
+    let d2 = ((r1 - want) as f64 * per_row).round() as i64;
+    if d2 != 0 {
+        let _ = ghostty::osascript(prg, &script(d2));
+    }
 }
 
 /// The ids the open script printed, per cell.
@@ -393,13 +432,8 @@ pub fn open(ed: &mut Editor, claude: bool) -> Result<(), String> {
     if ed.ghostty.grid.socket.is_none() {
         return Err("the Ghostty grid needs kiri started with --listen: the kiris of its cells talk to it".into());
     }
-    let rows = ed.screen.1.max(1) as u32;
-    let px = match crossterm::terminal::window_size() {
-        Ok(s) if s.height > 0 => s.height as u32,
-        _ => rows * 20,
-    };
-    let cell_rows = layout.cells.iter().find(|c| c.has_input()).map_or(1, |c| c.rect.bottom - c.rect.top);
-    let script = open_script(&tty, &layout, shrink(px, rows, layout.rows, cell_rows));
+    // The input lines are made small by their own kiris (`fit_input`).
+    let script = open_script(&tty, &layout, 0);
     ed.ghostty.grid.table = Some(Table { layout, ids: Vec::new(), claude, last: None });
     ghostty::submit(ed, Job::Grid(script, Step::Open));
     Ok(())
@@ -635,7 +669,7 @@ mod tests {
     fn scripts() {
         let l = parse(DEFAULT).unwrap();
         let s = open_script("/dev/ttys003", &l, 300);
-        assert!(s.starts_with("tell application \"Ghostty\"\n\tset t to missing value\n\trepeat with x in terminals\n\t\tif (tty of x) is \"/dev/ttys003\" then\n"), "{s}");
+        assert!(s.starts_with("tell application \"Ghostty\"\n\ttry\n\t\tset t to first terminal whose tty is \"/dev/ttys003\"\n\ton error\n\t\terror \"kiri: no such terminal in Ghostty\"\n\tend try\n"), "{s}");
         let made: Vec<&str> = s.lines().filter(|x| x.contains("split") || x.contains("perform")).collect();
         assert_eq!(
             made,
@@ -665,16 +699,11 @@ mod tests {
         assert_eq!(made("ck"), vec!["\tset p1 to split t direction left", "\tset i0 to split p1 direction down"]);
         assert!(!open_script("/dev/x", &parse("ck").unwrap(), 0).contains("perform"));
         assert_eq!(focus_script("A\"1"), format!("tell application \"Ghostty\"\n{}\tfocus t\nend tell\n", ghostty::find("id", "A\"1")));
-        assert!(focus_script("A\"1").contains("(id of x) is \"A\\\"1\""));
+        assert!(focus_script("A\"1").contains("whose id is \"A\\\"1\""));
         let s = close_script(&["a".into(), "b".into()]);
-        assert_eq!(s.matches("\ttry\n").count(), 2);
-        assert!(s.ends_with("\tclose t\n\tend try\nend tell\n") && s.contains("(id of x) is \"b\""), "{s}");
+        assert_eq!(s.matches("\ttry\n").count(), 4);
+        assert!(s.ends_with("\tclose t\n\tend try\nend tell\n") && s.contains("whose id is \"b\""), "{s}");
         assert_eq!(sh_quote("it's"), "'it'\\''s'");
-        // 1000 pixels, 50 rows: a top cell of two rows is 250 high, the
-        // input line keeps 5 rows of 20.
-        assert_eq!(shrink(1000, 50, 2, 1), 150);
-        assert_eq!(shrink(100, 50, 2, 1), 15);
-        assert_eq!(shrink(100, 10, 2, 1), 0);
     }
 
     /// What is typed in the cells once they are made.

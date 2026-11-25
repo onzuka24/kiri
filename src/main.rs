@@ -365,7 +365,7 @@ fn run_tui(mut ed: Editor, listen: Option<PathBuf>) -> io::Result<()> {
     #[cfg(feature = "brainfog")]
     kiri::builtin::brainfog::quit(&mut ed);
     if let Some(p) = &listen {
-        let _ = std::fs::remove_file(p);
+        server::remove_socket(p);
     }
     if let Some(f) = session {
         let _ = std::fs::remove_file(f);
@@ -435,6 +435,7 @@ fn main() {
     #[cfg(feature = "ghostty")]
     {
         if let Some(id) = &args.input_for {
+            kiri::builtin::grid::fit_input();
             kiri::builtin::grid::input_for(&mut ed, id, args.socket.clone(), std::env::var("KIRI_CELL").ok());
         }
         if let Some(p) = &args.listen {

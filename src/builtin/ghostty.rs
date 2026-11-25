@@ -108,18 +108,9 @@ pub fn quote(s: &str) -> String {
 /// Lines that set `t` to Ghostty's terminal whose `prop` is `value`, or
 /// stop the script with `GONE`.
 pub(crate) fn find(prop: &str, value: &str) -> String {
-    format!(
-        "\tset t to missing value\n\
-         \trepeat with x in terminals\n\
-         \t\tif ({prop} of x) is {v} then\n\
-         \t\t\tset t to contents of x\n\
-         \t\t\texit repeat\n\
-         \t\tend if\n\
-         \tend repeat\n\
-         \tif t is missing value then error {gone}\n",
-        v = quote(value),
-        gone = quote(GONE)
-    )
+    // One Apple Event (`whose`), not one per terminal: going through them
+    // all took twice as long with a grid open (#103).
+    format!("\ttry\n\t\tset t to first terminal whose {prop} is {v}\n\ton error\n\t\terror {gone}\n\tend try\n", v = quote(value), gone = quote(GONE))
 }
 
 /// Split the terminal on `tty` (kiri's) upwards, give the focus back to
@@ -226,7 +217,7 @@ pub fn key_act(k: Key) -> Option<Act> {
 }
 
 /// Run `script` with `prg` and give what it printed.
-fn osascript(prg: &Path, script: &str) -> Result<String, String> {
+pub(crate) fn osascript(prg: &Path, script: &str) -> Result<String, String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
     let mut child = Command::new(prg)
@@ -256,9 +247,106 @@ pub(crate) fn failure(err: &str) -> String {
     }
 }
 
-fn work(prg: &Path, target: &mut Option<String>, job: Job) -> Done {
+/// What runs the scripts on the thread: the real `osascript` stays up as
+/// one JavaScript for Automation process that runs each script it is sent
+/// (`RESIDENT`), as starting `osascript` for each took about 70 of the
+/// 120 ms a move between the grid's cells took (#103); a stand-in (the
+/// tests) is started for each script.
+struct Runner {
+    prg: PathBuf,
+    resident: Option<Resident>,
+}
+
+struct Resident {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+}
+
+/// Reads scripts ended by a NUL on its standard input, runs each as
+/// AppleScript, and answers each with one line of JSON: its result, or its
+/// error with the number (-1743: not allowed to control Ghostty).
+const RESIDENT: &str = r#"ObjC.import('Foundation');
+function run() {
+  var app = Application.currentApplication(); app.includeStandardAdditions = true;
+  var input = $.NSFileHandle.fileHandleWithStandardInput, out = $.NSFileHandle.fileHandleWithStandardOutput, buf = '';
+  while (true) {
+    var data = input.availableData;
+    if (data.length == 0) break;
+    buf += $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding).js;
+    var i;
+    while ((i = buf.indexOf('\u0000')) >= 0) {
+      var src = buf.slice(0, i), res;
+      buf = buf.slice(i + 1);
+      try { var r = app.runScript(src, {in: 'AppleScript'}); res = {ok: true, out: r === undefined || r === null ? '' : String(r)}; }
+      catch (e) { res = {ok: false, err: String(e.message) + ' (' + e.errorNumber + ')'}; }
+      out.writeData($(JSON.stringify(res) + '\n').dataUsingEncoding($.NSUTF8StringEncoding));
+    }
+  }
+}"#;
+
+impl Runner {
+    fn new(prg: PathBuf) -> Runner {
+        Runner { prg, resident: None }
+    }
+
+    fn run(&mut self, script: &str) -> Result<String, String> {
+        if self.prg != Path::new("osascript") {
+            return osascript(&self.prg, script);
+        }
+        if self.resident.is_none() {
+            self.resident = Resident::start();
+        }
+        let Some(r) = &mut self.resident else { return osascript(&self.prg, script) };
+        match r.run(script) {
+            Some(res) => res,
+            // It died: once more by itself, and a new one next time.
+            None => {
+                self.resident = None;
+                osascript(&self.prg, script)
+            }
+        }
+    }
+}
+
+impl Resident {
+    fn start() -> Option<Resident> {
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("osascript").args(["-l", "JavaScript", "-e", RESIDENT]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        let stdin = child.stdin.take()?;
+        let stdout = std::io::BufReader::new(child.stdout.take()?);
+        Some(Resident { child, stdin, stdout })
+    }
+
+    /// None when the process is gone.
+    fn run(&mut self, script: &str) -> Option<Result<String, String>> {
+        use std::io::{BufRead, Write};
+        self.stdin.write_all(script.replace('\0', "").as_bytes()).ok()?;
+        self.stdin.write_all(b"\0").ok()?;
+        self.stdin.flush().ok()?;
+        let mut line = String::new();
+        if self.stdout.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        let v: serde_json::Value = serde_json::from_str(&line).ok()?;
+        Some(if v["ok"].as_bool() == Some(true) {
+            Ok(v["out"].as_str().unwrap_or("").trim_end().to_string())
+        } else {
+            Err(v["err"].as_str().unwrap_or("error").to_string())
+        })
+    }
+}
+
+impl Drop for Resident {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn work(r: &mut Runner, target: &mut Option<String>, job: Job) -> Done {
     match job {
-        Job::Open { tty } => match osascript(prg, &open_script(&tty)) {
+        Job::Open { tty } => match r.run(&open_script(&tty)) {
             Ok(id) if !id.is_empty() => {
                 *target = Some(id.clone());
                 Done::Opened(id)
@@ -269,7 +357,7 @@ fn work(prg: &Path, target: &mut Option<String>, job: Job) -> Done {
         },
         // No split: opening it failed, and that was said.
         Job::Send(_) | Job::Log if target.is_none() => Done::Sent,
-        Job::Send(acts) => match osascript(prg, &send_script(target.as_deref().unwrap_or_default(), &acts)) {
+        Job::Send(acts) => match r.run(&send_script(target.as_deref().unwrap_or_default(), &acts)) {
             Ok(_) => Done::Sent,
             Err(e) if e.contains(GONE) => {
                 *target = None;
@@ -280,12 +368,12 @@ fn work(prg: &Path, target: &mut Option<String>, job: Job) -> Done {
         // Closed by hand already: nothing to do.
         Job::Close => {
             if let Some(id) = target.take() {
-                let _ = osascript(prg, &close_script(&id));
+                let _ = r.run(&close_script(&id));
             }
             Done::Closed
         }
-        Job::Grid(script, step) => Done::Grid(step, osascript(prg, &script)),
-        Job::Log => match osascript(prg, &log_script(target.as_deref().unwrap_or_default())) {
+        Job::Grid(script, step) => Done::Grid(step, r.run(&script)),
+        Job::Log => match r.run(&log_script(target.as_deref().unwrap_or_default())) {
             Ok(p) if !p.is_empty() => Done::Log(p),
             Ok(_) => Done::Failed { err: "Ghostty: no scrollback file came back".into(), open: false },
             Err(e) if e.contains(GONE) => {
@@ -301,6 +389,7 @@ fn start(prg: PathBuf, wake: Option<Waker>, mut target: Option<String>) -> (Send
     let (jobs, rx) = mpsc::channel::<Job>();
     let (tx, done) = mpsc::channel();
     std::thread::spawn(move || {
+        let mut runner = Runner::new(prg);
         while let Ok(mut job) = rx.recv() {
             // What was sent while the last script ran goes in one script.
             let mut next = None;
@@ -316,7 +405,7 @@ fn start(prg: PathBuf, wake: Option<Waker>, mut target: Option<String>) -> (Send
                 }
             }
             for job in std::iter::once(job).chain(next) {
-                if tx.send(work(&prg, &mut target, job)).is_err() {
+                if tx.send(work(&mut runner, &mut target, job)).is_err() {
                     return;
                 }
                 if let Some(w) = &wake {
@@ -329,7 +418,7 @@ fn start(prg: PathBuf, wake: Option<Waker>, mut target: Option<String>) -> (Send
 }
 
 /// The tty of kiri's terminal.
-fn own_tty() -> Option<String> {
+pub(crate) fn own_tty() -> Option<String> {
     extern "C" {
         fn ttyname(fd: std::ffi::c_int) -> *const std::ffi::c_char;
     }
@@ -621,6 +710,29 @@ mod tests {
         std::env::temp_dir().join(format!("kiri-ghostty-{name}-{}", std::process::id()))
     }
 
+    /// The resident runner (#103), with scripts that do not touch Ghostty:
+    /// results of several lines, errors with their numbers, nothing.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn resident() {
+        if std::process::Command::new("osascript").arg("-e").arg("1").output().is_err() {
+            return;
+        }
+        let mut r = Runner::new("osascript".into());
+        assert_eq!(r.run("return \"a\" & (character id 10) & \"b\""), Ok("a\nb".into()));
+        assert!(r.resident.is_some());
+        assert_eq!(r.run(&format!("error {} number 5", quote(GONE))), Err(format!("{GONE} (5)")));
+        assert_eq!(r.run("return"), Ok(String::new()));
+        // It died: the script runs by itself, and a new one is started.
+        if let Some(res) = &mut r.resident {
+            let _ = res.child.kill();
+            let _ = res.child.wait();
+        }
+        assert_eq!(r.run("return 2"), Ok("2".into()));
+        assert_eq!(r.run("return 3"), Ok("3".into()));
+        assert!(r.resident.is_some());
+    }
+
     #[test]
     fn quoting() {
         assert_eq!(quote("echo hi"), "\"echo hi\"");
@@ -634,10 +746,10 @@ mod tests {
     #[test]
     fn scripts() {
         let s = open_script("/dev/ttys003");
-        assert!(s.starts_with("tell application \"Ghostty\"\n\tset t to missing value\n\trepeat with x in terminals\n\t\tif (tty of x) is \"/dev/ttys003\" then\n"), "{s}");
-        assert!(s.ends_with(&format!("\tif t is missing value then error \"{GONE}\"\n\tset made to split t direction up\n\tfocus t\n\treturn id of made\nend tell\n")), "{s}");
+        assert!(s.starts_with("tell application \"Ghostty\"\n\ttry\n\t\tset t to first terminal whose tty is \"/dev/ttys003\"\n\ton error\n\t\terror \"kiri: no such terminal in Ghostty\"\n\tend try\n"), "{s}");
+        assert!(s.ends_with(&format!("\t\terror \"{GONE}\"\n\tend try\n\tset made to split t direction up\n\tfocus t\n\treturn id of made\nend tell\n")), "{s}");
         let s = send_script("A-1", &line("echo \"$HOME\""));
-        assert!(s.contains("\t\tif (id of x) is \"A-1\" then\n"), "{s}");
+        assert!(s.contains("\t\tset t to first terminal whose id is \"A-1\"\n"), "{s}");
         assert!(s.ends_with("\tsend key \"u\" modifiers \"control\" to t\n\tinput text \"echo \\\"$HOME\\\"\" to t\n\tsend key \"enter\" to t\nend tell\n"), "{s}");
         // An empty line is Enter alone.
         assert_eq!(line(""), vec![Act::Key("u".into(), "control"), Act::Key("enter".into(), "")]);
@@ -674,7 +786,7 @@ mod tests {
         e.resize(40, 12);
         assert_eq!(e.exec_ex("Ghostty"), Ok(()));
         assert_eq!(e.ghostty.target.as_deref(), Some("term-1"));
-        assert!(sent(&dir).contains("\t\tif (tty of x) is \"/dev/ttys999\" then\n"));
+        assert!(sent(&dir).contains("\t\tset t to first terminal whose tty is \"/dev/ttys999\"\n"));
         assert_eq!((e.wins.len(), e.buf().display_name()), (2, "[ghostty input]".to_string()));
         assert_eq!(e.rects().iter().find(|r| r.0 == e.win).map(|r| (r.1.y, r.1.h)), Some((0, 4)));
         e.feed_str("iecho \"hi\"<CR>");
@@ -773,7 +885,7 @@ mod tests {
             e.feed_str(how);
             assert_eq!(closes(&dir), n, "{how}");
             assert!(!e.ghostty.open, "{how}");
-            assert!(sent(&dir).ends_with("\tif (id of x) is \"term-1\" then\n\t\t\tset t to contents of x\n\t\t\texit repeat\n\t\tend if\n\tend repeat\n\tif t is missing value then error \"kiri: no such terminal in Ghostty\"\n\tclose t\nend tell\n"), "{how}");
+            assert!(sent(&dir).ends_with("\t\tset t to first terminal whose id is \"term-1\"\n\ton error\n\t\terror \"kiri: no such terminal in Ghostty\"\n\tend try\n\tclose t\nend tell\n"), "{how}");
             e.feed_str(":only<CR>");
         }
         // Moving between the windows does not close it.
