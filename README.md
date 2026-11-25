@@ -1,11 +1,15 @@
-# kiri（霧）— Rust 製の Vim 互換エディタ
+# kiri（霧）— 人と AI のエージェントが一緒に書くエディタ
 
-Vim / Neovim を置き換えることを目標にした、Rust 製のモーダルエディタです。狙いは 2 つあります。
+kiri は、人と AI のエージェントが同じ画面で同時に編集するための、Rust 製のモーダルエディタです。
 
-- **言語の置き換えによる効果を確かめる**: C（Vim）や C と Lua（Neovim）から Rust に置き換えると、何が変わるのかを実測します。
-- **AI の協働を前提にした作りにする**: 外部のプログラム（AI エージェントや、将来作るかもしれない協働用のハブ）が、JSON の RPC でエディタを操作・観察できます。
+- **AI のエージェントと一緒に書く**: 人が使っている kiri に、Claude Code などのエージェントが何人でもつながって読み書きします（MCP のブリッジと Claude Code のプラグインが付いています）。エージェントの編集は人やほかのエージェントの編集を消さず、人は `u` でエージェントの変更も戻せます。エージェントの作業を混ぜたまま進め、最後に 1 つの差分で受け取ることもできます（deep fog）
+- **組み込みの機能で軽い**: ファイルの一覧、Git、quickfix、Markdown のプレビュー、ヘルプなどを、プラグインではなく本体に組み込んでいます。使わない機能は動かず、Cargo の feature で外せます。起動して終了するまで 15ms・メモリ 3MB ほど（Vim は 20ms・7MB、Neovim は 26ms・12MB）で、入れるのはバイナリ 1 つ（約 4MB）です
+- **霧にちなんだ機能**: 外で変わったファイルを知らせる gaslight、休憩の後に戻る場所を見せる brain fog、まだ読んでいない行を霧に沈める fog of war
+- **日本語を使う人のための作り**: 全角文字の幅、ひらがな・カタカナ・漢字の切れ目で止まる単語の移動、全角空白の強調、ノーマルモードに戻ったときの入力ソースの切り替え（macOS、`imeauto`）
 
-エディタ本体（バッファ、モーション、キーのパーサ、Ex コマンド、検索）は端末に依存しない作りです。そのため、テスト・ヘッドレス実行・RPC から同じコードを動かせます。
+操作は Vim と同じです。キー、Ex コマンド、オプションは Vim と同じ名前で同じに動き、Neovim 0.12 の実物と同じキーを送って結果（ファイル、カーソル、レジスタ）を比べる 1530 のケースで確かめています（「[Vim との互換性の検証](#vim-との互換性の検証)」）。設定ファイルも Neovim と同じ Ex コマンドで書けます。LSP と Copilot（#19）、端末のパネル（#27）はまだなく、予定です。ほかにまだできないことは「[まだできないこと](#まだできないこと)」にあります。
+
+kiri は Vim / Neovim とは関係のない、独自に書いた実装です。Vim / Neovim のソースコード、ヘルプの文章、テストのファイルは使っていません。互換は、実物を外から動かして結果を比べることで確かめています。
 
 ## インストール
 
@@ -166,7 +170,7 @@ nmap <leader>ft <Plug>(kiri-grid-shell)
 - **外で変わったファイル（gaslight）**: エージェントや `git checkout`、別のエディタが開いているファイルを変えたら知らせる。読んだとき・書いたときのファイルの時刻と大きさを覚えておき、バッファに切り替えたとき、端末にフォーカスが戻ったとき、`:checktime` のときに 1 回だけ調べる。変わっていて、バッファに変更がなければ読み直し（`autoread`、既定でオン。読み直しは `u` で戻せる）、そうでなければ Vim と同じ W11 / W12 / W13 の警告を出す。中身が同じなら（`touch` だけなら）黙っている。外で変わったファイルに `:w` で上書きするときは、Vim と同じく `(y/n)` で聞く（画面がないときはエラーにし、`:w!` で書ける）。`:Gaslight` は、読んだときの中身と今のファイルの差分と、ファイルと保存していない変更の差分を、それぞれ新しいタブページの差分モードで見せる。自動で調べるのは `gaslight`（kiri だけのオプション、既定でオン）で切れる。kiri のメッセージは `humor`（kiri だけ、既定でオン）で遊び心のある言い回しになり、切ると素っ気ない言い回しになる（Vim の警告の文はどちらでも変わらない）
 - **配色（`:colorscheme` / `:highlight`）**: 画面の色はすべて、Vim と同じ名前の強調グループ（`Normal` `Comment` `String` `Statement` `Type` `LineNr` `CursorLine` `StatusLine` `Search` `Visual` `NonText` `Whitespace` `DiffAdd` など）と、kiri だけのグループ（`KiriFog` 深い霧と `:Fog`、`KiriIdeographicSpace` 全角空白、`KiriMark` マーク、`KiriSignError` `KiriSignWarning` `KiriSignInfo` サイン、`KiriMarked` 一覧の印、`KiriModeNormal` などステータス行のモード、`KiriAgentsWaiting` 人を待っている Claude Code の数）から取る。`:highlight {グループ} ctermfg= ctermbg= cterm= guifg= guibg= gui=`（`bold` `italic` `underline` `undercurl` `reverse` `standout` `strikethrough` `NONE`）、`:highlight {グループ}` で今の値を見る、`:highlight` で一覧、`:highlight clear [グループ]`、`:highlight[!] [default] link {グループ} {先}`。動きとエラーは Neovim と同じ。配色は組み込みの `default`（kiri のいつもの色）と `desert`（Neovim の desert と同じ色）で、`:colorscheme desert` で切り替え、`:colorscheme` で今の名前を見る。配色のファイル（Vim script / Lua）は読まない。`termguicolors` を入れると `gui` の色を 24 ビットの色で、切ると `cterm` の色（256 色の番号）で描く。既定は環境変数で決め、`COLORTERM` が `truecolor` / `24bit` ならオン、ターミナル.app ならオフ（端末には問い合わせない）。片方の色しかないグループはそちらで描き、`gui` の色しかないときは 256 色のうち最も近い色にする
 - **表示**: 長い行の折り返し（`wrap`、既定。全角文字が入らないセルは `>`、収まらない最後の行は `@@@`、画面より長い行の途中からの表示は `<<<` で、Neovim と同じ。`nowrap` なら横スクロール）、`list` と `listchars`（`eol` `tab` `trail` `lead` `space` `nbsp`。タブの上のカーソルは先頭のセルに置く）、行番号、相対行番号、シンタックスハイライト（Rust、C/C++、Go、JS/TS、Python、Elixir、sh、Lua、TOML、YAML、JSON、SQL、Terraform / HCL、Markdown、Mermaid、diff）、検索結果の強調、インクリメンタルサーチ、カーソル行の強調、前のフレームとの差分だけを描画（synchronized update でちらつかない）、モードごとのカーソル形状、ブラケットペースト
-- **霧（`:Fog` / `:FogOfWar`）**: `:Fog` は、カーソルのある段落（空行で区切られた行）の外を霧に沈め（`KiriFog` の淡い色で、構文の色も淡くする）、カーソルについて動く。`:Fog indent` は段落の代わりに、カーソルの行と同じインデントのかたまりと、それを開く行・閉じる行（関数の本体と、その頭と終わり）を残す。ビジュアルモードで打つ（`:'<,'>Fog`）と、選んだ行の外を霧にする。もう一度 `:Fog` と打つと晴れる。`:FogOfWar` は、それから先、まだ画面に出ていない行を霧とし、画面に出た行を晴らす。読んだ割合はステータス行に `[read 62%]` と出る。読んだ後で変わった行は霧に戻る（エージェントが変えた行は、画面の中でも、人が次のキーを打つまで霧に沈んで見える）。記録は行の範囲で持ち、行の追加や削除についていく。もう一度打つと止まり、霧は晴れる。メッセージは `humor` に従う
+- **霧（`:Fog` / `:FogOfWar`）**: `:Fog` は、カーソルの行と上下 5 行ずつの外を霧に沈め（`KiriFog` の淡い色で、構文の色も淡くする）、カーソルについて動く（ファイルの端では晴れる行が減る。数えるのはバッファの行）。`:Fog 3` は上下 3 行ずつを残す。`:Fog paragraph` はカーソルのある段落（空行で区切られた行）を、`:Fog indent` はカーソルの行と同じインデントのかたまりと、それを開く行・閉じる行（関数の本体と、その頭と終わり）を残す。引数なしの `:Fog` が何を残すかは `fogfocus`（kiri だけ。数、`paragraph`、`indent`。既定は `5`）で選ぶ。ビジュアルモードで打つ（`:'<,'>Fog`）と、選んだ行の外を霧にする。もう一度 `:Fog` と打つと晴れる。`:FogOfWar` は、それから先、まだ画面に出ていない行を霧とし、画面に出た行を晴らす。読んだ割合はステータス行に `[read 62%]` と出る。読んだ後で変わった行は霧に戻る（エージェントが変えた行は、画面の中でも、人が次のキーを打つまで霧に沈んで見える）。記録は行の範囲で持ち、行の追加や削除についていく。もう一度打つと止まり、霧は晴れる。メッセージは `humor` に従う
 - **休憩の後に戻る（brain fog）**: 変更の履歴（`g;` で古い方へ、`g,` で新しい方へ、`:changes` で一覧）は Neovim と同じ規則で記録する（バッファごとに 100 件。近い場所の変更は 1 件にまとめ、行の追加や削除についていく）。`:BrainFog` は、今の状況を上の分割に出す: 最後に編集した場所（新しい順に、ファイル・行・その行の文）、保存していないバッファ、このセッションで足した TODO / FIXME の行、最後の検索と Ex コマンド、記録中のマクロ、最後の編集からの時間。項目の上で `<CR>` を押すと、そこへ移る。ファイルを閉じたとき（バッファを消したとき、kiri を終えたとき）にカーソルの位置と最後の編集の時刻を `~/.local/state/kiri/brainfog.json` に書き、次に開いたときにそこへ戻って「you were here 3 days ago」と知らせる。`brainfog`（kiri だけのオプション、既定でオン）で切れる。Neovim の ShaDa と同じく、`--clean`、`--embed`、`--headless` では読みも書きもしない
 - **Mermaid の図（`:Diagram`）**: `.mmd` / `.mermaid` のファイル（ファイルタイプ `mermaid`）なら全体を、Markdown ならカーソルのある ```` ```mermaid ```` のブロックを、`diagramprg`（kiri だけのオプション、既定は `mmdc -i %i -o %o`。`%i` は図の元のファイル、`%o` は画像）で PNG の画像にし、`openprg` のアプリで開く（ターミナル.app は端末の中に画像を出せないため）。描くのは別のスレッドで、その間は「drawing…」と出る。画像は `$XDG_CACHE_HOME/kiri/diagrams`（なければ `~/.cache/kiri/diagrams`）に、元とプログラムから作った名前で置くので、前に描いた図はすぐに開く。一度描いた `.mmd` のファイルは、書くたびに同じ画像へ描き直す（読み直すビューアならついてくる）。`mmdc` がなければ、エラーにせず、図の元をポップアップに出して入れ方（`npm i -g @mermaid-js/mermaid-cli`）を知らせる。`diagramtext`（kiri だけ、既定は空）に図を文字で描くプログラム（`mermaid-ascii` など。図の元を標準入力で受け取る）を書くと、Markdown のプレビューは図をその文字で見せる
 
@@ -176,25 +180,31 @@ nmap <leader>ft <Plug>(kiri-grid-shell)
 - **Ghostty にマスを並べる（`<Plug>(kiri-grid-claude)`）**: キー 1 つで、Ghostty の窓を `ghosttygrid`（kiri だけのオプション。既定は `cccc/kksg`: 上の段に Claude Code が 4 つ、下の段に kiri の編集領域、管理用のマス、ゴーストのマス）の形に一度に分ける。Claude Code のマスとゴーストのマスは、すぐ下に専用の入力欄を持ち、入力欄はそれぞれが小さな kiri（`kiri --input-for`）なので、Vim の操作と自分のマッピングで指示を書いて、そのマスへ送れる。`Ctrl-W h/j/k/l` で窓の端から隣のマスへ 1 マスずつ移り、フォーカスはいつも kiri（入力欄か編集領域）にあって、プログラムの分割には移らない。`<Plug>(kiri-grid-shell)` は Claude の代わりにシェルを並べる。`:GhosttyGridClose` と kiri を終えたときに、全部を閉じる。kiri がまだ聞いていなければ、先に聞き始める（`:Listen`。マスの kiri がそのソケットにつなぐ）
 - **Claude の会話をプロジェクトに残す（`claudelog`）**: kirirc に `silent! set claudelog` と書くと（kiri だけのオプション、既定はオフ）、kiri のプラグインのフックが、Claude Code の会話を応答が終わるたびに `.kiri/claude/` へ Markdown で書き出す。並べたマスごとに `<並べた日時>/cell-<マス>.md`、並べていないセッションは `<日付>/session-<id>.md`。元は画面ではなく Claude Code 自身の記録で、人の指示と Claude の文章はそのまま、道具の呼び出しは 1 行。書いたファイルを kiri で開いていれば読み直し、最後の行にいれば `tail -f` のようについていく。git に入れるかは人が決める
 
-`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace deepfog showmarks showagents makeprg errorformat lint signcolumn termguicolors imeauto imerestore imeabc imecmd autoread humor gaslight brainfog claudelog explorerdotfiles diagramprg diagramtext openprg imageprotocol scrollbind cursorbind diff foldmethod foldenable foldlevel foldignore foldminlines foldnestmax foldmarker foldcolumn`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` `deepfog` `showmarks` `showagents` `lint` `imeauto` `imerestore` `imeabc` `imecmd` `humor` `gaslight` `brainfog` `claudelog` `diagramprg` `diagramtext` `openprg` `imageprotocol` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` のように書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
+`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace deepfog showmarks showagents makeprg errorformat lint signcolumn termguicolors imeauto imerestore imeabc imecmd autoread humor fogfocus gaslight brainfog claudelog explorerdotfiles diagramprg diagramtext openprg imageprotocol scrollbind cursorbind diff foldmethod foldenable foldlevel foldignore foldminlines foldnestmax foldmarker foldcolumn`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` `deepfog` `showmarks` `showagents` `lint` `imeauto` `imerestore` `imeabc` `imecmd` `humor` `fogfocus` `gaslight` `brainfog` `claudelog` `diagramprg` `diagramtext` `openprg` `imageprotocol` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` のように書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
 
 ## Vim との互換性の検証
 
-[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Neovim 0.12 と kiri の結果を比べます。比べるのは、書き出したファイル（バイト単位）、カーソルの位置、レジスタの中身です。1279 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・マッピング（Neovim と kiri に同じ kirirc を読ませる）・マクロ・空のファイル・ウィンドウの分割など）。
+[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Neovim 0.12 と kiri の結果を比べます。比べるのは、書き出したファイル（バイト単位）、カーソルの位置、レジスタの中身です。1530 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・マッピング（Neovim と kiri に同じ kirirc を読ませる）・マクロ・空のファイル・ウィンドウの分割など）。
 
 ```sh
 python3 tools/vim_compat.py target/release/kiri
-# kiri == Neovim (file, cursor, registers): 1277/1279  (2 known, 0 unexpected)
-# Vim (:normal, file only) != Neovim: 3/259
+# kiri == Neovim (file, cursor, registers): 1527/1530  (3 known, 0 unexpected)
+# Vim (:normal, file only) != Neovim: 433/1530
 ```
 
 Vim と Neovim で挙動が違う所は Neovim に合わせる方針なので、合否は Neovim との比較で決めます。Neovim は `nvim --embed` で起動し、キーを RPC（`nvim_input`）で送ります。打ったキーとして扱われるので、Undo のまとまり方などが対話的に使ったときと同じになります。既知の差（`KNOWN`）以外に一致しないケースがあると、終了コードが 1 になります。GitHub Actions でも、バージョンを固定した Vim と Neovim で毎回回しています。
 
-Neovim と違うことを承知で残す差は、理由を付けてスクリプトの `KNOWN` に載せます。今は 1 件です。インデントの途中（列 0 以外）から `gc}` のように「次の行の先頭で終わるモーション」でコメントを切り替えると、Neovim は何もしませんが（組み込みの `gc` の不具合と見ています）、kiri はその行をコメントにします。
+Neovim と違うことを承知で残す差は、理由を付けてスクリプトの `KNOWN` に載せます。今は次の 3 件です。
 
-Vim は参考として、キーを `:normal` で流し、書き出したファイルだけを比べます。`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されるので、380 件で Neovim と結果が分かれます（多くは Undo やマクロを使うケースと、Vim にない `gc` のケース）。
+- インデントの途中（列 0 以外）から `gc}` のように「次の行の先頭で終わるモーション」でコメントを切り替えると、Neovim は何もしませんが（組み込みの `gc` の不具合と見ています）、kiri はその行をコメントにします
+- ほかのファイルにあるファイルのマークへのオペレータ（`d'A`）は、Vim と同じく失敗します（`E20`）。Neovim はそのファイルに移って、そこで同じ行からオペレータを当てます
+- 3 行の手動の折りたたみの真ん中の行を `dd` して `u` すると、Neovim は 1 行の折りたたみを残しますが、kiri は Vim と同じく 3 行の折りたたみに戻します（Neovim も 5 行の折りたたみならそうします）
+
+Vim は参考として、キーを `:normal` で流し、書き出したファイルだけを比べます。`:normal` の中の変更は 1 つの Undo ブロックになり、モーションが失敗するとそれ以降が中断されるので、433 件で Neovim と結果が分かれます（多くは Undo やマクロを使うケースと、Vim にない `gc` のケース）。
 
 ## 外部からの操作（RPC）
+
+エディタ本体（バッファ、モーション、キーのパーサ、Ex コマンド、検索）は端末に依存しない作りです。そのため、テスト・ヘッドレス実行・RPC から同じコードを動かせます。
 
 1 行に 1 つの JSON を送ると、1 行の JSON が返ります。位置は 0 始まりの `{line, col}` で、`col` は Unicode のスカラー値の数です。
 
@@ -319,6 +329,18 @@ claude mcp add kiri -- python3 /path/to/kiri/plugin/kiri_mcp.py --embed /path/to
 - 自分で晴れるのは `join` で立った霧だけです。`:set deepfog` や `enter` で立てた霧は、最後のセッションが抜けても残り、立てた人が晴らします
 - `leave` せずに接続が切れたセッションは霧から外れますが、それが最後でも霧は晴れません（差分を受け取って後を引き受ける人がいないため）。ステータス行は `[fog 0]` になり、人が `:set nodeepfog` で晴らすか、次に加わったセッションが続きを引き受けます
 
+**霧の PR**（#123）: コミットは最後に 1 つにまとまるので、霧が立ったときにブランチと下書きの PR を作っておき、参加者が各自で PR の説明に自分の分を書けます。[plugin/kiri_fog_pr.py](plugin/kiri_fog_pr.py)（Python の標準ライブラリと `gh`）が手順を受け持ちます。
+
+```sh
+python3 plugin/kiri_fog_pr.py start --title "…"        # ブランチと下書きの PR、説明の下書きのファイルを作る
+python3 plugin/kiri_fog_pr.py note                     # 下書きを PR の説明に上げる
+python3 plugin/kiri_fog_pr.py finish --diff <差分> -m "…"  # 霧の差分を 1 つのコミットにして push する
+```
+
+- 作業ツリーとそのチェックアウトには触りません。ブランチはリモートにだけ作り、コミットは晴れたときの差分から一時的な索引で作るので、霧の前から作業ツリーにあった変更は入りません。差分はブリッジが晴れたときにファイルに残します
+- 説明の下書きは作業ツリーの外のファイル（`.git/kiri/pr/`）で、参加者は kiri の道具で自分の節を足します。409 で守られるので誰の分も消えず、Bash を持たないサブエージェントも書けます。GitHub へは下書きを丸ごと上げるので、誰が後から上げても消えません（`gh pr edit --body` で直に書くと後勝ちになります）
+- PR は下書きのまま残し、人が見てから ready にします
+
 テストを走らせながら 12 個の不具合を直す課題を 3 つのエージェントで分けたとき、エージェントごとにコミットする方式と deep fog では、速さも費用もほとんど変わりませんでした（Sonnet で各 3 回。中央値 15 秒と 20 秒、1 回あたり 0.15 ドルと 0.16 ドル。差は、エージェントがテストを読んだり走らせ直したりした回数のばらつきで、コミットの手間の分ではありません）。どちらも 3 回とも正しく直り、deep fog は 1 つのコミットになりました。deep fog の得は速さではなく、エージェントに順序や依存を考えさせずに済むことと、結果を 1 つの差分として見られることです。
 
 エージェントの編集にかかる時間は、エディタの速さではなく、道具を呼ぶ回数でほぼ決まります。そのため、1 回の呼び出しで多くの変更を済ませられる道具（`kiri_substitute`、`kiri_replace` の `edits`、`save`）を用意しています。実際の Claude Code（Sonnet）で測ると、1440 行のファイルの 20 か所を直す課題は、Claude Code の標準の道具（Read / Edit）で 35 秒・22 往復、kiri の道具で 10 秒・3 往復でした。テストを走らせながら 12 個の不具合を直す課題は、32 秒・20 往復に対して 21 秒・9 往復です。修正が 1 か所だけの課題では差がありません。1 つのファイルを複数のエージェントで分けても、速さの得は小さく、費用は 2 倍以上になりました（詳しくは #51）。測り方は [tools/agent_compare.py](tools/agent_compare.py) にあります。
@@ -373,6 +395,8 @@ kiri --status --socket /tmp/k.sock
 Elixir（BEAM）で協働用のハブを作る案もありましたが、3 つのエージェントと人 1 人なら 1 つのソケットで足りたので、保留にしています（#7。経緯は [docs/history.md](docs/history.md)）。
 
 ## 性能: 言語の置き換えで何が変わったか
+
+kiri は、C（Vim）や C と Lua（Neovim）から Rust に置き換えると何が変わるのかを確かめるために作り始めました（経緯は [docs/history.md](docs/history.md)）。
 
 [tools/bench.py](tools/bench.py) で、設定を読まない状態（`vim -u NONE`、`nvim --clean`、`kiri --clean`）の 3 つを比べました。Apple M3、Vim 9.1、Neovim 0.12.6 で、時間は中央値、メモリは最大 RSS です。テスト用のファイルは 79MB・100 万行（日本語を含む）です。
 

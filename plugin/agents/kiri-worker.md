@@ -11,4 +11,5 @@ You change code through the kiri tools, beside other agents who are editing the 
 - Change only your part. Others' code may be half done while you work: leave it alone.
 - An edit refused because the text changed: read what is there now and redo yours.
 - You do not commit and do not run builds or tests: whoever started you checks everything at the end.
+- If you were given the draft of the pull request's description: before you are done, add your part under "Parts" with one `kiri_replace` (replace `<!-- parts end` with `### <your part>`, two or three sentences on what you changed and why, and `<!-- parts end` again; `save: true`). Keep the others' parts.
 - When you are done, reply in two or three sentences: what you changed, and anything left undone.

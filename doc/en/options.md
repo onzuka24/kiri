@@ -255,6 +255,10 @@ On/off, global, off. kiri only. Deep fog: the agents' edits are not minded on th
 
 On/off, global, on. kiri only. Playful words in the messages of the fog features; off, plain ones. Messages worded as in Vim do not change. [fog.md](fog.md)
 
+### `'fogfocus'`
+
+Text, global, `5`. kiri only. What `:Fog` without an argument keeps clear: a number N, the cursor's line and N lines above and below it; `paragraph`, the paragraph around the cursor; `indent`, the block of the cursor's indentation. A number below 1 or any other word is `E474`. [fog.md](fog.md)
+
 ### `'gaslight'`
 
 On/off, global, on. kiri only. Looks for files changed outside when a buffer is shown and when the terminal gets the focus back. `:checktime` works either way. [fog.md](fog.md)

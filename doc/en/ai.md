@@ -263,7 +263,13 @@ Commit to git only the changes this agent made through its bridge, applied to
 ### `kiri_fog`
 
 The deep fog, for whoever runs the agents: `enter`, `status`, `clear`; for
-sessions working as equals, `join` and `leave`.
+sessions working as equals, `join` and `leave`. The diff of a cleared fog
+is in the answer and in a temporary file, whose path the answer gives. With
+the fog's pull request (`plugin/kiri_fog_pr.py`: a branch and a draft pull
+request made when the fog comes, whose description each member writes their
+part of; #123), the answers to `enter` and `join` give the description's
+draft file, and the last `leave` tells how to `finish`; without one, `enter`
+and a `join` that brought the fog tell how to open it.
 
 ### `kiri_agents` `kiri_wait_changes`
 

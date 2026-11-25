@@ -25,9 +25,14 @@ refused when their text changed, and `u` still undoes. Agents use
 
 ### `:Fog`
 
-Puts everything but the paragraph around the cursor in fog, following the
-cursor. `:Fog indent` keeps the block of the cursor's indentation clear
-instead; `:'<,'>Fog` keeps the lines selected. `:Fog` again lifts it.
+Puts everything but the cursor's line and 5 lines above and below it in
+fog, following the cursor. At the ends of the file fewer lines are clear.
+It counts the lines of the buffer, not the rows of the screen (closed folds,
+wrapped lines). `:Fog 3` keeps 3 lines above and below clear instead;
+`:Fog paragraph` the paragraph around the cursor (lines between blank
+ones); `:Fog indent` the block of the cursor's indentation. `'fogfocus'`
+picks what `:Fog` without an argument keeps clear. `:'<,'>Fog` keeps the
+lines selected. `:Fog` again lifts it.
 Only the lines in the window are looked at, so a large file costs nothing
 more.
 

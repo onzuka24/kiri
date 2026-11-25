@@ -222,13 +222,29 @@ fn deep_fog() {
     check(&e, &[" + [No Name]  [deep fog]", "--- a/[No Name]", "+++ b/[No Name]", "@@ -1,4 +1,5 @@", " one", "-two", " NORMAL  [deep fog]", "deep fog cleared: 1 file(s) ch"], (0, 1));
 }
 
-/// `:Fog` (#41): outside the paragraph of the cursor is in fog, syntax
-/// colours too. `:FogOfWar`: a line an agent changes on the screen is in
-/// fog until the person's next key; the status line has the share read.
+/// `:Fog 2` (#106): the cursor's line and 2 lines above and below are
+/// clear, fewer at the top of the file; the fog follows the cursor.
+#[cfg(feature = "fogofwar")]
+#[test]
+fn fog_around() {
+    let mut e = ed("a\nb\nc\nd\ne\nf", 20, 8, ":set nonu<CR>:Fog 2<CR>");
+    let fogged = &*("f".to_string() + &".".repeat(19));
+    let clear = &*".".repeat(20);
+    let f = check(&e, &["a", "b", "c", "d", "e", "f", " NORMAL  [No Name]", "the fog rolls in"], (0, 0));
+    assert_eq!((0..6).map(|r| styles(&f, r)).collect::<Vec<_>>(), [clear, clear, clear, fogged, fogged, fogged]);
+    e.feed_str("4G");
+    let f = build(&e, 20, 8);
+    assert_eq!((0..6).map(|r| styles(&f, r)).collect::<Vec<_>>(), [fogged, clear, clear, clear, clear, clear]);
+}
+
+/// `:Fog paragraph` (#41): outside the paragraph of the cursor is in fog,
+/// syntax colours too. `:FogOfWar`: a line an agent changes on the screen
+/// is in fog until the person's next key; the status line has the share
+/// read.
 #[cfg(feature = "fogofwar")]
 #[test]
 fn fog() {
-    let mut e = ed("fn a() {}\n\nfn b() {}\nfn c() {}", 40, 7, ":set nonu<CR>:Fog<CR>");
+    let mut e = ed("fn a() {}\n\nfn b() {}\nfn c() {}", 40, 7, ":set nonu<CR>:Fog paragraph<CR>");
     e.bufs[0].set_filetype("rust");
     let f = check(&e, &["fn a() {}", "", "fn b() {}", "fn c() {}", "~", " NORMAL  [No Name] rust  unix  1:1  All", "the fog rolls in"], (0, 0));
     let fogged = "f".repeat(9) + &".".repeat(31);
