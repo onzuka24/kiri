@@ -364,6 +364,9 @@ TOOLS = [
 # The tools a ghost has (`--role ghost`, #102): those that read, and its report.
 GHOST_TOOLS = {"kiri_list_buffers", "kiri_read", "kiri_search", "kiri_agents", "kiri_wait_changes", "kiri_help", "kiri_report"}
 
+# The fog's branch and pull request (#123).
+FOG_PR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kiri_fog_pr.py")
+
 # kiri_fog for sessions working as equals (`--fog peer`, #88).
 PEER_FOG = {
     "name": "kiri_fog",
@@ -1092,10 +1095,12 @@ class Bridge:
         if args.get("path") and action in ("enter", "status"):
             params["path"] = self.path(args)
         r = self.kiri.call("fog", **params)
+        pr = self.fog_pr() if action in ("enter", "join", "leave", "clear") else None
         if action == "join":
+            done = "Call kiri_fog with `leave` when your part is done."
             if r["brought"]:
-                return "joined the deep fog: you brought it, and its diff starts now. Call kiri_fog with `leave` when your part is done."
-            return f"joined the deep fog: {r['members']} member(s) now, you included. Call kiri_fog with `leave` when your part is done."
+                return f"joined the deep fog: you brought it, and its diff starts now. {done}" + ("" if pr else self.fog_pr_start())
+            return f"joined the deep fog: {r['members']} member(s) now, you included. {done}" + self.fog_pr_note(pr)
         if action == "leave" and not r["last"]:
             return f"left the deep fog; {r['members']} other member(s) still in it. The last one to leave checks and commits the whole change."
         rows = [f"{f['path']}\t+{f['added']} -{f['removed']}" for f in r["files"]]
@@ -1103,19 +1108,50 @@ class Bridge:
             head = ("you were the last to leave, but this fog was brought by someone else (`:set deepfog` or `enter`) and stays for "
                     "them to clear: do not commit. Deep fog is on")
         elif action == "leave":
+            then = (f"then commit them on the fog's pull request ({pr['url']}) with `python3 {FOG_PR} finish --diff <the diff's file> "
+                    "-m <message>` after writing its summary in the draft" if pr else
+                    "then `git add` only these files and commit once for the whole change")
             head = ("you were the last to leave: the deep fog cleared. Now save these files, build, run the tests and fix what fails, "
-                    "then `git add` only these files and commit once for the whole change (if the tests cannot be made to pass, do not "
-                    "commit: tell the person what fails). Deep fog cleared")
+                    f"{then} (if the tests cannot be made to pass, do not commit: tell the person what fails). Deep fog cleared")
         else:
             head = {"enter": "deep fog is on" if r["deepfog"] else "deep fog is off",
                     "status": "deep fog is on" if r["deepfog"] else "deep fog is off",
                     "clear": "deep fog cleared"}[action]
         out = head + (": nothing changed" if not rows else ". Changed since it came:\n" + "\n".join(rows))
+        if action == "enter" and r["deepfog"]:
+            out += "\n\n" + (self.fog_pr_note(pr) if pr else self.fog_pr_start()).strip()
         if r.get("diff"):
+            fd, saved = tempfile.mkstemp(prefix="kiri-fog-", suffix=".diff")
+            with os.fdopen(fd, "w") as f:
+                f.write(r["diff"])
+            out += f"\n\nThe diff is also in {saved}" + (f" (for `python3 {FOG_PR} finish --diff {saved}`)" if pr else "") + "."
             out += "\n\n" + r["diff"]
         elif r.get("diff_omitted"):
             out += f"\n\n(the diff is too large to show: {r['diff_omitted']})"
         return out
+
+    def fog_pr(self):
+        """The fog's pull request (#123) in kiri's working directory, if one was opened."""
+        try:
+            sys.path.insert(0, os.path.dirname(FOG_PR))
+            from kiri_fog_pr import current
+        except ImportError:
+            return None
+        finally:
+            sys.path.pop(0)
+        return current(self.kiri.call("state").get("cwd") or os.getcwd())
+
+    @staticmethod
+    def fog_pr_start():
+        return (f" To open a branch and a draft pull request for the fog, in which each member writes their part: "
+                f"`python3 {FOG_PR} start --title <title>` (the deep-fog skill).")
+
+    @staticmethod
+    def fog_pr_note(pr):
+        if not pr:
+            return ""
+        return (f" This fog has a draft pull request, {pr['url']}: before leaving, write your part in {pr['draft']} through kiri "
+                "(above its \"parts end\" line, with save: true) and keep the others' parts.")
 
     def shared(self):
         """The socket of the session, if the editor is a shared one."""
