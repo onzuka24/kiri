@@ -9,54 +9,54 @@ Vim / Neovim を置き換えることを目標にした、Rust 製のモーダ�
 
 ## インストール
 
-kiri はソースからビルドし、できたバイナリ 1 つを PATH の通った場所に置きます。実行に要るファイルはバイナリだけです。手順は macOS で確かめています。
+kiri はソースから `cargo install` でビルドして入れます。入るのはバイナリ 1 つで、実行に要るファイルはそれだけです。手順は macOS で確かめています。
 
 ### Rust を入れる
 
-開発と検証には Rust 1.99.1 を使っています。版は [mise.toml](mise.toml) に書いてあり、[mise](https://mise.jdx.dev/) を使っている場合は、リポジトリの中で `mise install` を打つと同じ版が入り、リポジトリの中ではその版が使われます。mise を使わないなら、[rustup](https://rustup.rs/) で `rustup toolchain install 1.99.1` を入れ、ビルドを `cargo +1.99.1 build --release` と打ちます（新しい安定版でもビルドできるはずですが、確かめているのは mise.toml の版です）。
+開発と検証には Rust 1.99.1 を使っています。版は [mise.toml](mise.toml) に書いてあり、[mise](https://mise.jdx.dev/) を使っている場合は、リポジトリの中で `mise install` を打つと同じ版が入り、リポジトリの中ではその版が使われます。mise を使わないなら、[rustup](https://rustup.rs/) で `rustup toolchain install 1.99.1` を入れ、下のコマンドを `cargo +1.99.1 install …` と打ちます（新しい安定版でもビルドできるはずですが、確かめているのは mise.toml の版です）。
 
-### ビルドして PATH に置く
+### ビルドして入れる
 
 ```sh
 git clone <このリポジトリの URL> ~/src/kiri    # 置き場所はどこでもよい
 cd ~/src/kiri
-cargo build --release                          # target/release/kiri（約 3MB）
-mkdir -p ~/.local/bin
-ln -sf "$PWD/target/release/kiri" ~/.local/bin/kiri
+cargo install --path . --locked                # ~/.cargo/bin/kiri（約 4MB）
 ```
 
-`~/.local/bin` が PATH にないときは、シェルの設定ファイルに 1 行足して、新しい端末を開きます。
+- `--locked` を付けます。付けないと `cargo install` は `Cargo.lock` を使わず、依存をその時点の新しい版で選び直すので、確かめた版と違うものでビルドされることがあります
+- リポジトリの中で打ちます。mise の Rust の版は、リポジトリの中でだけ効くためです
+- ビルドはリポジトリの `target/` で行い（`Cargo.toml` の `[profile.release]`）、できたバイナリを `~/.cargo/bin/kiri` に写します（`CARGO_HOME` があれば `$CARGO_HOME/bin`）
+
+`~/.cargo/bin` は、rustup で Rust を入れたときにふつう PATH に入ります。入っていないときは、シェルの設定ファイルに 1 行足して、新しい端末を開きます。
 
 ```sh
 # zsh（macOS の既定のシェル）
-echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> ~/.zshrc
 # bash（macOS でログインシェルとして使うなら ~/.bash_profile）
-echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> ~/.bashrc
 ```
 
 確かめます。
 
 ```sh
-which kiri        # /Users/<名前>/.local/bin/kiri
+which kiri        # /Users/<名前>/.cargo/bin/kiri
 kiri --version    # kiri 0.1.0 (8b563ed)
 kiri file.rs
 ```
 
 `kiri --version` は、ビルドしたコミットの短いハッシュも出します。ビルドしたときにソース（`src/`、`build.rs`、`Cargo.toml`、`Cargo.lock`）にコミットしていない変更があれば、`8b563ed-dirty` のように印が付きます。git のない場所（アーカイブを展開したものなど）でビルドすると、版だけを出します。
 
-バイナリはシンボリックリンクで置いているので、ビルドし直すとそのまま新しいものが使われます。`cargo clean` するとリンクの先が消えるので、もう一度ビルドします。
-
-`kiri` を打って `too many levels of symbolic links` と出るときは、`ln -sf` のリンク先と置き場所に同じパスを渡して、`target/release/kiri` が自分を指すリンクに置き換わっています（`ls -l target/release/kiri` で `->` が出ます）。`rm target/release/kiri` で消して `cargo build --release` し直してから、上の `ln -sf` を打ち直します。
+入っているのは写しなので、`cargo build` や `cargo clean` をしても、使っている kiri は変わりません。新しくするには入れ直します（下の「更新と削除」）。同じ名前の `kiri` をほかの場所（`~/.local/bin` など）にも置いていると、PATH で先にある方が起動します。`type -a kiri` で、どれが使われるかを確かめられます。
 
 ### 更新と削除
 
 ```sh
 cd ~/src/kiri
 git pull
-cargo build --release    # ~/.local/bin/kiri の先が新しくなる
+cargo install --path . --locked    # パスから入れたものは、毎回ビルドして入れ直す
 ```
 
-消すときは、`rm ~/.local/bin/kiri` でリンクを消し、リポジトリのディレクトリを消します。kiri が作るファイルは次の 3 か所にあり（`XDG_CONFIG_HOME`、`XDG_STATE_HOME`、`XDG_CACHE_HOME` があればその下）、要らなければ消します。
+消すときは、`cargo uninstall kiri` を打ち、リポジトリのディレクトリを消します。kiri が作るファイルは次の 3 か所にあり（`XDG_CONFIG_HOME`、`XDG_STATE_HOME`、`XDG_CACHE_HOME` があればその下）、要らなければ消します。
 
 - `~/.config/kiri/kirirc`: 設定（自分で書いたもの）
 - `~/.local/state/kiri/`: Undo ファイル（`undofile`）、ファイルを離れた位置（`brainfog.json`）、`--listen` のセッションの記録
@@ -64,13 +64,13 @@ cargo build --release    # ~/.local/bin/kiri の先が新しくなる
 
 ### Cargo の feature
 
-組み込みの機能の多くは Cargo の feature で、既定のビルドにはすべて入っています（`explorer` `git` `diff` `quickfix` `gaslight` `brainfog` `fogofwar` `ime` `diagram` `preview` `image` `ghostty` `help`。中身は [Cargo.toml](Cargo.toml)）。`cargo build --release --no-default-features` で全部を外した一番小さい kiri になり、`--no-default-features --features git,quickfix` のように要るものだけを入れられます。外した機能のコマンドは、Vim にもあるもの（`:make` など）は Vim と同じ `E319` で、kiri だけのもの（`:Git` など）はどの feature がないかを言って失敗します。オプションは `:set` で受け付けて何もしないので、同じ kirirc をどのビルドでも使えます。
+組み込みの機能の多くは Cargo の feature で、既定のビルドにはすべて入っています（`explorer` `git` `diff` `quickfix` `gaslight` `brainfog` `fogofwar` `ime` `diagram` `preview` `image` `ghostty` `help`。中身は [Cargo.toml](Cargo.toml)）。`cargo install --path . --locked --no-default-features` で全部を外した一番小さい kiri になり、`--no-default-features --features git,quickfix` のように要るものだけを入れられます。外した機能のコマンドは、Vim にもあるもの（`:make` など）は Vim と同じ `E319` で、kiri だけのもの（`:Git` など）はどの feature がないかを言って失敗します。オプションは `:set` で受け付けて何もしないので、同じ kirirc をどのビルドでも使えます。
 
 ### Claude Code のプラグインを入れる
 
 Claude が kiri を道具として使うためのプラグイン（MCP のブリッジが入っています）は、Claude Code の `/plugin` で入れます。このリポジトリ（手元のディレクトリ）を配布元（marketplace）として足し、`kiri` のプラグインを範囲「ユーザー」で入れると、どのディレクトリで `claude` を起動しても読み込まれた状態で始まります。プラグインは道具が呼ばれたときに `kiri` を起動するので、上の手順で `kiri` が PATH にあることが前提です。コマンドで入れる方法と、プラグインの中身は「[Claude Code のプラグイン](#claude-code-のプラグイン)」にあります。
 
-手元のディレクトリを配布元にした場合、プラグインはその場所から読まれるので、`git pull` の後に始めたセッションから新しいものが使われます（kiri 本体も合わせてビルドし直します）。MCP のブリッジは PATH には置きません。プラグインを使わずに `claude mcp add` で登録するときは、リポジトリの中のパスを渡します（「[手で登録する](#手で登録する)」）。
+手元のディレクトリを配布元にした場合、プラグインはその場所から読まれるので、`git pull` の後に始めたセッションから新しいものが使われます（kiri 本体も合わせて `cargo install --path . --locked` で入れ直します）。MCP のブリッジは PATH には置きません。プラグインを使わずに `claude mcp add` で登録するときは、リポジトリの中のパスを渡します（「[手で登録する](#手で登録する)」）。
 
 ### Neovim から移る
 
