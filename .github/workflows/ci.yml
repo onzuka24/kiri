@@ -82,3 +82,5 @@ jobs:
         run: python3 tools/kiri_view_test.py target/release/kiri
       - name: The ghosts (tools/kiri_ghost.py)
         run: python3 tools/kiri_ghost_test.py target/release/kiri
+      - name: The fog's pull request (plugin/kiri_fog_pr.py)
+        run: python3 tools/kiri_fog_pr_test.py target/release/kiri

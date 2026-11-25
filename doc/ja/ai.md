@@ -142,7 +142,7 @@ Python の正規表現に一致する所をすべて置き換えます。`count`
 
 ### `kiri_fog`
 
-deep fog を、エージェントを動かす者が扱います（`enter`、`status`、`clear`）。対等に作業するセッションは `join` と `leave` を使います。
+deep fog を、エージェントを動かす者が扱います（`enter`、`status`、`clear`）。対等に作業するセッションは `join` と `leave` を使います。晴れたときの差分は、答えに入れるほか一時的なファイルにも書き、そのパスを答えに書きます。霧の PR（`plugin/kiri_fog_pr.py`。ブランチと下書きの PR を作っておき、参加者が説明に自分の分を書く。#123）があれば、`enter` と `join` の答えに説明の下書きのファイルを、最後の `leave` の答えに `finish` の使い方を書きます。なければ `enter` と、霧を立てた `join` の答えに作り方を書きます。
 
 ### `kiri_agents` `kiri_wait_changes`
 
