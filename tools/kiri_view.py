@@ -14,7 +14,8 @@ working in this directory, found as plugin/kiri_mcp.py finds it) as a
 - the live diff of every file since it was last saved (the file on disk
   when the view first saw the buffer modified, the buffer itself once it is
   saved), as `:Gaslight` shows it.
-- the deep fog and the agents connected now, at the top.
+- the deep fog and the agents connected now, at the top, and under them
+  what each ghost (tools/kiri_ghost.py, #102) reports now.
 - the diagrams of ```mermaid blocks in Markdown files and of `.mmd` files,
   drawn by mermaid.js, which is loaded (from a CDN, a pinned version, or
   `--mermaid PATH`) only when there is a diagram to draw.
@@ -392,7 +393,8 @@ header { position: sticky; top: 0; background: #1d2128; padding: 8px 12px; borde
 header b { color: #e6e9ef; }
 #fogbadge { padding: 1px 6px; border-radius: 3px; background: #2c313a; }
 #fogbadge.on { background: #8a93a6; color: #15181d; }
-#agents span { margin-right: 14px; } .idle { color: #6b7280; }
+#agents span { margin-right: 14px; } .idle { color: #6b7280; } .waiting { color: #15181d; background: #e5c07b; padding: 0 4px; border-radius: 3px; }
+#ghosts div { margin-top: 2px; } #ghosts div div { margin: 0 0 0 2em; white-space: pre-wrap; } #ghosts .error { color: #e07b7b; } #ghosts .warning { color: #d9b45f; } #ghosts .info { color: #6cb6d9; }
 h2 { font-size: 13px; color: #8a93a6; margin: 16px 12px 6px; text-transform: uppercase; letter-spacing: .08em; }
 #map { display: flex; gap: 14px; padding: 0 12px; overflow-x: auto; align-items: flex-start; }
 .col { flex: none; } .col div { width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #9aa3b2; }
@@ -403,7 +405,7 @@ pre { margin: 4px 0; padding: 6px 8px; background: #1a1e24; overflow-x: auto; }
 .diagram { margin: 0 12px 12px; padding: 8px; background: #1a1e24; } .diagram .err { color: #e07b7b; white-space: pre-wrap; }
 </style></head><body>
 <header><b>kiri view</b> <span id="cwd"></span> · deep fog <span id="fogbadge">off</span> <span id="fogfiles"></span>
-<div id="agents"></div><div id="status"></div></header>
+<div id="agents"></div><div id="ghosts"></div><div id="status"></div></header>
 <h2>fog map</h2><div id="map"></div>
 <h2>changes since saved</h2><div id="diffs"></div>
 <h2 id="dgh" hidden>diagrams</h2><div id="diagrams"></div>
@@ -430,14 +432,32 @@ function fog(f) {
   $("fogbadge").textContent = f.deepfog ? "on" : "off"; $("fogbadge").className = f.deepfog ? "on" : "";
   $("fogfiles").textContent = f.deepfog ? f.files.map(x => `${x.path} +${x.added} −${x.removed}`).join("  ") : "";
 }
-function setAgents(d) { agents = d.agents; agentsAt = Date.now() / 1000; showAgents(); }
+function setAgents(d) { agents = d.agents; agentsAt = Date.now() / 1000; showAgents(); showGhosts(); }
+function showGhosts() {
+  const box = $("ghosts"); box.replaceChildren();
+  for (const g of agents.filter(a => a.role === "ghost")) {
+    const items = g.report || [], d = el("div");
+    d.append(el("b", null, `ghost ${g.name || "#" + g.connection}: `), el("span", "idle", items.length ? `${items.length} found` : "nothing found"));
+    for (const it of items) {
+      const at = it.path ? it.path + (it.line ? `:${it.line}` + (it.col ? `:${it.col}` : "") : "") + " " : "";
+      d.append(el("div", it.severity, `${at}${it.severity}: ${it.text}`));
+    }
+    box.append(d);
+  }
+}
 function showAgents() {
   const box = $("agents"); box.replaceChildren();
-  const list = agents.filter(a => a.role === "agent"), viewers = agents.length - list.length;
+  const list = agents.filter(a => a.role === "agent"), viewers = agents.filter(a => a.role === "viewer").length;
   box.append(el("span", null, list.length ? `${list.length} agent${list.length > 1 ? "s" : ""}:` : "no agents"));
   for (const a of list) {
-    const s = el("span", null, (a.name || `#${a.connection}`) + (a.fog ? " [fog]" : "") + (a.file ? " " + a.file : ""));
-    s.append(el("span", "idle", ` ${Math.round(a.idle_s + Date.now() / 1000 - agentsAt)}s`)); box.append(s);
+    // A Claude Code session whose bridge has not connected has no connection (#104).
+    const who = a.name || (a.connection == null ? `Claude ${a.cell || a.claude_pid}` : `#${a.connection}`);
+    const s = el("span", null, who + (a.fog ? " [fog]" : "") + (a.file ? " " + a.file : ""));
+    if (a.idle_s != null) s.append(el("span", "idle", ` ${Math.round(a.idle_s + Date.now() / 1000 - agentsAt)}s`));
+    // What its hooks said: waiting for the person stands out.
+    if (a.state === "working") s.append(el("span", "idle", " at work"));
+    else if (a.state) s.append(document.createTextNode(" "), el("span", "waiting", a.state === "permission" ? "allow?" : "your turn"));
+    box.append(s);
   }
   if (viewers) box.append(el("span", "idle", `${viewers} viewer${viewers > 1 ? "s" : ""}`));
 }

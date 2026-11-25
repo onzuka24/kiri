@@ -105,6 +105,14 @@ pub fn open(ed: &mut Editor, owner: Owner) -> Result<(), String> {
     Ok(())
 }
 
+/// Make the current buffer the input line of `owner`, named `name`: the
+/// kiri of a cell's input line in the Ghostty grid (#103), its one window.
+pub fn here(ed: &mut Editor, owner: Owner, name: String) {
+    let cur = ed.cur;
+    ed.bufs[cur].scratch_name = Some(name);
+    ed.input_line.line = Some((ed.bufs[cur].id, owner));
+}
+
 /// Start the pass-through mode to `owner`.
 pub fn pass_through(ed: &mut Editor, owner: Owner) {
     ed.input_line.passthrough = Some(owner);

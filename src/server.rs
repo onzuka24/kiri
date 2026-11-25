@@ -50,15 +50,86 @@ pub fn register_session(sock: &std::path::Path) -> Option<PathBuf> {
     Some(file)
 }
 
-/// Listen on `path` (replacing a stale socket file). Requests are passed to
-/// `tx` wrapped by `wrap`, so the owner can mix them with other events.
+/// The socket of the session for directory `cwd`, as the MCP bridge finds
+/// it (`find_session` in `plugin/kiri_mcp.py`): of the sessions working in
+/// it or in a directory above it, the closest, then the newest. A session
+/// whose socket does not answer (killed, its file left) is skipped; the
+/// bridge removes such files, this does not.
+pub fn find_session(cwd: &std::path::Path) -> Option<PathBuf> {
+    find_session_in(&crate::undo::state_dir().join("sessions"), cwd)
+}
+
+pub fn find_session_in(dir: &std::path::Path, cwd: &std::path::Path) -> Option<PathBuf> {
+    let here = cwd.canonicalize().ok()?;
+    let mut found: Vec<((usize, u64), PathBuf)> = Vec::new();
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let Ok(text) = std::fs::read_to_string(e.path()) else { continue };
+        let Ok(info) = serde_json::from_str::<Value>(&text) else { continue };
+        let (Some(top), Some(sock)) = (info["cwd"].as_str(), info["socket"].as_str()) else { continue };
+        let Ok(top) = std::path::Path::new(top).canonicalize() else { continue };
+        if here.starts_with(&top) {
+            found.push(((top.as_os_str().len(), info["started"].as_u64().unwrap_or(0)), sock.into()));
+        }
+    }
+    found.sort_by_key(|f| std::cmp::Reverse(f.0));
+    found.into_iter().map(|(_, s)| s).find(|s| connect(s).is_ok())
+}
+
+/// Connect to a session's socket, whose path may be longer than the ~100
+/// bytes such paths are limited to: then it is reached from its directory
+/// (as `connect_unix` in the bridge; this changes the working directory for
+/// a moment, so call it before starting threads that use relative paths).
+pub fn connect(sock: &std::path::Path) -> io::Result<std::os::unix::net::UnixStream> {
+    use std::os::unix::net::UnixStream;
+    if sock.as_os_str().len() < 100 {
+        return UnixStream::connect(sock);
+    }
+    let here = std::env::current_dir()?;
+    std::env::set_current_dir(sock.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")))?;
+    let s = UnixStream::connect(sock.file_name().unwrap_or_default());
+    std::env::set_current_dir(here)?;
+    s
+}
+
+/// The socket a kiri made: its device and inode, to tell it from one made
+/// at the same path later by another kiri.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SocketId(u64, u64);
+
+fn socket_id(path: &std::path::Path) -> Option<SocketId> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    std::fs::symlink_metadata(path).ok().filter(|m| m.file_type().is_socket()).map(|m| SocketId(m.dev(), m.ino()))
+}
+
+/// Remove the socket at `path` if it is still the one this kiri made (#110):
+/// never a file (`kiri --listen README.md` once took README.md for the
+/// socket's path and removed it), nor a socket another kiri made there since.
+pub fn remove_socket(path: &std::path::Path, made: SocketId) {
+    if socket_id(path) == Some(made) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Listen on `path` (#110): nothing there, it is made; a stale socket (no
+/// one answers) is replaced; a socket another kiri listens on, or anything
+/// that is not a socket, is an error and stays as it is. The socket made.
 pub fn spawn_listener<T: Send + 'static>(
     path: PathBuf,
     tx: Sender<T>,
     wrap: fn(Request) -> T,
-) -> io::Result<()> {
-    let _ = std::fs::remove_file(&path);
+) -> io::Result<SocketId> {
+    use std::os::unix::fs::FileTypeExt;
+    if let Ok(m) = std::fs::symlink_metadata(&path) {
+        if !m.file_type().is_socket() {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} is not a socket: --listen takes the path of a socket to make (kiri does not replace a file)", path.display())));
+        }
+        if std::os::unix::net::UnixStream::connect(&path).is_ok() {
+            return Err(io::Error::new(io::ErrorKind::AddrInUse, format!("{} is in use by another session", path.display())));
+        }
+        let _ = std::fs::remove_file(&path);
+    }
     let listener = UnixListener::bind(&path)?;
+    let made = socket_id(&path).ok_or_else(|| io::Error::other(format!("{}: the socket was not made", path.display())))?;
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let tx = tx.clone();
@@ -92,7 +163,7 @@ pub fn spawn_listener<T: Send + 'static>(
             });
         }
     });
-    Ok(())
+    Ok(made)
 }
 
 /// One connection as it is now (#81). Nothing of its past is kept: when
@@ -102,12 +173,49 @@ pub struct Conn {
     pub name: Option<String>,
     /// `agent`, or `viewer` (a window that only looks: not counted).
     pub viewer: bool,
+    /// A `ghost` (#102): not counted, and the hub refuses its writes. It
+    /// stays one until it goes.
+    pub ghost: bool,
+    /// A ghost's problems now (`report`), replaced whole each time.
+    pub report: Vec<Value>,
     /// When it came (seconds since the epoch).
     pub since: u64,
     /// Its last request.
     pub last: Instant,
     /// The file its last request with a `path` was about.
     pub file: Option<String>,
+    /// From `hello`: the `claude` process the bridge runs under, which ties
+    /// it to the state its hooks send (#104), and `KIRI_CELL` (#103).
+    pub claude_pid: Option<u32>,
+    pub cell: Option<String>,
+}
+
+/// What a Claude Code session is doing now, as its hooks last said (#104).
+/// Replaced at each change, forgotten when the session ends or its
+/// process is gone: no history.
+pub struct Claude {
+    /// One of `CLAUDE_STATES`.
+    pub state: &'static str,
+    pub session_id: Option<String>,
+    pub cwd: Option<String>,
+    pub cell: Option<String>,
+    /// When the state last changed.
+    pub changed: Instant,
+}
+
+/// The states of `agent_state`: at work, waiting for the person to allow a
+/// tool, waiting for the person's next prompt. The last two count as
+/// waiting for the person (the status line's `!N`).
+pub const CLAUDE_STATES: [&str; 3] = ["working", "permission", "reply"];
+
+/// Whether process `pid` is there (someone else's counts too).
+fn alive(pid: u32) -> bool {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const ESRCH: i32 = 3; // the same on macOS and Linux
+    // SAFETY: signal 0 sends nothing; it only asks whether the process is there.
+    pid > 0 && pid <= i32::MAX as u32 && (unsafe { kill(pid as i32, 0) } == 0 || io::Error::last_os_error().raw_os_error() != Some(ESRCH))
 }
 
 /// Answers requests and notifies subscribers when the buffer changes, or
@@ -120,6 +228,8 @@ pub struct Hub {
     /// screen).
     last_seen: Option<(usize, u64, u64)>,
     conns: BTreeMap<usize, Conn>,
+    /// Claude Code sessions by the pid of their `claude` process (#104).
+    claudes: BTreeMap<u32, Claude>,
     /// The list changed since `agents_changed` was last sent: someone came
     /// or went, said `hello`, or moved to another file (not the time of a
     /// request alone, or every request would send one).
@@ -140,7 +250,7 @@ impl Hub {
             Request::Subscribe(conn, s) => self.subscribers.push((conn, s)),
             Request::Open(conn) => {
                 let since = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                self.conns.insert(conn, Conn { name: None, viewer: false, since, last: Instant::now(), file: None });
+                self.conns.insert(conn, Conn { name: None, viewer: false, ghost: false, report: Vec::new(), since, last: Instant::now(), file: None, claude_pid: None, cell: None });
                 self.conns_changed = true;
             }
             Request::Close(conn) => {
@@ -151,20 +261,67 @@ impl Hub {
                 self.conns_changed = true;
             }
         }
-        ed.agents = self.conns.values().filter(|c| !c.viewer).count();
+        // A Claude Code session counts before its bridge connects (#104).
+        let alone = self.claudes.keys().filter(|p| !self.conns.values().any(|c| c.claude_pid == Some(**p))).count();
+        ed.agents = self.conns.values().filter(|c| !c.viewer && !c.ghost).count() + alone;
+        ed.waiting = self.claudes.values().filter(|c| c.state != "working").count();
     }
 
-    /// `hello`, `agents` and `fog` with `join` / `leave` (#88) are about the
-    /// connections, which only the hub knows; the rest goes to `rpc`,
-    /// noting the file a request is about.
+    /// `agent_state` from a Claude Code hook (#104): the session's state
+    /// replaces the one before; `ended` forgets it. The same state again
+    /// (`PostToolUse` after each tool) changes nothing and tells nobody.
+    fn agent_state(&mut self, p: &Value) -> Result<Value, String> {
+        let pid = p.get("claude_pid").and_then(Value::as_u64).filter(|&n| n > 0 && n <= i32::MAX as u64);
+        let Some(pid) = pid.map(|n| n as u32) else { return Err("claude_pid: the pid of the claude process".to_string()) };
+        let state = p.get("state").and_then(Value::as_str).unwrap_or("");
+        let text = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
+        if state == "ended" {
+            self.conns_changed |= self.claudes.remove(&pid).is_some();
+        } else {
+            let Some(state) = CLAUDE_STATES.iter().find(|s| **s == state) else {
+                return Err(format!("state is one of {}, or ended; not {state:?}", CLAUDE_STATES.join(", ")));
+            };
+            let (session_id, cwd, cell) = (text("session_id"), text("cwd"), text("cell"));
+            let same = self.claudes.get(&pid).is_some_and(|c| c.state == *state && c.session_id == session_id && c.cwd == cwd && c.cell == cell);
+            if !same {
+                self.claudes.insert(pid, Claude { state, session_id, cwd, cell, changed: Instant::now() });
+                self.conns_changed = true;
+            }
+        }
+        // Sessions whose `claude` is gone (it crashed, or was killed before
+        // `SessionEnd`) go too.
+        self.prune();
+        Ok(json!({}))
+    }
+
+    /// Forget the Claude Code sessions whose process is gone.
+    fn prune(&mut self) {
+        let before = self.claudes.len();
+        self.claudes.retain(|pid, _| alive(*pid));
+        self.conns_changed |= self.claudes.len() != before;
+    }
+
+    /// `hello`, `agents`, `report` (#102) and `fog` with `join` / `leave`
+    /// (#88) are about the connections, which only the hub knows; the rest
+    /// goes to `rpc`, noting the file a request is about. A ghost's
+    /// requests that could change anything are refused here (403), so no
+    /// ghost writes whatever the program behind it does.
     fn request(&mut self, ed: &mut Editor, conn: usize, line: &str) -> Option<String> {
-        let Ok(req) = serde_json::from_str::<Value>(line) else { return rpc::handle_line(ed, line) };
+        let ghost = self.conns.get(&conn).is_some_and(|c| c.ghost);
+        let Ok(req) = serde_json::from_str::<Value>(line) else {
+            return if ghost { None } else { rpc::handle_line(ed, line) };
+        };
         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
         let params = req.get("params").cloned().unwrap_or(json!({}));
         let id = req.get("id").cloned();
+        if ghost && !ghost_may(method, &params) {
+            let m = format!("a ghost only reads: {method} is refused");
+            return Some(json!({"id": id?, "error": {"code": 403, "message": m}}).to_string());
+        }
         if let Some(c) = self.conns.get_mut(&conn) {
             c.last = Instant::now();
-            if let Some(p) = params.get("path").and_then(Value::as_str) {
+            // A ghost reads every file it checks: that is not where it is.
+            if let Some(p) = params.get("path").and_then(Value::as_str).filter(|_| !c.ghost) {
                 if c.file.as_deref() != Some(p) {
                     c.file = Some(p.to_string());
                     self.conns_changed = true;
@@ -174,18 +331,42 @@ impl Hub {
         let res = match method {
             "hello" => {
                 let role = params.get("role").and_then(Value::as_str).unwrap_or("agent");
-                if role != "agent" && role != "viewer" {
-                    Err(format!("role is agent or viewer, not {role}"))
+                if !matches!(role, "agent" | "viewer" | "ghost") {
+                    Err(format!("role is agent, viewer or ghost, not {role}"))
+                } else if ghost && role != "ghost" {
+                    Err("a ghost stays a ghost until it goes".to_string())
                 } else {
                     if let Some(c) = self.conns.get_mut(&conn) {
                         c.name = params.get("name").and_then(Value::as_str).map(str::to_string);
                         c.viewer = role == "viewer";
+                        c.ghost = role == "ghost";
+                        c.claude_pid = params.get("claude_pid").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+                        c.cell = params.get("cell").and_then(Value::as_str).map(str::to_string);
                     }
                     self.conns_changed = true;
                     Ok(json!({"connection": conn}))
                 }
             }
-            "agents" => Ok(json!({"agents": self.list(ed)})),
+            "agents" => {
+                self.prune();
+                Ok(json!({"agents": self.list(ed)}))
+            }
+            "agent_state" => {
+                // A hook's connection lasts for this one request: not an agent.
+                if let Some(c) = self.conns.get_mut(&conn) {
+                    c.viewer = true;
+                }
+                self.agent_state(&params)
+            }
+            "report" if !ghost => Err("report is for a ghost (hello with role ghost)".to_string()),
+            "report" => report_items(&params).map(|items| {
+                let n = items.len();
+                if let Some(c) = self.conns.get_mut(&conn).filter(|c| c.report != items) {
+                    c.report = items;
+                    self.conns_changed = true;
+                }
+                json!({"items": n})
+            }),
             "fog" if ["join", "leave"].iter().any(|k| params.get(k).and_then(Value::as_bool).unwrap_or(false)) => {
                 self.conns_changed = true;
                 rpc::fog_peer(ed, conn, &params)
@@ -200,16 +381,42 @@ impl Hub {
         .to_string())
     }
 
-    /// The connections now: agents and viewers, with how long each has
-    /// been quiet and whether it is in the deep fog.
+    /// The connections now: agents, viewers and ghosts, with how long each
+    /// has been quiet and whether it is in the deep fog; a ghost also with
+    /// its problems now (`report`). A bridge that said its `claude_pid`
+    /// carries its session's state (#104); a session whose bridge has not
+    /// connected is a row of its own, with no connection. The rows of
+    /// agents have the same keys (null when unknown).
     pub fn list(&self, ed: &Editor) -> Vec<Value> {
-        self.conns
+        let secs = |i: Instant| (i.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+        let with_state = |mut row: Value, pid: Option<u32>, cell: Option<&String>| {
+            let cl = pid.and_then(|p| self.claudes.get(&p));
+            row["claude_pid"] = json!(pid);
+            row["cell"] = json!(cell.or(cl.and_then(|c| c.cell.as_ref())));
+            row["state"] = json!(cl.map(|c| c.state));
+            row["state_s"] = json!(cl.map(|c| secs(c.changed)));
+            row["session_id"] = json!(cl.and_then(|c| c.session_id.as_ref()));
+            row["cwd"] = json!(cl.and_then(|c| c.cwd.as_ref()));
+            row
+        };
+        let mut rows: Vec<Value> = self
+            .conns
             .iter()
             .map(|(n, c)| {
-                json!({"connection": n, "name": c.name, "role": if c.viewer { "viewer" } else { "agent" }, "since": c.since,
-                       "idle_s": (c.last.elapsed().as_secs_f64() * 10.0).round() / 10.0, "file": c.file, "fog": ed.in_fog(*n)})
+                let role = if c.ghost { "ghost" } else if c.viewer { "viewer" } else { "agent" };
+                let mut v = json!({"connection": n, "name": c.name, "role": role, "since": c.since,
+                       "idle_s": secs(c.last), "file": c.file, "fog": ed.in_fog(*n)});
+                if c.ghost {
+                    v["report"] = json!(c.report);
+                }
+                with_state(v, c.claude_pid, c.cell.as_ref())
             })
-            .collect()
+            .collect();
+        for pid in self.claudes.keys().filter(|p| !self.conns.values().any(|c| c.claude_pid == Some(**p))) {
+            let row = json!({"connection": null, "name": null, "role": "agent", "since": null, "idle_s": null, "file": null, "fog": false});
+            rows.push(with_state(row, Some(*pid), None));
+        }
+        rows
     }
 
     /// Call after a batch of events: sends `changed` if the current buffer
@@ -236,6 +443,49 @@ impl Hub {
             }
         }
     }
+}
+
+/// What a ghost (#102) may ask: what reads, and its own report.
+fn ghost_may(method: &str, params: &Value) -> bool {
+    let flag = |k: &str| params.get(k).and_then(Value::as_bool).unwrap_or(false);
+    match method {
+        "state" | "subscribe" | "get_lines" | "get_text" | "search" | "registers" | "help" | "agents" | "hello" | "report" => true,
+        "fog" => !["enter", "clear", "join", "leave"].iter().any(|k| flag(k)),
+        _ => false,
+    }
+}
+
+/// The most problems one report holds.
+const REPORT_MAX: usize = 1000;
+
+/// A report's `items`, each as `{path, line, col, severity, text}`: `path`
+/// may be null (a problem of no one file), `line` and `col` count from 1
+/// as a compiler prints them (null if not known), `severity` is `error`
+/// (the default), `warning` or `info`.
+fn report_items(params: &Value) -> Result<Vec<Value>, String> {
+    let list = params.get("items").and_then(Value::as_array).ok_or("missing items array")?;
+    if list.len() > REPORT_MAX {
+        return Err(format!("{} items: a report holds at most {REPORT_MAX}", list.len()));
+    }
+    let mut out = Vec::with_capacity(list.len());
+    for (k, it) in list.iter().enumerate() {
+        let text = it.get("text").and_then(Value::as_str).ok_or(format!("item {k}: missing text"))?;
+        let severity = it.get("severity").and_then(Value::as_str).unwrap_or("error");
+        if !matches!(severity, "error" | "warning" | "info") {
+            return Err(format!("item {k}: severity is error, warning or info, not {severity}"));
+        }
+        let num = |key: &str| match it.get(key) {
+            None | Some(Value::Null) => Ok(Value::Null),
+            Some(v) => v.as_u64().filter(|&n| n > 0).map(Value::from).ok_or(format!("item {k}: {key} counts from 1")),
+        };
+        let path = match it.get("path") {
+            None | Some(Value::Null) => Value::Null,
+            Some(Value::String(s)) => json!(s),
+            Some(_) => return Err(format!("item {k}: path is a string")),
+        };
+        out.push(json!({"path": path, "line": num("line")?, "col": num("col")?, "severity": severity, "text": text}));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -419,6 +669,46 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// `--listen` never removes what is not a socket, nor a live one.
+    #[test]
+    fn listen_path() {
+        let dir = std::env::temp_dir().join(format!("kiri-listen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("README.md");
+        std::fs::write(&file, "keep me").unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel::<Request>();
+        let e = spawn_listener(file.clone(), tx.clone(), |r| r).unwrap_err();
+        assert!(e.to_string().contains("is not a socket"), "{e}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep me");
+        // A symbolic link to a file: neither is touched.
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(spawn_listener(link.clone(), tx.clone(), |r| r).is_err());
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep me");
+        // A stale socket is replaced; a live one is not, and still answers.
+        let sock = dir.join("s");
+        drop(UnixListener::bind(&sock).unwrap());
+        let made = spawn_listener(sock.clone(), tx.clone(), |r| r).unwrap();
+        let e = spawn_listener(sock.clone(), tx.clone(), |r| r).unwrap_err();
+        assert!(e.to_string().contains("is in use by another session"), "{e}");
+        assert!(std::os::unix::net::UnixStream::connect(&sock).is_ok());
+        // Quitting removes only the socket it made: not a file, not one made
+        // there since by another kiri.
+        remove_socket(&file, made);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep me");
+        std::fs::remove_file(&sock).unwrap();
+        let other = UnixListener::bind(&sock).unwrap();
+        remove_socket(&sock, made);
+        assert!(sock.exists());
+        drop(other);
+        let made = socket_id(&sock).unwrap();
+        remove_socket(&sock, made);
+        assert!(!sock.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// One request from connection `conn`, straight to the hub; the result.
     fn ask(hub: &mut Hub, ed: &mut Editor, conn: usize, method: &str, params: Value) -> Value {
         let (tx, rx) = mpsc::channel();
@@ -500,5 +790,153 @@ mod tests {
         assert_eq!(r["deepfog"], true);
         ask(&mut hub, &mut ed, 1, "fog", json!({"join": true}));
         assert_eq!(ask(&mut hub, &mut ed, 1, "fog", json!({"leave": true}))["deepfog"], true);
+    }
+
+    /// A ghost (#102): not counted, reads and subscribes, every write is
+    /// refused by the hub, and its report is one list that a new report
+    /// replaces and that goes with it.
+    #[test]
+    fn ghost() {
+        let mut ed = Editor::new();
+        ed.bufs[0] = Buffer::from_text("a\nb");
+        let mut hub = Hub::default();
+        hub.handle(&mut ed, Request::Open(1));
+        hub.handle(&mut ed, Request::Open(2));
+        let (tx, rx) = mpsc::channel();
+        hub.handle(&mut ed, Request::Subscribe(2, tx));
+        ask(&mut hub, &mut ed, 1, "hello", json!({"name": "check", "role": "ghost"}));
+        assert_eq!(ed.agents, 1, "a ghost is not an agent");
+        for (m, p) in [
+            ("set_lines", json!({"start": 0, "end": 1, "lines": ["A"]})),
+            ("edit", json!({"start": {"line": 0, "col": 0}, "end": {"line": 0, "col": 1}, "text": "A"})),
+            ("edits", json!({"edits": []})),
+            ("insert", json!({"at": {"line": 0, "col": 0}, "text": "A"})),
+            ("keys", json!({"keys": "dd"})),
+            ("ex", json!({"cmd": "%d"})),
+            ("save", json!({})),
+            ("open", json!({"path": "/tmp/kiri-ghost-x.txt"})),
+            ("set_cursor", json!({"at": {"line": 1, "col": 0}})),
+            ("fog", json!({"enter": true})),
+            ("fog", json!({"join": true})),
+            ("quit", json!({"force": true})),
+        ] {
+            assert_eq!(ask(&mut hub, &mut ed, 1, m, p)["error"]["code"], 403, "{m}");
+        }
+        assert_eq!(ed.buf().contents(), "a\nb\n");
+        assert!(!ed.quit && !ed.set.deepfog);
+        // What reads is answered; it cannot become an agent.
+        assert_eq!(ask(&mut hub, &mut ed, 1, "get_text", json!({}))["text"], "a\nb");
+        assert!(ask(&mut hub, &mut ed, 1, "subscribe", json!({}))["buffers"].is_array());
+        assert_eq!(ask(&mut hub, &mut ed, 1, "fog", json!({}))["deepfog"], false);
+        assert_eq!(ask(&mut hub, &mut ed, 1, "hello", json!({"role": "agent"}))["error"]["code"], 400);
+        // Only a ghost reports; bad items are refused whole.
+        let items = json!([{"path": "src/a.rs", "line": 3, "col": 5, "severity": "error", "text": "E0308: mismatched types"},
+                           {"text": "the build failed"}]);
+        assert_eq!(ask(&mut hub, &mut ed, 2, "report", json!({"items": items}))["error"]["code"], 400);
+        assert_eq!(ask(&mut hub, &mut ed, 1, "report", json!({"items": [{"text": "x", "severity": "bad"}]}))["error"]["code"], 400);
+        assert_eq!(ask(&mut hub, &mut ed, 1, "report", json!({"items": [{"text": "x", "line": 0}]}))["error"]["code"], 400);
+        hub.notify(&ed);
+        while rx.try_recv().is_ok() {}
+        assert_eq!(ask(&mut hub, &mut ed, 1, "report", json!({"items": items})), json!({"items": 2}));
+        hub.notify(&ed);
+        let heard: Value = serde_json::from_str(&rx.try_recv().expect("agents_changed")).unwrap();
+        assert_eq!(heard["method"], "agents_changed");
+        let list = ask(&mut hub, &mut ed, 2, "agents", json!({}));
+        let g = &list["agents"][0];
+        assert_eq!((g["role"].clone(), g["name"].clone()), (json!("ghost"), json!("check")));
+        assert_eq!(g["report"][0], json!({"path": "src/a.rs", "line": 3, "col": 5, "severity": "error", "text": "E0308: mismatched types"}));
+        assert_eq!(g["report"][1], json!({"path": null, "line": null, "col": null, "severity": "error", "text": "the build failed"}));
+        assert!(list["agents"][1].get("report").is_none(), "only ghosts report");
+        // The same report again says nothing; an empty one replaces it.
+        ask(&mut hub, &mut ed, 1, "report", json!({"items": items}));
+        hub.notify(&ed);
+        assert!(rx.try_recv().is_err());
+        ask(&mut hub, &mut ed, 1, "report", json!({"items": []}));
+        assert_eq!(ask(&mut hub, &mut ed, 2, "agents", json!({}))["agents"][0]["report"], json!([]));
+        // It goes, and its report with it.
+        hub.handle(&mut ed, Request::Close(1));
+        assert_eq!(ask(&mut hub, &mut ed, 2, "agents", json!({}))["agents"].as_array().unwrap().len(), 1);
+        assert_eq!(ed.agents, 1);
+    }
+
+    /// Claude Code's state from its hooks (#104): one per session, replaced
+    /// and never stacked; one row with the bridge that said the same
+    /// `claude_pid`; the count of those waiting for the person; gone at
+    /// `ended`, and with its process.
+    #[test]
+    fn claude_states() {
+        let mut ed = Editor::new();
+        let mut hub = Hub::default();
+        let me = std::process::id();
+        let (tx, rx) = mpsc::channel();
+        hub.handle(&mut ed, Request::Open(1));
+        hub.handle(&mut ed, Request::Subscribe(1, tx));
+        ask(&mut hub, &mut ed, 1, "hello", json!({"name": "watch", "role": "viewer"}));
+        // The hooks' connection: not an agent once it has said a state.
+        hub.handle(&mut ed, Request::Open(9));
+        let state = |hub: &mut Hub, ed: &mut Editor, pid: u32, s: &str| {
+            ask(hub, ed, 9, "agent_state", json!({"claude_pid": pid, "session_id": "s1", "state": s, "cwd": "/w", "cell": "c1"}))
+        };
+        let heard = |hub: &mut Hub, ed: &Editor| {
+            hub.notify(ed);
+            let mut n = 0;
+            while let Ok(m) = rx.try_recv() {
+                n += usize::from(m.contains("agents_changed"));
+            }
+            n > 0
+        };
+        let agents = |hub: &mut Hub, ed: &mut Editor| -> Vec<Value> {
+            let list = ask(hub, ed, 1, "agents", json!({}));
+            list["agents"].as_array().unwrap().iter().filter(|a| a["role"] == "agent").cloned().collect()
+        };
+        heard(&mut hub, &ed);
+        // SessionStart: waiting for a prompt, before the bridge connects.
+        assert_eq!(state(&mut hub, &mut ed, me, "reply"), json!({}));
+        assert_eq!((ed.agents, ed.waiting), (1, 1));
+        assert!(heard(&mut hub, &ed));
+        let rows = agents(&mut hub, &mut ed);
+        assert_eq!(rows.len(), 1);
+        let r = &rows[0];
+        assert_eq!((r["connection"].clone(), r["idle_s"].clone()), (Value::Null, Value::Null));
+        assert_eq!((r["claude_pid"].clone(), r["state"].clone(), r["session_id"].clone()), (json!(me), json!("reply"), json!("s1")));
+        assert_eq!((r["cwd"].clone(), r["cell"].clone()), (json!("/w"), json!("c1")));
+        // Its bridge connects and says the same claude_pid: one row.
+        hub.handle(&mut ed, Request::Open(2));
+        ask(&mut hub, &mut ed, 2, "hello", json!({"name": "worker", "claude_pid": me}));
+        assert_eq!((ed.agents, ed.waiting), (1, 1));
+        let rows = agents(&mut hub, &mut ed);
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0]["name"].clone(), rows[0]["state"].clone(), rows[0]["cell"].clone()), (json!("worker"), json!("reply"), json!("c1")));
+        assert!(rows[0]["idle_s"].is_number() && rows[0]["state_s"].is_number());
+        // A prompt: at work. The same state again (PostToolUse) tells nobody.
+        heard(&mut hub, &ed);
+        state(&mut hub, &mut ed, me, "working");
+        assert_eq!((ed.agents, ed.waiting), (1, 0));
+        assert!(heard(&mut hub, &ed));
+        state(&mut hub, &mut ed, me, "working");
+        assert!(!heard(&mut hub, &ed));
+        // Asking to use a tool: waiting again. Only the state now is kept.
+        state(&mut hub, &mut ed, me, "permission");
+        assert_eq!(ed.waiting, 1);
+        assert_eq!(agents(&mut hub, &mut ed)[0]["state"], "permission");
+        assert_eq!(hub.claudes.len(), 1);
+        // What is not a state, or not a pid, is refused.
+        assert_eq!(state(&mut hub, &mut ed, me, "thinking")["error"]["code"], 400);
+        assert_eq!(state(&mut hub, &mut ed, 0, "working")["error"]["code"], 400);
+        // SessionEnd: forgotten; the bridge's row stays, with no state.
+        heard(&mut hub, &ed);
+        state(&mut hub, &mut ed, me, "ended");
+        assert_eq!((ed.agents, ed.waiting), (1, 0));
+        assert!(heard(&mut hub, &ed));
+        let rows = agents(&mut hub, &mut ed);
+        assert_eq!((rows.len(), rows[0]["state"].clone()), (1, Value::Null));
+        // A `claude` that is gone without SessionEnd goes when `agents` is asked.
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        hub.claudes.insert(dead, Claude { state: "permission", session_id: None, cwd: None, cell: None, changed: Instant::now() });
+        assert_eq!(agents(&mut hub, &mut ed).len(), 1);
+        assert!(hub.claudes.is_empty());
+        assert!(heard(&mut hub, &ed));
     }
 }

@@ -6,7 +6,7 @@ a screen (a PTY) and `--listen`, and joins it with two bridges, as two agents
 would; a bridge given neither finds that session (the plugin's way, #80).
 Exits 1 if a check fails.
 """
-import json, os, pty, select, shutil, subprocess, sys, tempfile, threading, time
+import json, os, pty, select, shutil, socket, statistics, subprocess, sys, tempfile, threading, time
 
 KIRI = os.path.abspath(shutil.which(sys.argv[1]) or sys.argv[1])
 BRIDGE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugin", "kiri_mcp.py")
@@ -19,8 +19,8 @@ def check(what, got, want):
 
 class Client:
     """An MCP client over the stdio of one bridge process."""
-    def __init__(self, *args):
-        self.p = subprocess.Popen([sys.executable, BRIDGE, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+    def __init__(self, *args, cmd=None, env=None):
+        self.p = subprocess.Popen(cmd or [sys.executable, BRIDGE, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env)
         self.n = 0
     def send(self, method, params=None, notify=False):
         msg = {"jsonrpc": "2.0", "method": method, "params": params or {}}
@@ -382,6 +382,95 @@ for _ in range(50):
     time.sleep(0.05)
 else:
     os.kill(pid, 9); failures.append("kiri did not quit (peers)")
+
+# ---- 6. Claude Code's state from its hooks (#104) --------------------------
+# A stand-in for Claude Code (a script named `claude`): `claude hooks` runs
+# the hook once per line of its standard input, as Claude Code runs it at an
+# event, and says the hook's exit code; `claude bridge ...` runs the bridge.
+os.chdir(work)
+HOOK = os.path.join(os.path.dirname(BRIDGE), "kiri_hook.py")
+os.mkdir("fake")
+open("fake/claude", "w").write('if [ "$1" = bridge ]; then shift; "$PY" "$BRIDGE" "$@"; exit; fi\n'
+                               'while IFS= read -r line; do printf "%s\\n" "$line" | "$PY" "$HOOK"; echo "exit $?"; done\n')
+FAKE = ["/bin/sh", os.path.join(work, "fake", "claude")]
+env = dict(os.environ, PY=sys.executable, HOOK=HOOK, BRIDGE=BRIDGE, KIRI_CELL="c2")
+def ev(name, sid="s-1", **kw):
+    return {"session_id": sid, "cwd": work, "hook_event_name": name, **kw}
+def hook_alone(event):
+    r = subprocess.run([sys.executable, HOOK], input=event if isinstance(event, str) else json.dumps(event), capture_output=True, text=True)
+    return r.returncode, r.stdout, r.stderr
+check("no kiri here: the hook says nothing and exits 0", hook_alone(ev("UserPromptSubmit", sid="s-0", prompt="hi")), (0, "", ""))
+check("not JSON: nothing, and 0", hook_alone("{oops"), (0, "", ""))
+open("h.py", "w").write("x = 1\n")
+pid, fd = pty.fork()
+if pid == 0:
+    os.environ["TERM"] = "xterm"; os.execv(KIRI, [KIRI, "--clean", "--listen", "h.sock", "h.py"])
+threading.Thread(target=reader, daemon=True).start()
+for _ in range(50):
+    if os.path.exists("h.sock"): break
+    time.sleep(0.05)
+def ask(method, **params):
+    s = socket.socket(socket.AF_UNIX); s.connect("h.sock"); f = s.makefile("rw")
+    f.write(json.dumps({"id": 1, "method": method, "params": params}) + "\n"); f.flush()
+    r = json.loads(f.readline()); s.close()
+    return r.get("result", r)
+claude = subprocess.Popen(FAKE + ["hooks"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+def hook(name, **kw):
+    claude.stdin.write(json.dumps(ev(name, **kw)) + "\n"); claude.stdin.flush()
+    return claude.stdout.readline().strip()   # anything the hook printed would come first
+def mine():
+    return [(a["state"], a["session_id"], a["cell"], a["connection"]) for a in ask("agents")["agents"] if a.get("claude_pid") == claude.pid]
+check("SessionStart: waiting for a prompt, before any bridge", (hook("SessionStart", source="startup"), mine()), ("exit 0", [("reply", "s-1", "c2", None)]))
+for name, kw, want in [
+    ("UserPromptSubmit", {"prompt": "go"}, "working"),
+    ("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "ls"}}, "permission"),
+    ("PostToolUse", {"tool_name": "Bash"}, "working"),
+    ("PostToolUse", {"tool_name": "Read"}, "working"),
+    ("Notification", {"notification_type": "permission_prompt", "message": "Claude needs your permission"}, "permission"),
+    ("Notification", {"notification_type": "auth_success"}, "permission"),
+    ("PostToolUse", {"tool_name": "Bash", "agent_id": "sub-1"}, "permission"),   # a subagent's: not looked at
+    ("PostToolUse", {"tool_name": "Bash"}, "working"),
+    ("Notification", {"notification_type": "elicitation_dialog"}, "permission"),
+    ("Stop", {}, "reply"),
+    ("SubagentStop", {"agent_id": "sub-1"}, "reply"),
+    ("UserPromptSubmit", {"prompt": "more"}, "working"),
+    ("Notification", {"notification_type": "idle_prompt"}, "reply"),
+]:
+    check(f"{name} {kw.get('notification_type', '')}".strip(), (hook(name, **kw), [r[0] for r in mine()]), ("exit 0", [want]))
+# The bridge under another `claude` says its pid; that session's state goes
+# on the bridge's row, and kiri_agents shows both.
+br = Client(cmd=FAKE + ["bridge", "--socket", "h.sock", "--name", "b1"], env=env)
+br.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
+br.tool("kiri_list_buffers")
+row = [a for a in ask("agents")["agents"] if a["name"] == "b1"]
+check("the bridge says which claude runs it", [(a["claude_pid"], a["cell"]) for a in row], [(br.p.pid, "c2")])
+ask("agent_state", claude_pid=br.p.pid, session_id="s-2", state="permission", cwd=work)
+rows = br.tool("kiri_agents")[0].splitlines()
+check("kiri_agents: the states", (rows[0], sorted(r.split("\t")[0::3] for r in rows[1:])),
+      ("2 agent(s) connected now:", [["(Claude Code c2)", "waiting for the person's next prompt"], ["b1 (you)", "waiting for the person to allow a tool"]]))
+br.close()
+check("SessionEnd: forgotten", (hook("SessionEnd", reason="exit"), mine()), ("exit 0", []))
+# What a hook costs: Claude Code runs PostToolUse after every tool.
+def timed(name, n=10, **kw):
+    ts = []
+    for _ in range(n):
+        t = time.perf_counter(); hook(name, **kw); ts.append((time.perf_counter() - t) * 1000)
+    return statistics.median(ts)
+hook("SessionStart", sid="s-3")
+sent = timed("UserPromptSubmit", sid="s-3", prompt="x")
+quiet = timed("PostToolUse", sid="s-3", tool_name="Read")
+bare = statistics.median([(lambda t: (subprocess.run([sys.executable, "-c", "pass"]), (time.perf_counter() - t) * 1000)[1])(time.perf_counter()) for _ in range(10)])
+print(f"hook, median of 10: a state sent {sent:.0f} ms; PostToolUse while at work {quiet:.0f} ms; python3 doing nothing {bare:.0f} ms")
+# A `claude` that goes without SessionEnd: forgotten when `agents` is asked.
+check("at work before it goes", [r[0] for r in mine()], ["working"])
+claude.stdin.close(); claude.wait(timeout=5)
+check("gone with its process", [a for a in ask("agents")["agents"] if a.get("claude_pid") == claude.pid], [])
+os.write(fd, b":qa!\r")
+for _ in range(50):
+    if os.waitpid(pid, os.WNOHANG)[0]: break
+    time.sleep(0.05)
+else:
+    os.kill(pid, 9); failures.append("kiri did not quit (hooks)")
 
 os.chdir("/"); shutil.rmtree(work, ignore_errors=True)
 print(f"{'FAILED: ' + ', '.join(failures) if failures else 'ok: all MCP checks passed'}")

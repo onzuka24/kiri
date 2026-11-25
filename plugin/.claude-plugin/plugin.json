@@ -4,5 +4,14 @@
   "author": { "name": "onzuka24" },
   "repository": "https://github.com/onzuka24/kiri",
   "license": "MIT",
-  "keywords": ["editor", "mcp", "multi-agent"]
+  "keywords": ["editor", "mcp", "multi-agent"],
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/kiri_hook.py\"", "timeout": 2 }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/kiri_hook.py\"", "timeout": 2 }] }],
+    "PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/kiri_hook.py\"", "timeout": 2 }] }],
+    "PermissionRequest": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/kiri_hook.py\"", "timeout": 2 }] }],
+    "Notification": [{ "hooks": [{ "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/kiri_hook.py\"", "timeout": 2 }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/kiri_hook.py\"", "timeout": 2 }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/kiri_hook.py\"", "timeout": 2 }] }]
+  }
 }

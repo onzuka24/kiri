@@ -382,7 +382,7 @@ Looks whether the open files were changed outside (`:checktime N`: buffer N only
 
 ## kiri's features
 
-Commands only kiri has; their feature's page says more. The commands for programs in a Ghostty split (`:Ghostty`, `:Claude`, `:GhosttyRun`, `:GhosttyLog`) are in [ghostty.md](ghostty.md).
+Commands only kiri has; their feature's page says more. The commands for programs in a Ghostty split (`:Ghostty`, `:Claude`, `:GhosttyRun`, `:GhosttyLog`, `:GhosttyGridClose`) are in [ghostty.md](ghostty.md).
 
 ### `:Git` `:G`
 

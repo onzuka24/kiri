@@ -22,6 +22,11 @@ meant for a person (lint on save, checking files changed outside) do not run.
 socket, so that agents can join the session the person is in. Each
 connection is one agent. kiri writes the session to
 `$XDG_STATE_HOME/kiri/sessions/` so that the MCP bridge can find it.
+The short form is `-l` (`kiri -l /tmp/k.sock main.py`). The socket is made
+at that path: when something else is there (a file, a socket another kiri
+listens on), kiri says so and does not start; it never replaces a file.
+A socket left by a kiri that stopped is replaced. On quit, kiri removes the
+socket only if it is still the one it made.
 
 ### `--headless`
 
@@ -112,10 +117,39 @@ after each change.
 
 ### `rpc-hello` `rpc-agents`
 
-`hello` tells the session who is connected (`name`, `role`: `agent`, or
-`viewer` for a window that only looks). `agents` lists the connections now:
-name, seconds since its last request, the file it was last at. kiri keeps no
+`hello` tells the session who is connected (`name`, `role`: `agent`,
+`viewer` for a window that only looks, or `ghost`). `agents` lists the
+connections now: name, `role`, seconds since its last request, the file it
+was last at; a ghost's row also has its report now (`report`). kiri keeps no
 record of who changed what.
+
+### `rpc-agent_state`
+
+What a Claude Code session is doing now, from the kiri plugin's hooks:
+`{"claude_pid": 123, "state": "working", "session_id": "…", "cwd": "…", "cell": "…"}`.
+`state` is `working`, `permission` (waiting for the person to allow a tool),
+`reply` (waiting for the person's next prompt), or `ended` (forget it). Each
+state replaces the one before; kiri keeps no history, and forgets a session
+whose `claude` process is gone. A bridge that sends the same `claude_pid` in
+`hello` gets that state on its row of `agents` (`state`, `state_s` seconds
+since it changed, `session_id`, `cwd`, `cell`); a session whose bridge has not
+connected yet is a row with `"connection": null`. The status line shows the
+sessions waiting for the person as `!2` beside the agents (`'showagents'`,
+group `KiriAgentsWaiting`). With `--embed` it does nothing.
+
+### `rpc-report`
+
+A ghost (a connection whose `hello` said `role` `ghost`) replaces its list
+of the problems it finds now: `{"items": [{"path": "src/a.rs", "line": 3,
+"col": 5, "severity": "error", "text": "…"}]}`. `line` and `col` count from 1,
+as compilers print them, and may be left out; so may `path`. `severity` is
+`error` (the default), `warning` or `info`. At most 1000 items. The list goes
+when the connection does; nothing of it is kept. A change of the list sends
+`agents_changed`. A ghost's requests that would change something (`edit`,
+`set_lines`, `keys`, `ex`, `save`, `open`, `fog` that brings, clears, joins
+or leaves, …) are refused with 403; what reads (`state`, `get_text`,
+`search`, `agents`, a bare `fog`, …) and `subscribe` are answered. A ghost
+stays a ghost.
 
 ### `rpc-fog`
 
@@ -193,3 +227,21 @@ Who is connected now; wait until someone changes a file.
 
 This help: a topic by name (`gc`, `:s`, `'deepfog'`, `kiri_fog`) or a word.
 English unless `lang` is `ja`.
+
+## Ghosts
+
+A ghost is a program that lives in a session with one purpose
+(`tools/kiri_ghost.py`). It writes nothing; it tells what it finds with
+`report`. The window in the browser (`tools/kiri_view.py`) shows each
+ghost's list at its top.
+
+- `python3 tools/kiri_ghost.py check`: when editing has been quiet for 5
+  seconds (`--quiet`), it brings a git worktree of its own to what the working
+  tree is now (uncommitted changes, untracked files) with kiri's unsaved
+  buffers on top, and runs `--cmd` there (`cargo check --message-format
+  short`). The lines `file:line:col: …` of the output are the problems. It
+  touches neither the working tree nor the buffers, and builds into a
+  directory of its own. The worktree goes when the ghost ends
+- `python3 tools/kiri_ghost.py watch`: tells of an agent that has sent
+  nothing for 2 minutes (`--idle`) in the deep fog, of a fog left with nobody
+  in it (`[fog 0]`), and of two or more agents at one file

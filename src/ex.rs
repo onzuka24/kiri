@@ -37,7 +37,7 @@ pub const COMMANDS: &[&str] = &[
     "omapc[lear]", "im[ap]", "ino[remap]", "iu[nmap]", "imapc[lear]", "cm[ap]", "cno[remap]", "cu[nmap]", "cmapc[lear]",
     // kiri's own.
     "BrainFog", "Buffers", "Claude", "Diagram", "Ex[plore]", "Files", "Fog", "FogOfWar", "G", "Gaslight", "Gdiffsplit", "Ghostty",
-    "GhosttyLog", "GhosttyRun", "Git", "Gread",
+    "GhosttyGridClose", "GhosttyLog", "GhosttyRun", "Git", "Gread",
     "Gvdiffsplit", "Gwrite", "Lex[plore]", "Preview",
 ];
 

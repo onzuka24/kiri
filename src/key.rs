@@ -63,6 +63,11 @@ pub enum Builtin {
     GhosttyInterrupt,
     #[cfg(feature = "ghostty")]
     GhosttyPassthrough,
+    /// Every cell of 'ghosttygrid' (#103), with Claude Code or with shells.
+    #[cfg(feature = "ghostty")]
+    GridClaude,
+    #[cfg(feature = "ghostty")]
+    GridShell,
     /// `CTRL-]` in the help: the topic under the cursor (#94).
     #[cfg(feature = "help")]
     HelpFollow,
@@ -91,6 +96,10 @@ impl Builtin {
         (Builtin::GhosttyInterrupt, "kiri-ghostty-interrupt"),
         #[cfg(feature = "ghostty")]
         (Builtin::GhosttyPassthrough, "kiri-ghostty-passthrough"),
+        #[cfg(feature = "ghostty")]
+        (Builtin::GridClaude, "kiri-grid-claude"),
+        #[cfg(feature = "ghostty")]
+        (Builtin::GridShell, "kiri-grid-shell"),
         #[cfg(feature = "help")]
         (Builtin::HelpFollow, "kiri-help-follow"),
     ];

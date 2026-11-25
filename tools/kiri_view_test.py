@@ -5,7 +5,8 @@ Starts kiri with a screen (a PTY) and `--listen`, and the view on it (found
 from the session file, as the MCP bridge finds it). Checks that only the
 token and the Host 127.0.0.1 / localhost get an answer, the page, and over
 SSE that an agent's edit through RPC arrives in the fog map and the diff,
-as do the agents, the deep fog, a save and the end of the session.
+as do the agents, a ghost's report, the deep fog, a save and the end of
+the session.
 `--bench` also measures an agent's RPC round trip with and without the
 view (#52). Exits 1 if a check fails.
 """
@@ -191,6 +192,16 @@ check("agents: alice is at a.py", bool(ev.wait("agents", lambda d: any(x["name"]
 alice.call("set_lines", path="d.md", start=3, end=4, lines=["graph LR; B-->C"])
 got = ev.wait("files", lambda d: any(f["path"] == "d.md" for f in d["files"]))
 check("a diagram changes", got and next(f for f in got["files"] if f["path"] == "d.md")["mermaid"], ["graph LR; B-->C"])
+
+# ---- a ghost's report (#102) arrives with the agents ---------------------
+ghost = Agent("check", "ghost")
+item = {"path": "a.py", "line": 2, "col": 1, "severity": "error", "text": "broken"}
+ghost.call("report", items=[item])
+got = ev.wait("agents", lambda d: any(x["role"] == "ghost" and x.get("report") for x in d["agents"]))
+check("ghost: its report reaches the page", got and [x["report"] for x in got["agents"] if x["role"] == "ghost"], [[item]])
+check("ghost: the page has a place for it", 'id="ghosts"' in page and "showGhosts" in page, True)
+ghost.s.shutdown(socket.SHUT_RDWR)   # close() alone leaves the files of makefile open
+check("ghost: gone, its report with it", bool(ev.wait("agents", lambda d: all(x["role"] != "ghost" for x in d["agents"]))), True)
 
 # ---- the deep fog --------------------------------------------------------
 alice.call("fog", enter=True)

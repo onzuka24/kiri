@@ -63,7 +63,7 @@ On/off, global, off. kiri only. Shows the names of the marks (`a`-`z`, `A`-`Z`) 
 
 ### `'showagents'`
 
-On/off, global, on. kiri only. Shows on the status line how many agents are connected to `--listen`. [ai.md](ai.md)
+On/off, global, on. kiri only. Shows on the status line how many agents are connected to `--listen` (`霧 3`), and beside it, in yellow, how many Claude Code sessions wait for you to allow a tool or to give the next prompt (`!2`, from the plugin's hooks). [ai.md](ai.md)
 
 ## Search
 

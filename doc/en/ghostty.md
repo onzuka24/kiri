@@ -49,3 +49,55 @@ Every key you type goes to the program as it is (Tab, `Ctrl-C`, arrows, `top`, `
 ### `<Plug>(kiri-ghostty-interrupt)`
 
 Sends `Ctrl-C` to the split without the pass-through mode.
+
+## The grid of cells
+
+One key lays a Ghostty window out in cells (`'ghosttygrid'`): Claude Code (or shells) across the top, each with its own input line under it, kiri's editing area, the status cell and the ghost's cell. The input lines are small kiris of their own; the focus only goes to kiris, never to a program. kiri must be started with `--listen` (the cells' kiris talk to it). In the kirirc:
+
+```vim
+nmap <leader>fc <Plug>(kiri-grid-claude)
+nmap <leader>ft <Plug>(kiri-grid-shell)
+```
+
+### `'ghosttygrid'`
+
+String, global, `cccc/kksg`. kiri only. The cells, row by row, the rows split by `/`: `c` an agent (Claude Code, or a shell), numbered 1, 2, ... in reading order; `k` this kiri's terminal (required); `s` the status cell (`kiri --status`); `g` the ghost (`tools/kiri_ghost.py check`). `k`, `s` and `g` may span several letters that make one rectangle; `s` and `g` at most once. Ghostty makes cells by halving a split, so every cut must halve a part of the grid through no cell: `cccc/kksg` and `cc/kk` can be made, `ccc/kkk` cannot, and is refused when set. The default: four agents above; below, kiri on the left half, then the status cell and the ghost's.
+
+### `<Plug>(kiri-grid-claude)` `<Plug>(kiri-grid-shell)`
+
+Makes every cell at once in kiri's Ghostty window, kiri's terminal where `k` is; the focus stays in kiri. Each agent's cell and the ghost's are a split for the program and, under it, a small split (about 5 rows) for its input line. Claude Code starts as `KIRI_CELL={n} claude`, so that its hooks and the plugin tell kiri which cell it is in; `<Plug>(kiri-grid-shell)` leaves shells there. When the grid is open, goes to the input line you were in last. No default keys.
+
+### `:GhosttyGridClose`
+
+Closes every cell of the grid (kiri's terminal stays). Quitting kiri closes them too. A cell closed by itself (`:q` in its input line closes its program too) leaves its place empty; it is not made again.
+
+### Moving between cells
+
+`<C-w>h` `<C-w>j` `<C-w>k` `<C-w>l` (and what you map to them) at the edge of kiri's windows go on to the next cell: from the editing area up to the input line above the cursor, from an input line down to the editing area or the next input line, one cell at a time. The programs' splits are passed over (a cell is reached at its input line), and so is the status cell; when nothing is left that way, nothing happens.
+
+### `--input-for`
+
+`kiri --input-for {id} --socket {path}` is the kiri of a cell's input line: its one window is the input line (the same keys, history and pass-through mode as above, and your kirirc), what it sends goes to Ghostty's split `{id}`, and `<C-w>` at its edge asks the kiri at `{path}` where to go. Quitting it closes the cell. The grid starts it; you do not need to.
+
+### `rpc-grid`
+
+The RPC `grid` gives the grid: `{"open": true, "claude": …, "cells": [{"cell": "1", "kind": "agent", "split": id, "input": id}, …]}` (`kind` is `agent`, `kiri`, `status` or `ghost`; the ids are Ghostty's), or `{"open": false, "cells": []}`. With `move` (`h` `j` `k` `l`), `from` (the id of a cell's split) and `x` `y` (where the cursor is, as parts of the terminal's width and height), it gives Ghostty's focus to the next cell and answers `{"to": "2"}`, or `{"to": null}` at the edge.
+
+## The status cell
+
+### `--status`
+
+`kiri --status` is not an editor: it shows, as text, what goes on in a kiri started with `--listen`, and redraws when it changes. The grid of Ghostty splits starts it in its status cell (`s`); you can run it in any terminal too. It reads no kirirc, has no buffer, and only reads: it joins the session as a `viewer`, which the agents' count leaves out. `q` or `Ctrl-C` ends it; it also ends when the session does.
+
+It shows:
+
+- each agent (by its cell in the grid, then the others): its name, its state from Claude Code's hooks (working, waiting for a permission, waiting for your reply), the last file it worked on and how long it has been quiet. The ones waiting for you are in the error colour, and the first line counts them (`!2`)
+- the deep fog: `[fog]`, or `[fog 3]` once sessions have joined it, and the files changed in it with the lines added and removed
+- each ghost's problems now, with where they are
+
+What does not fit the cell ends in `… N more`.
+
+### `--socket`
+
+`kiri --status --socket {path}` reads the session listening on `{path}`. Without it, the session working in this directory or the closest one above it is used (the newest of those), as Claude Code's kiri plugin finds it.
+
