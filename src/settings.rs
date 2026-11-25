@@ -93,6 +93,9 @@ pub struct Settings {
     /// the grid (#113). Only the answer of `agent_state` reads it. kiri
     /// only (`silent! set …`); off.
     pub claudelog: bool,
+    /// The directory listings and the tree (#14) list the dot files too;
+    /// `gh` in a listing flips it. kiri only (`silent! set …`); off.
+    pub explorerdotfiles: bool,
     /// The program that opens a file in another application (images and
     /// diagrams of the previews, #34-#36; `builtin::open_external`): a
     /// command, the path added after it. kiri only; `open` on macOS,
@@ -295,6 +298,7 @@ impl Default for Settings {
             gaslight: true,
             brainfog: true,
             claudelog: false,
+            explorerdotfiles: false,
             openprg: if cfg!(target_os = "macos") { "open" } else { "xdg-open" }.into(),
             diagramprg: "mmdc -i %i -o %o".into(),
             diagramtext: String::new(),
@@ -326,7 +330,7 @@ pub const ALL: &[&str] = &[
     "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir", "timeout", "timeoutlen", "softtabstop", "smarttab", "list", "listchars", "clipboard",
     "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks", "showagents",
     "makeprg", "errorformat", "lint", "signcolumn", "termguicolors", "imeauto", "imerestore", "imeabc", "imecmd",
-    "autoread", "humor", "gaslight", "brainfog", "claudelog", "openprg", "diagramprg", "diagramtext", "imageprotocol",
+    "autoread", "humor", "gaslight", "brainfog", "claudelog", "explorerdotfiles", "openprg", "diagramprg", "diagramtext", "imageprotocol",
     "helplang", "ghosttygrid",
 ];
 
@@ -475,6 +479,7 @@ impl Options for Settings {
             "gaslight" => ("gaslight", Opt::Bool(&mut self.gaslight)),
             "brainfog" => ("brainfog", Opt::Bool(&mut self.brainfog)),
             "claudelog" => ("claudelog", Opt::Bool(&mut self.claudelog)),
+            "explorerdotfiles" => ("explorerdotfiles", Opt::Bool(&mut self.explorerdotfiles)),
             "openprg" => ("openprg", Opt::Str(&mut self.openprg)),
             "diagramprg" => ("diagramprg", Opt::Str(&mut self.diagramprg)),
             "diagramtext" => ("diagramtext", Opt::Str(&mut self.diagramtext)),

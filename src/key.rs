@@ -63,6 +63,24 @@ pub enum Builtin {
     GhosttyInterrupt,
     #[cfg(feature = "ghostty")]
     GhosttyPassthrough,
+    /// The split scrolled from kiri (#114): half a page, a page, a few
+    /// lines, to the top, to the bottom.
+    #[cfg(feature = "ghostty")]
+    GhosttyScrollHalfUp,
+    #[cfg(feature = "ghostty")]
+    GhosttyScrollHalfDown,
+    #[cfg(feature = "ghostty")]
+    GhosttyScrollPageUp,
+    #[cfg(feature = "ghostty")]
+    GhosttyScrollPageDown,
+    #[cfg(feature = "ghostty")]
+    GhosttyScrollLineUp,
+    #[cfg(feature = "ghostty")]
+    GhosttyScrollLineDown,
+    #[cfg(feature = "ghostty")]
+    GhosttyScrollTop,
+    #[cfg(feature = "ghostty")]
+    GhosttyScrollBottom,
     /// Every cell of 'ghosttygrid' (#103), with Claude Code or with shells.
     #[cfg(feature = "ghostty")]
     GridClaude,
@@ -96,6 +114,22 @@ impl Builtin {
         (Builtin::GhosttyInterrupt, "kiri-ghostty-interrupt"),
         #[cfg(feature = "ghostty")]
         (Builtin::GhosttyPassthrough, "kiri-ghostty-passthrough"),
+        #[cfg(feature = "ghostty")]
+        (Builtin::GhosttyScrollHalfUp, "kiri-ghostty-scroll-half-up"),
+        #[cfg(feature = "ghostty")]
+        (Builtin::GhosttyScrollHalfDown, "kiri-ghostty-scroll-half-down"),
+        #[cfg(feature = "ghostty")]
+        (Builtin::GhosttyScrollPageUp, "kiri-ghostty-scroll-page-up"),
+        #[cfg(feature = "ghostty")]
+        (Builtin::GhosttyScrollPageDown, "kiri-ghostty-scroll-page-down"),
+        #[cfg(feature = "ghostty")]
+        (Builtin::GhosttyScrollLineUp, "kiri-ghostty-scroll-line-up"),
+        #[cfg(feature = "ghostty")]
+        (Builtin::GhosttyScrollLineDown, "kiri-ghostty-scroll-line-down"),
+        #[cfg(feature = "ghostty")]
+        (Builtin::GhosttyScrollTop, "kiri-ghostty-scroll-top"),
+        #[cfg(feature = "ghostty")]
+        (Builtin::GhosttyScrollBottom, "kiri-ghostty-scroll-bottom"),
         #[cfg(feature = "ghostty")]
         (Builtin::GridClaude, "kiri-grid-claude"),
         #[cfg(feature = "ghostty")]

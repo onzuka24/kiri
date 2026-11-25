@@ -70,6 +70,12 @@ jobs:
       - run: cargo build --release
       - name: Compare with Vim and Neovim
         run: python3 tools/vim_compat.py --vim "$HOME/vim/bin/vim" --nvim "$HOME/nvim-linux-x86_64/bin/nvim" target/release/kiri
+      - name: Neovim reads the sample kirirc (doc/*/kirirc.example)
+        run: |
+          for f in doc/*/kirirc.example; do
+            out=$("$HOME/nvim-linux-x86_64/bin/nvim" --clean --headless -u "$f" -c qa 2>&1)
+            if [ -n "$out" ]; then echo "$f: $out"; exit 1; fi
+          done
       - name: MCP bridge (plugin/kiri_mcp.py)
         run: python3 tools/kiri_mcp_test.py target/release/kiri
       - name: The view in the browser (tools/kiri_view.py)

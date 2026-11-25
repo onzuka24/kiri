@@ -152,9 +152,15 @@ deep fog を、エージェントを動かす者が扱います（`enter`、`sta
 
 このヘルプを読みます。項目の名前（`gc`、`:s`、`'deepfog'`、`kiri_fog`）か、ことばで引きます。`lang` を `ja` にしなければ英語です。
 
+### `kiri_report`
+
+ゴーストだけの道具です（`--role ghost` か、環境変数 `KIRI_ROLE=ghost` で起動したブリッジ）。ゴーストが今知らせている問題の一覧を置き換えます（`rpc-report`）。毎回、一覧の全部を渡します。ゴーストのブリッジが見せるのは、読む道具とこれだけです。
+
 ## ゴースト
 
 ゴーストは、目的を 1 つだけ持ってセッションに住みつくプログラムです（`tools/kiri_ghost.py`）。自分では何も書かず、見つけたものを `report` で知らせるだけです。ブラウザの窓（`tools/kiri_view.py`）の上の欄に、ゴーストごとに出ます。
 
 - `python3 tools/kiri_ghost.py check`: 編集が 5 秒（`--quiet`）静かになったら、ゴースト専用の git worktree を、作業ツリーの今の姿（コミットしていない変更、追跡していないファイル）に kiri の保存していないバッファを重ねたものにそろえて、`--cmd`（既定は `cargo check --message-format short`）を走らせます。出力の `ファイル:行:列: …` の行が問題になります。作業ツリーにもバッファにも触らず、ビルドの出力先もゴースト専用です。worktree は終わるときに消えます
+- `python3 tools/kiri_ghost.py review`: `check` と同じことをして、通ったときに、前に見たときから 20 行（`--min-lines`）以上変わっていれば、Claude Code（`claude -p`、`--model` の既定は sonnet）に worktree の中で変更とその周りを読ませます（使える道具は Read、Grep、Glob だけ）。ビルドでは分からないもの（古いままの呼び出し側、テスト、README、ヘルプ、1 か所だけ変えた名前）を見つけます。1 回に使うのは 1 ドル（`--max-usd`）まで、合わせて 5 ドル（`--budget`）使ったら、もう見ません。見つけた問題は、そのファイルが変わると消えます
 - `python3 tools/kiri_ghost.py watch`: 霧の中で 2 分（`--idle`）要求を送っていないエージェント、誰もいないのに残った霧（`[fog 0]`）、同じファイルにいる 2 つ以上のエージェントを知らせます
+- `KIRI_ROLE=ghost claude --agent kiri:kiri-ghost`: 話しかけられるゴーストとしての Claude Code です。ブリッジがゴーストとして名乗るので、kiri は書き込みを断ります。kiri の道具で読み、見つけたものを `kiri_report` で知らせます

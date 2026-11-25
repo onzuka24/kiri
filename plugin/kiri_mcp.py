@@ -37,6 +37,13 @@ kiri as equals, with no one to run the others (#88): kiri_fog offers only
 brings the fog) and leaves when it is done; the last to leave gets the diff
 of everything and checks and commits it.
 
+`--role ghost` (or `KIRI_ROLE=ghost` in the environment, for the plugin's
+bridge: `KIRI_ROLE=ghost claude --agent kiri:kiri-ghost`) makes the bridge a
+ghost (#102): it says `hello` with the role `ghost`, so that kiri refuses
+all it could change, it offers only the tools that read, and kiri_report,
+which puts what the ghost finds on its list (`kiri --status`, kiri view). A
+ghost needs a shared session: it does not start a kiri of its own.
+
 The tools (lines are numbered from 1, as editors show them):
 
     kiri_list_buffers   the files open in the session, with their versions
@@ -54,6 +61,7 @@ The tools (lines are numbered from 1, as editors show them):
     kiri_agents         the agents connected to the session now, and the file each was last at
     kiri_wait_changes   wait until someone changes a file (--socket only)
     kiri_help           kiri's help: a key, an Ex command, an option, deep fog, these tools
+    kiri_report         (a ghost's only) the problems the ghost finds now, replacing the ones before
 
 In a shared session the bridge says who it is (`hello`, the name from
 `--name`, else `agent-<pid>`), so that the person at the screen and the
@@ -320,7 +328,41 @@ TOOLS = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "kiri_report",
+        "description": (
+            "Tell the person what you, a ghost, find now: the list replaces the one you reported before, so give all the "
+            "problems each time, and an empty list once nothing is wrong. The person sees it in kiri --status and kiri view; "
+            "it goes when you do. Each problem: the file (`path`), the line (from 1), `severity` (error: wrong or broken; "
+            "warning: stale or misleading; info: worth a look) and `text`, one sentence."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "line": {"type": "integer"},
+                            "col": {"type": "integer"},
+                            "severity": {"type": "string", "enum": ["error", "warning", "info"]},
+                            "text": {"type": "string"},
+                        },
+                        "required": ["text"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            "required": ["items"],
+            "additionalProperties": False,
+        },
+    },
 ]
+
+# The tools a ghost has (`--role ghost`, #102): those that read, and its report.
+GHOST_TOOLS = {"kiri_list_buffers", "kiri_read", "kiri_search", "kiri_agents", "kiri_wait_changes", "kiri_help", "kiri_report"}
 
 # kiri_fog for sessions working as equals (`--fog peer`, #88).
 PEER_FOG = {
@@ -464,6 +506,9 @@ class Kiri:
         if self.sock_path or self.embed:
             return
         self.sock_path = find_session(os.getcwd())
+        if not self.sock_path and self.role == "ghost":
+            raise ToolError("a ghost looks at a shared kiri, and there is no `kiri --listen` session for this directory "
+                            "(start one, or :Listen in the kiri you use)")
         if not self.sock_path:
             self.private = os.getcwd()
             self.embed = self.kiri_bin or shutil.which("kiri")
@@ -488,8 +533,8 @@ class Kiri:
             self.w = s.makefile("w", encoding="utf-8")
             # Say who this is (a kiri from before #81 does not know `hello`),
             # and which Claude Code runs it: its hooks say its state (#104).
-            who = {"name": self.name or f"agent-{os.getpid()}", "role": self.role}
-            if self.role == "agent":
+            who = {"name": self.name or f"{self.role}-{os.getpid()}", "role": self.role}
+            if self.role in ("agent", "ghost"):
                 who.update(claude_pid=claude_pid(), cell=os.environ.get("KIRI_CELL"))
             try:
                 self.call("hello", **who)
@@ -551,13 +596,17 @@ def numbered(lines, first):
 
 
 class Bridge:
-    def __init__(self, sock_path=None, embed=None, log=None, tools=None, name=None, kiri_bin=None, fog=None):
-        self.name = name
-        self.kiri = Kiri(sock_path, embed, name, kiri_bin=kiri_bin)
+    def __init__(self, sock_path=None, embed=None, log=None, tools=None, name=None, kiri_bin=None, fog=None, role="agent"):
+        self.name = name or (f"ghost-{os.getpid()}" if role == "ghost" else None)
+        self.role = role
+        self.kiri = Kiri(sock_path, embed, self.name, role, kiri_bin=kiri_bin)
         # The tools offered (`--tools`); None: all of them. With `--fog
-        # peer`, kiri_fog only joins, leaves and tells.
+        # peer`, kiri_fog only joins, leaves and tells. A ghost has the
+        # tools that read and kiri_report; nobody else has kiri_report.
         self.fog = fog
-        self.tools = [PEER_FOG if fog == "peer" and t["name"] == "kiri_fog" else t for t in TOOLS if tools is None or t["name"] in tools]
+        mine = GHOST_TOOLS if role == "ghost" else {t["name"] for t in TOOLS} - {"kiri_report"}
+        self.tools = [PEER_FOG if fog == "peer" and t["name"] == "kiri_fog" else t for t in TOOLS
+                      if t["name"] in mine and (tools is None or t["name"] in tools)]
         self.log = log          # file to note each tool call in (for experiments)
         self.watch = None       # a second connection, subscribed to changes
         self.seen = {}          # path -> version when last reported
@@ -1076,9 +1125,13 @@ class Bridge:
     def kiri_agents(self, args):
         if not self.shared():
             return "only you: this editor is private to you (--embed)"
-        rows = []
+        rows, ghosts = [], []
         for a in self.kiri.call("agents")["agents"]:
             if a["role"] == "viewer":
+                continue
+            if a["role"] == "ghost":   # not an agent: it only looks (#102)
+                n = len(a.get("report") or [])
+                ghosts.append(f"{a['name'] or a['connection']} (a ghost)\t{n or 'no'} problem{'' if n == 1 else 's'} reported")
                 continue
             if a.get("connection") is None:   # a Claude Code session whose bridge has not connected (#104)
                 name, quiet = f"(Claude Code {a.get('cell') or a.get('claude_pid')})", "not connected yet"
@@ -1088,7 +1141,7 @@ class Bridge:
             fog = "\tin the deep fog" if a.get("fog") else ""
             state = f"\t{CLAUDE_STATES[a['state']]}" if a.get("state") in CLAUDE_STATES else ""
             rows.append(f"{name}{me}\t{quiet}\t{a['file'] or '-'}{fog}{state}")
-        return f"{len(rows)} agent(s) connected now:\n" + "\n".join(rows)
+        return f"{len(rows)} agent(s) connected now:\n" + "\n".join(rows + ghosts)
 
     def kiri_help(self, args):
         params = {k: args[k] for k in ("topic", "lang") if args.get(k)}
@@ -1097,6 +1150,20 @@ class Bridge:
             rows = [f"{'  '.join(m['names']) or m['title']}\t({m['file']}: {m['title']})" for m in r["matches"]]
             return f"{len(rows)} topics match; ask for one by a name:\n" + "\n".join(rows)
         return r["text"]
+
+    def kiri_report(self, args):
+        st = self.kiri.call("state")
+        cwd = st.get("cwd") or os.getcwd()
+        items = []
+        for it in args.get("items") or []:
+            item = {k: it[k] for k in ("line", "col", "severity", "text") if it.get(k) is not None}
+            if it.get("path"):
+                full = os.path.abspath(os.path.join(cwd, os.path.expanduser(it["path"])))
+                rel = os.path.relpath(full, cwd)
+                item["path"] = full if rel.startswith("..") else rel
+            items.append(item)
+        self.kiri.call("report", items=items)
+        return f"reported {len(items)} problem{'' if len(items) == 1 else 's'}" if items else "reported: nothing wrong now"
 
     def kiri_search(self, args):
         path = self.path(args)
@@ -1160,6 +1227,10 @@ class Bridge:
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "kiri", "version": "0.1.0"},
                 "instructions": (
+                    "These tools read files through a kiri editor session that a person and agents are editing now, unsaved "
+                    "changes included. You are a ghost: you change nothing (kiri refuses it), and tell what you find with "
+                    "kiri_report, the whole list each time."
+                ) if self.role == "ghost" else (
                     "These tools read and edit files through a kiri editor session that other agents and a person may be using at the "
                     "same time. Read with kiri_read. Change with kiri_replace (several changes in one call with `edits`) or "
                     "kiri_substitute (every match of a regular expression: renames, the same change in many places); kiri_edit and "
@@ -1216,6 +1287,8 @@ def main():
     ap.add_argument("--tools", metavar="LIST", help="offer only these tools, by name, comma-separated (e.g. kiri_read,kiri_replace,kiri_save)")
     ap.add_argument("--name", help="the name this agent goes by in the session (default: agent-<pid>)")
     ap.add_argument("--fog", choices=["peer"], help="peer: a session working as an equal of others (kiri_fog only joins, leaves and tells)")
+    ap.add_argument("--role", choices=["agent", "ghost"], default=os.environ.get("KIRI_ROLE") if os.environ.get("KIRI_ROLE") == "ghost" else "agent",
+                    help="ghost: only read, and tell what it finds with kiri_report (#102; default: agent, or KIRI_ROLE)")
     opts = ap.parse_args()
     tools = None
     if opts.tools:
@@ -1225,7 +1298,7 @@ def main():
             ap.error(f"unknown tools: {', '.join(sorted(unknown))} (there are: {', '.join(t['name'] for t in TOOLS)})")
     # (The socket path is used as given: Unix socket paths are limited to
     # about 100 bytes, and a relative one may be the only one short enough.)
-    bridge = Bridge(opts.socket, opts.embed, opts.log, tools, opts.name, opts.kiri, opts.fog)
+    bridge = Bridge(opts.socket, opts.embed, opts.log, tools, opts.name, opts.kiri, opts.fog, opts.role)
     # MCP over stdio: one JSON-RPC message per line, both ways.
     for line in sys.stdin:
         line = line.strip()
