@@ -24,6 +24,16 @@ as one commit.
         a fog of their own and give its diff too, after the first.
     kiri_fog_pr.py drop
         Forget the fog's pull request (it and the branch stay on GitHub).
+    kiri_fog_pr.py sync [--log]
+        Bring the branch up to its upstream after a pull request was merged
+        (#133): the changes it took are often in the working tree already,
+        uncommitted, and `git pull` refuses then. A file left as it was
+        gets the new text, one that has it already stays, one changed since
+        stays and is named; then HEAD and the index move (`git reset`,
+        not `--hard`). Nothing changes when the branch has commits of its
+        own, or the index has changes. `start` and `finish` run it first,
+        and the plugin's SessionStart hook in the background (`--log`:
+        into `<git dir>/kiri/sync.log`).
 
 The working tree and its checkout are never touched: the person and other
 sessions may be working there, on another branch. The branch is made on
@@ -38,7 +48,7 @@ loses nothing either. Only the standard library is used; `gh` must be on
 PATH and logged in.
 """
 
-import argparse, json, os, re, subprocess, sys, tempfile, time
+import argparse, fcntl, json, os, re, subprocess, sys, tempfile, time
 
 TEMPLATE = """<!-- deep fog (kiri, #123). Each member writes their own part under "Parts" through kiri (kiri_replace with save: true:
 replace the "parts end" line with your part followed by that line) and keeps the others' parts. The last one to leave writes
@@ -104,7 +114,111 @@ def describe(pr):
     return f"branch: {pr['branch']} (on {pr['remote']}, base {pr['base']})\npull request: {pr['url']}\ndraft: {pr['draft']}"
 
 
+def sync(repo):
+    """`sync`: (whether HEAD moved or a file wants a look, what to say)."""
+    # Not the temporary index of a commit being made by hand (#123).
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE")}
+
+    def g(*args, check=True, input=None):
+        p = subprocess.run(["git", *args], cwd=repo.top, env=env, input=input, capture_output=True, text=True)
+        if check and p.returncode != 0:
+            raise Fail(f"git {args[0]} failed: {(p.stderr or p.stdout).strip()}")
+        return p
+    branch = g("symbolic-ref", "-q", "--short", "HEAD", check=False).stdout.strip()
+    if not branch:
+        return False, "not on a branch: nothing to bring up"
+    up = g("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}", check=False).stdout.strip()
+    if not up:
+        return False, f"{branch} has no upstream: nothing to bring up"
+    gitdir = repo.gitdirs[1]
+    busy = [n for n in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG")
+            if os.path.exists(os.path.join(gitdir, n))]
+    if busy:
+        return False, f"{branch}: a {busy[0]} is in progress, nothing changed"
+    kiri = os.path.dirname(repo.dir)
+    os.makedirs(kiri, exist_ok=True)
+    with open(os.path.join(kiri, "sync.lock"), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False, "another sync is running"
+        remote = g("config", f"branch.{branch}.remote", check=False).stdout.strip() or "origin"
+        p = g("fetch", "-q", remote, check=False)
+        if p.returncode != 0:
+            return False, f"git fetch {remote} failed: {(p.stderr or p.stdout).strip()}"
+        old, new = g("rev-parse", "HEAD", "@{upstream}").stdout.split()
+        if old == new:
+            return False, f"{branch} is up to date with {up}"
+        if g("merge-base", "--is-ancestor", old, new, check=False).returncode != 0:
+            return False, f"{branch} has commits that {up} has not: nothing changed (pull by hand)"
+        if g("diff", "--cached", "--quiet", "HEAD", check=False).returncode != 0:
+            return False, f"{branch}: the index has changes, nothing changed"
+        # What each changed file is at either end, and in the working tree.
+        names = g("diff", "--name-only", "--no-renames", "-z", old, new).stdout.split("\0")[:-1]
+
+        def blobs(commit):
+            out = {}
+            for row in g("ls-tree", "-r", "-z", "--full-tree", commit, "--", *names).stdout.split("\0")[:-1]:
+                meta, name = row.split("\t", 1)
+                mode, _, sha = meta.split()
+                out[name] = (mode, sha)
+            return out
+        was, now = blobs(old), blobs(new)
+        plain = [n for n in names if os.path.isfile(os.path.join(repo.top, n)) and not os.path.islink(os.path.join(repo.top, n))]
+        shas = g("hash-object", "--stdin-paths", input="".join(n + "\n" for n in plain)).stdout.split() if plain else []
+        here = dict(zip(plain, shas))
+        update, remove, already, left = [], [], [], []
+        for n in names:
+            path = os.path.join(repo.top, n)
+            w = here.get(n) if n in here else (None if not os.path.lexists(path) else "?")
+            o, t = was.get(n), now.get(n)
+            special = any(x and x[0] in ("120000", "160000") for x in (o, t))
+            if not special and w == (t and t[1]):
+                already.append(n)
+            elif not special and w == (o and o[1]):
+                (update if t else remove).append(n)
+            else:
+                left.append(n)
+        g("reset", "-q", new)
+        if update:
+            g("checkout", "-q", "--pathspec-from-file=-", "--pathspec-file-nul", input="".join(n + "\0" for n in update))
+        for n in remove:
+            os.remove(os.path.join(repo.top, n))
+    said = f"{branch}: {old[:9]}..{new[:9]} from {up}, {len(names)} file(s): {len(already)} were so in the working tree already, " \
+           f"{len(update) + len(remove)} brought up"
+    if left:
+        said += f"; changed here too, the working tree's kept (see git diff): {', '.join(left)}"
+    return True, said
+
+
+def sync_first(repo):
+    """`sync` before `start` and `finish`: said only when it did something,
+    and never in their way."""
+    try:
+        moved, said = sync(repo)
+    except (Fail, OSError) as e:
+        moved, said = True, f"not brought up to the upstream: {e}"
+    if moved:
+        print(f"sync: {said}")
+
+
+def sync_log(repo, said):
+    """`sync --log`: a line in `<git dir>/kiri/sync.log`, of which the last
+    200 stay."""
+    path = os.path.join(os.path.dirname(repo.dir), "sync.log")
+    try:
+        with open(path) as f:
+            lines = f.readlines()[-199:]
+    except OSError:
+        lines = []
+    lines.append(time.strftime("%Y-%m-%d %H:%M:%S ") + said.replace("\n", " ") + "\n")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.writelines(lines)
+
+
 def start(repo, a):
+    sync_first(repo)
     if (pr := repo.current()):
         raise Fail(f"this repository has a fog pull request already (`drop` forgets it):\n{describe(pr)}")
     remote = a.remote
@@ -184,6 +298,7 @@ def hunks_len(lines):
 
 
 def finish(repo, pr, a):
+    sync_first(repo)
     diffs = [sys.stdin.read() if d == "-" else open(d).read() for d in a.diff]
     cwd = os.path.abspath(a.cwd or os.getcwd())
     remote, branch = pr["remote"], pr["branch"]
@@ -270,6 +385,8 @@ def main(argv=None):
     f.add_argument("-m", "--message", help="the commit message (default: the title)")
     f.add_argument("--cwd", help="the directory the diff's names are relative to: kiri's (default: this one)")
     sub.add_parser("drop", help="forget the fog's pull request")
+    y = sub.add_parser("sync", help="bring the branch up to its upstream, keeping the working tree's changes")
+    y.add_argument("--log", action="store_true", help="say it in <git dir>/kiri/sync.log (for the SessionStart hook)")
     a = ap.parse_args(argv)
     try:
         repo = Repo(os.getcwd())
@@ -287,6 +404,15 @@ def main(argv=None):
             need(repo)
             os.remove(repo.state)
             print("forgot the fog's pull request (it and the branch stay on the remote)")
+        elif a.cmd == "sync":
+            try:
+                said = sync(repo)[1]
+            except (Fail, OSError) as e:
+                said = f"failed: {e}"
+            if a.log:
+                sync_log(repo, said)
+            else:
+                print(said)
     except Fail as e:
         print(f"kiri_fog_pr: {e}", file=sys.stderr)
         return 1
