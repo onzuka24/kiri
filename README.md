@@ -475,3 +475,11 @@ kiri は独自に書いた実装で、Vim / Neovim のソースコード、ヘ�
 | regex | MIT OR Apache-2.0 |
 | unicode-width | MIT OR Apache-2.0 |
 | serde_json | MIT OR Apache-2.0 |
+
+ハブ（[hub/](hub/README.md)、作っている途中。kiri のバイナリには入らない別のプログラム）が使う Hex のパッケージは、間接的なものも含めて 13 個で、MIT か Apache-2.0 です（2026-11-26 に確かめた）。直接使っているのは次の 3 つです。
+
+| パッケージ | ライセンス |
+|---|---|
+| phoenix | MIT |
+| jason | Apache-2.0 |
+| bandit | MIT |

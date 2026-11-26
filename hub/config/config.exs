@@ -1,0 +1,26 @@
+import Config
+
+# The hub listens on 127.0.0.1 only (#7): whoever reaches kiri's socket
+# through it could run anything with `:!`. Showing it to other machines is
+# #154, and it will need its own setting and authentication.
+config :kiri_hub, KiriHubWeb.Endpoint,
+  url: [host: "localhost"],
+  http: [ip: {127, 0, 0, 1}],
+  adapter: Bandit.PhoenixAdapter,
+  render_errors: [formats: [json: KiriHubWeb.ErrorJSON], layout: false],
+  pubsub_server: KiriHub.PubSub
+
+config :logger, :default_formatter, format: "$time $metadata[$level] $message\n"
+
+config :phoenix, :json_library, Jason
+
+if config_env() == :dev do
+  config :kiri_hub, KiriHubWeb.Endpoint, code_reloader: true, debug_errors: true
+  config :phoenix, :plug_init_mode, :runtime
+end
+
+if config_env() == :test do
+  config :kiri_hub, KiriHubWeb.Endpoint, server: false
+  config :logger, level: :warning
+  config :phoenix, :plug_init_mode, :runtime
+end

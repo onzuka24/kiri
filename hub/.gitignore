@@ -1,0 +1,10 @@
+# What mix builds and fetches.
+/_build/
+/deps/
+/cover/
+/doc/
+/.fetch
+/tmp/
+erl_crash.dump
+*.ez
+kiri_hub-*.tar
