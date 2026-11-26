@@ -14,6 +14,10 @@ config :logger, :default_formatter, format: "$time $metadata[$level] $message\n"
 
 config :phoenix, :json_library, Jason
 
+# Follow the kiri session of the hub's directory and open the tools' socket
+# (#148). config/runtime.exs reads where from the environment.
+config :kiri_hub, :kiri, watch: true
+
 if config_env() == :dev do
   config :kiri_hub, KiriHubWeb.Endpoint, code_reloader: true, debug_errors: true
   config :phoenix, :plug_init_mode, :runtime
@@ -21,6 +25,7 @@ end
 
 if config_env() == :test do
   config :kiri_hub, KiriHubWeb.Endpoint, server: false
+  config :kiri_hub, :kiri, watch: false
   config :logger, level: :warning
   config :phoenix, :plug_init_mode, :runtime
 end

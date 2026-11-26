@@ -1,0 +1,193 @@
+defmodule KiriHub.ToolSocket do
+  @moduledoc """
+  The hub's door for the tools outside it (#148): a Unix socket of JSON
+  lines, like kiri's own, so that a tool written with Python's standard
+  library can use it. A tool reads through the hub instead of a connection
+  of its own to kiri, so kiri has one connection and one fog report every
+  2 seconds, however many tools listen.
+
+  - `subscribe` (`socket`: the session; by default the one the hub follows):
+    the answer is what there is now (`state`, `agents`, `fog`), then the
+    notifications `changed` (kiri's state), `saved` (`path`), `fog`,
+    `agents_changed` (`agents`), `toggled` and `gone`, each with `socket`
+  - `sessions`: the sessions the hub follows, and the current one
+  - the requests that only read (`@relayed`, as `ghost_may` in kiri's
+    `server.rs`): passed on to kiri, and its answer back. Anything else is
+    refused (403): whoever reaches kiri's socket can run anything with `:!`.
+
+  The socket is `$TMPDIR/kiri/hub.sock` (next to kiri's own sockets, in a
+  directory only its user can enter), or `:path` (`KIRI_HUB_SOCKET`).
+  """
+
+  use GenServer
+
+  alias KiriHub.Kiri.Conn
+
+  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+
+  def default_path, do: Path.join([System.tmp_dir!(), "kiri", "hub.sock"])
+
+  @impl true
+  def init(opts) do
+    Process.flag(:trap_exit, true)
+    path = opts[:path] || default_path()
+    watcher = opts[:watcher] || KiriHub.Kiri.Watcher
+
+    with :ok <- prepare(path),
+         {:ok, listen} <- :gen_tcp.listen(0, [:binary, ifaddr: {:local, path}, active: false, packet: :raw]),
+         {:ok, %File.Stat{inode: inode}} <- File.stat(path) do
+      acceptor = spawn_link(fn -> accept(listen, watcher) end)
+      {:ok, %{path: path, listen: listen, inode: inode, acceptor: acceptor}}
+    else
+      {:error, reason} -> {:stop, {:tool_socket, path, reason}}
+    end
+  end
+
+  @impl true
+  def terminate(_reason, s) do
+    :gen_tcp.close(s.listen)
+    # Removed only while it is still the hub's (#110: another hub may have
+    # taken the path since).
+    with {:ok, %File.Stat{inode: inode}} when inode == s.inode <- File.stat(s.path), do: File.rm(s.path)
+  end
+
+  defp prepare(path) do
+    dir = Path.dirname(path)
+
+    cond do
+      byte_size(path) >= 100 ->
+        {:error, :path_too_long}
+
+      File.mkdir_p(dir) != :ok or File.chmod(dir, 0o700) != :ok ->
+        {:error, {:not_private, dir}}
+
+      Conn.answers?(path) ->
+        {:error, :another_hub_listens}
+
+      true ->
+        case File.lstat(path) do
+          {:ok, %File.Stat{type: :other}} -> File.rm(path)
+          {:ok, _} -> {:error, :not_a_socket}
+          {:error, :enoent} -> :ok
+          error -> error
+        end
+    end
+  end
+
+  defp accept(listen, watcher) do
+    case :gen_tcp.accept(listen) do
+      {:ok, sock} ->
+        {:ok, pid} = GenServer.start(KiriHub.ToolSocket.Client, {sock, watcher})
+        :ok = :gen_tcp.controlling_process(sock, pid)
+        send(pid, :go)
+        accept(listen, watcher)
+
+      {:error, :closed} ->
+        :ok
+    end
+  end
+end
+
+defmodule KiriHub.ToolSocket.Client do
+  @moduledoc false
+  # One tool connected to the hub's socket.
+
+  use GenServer, restart: :temporary
+
+  alias KiriHub.Kiri.{Conn, Session, Watcher}
+
+  @relayed ~w(state get_lines get_text search registers help agents toggles lsp_diagnostics lsp_request lsp_result)
+  @fog_flags ~w(enter clear join leave)
+
+  @impl true
+  def init({sock, watcher}), do: {:ok, %{sock: sock, watcher: watcher, buf: "", topics: MapSet.new()}}
+
+  @impl true
+  def handle_info(:go, s) do
+    :ok = :inet.setopts(s.sock, active: true)
+    {:noreply, s}
+  end
+
+  def handle_info({:tcp, _, data}, s) do
+    {lines, rest} = Conn.lines(s.buf <> data)
+    {:noreply, Enum.reduce(lines, %{s | buf: rest}, &line/2)}
+  end
+
+  def handle_info({closed, _}, s) when closed in [:tcp_closed, :tcp_error], do: {:stop, :normal, s}
+
+  def handle_info({:kiri, socket, event}, s) do
+    {method, params} = notification(event)
+    Conn.send_line(s.sock, %{method: method, params: Map.put(params, "socket", socket)})
+    {:noreply, s}
+  end
+
+  defp notification({:changed, st}), do: {"changed", st}
+  defp notification({:saved, path}), do: {"saved", %{"path" => path}}
+  defp notification({:fog, fog}), do: {"fog", fog}
+  defp notification({:agents, agents}), do: {"agents_changed", %{"agents" => agents}}
+  defp notification({:toggled, params}), do: {"toggled", params}
+  defp notification({:notice, method, params}), do: {method, params}
+  defp notification(:gone), do: {"gone", %{}}
+
+  defp line(text, s) do
+    case Jason.decode(text) do
+      {:ok, %{"method" => m} = msg} when is_binary(m) ->
+        {answer, s} = handle(m, msg["params"] || %{}, s)
+        if Map.has_key?(msg, "id"), do: Conn.send_line(s.sock, Map.put(answer, :id, msg["id"]))
+        s
+
+      _ ->
+        Conn.send_line(s.sock, %{id: nil, error: %{code: 400, message: "not a JSON request"}})
+        s
+    end
+  end
+
+  defp handle("sessions", _params, s) do
+    sessions = Registry.select(KiriHub.Kiri.Registry, [{{:"$1", :_, :_}, [], [:"$1"]}])
+    {%{result: %{sessions: sessions, current: Watcher.current(s.watcher)}}, s}
+  end
+
+  defp handle("subscribe", params, s) do
+    with {:ok, socket} <- session(params, s) do
+      unless MapSet.member?(s.topics, socket), do: Phoenix.PubSub.subscribe(KiriHub.PubSub, Session.topic(socket))
+      snap = Session.snapshot(Session.via(socket))
+      {%{result: Map.put(snap, :socket, socket)}, %{s | topics: MapSet.put(s.topics, socket)}}
+    else
+      error -> {error, s}
+    end
+  end
+
+  defp handle(method, params, s) do
+    if relayed?(method, params) do
+      with {:ok, socket} <- session(params, s) do
+        case relay(socket, method, Map.delete(params, "socket")) do
+          {:ok, result} -> {%{result: result}, s}
+          {:error, error} -> {%{error: error}, s}
+        end
+      else
+        error -> {error, s}
+      end
+    else
+      {%{error: %{code: 403, message: "#{method} is not passed on through the hub: it passes on only what reads"}}, s}
+    end
+  end
+
+  defp relayed?("fog", params), do: not Enum.any?(@fog_flags, &(params[&1] == true))
+  defp relayed?(method, _params), do: method in @relayed
+
+  defp relay(socket, method, params) do
+    Session.call(Session.via(socket), method, params)
+  catch
+    :exit, _ -> {:error, %{code: 503, message: "kiri closed the session"}}
+  end
+
+  defp session(params, s) do
+    socket = params["socket"] || Watcher.current(s.watcher)
+
+    if is_binary(socket) and Registry.lookup(KiriHub.Kiri.Registry, socket) != [] do
+      {:ok, socket}
+    else
+      %{error: %{code: 404, message: "no kiri session: start one with --listen (or :Listen)"}}
+    end
+  end
+end
