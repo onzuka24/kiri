@@ -20,6 +20,8 @@
 //!   buffer do not matter.
 //! - `if_version` is the stricter check: 409 if anything in the buffer
 //!   changed since the caller last looked.
+//! - `undo` / `redo` take one step of a buffer's undo tree, as `u` and
+//!   `Ctrl-R` do: the newest change first, whoever made it (#157).
 //! - `fog` is the deep fog (#75): `{"enter": true}` brings it, `{}` says
 //!   what changed since, `{"clear": true}` clears it and returns the diff.
 //!   `{"join": true}` and `{"leave": true}` are for sessions working as
@@ -39,7 +41,7 @@ use crate::key::Key;
 use crate::search;
 
 pub const METHODS: &[&str] = &[
-    "state", "keys", "ex", "get_lines", "get_text", "set_lines", "edit", "edits", "insert", "search", "fog", "hello", "agents", "agent_state", "report", "open", "save", "set_cursor", "registers", "subscribe", "quit", "help",
+    "state", "keys", "ex", "get_lines", "get_text", "set_lines", "edit", "edits", "insert", "undo", "redo", "search", "fog", "hello", "agents", "agent_state", "report", "open", "save", "set_cursor", "registers", "subscribe", "quit", "help",
 ];
 
 /// Code, message, and for a conflict what the caller needs to go on.
@@ -381,6 +383,18 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
             let text = str_param(p, "text")?.to_string();
             apply_edit(ed, i, s, e, &text, false);
             Ok(done(ed, i, p))
+        }
+        "undo" | "redo" => {
+            // One step of the buffer's undo tree, as `u` / `Ctrl-R` takes it
+            // (#157): the newest change first, whoever made it. `moved` is
+            // false when there was none to take, which is no error.
+            let i = target(ed, p)?;
+            check_version(ed, i, p)?;
+            let step = if method == "undo" { crate::undo::Step::Undo } else { crate::undo::Step::Redo(None) };
+            let moved = ed.undo_in(i, step);
+            let mut v = done(ed, i, p);
+            v["moved"] = json!(moved);
+            Ok(v)
         }
         "hello" => Ok(json!({})),
         // The help (#94): a topic's Markdown, English unless `lang` says.
@@ -870,6 +884,55 @@ mod tests {
         assert_eq!(r["-"], json!({"text": "two", "linewise": false, "blockwise": false}));
         assert_eq!(r["\""], r["-"]);
         assert!(r.get("1").is_none());
+    }
+
+    /// `undo` / `redo` (#157): one step of a buffer's tree, the newest
+    /// change first whoever made it. Off screen the screen stays; someone
+    /// typing in the buffer has their step closed first; nothing left to
+    /// take is no error.
+    #[test]
+    fn undo_and_redo() {
+        let dir = std::env::temp_dir().join(format!("kiri-rpc-undo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        std::fs::write(&a, "one\ntwo\n").unwrap();
+        std::fs::write(&b, "b1\nb2\n").unwrap();
+        let mut ed = Editor::new();
+        ed.regs.no_clipboard = true;
+        ed.open(&a).unwrap();
+        let q = |m: &str, params: Value| json!({"id": 1, "method": m, "params": params}).to_string();
+        let path = b.to_string_lossy().into_owned();
+        // The person, then an agent: undone in time order.
+        ed.feed_str("x");
+        call(&mut ed, &q("edit", json!({"start": {"line": 1, "col": 0}, "end": {"line": 1, "col": 3}, "text": "TWO"})));
+        let r = call(&mut ed, &q("undo", json!({})));
+        assert_eq!((r["result"]["moved"].clone(), ed.buf().contents()), (json!(true), "ne\ntwo\n".into()));
+        call(&mut ed, &q("undo", json!({})));
+        assert_eq!(ed.buf().contents(), "one\ntwo\n");
+        let r = call(&mut ed, &q("undo", json!({})));
+        assert_eq!(r["result"]["moved"], false, "{r}");
+        let r = call(&mut ed, &q("redo", json!({})));
+        assert_eq!((r["result"]["moved"].clone(), ed.buf().contents()), (json!(true), "ne\ntwo\n".into()));
+        let v = ed.buf().version;
+        call(&mut ed, &q("edit", json!({"start": {"line": 0, "col": 0}, "end": {"line": 0, "col": 0}, "text": "o"})));
+        assert_eq!(call(&mut ed, &q("undo", json!({"if_version": v})))["error"]["code"], 409);
+        call(&mut ed, &q("undo", json!({})));
+        // A buffer off screen: the one on screen stays as it is.
+        call(&mut ed, &q("set_lines", json!({"path": path, "start": 0, "end": 1, "lines": ["B1"]})));
+        let r = call(&mut ed, &q("undo", json!({"path": path})));
+        assert_eq!(r["result"]["moved"], true, "{r}");
+        assert!(r["result"].get("mode").is_none(), "a call with a path answers about that buffer only");
+        assert_eq!((ed.cur, ed.bufs[1].contents(), ed.buf().contents()), (0, "b1\nb2\n".into(), "ne\ntwo\n".into()));
+        // Someone typing: what they typed so far is a step of its own, and
+        // they go on typing.
+        ed.feed_str("Ahey");
+        call(&mut ed, &q("undo", json!({})));
+        assert_eq!((ed.buf().contents(), ed.mode), ("ne\ntwo\n".into(), crate::editor::Mode::Insert));
+        ed.feed_str("!<Esc>");
+        assert!(ed.buf().contents().contains('!'));
+        ed.feed_str("u");
+        assert_eq!(ed.buf().contents(), "ne\ntwo\n");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

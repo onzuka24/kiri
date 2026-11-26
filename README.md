@@ -229,6 +229,7 @@ $ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | k
 | `set_lines` | `start`, `end`, `lines`, `path`?, `expect`?, `if_version`? | 行 `[start, end)` を置き換える（`start == end` で挿入、`lines: []` で削除、`start == line_count` で末尾に追加） |
 | `edit` / `insert` | `start`+`end` / `at`, `text`, `path`?, `expect`?（`edit` だけ）, `if_version`? | 文字の範囲を置き換える / 挿入する |
 | `edits` | `edits`（`{start, end, text, expect?}` の配列）, `path`?, `if_version`? | 複数の `edit` をまとめて行う。位置はどれも適用前のもの。全部が通るか、1 つも通らないかのどちらかで、Undo は 1 手順になる |
+| `undo` / `redo` | `path`?, `if_version`? | そのバッファの Undo を 1 手順戻す / やり直す（`u` / `Ctrl-R` と同じく、誰の変更でも新しいものから）。動いたかを `moved` で返す（戻すものがなくてもエラーにしない） |
 | `keys` | `keys`, `remap`? | Vim の表記でキーを送る（`"ggdd"`, `"ihello<Esc>"`）。kirirc のマッピングは通さず、`kiri --clean` と同じ意味で実行する（組み込みの `Y` や `gc` は効く）。`remap: true` を付けると、利用者のマッピングを通す |
 | `ex` | `cmd` | Ex コマンドを実行する（エラーは RPC のエラーとして返る） |
 | `search` | `pattern`, `limit`?, `path`? | 一致した箇所の一覧 |
@@ -237,7 +238,7 @@ $ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | k
 | `set_cursor` / `quit` | | カーソルを動かす / 終了（`force`） |
 | `registers` | | 中身のあるレジスタ（`"` `0`〜`9` `-` `a`〜`z`）の `{text, linewise, blockwise}` |
 | `fog` | `enter`?, `clear`?, `path`?, `join`?, `leave`? | deep fog（下の「深い霧」）。`enter: true` で霧を立て、`clear: true` で晴らす。どちらの場合も、霧が立ってから変わったファイルと、追加・削除した行の数（`files`）を返す。`path` を付けるとそのファイルの差分（unified 形式）、`clear` のときは全ファイルの差分（`diff`）も返す。`join: true` は霧に加わり（霧がなければ立てる）、加わっている数（`members`）を返す。`leave: true` は霧から抜け、まだ残りがいれば `last: false`、最後なら `last: true` と `clear` と同じ答えを返す（下の「対等なセッション」） |
-| `hello` | `name`?, `role`? | `--listen` のセッションに名乗る。`role` は `agent`（既定）か `viewer`（見るだけの窓。数に入れない）か `ghost`（下の「ゴースト」。数に入れず、変える要求はすべて 403 で断る） |
+| `hello` | `name`?, `role`? | `--listen` のセッションに名乗る。`role` は `agent`（既定）か `viewer`（見るだけの窓。数に入れない）か `ghost`（下の「ゴースト」。数に入れず、変える要求はすべて 403 で断る）か `resident`（kiri の画面の外で編集する人。ハブのブラウザの編集画面など。書けるが、エージェントの数に入れない） |
 | `agents` | | 今つながっている接続の一覧（名前、役割、つないだ時刻、何秒動いていないか `idle_s`、最後に `path` で触ったファイル。ゴーストの行には今の報告 `report`）。切れた接続は忘れる |
 | `report` | `items` | ゴーストが今見つけている問題の一覧を置き換える。項目は `{path, line, col, severity, text}`（`line` `col` は 1 から、`severity` は `error` `warning` `info`）。接続が切れたら消える |
 | `help` | `topic`?, `lang`? | ヘルプの項目を Markdown で返す（`text`）。いくつも一致すれば名前の一覧（`matches`）、`topic` がなければ目次。`lang` の既定は `en`（`helplang` は見ない） |

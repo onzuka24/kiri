@@ -313,11 +313,8 @@ pub fn remote(s: std::os::unix::net::UnixStream, sock: &std::path::Path, files: 
 pub struct Conn {
     /// From `hello`; none if it never said one.
     pub name: Option<String>,
-    /// `agent`, or `viewer` (a window that only looks: not counted).
-    pub viewer: bool,
-    /// A `ghost` (#102): not counted, and the hub refuses its writes. It
-    /// stays one until it goes.
-    pub ghost: bool,
+    /// From `hello`; an agent if it never said one.
+    pub role: Role,
     /// A ghost's problems now (`report`), replaced whole each time.
     pub report: Vec<Value>,
     /// When it came (seconds since the epoch).
@@ -330,6 +327,40 @@ pub struct Conn {
     /// it to the state its hooks send (#104), and `KIRI_CELL` (#103).
     pub claude_pid: Option<u32>,
     pub cell: Option<String>,
+}
+
+/// What a connection is, from `hello`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Role {
+    /// An AI agent: counted on the status line (`showagents`).
+    Agent,
+    /// A window that only looks (#71, `kiri --status`): not counted.
+    Viewer,
+    /// A ghost (#102): not counted, and the hub refuses its writes. It
+    /// stays one until it goes.
+    Ghost,
+    /// A person at a screen of their own, not kiri's (the hub's editor in a
+    /// browser, #146): writes as an agent does, and is not counted as one
+    /// (#157).
+    Resident,
+}
+
+impl Role {
+    const ALL: [Role; 4] = [Role::Agent, Role::Viewer, Role::Ghost, Role::Resident];
+
+    /// Its name in `hello` and in `agents`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Agent => "agent",
+            Role::Viewer => "viewer",
+            Role::Ghost => "ghost",
+            Role::Resident => "resident",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Role> {
+        Role::ALL.into_iter().find(|r| r.name() == name)
+    }
 }
 
 /// What a Claude Code session is doing now, as its hooks last said (#104).
@@ -446,7 +477,7 @@ impl Hub {
             Request::Subscribe(conn, s) => self.subscribers.push((conn, s)),
             Request::Open(conn) => {
                 let since = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                self.conns.insert(conn, Conn { name: None, viewer: false, ghost: false, report: Vec::new(), since, last: Instant::now(), file: None, claude_pid: None, cell: None });
+                self.conns.insert(conn, Conn { name: None, role: Role::Agent, report: Vec::new(), since, last: Instant::now(), file: None, claude_pid: None, cell: None });
                 self.conns_changed = true;
             }
             Request::Close(conn) => {
@@ -459,7 +490,7 @@ impl Hub {
         }
         // A Claude Code session counts before its bridge connects (#104).
         let alone = self.claudes.keys().filter(|p| !self.conns.values().any(|c| c.claude_pid == Some(**p))).count();
-        ed.agents = self.conns.values().filter(|c| !c.viewer && !c.ghost).count() + alone;
+        ed.agents = self.conns.values().filter(|c| c.role == Role::Agent).count() + alone;
         ed.waiting = self.claudes.values().filter(|c| c.state != "working").count();
     }
 
@@ -508,7 +539,7 @@ impl Hub {
     /// requests that could change anything are refused here (403), so no
     /// ghost writes whatever the program behind it does.
     fn request(&mut self, ed: &mut Editor, conn: usize, line: &str) -> Option<String> {
-        let ghost = self.conns.get(&conn).is_some_and(|c| c.ghost);
+        let ghost = self.conns.get(&conn).is_some_and(|c| c.role == Role::Ghost);
         let Ok(req) = serde_json::from_str::<Value>(line) else {
             return if ghost { None } else { rpc::handle_line(ed, line) };
         };
@@ -522,7 +553,7 @@ impl Hub {
         if let Some(c) = self.conns.get_mut(&conn) {
             c.last = Instant::now();
             // A ghost reads every file it checks: that is not where it is.
-            if let Some(p) = params.get("path").and_then(Value::as_str).filter(|_| !c.ghost) {
+            if let Some(p) = params.get("path").and_then(Value::as_str).filter(|_| c.role != Role::Ghost) {
                 if c.file.as_deref() != Some(p) {
                     c.file = Some(p.to_string());
                     self.conns_changed = true;
@@ -531,21 +562,20 @@ impl Hub {
         }
         let res = match method {
             "hello" => {
-                let role = params.get("role").and_then(Value::as_str).unwrap_or("agent");
-                if !matches!(role, "agent" | "viewer" | "ghost") {
-                    Err(format!("role is agent, viewer or ghost, not {role}"))
-                } else if ghost && role != "ghost" {
-                    Err("a ghost stays a ghost until it goes".to_string())
-                } else {
-                    if let Some(c) = self.conns.get_mut(&conn) {
-                        c.name = params.get("name").and_then(Value::as_str).map(str::to_string);
-                        c.viewer = role == "viewer";
-                        c.ghost = role == "ghost";
-                        c.claude_pid = params.get("claude_pid").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
-                        c.cell = params.get("cell").and_then(Value::as_str).map(str::to_string);
+                let name = params.get("role").and_then(Value::as_str).unwrap_or("agent");
+                match Role::from_name(name) {
+                    None => Err(format!("role is agent, viewer, ghost or resident, not {name}")),
+                    Some(r) if ghost && r != Role::Ghost => Err("a ghost stays a ghost until it goes".to_string()),
+                    Some(role) => {
+                        if let Some(c) = self.conns.get_mut(&conn) {
+                            c.name = params.get("name").and_then(Value::as_str).map(str::to_string);
+                            c.role = role;
+                            c.claude_pid = params.get("claude_pid").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+                            c.cell = params.get("cell").and_then(Value::as_str).map(str::to_string);
+                        }
+                        self.conns_changed = true;
+                        Ok(json!({"connection": conn}))
                     }
-                    self.conns_changed = true;
-                    Ok(json!({"connection": conn}))
                 }
             }
             "agents" => {
@@ -555,7 +585,7 @@ impl Hub {
             "agent_state" => {
                 // A hook's connection lasts for this one request: not an agent.
                 if let Some(c) = self.conns.get_mut(&conn) {
-                    c.viewer = true;
+                    c.role = Role::Viewer;
                 }
                 self.agent_state(ed, &params)
             }
@@ -582,7 +612,7 @@ impl Hub {
         .to_string())
     }
 
-    /// The connections now: agents, viewers and ghosts, with how long each
+    /// The connections now: agents, viewers, ghosts and residents, with how long each
     /// has been quiet and whether it is in the deep fog; a ghost also with
     /// its problems now (`report`). A bridge that said its `claude_pid`
     /// carries its session's state (#104); a session whose bridge has not
@@ -604,10 +634,9 @@ impl Hub {
             .conns
             .iter()
             .map(|(n, c)| {
-                let role = if c.ghost { "ghost" } else if c.viewer { "viewer" } else { "agent" };
-                let mut v = json!({"connection": n, "name": c.name, "role": role, "since": c.since,
+                let mut v = json!({"connection": n, "name": c.name, "role": c.role.name(), "since": c.since,
                        "idle_s": secs(c.last), "file": c.file, "fog": ed.in_fog(*n)});
-                if c.ghost {
+                if c.role == Role::Ghost {
                     v["report"] = json!(c.report);
                 }
                 with_state(v, c.claude_pid, c.cell.as_ref())
@@ -1146,6 +1175,8 @@ mod tests {
             ("save", json!({})),
             ("open", json!({"path": "/tmp/kiri-ghost-x.txt"})),
             ("set_cursor", json!({"at": {"line": 1, "col": 0}})),
+            ("undo", json!({})),
+            ("redo", json!({})),
             ("fog", json!({"enter": true})),
             ("fog", json!({"join": true})),
             ("toggle", json!({"name": "number"})),
@@ -1188,6 +1219,35 @@ mod tests {
         hub.handle(&mut ed, Request::Close(1));
         assert_eq!(ask(&mut hub, &mut ed, 2, "agents", json!({}))["agents"].as_array().unwrap().len(), 1);
         assert_eq!(ed.agents, 1);
+    }
+
+    /// A resident (#157): a person at a screen of their own (the hub's
+    /// editor, #146). Listed with its role, not counted as an agent, and
+    /// writes as an agent does; a ghost cannot become one.
+    #[test]
+    fn resident() {
+        let mut ed = Editor::new();
+        ed.bufs[0] = Buffer::from_text("a\nb");
+        let mut hub = Hub::default();
+        hub.handle(&mut ed, Request::Open(1));
+        hub.handle(&mut ed, Request::Open(2));
+        assert_eq!(ed.agents, 2);
+        assert_eq!(ask(&mut hub, &mut ed, 1, "hello", json!({"name": "hana", "role": "resident"}))["connection"], 1);
+        assert_eq!(ed.agents, 1, "a resident is not an agent");
+        ask(&mut hub, &mut ed, 1, "edits", json!({"edits": [{"start": {"line": 0, "col": 0}, "end": {"line": 0, "col": 1}, "text": "A"}]}));
+        assert_eq!(ed.buf().contents(), "A\nb\n");
+        assert_eq!(ask(&mut hub, &mut ed, 1, "undo", json!({}))["moved"], true);
+        assert_eq!(ed.buf().contents(), "a\nb\n");
+        let list = ask(&mut hub, &mut ed, 2, "agents", json!({}));
+        let r = &list["agents"][0];
+        assert_eq!((r["role"].clone(), r["name"].clone()), (json!("resident"), json!("hana")));
+        assert!(r.get("report").is_none());
+        assert_eq!(list["agents"][1]["role"], "agent");
+        // Back to an agent, and a ghost stays a ghost.
+        ask(&mut hub, &mut ed, 1, "hello", json!({"role": "agent"}));
+        assert_eq!(ed.agents, 2);
+        ask(&mut hub, &mut ed, 2, "hello", json!({"role": "ghost"}));
+        assert_eq!(ask(&mut hub, &mut ed, 2, "hello", json!({"role": "resident"}))["error"]["code"], 400);
     }
 
     /// Claude Code's state from its hooks (#104): one per session, replaced

@@ -53,8 +53,8 @@ pub fn waits(state: &str) -> bool {
 type Line = Vec<(String, Hl)>;
 
 impl Status {
-    /// The agents to show (not the viewers): by cell, then the rest as
-    /// they came.
+    /// The agents to show, with the ghosts and residents (not the
+    /// viewers): by cell, then the rest as they came.
     fn rows(&self) -> Vec<&Value> {
         let mut rows: Vec<&Value> = self.agents.iter().filter(|a| a["role"] != "viewer").collect();
         rows.sort_by_key(|a| {
@@ -97,7 +97,14 @@ impl Status {
             out.push(vec![("no agents".into(), Hl::Comment)]);
         }
         // `cell name state file idle`, the file taking what is left.
-        let state = |a: &Value| a["state"].as_str().map(str::to_string).unwrap_or_else(|| if a["role"] == "ghost" { "ghost".into() } else { "-".into() });
+        // A ghost and a resident (a person in the hub's editor, #157) say
+        // what they are: neither is counted among the agents.
+        let state = |a: &Value| {
+            a["state"].as_str().map(str::to_string).unwrap_or_else(|| match a["role"].as_str() {
+                Some(r @ ("ghost" | "resident")) => r.into(),
+                _ => "-".into(),
+            })
+        };
         let cw = rows.iter().map(|a| cell(a).map_or(1, |c| c.width())).max().unwrap_or(0).clamp(2, 6);
         let nw = rows.iter().map(|a| name(a).width()).max().unwrap_or(0).clamp(4, 16);
         let sw = rows.iter().map(|a| state(a).width()).max().unwrap_or(1);

@@ -2960,21 +2960,36 @@ impl Editor {
     /// one: one undo step of that buffer. Windows that show it keep their
     /// place in the text (`Buffer::changes`).
     pub fn external_edit_in(&mut self, i: usize, f: impl FnOnce(&mut Buffer)) {
+        self.outside(i, |ed| {
+            let bid = ed.bufs[i].id;
+            let snap = ed.bufs[i].snapshot();
+            f(&mut ed.bufs[i]);
+            ed.commit_undo(bid, snap);
+        });
+    }
+
+    /// Undo (or redo) one step of buffer `i` from outside (RPC, #157), as
+    /// `u` (`Ctrl-R`) would: the newest change goes first, whoever made it.
+    /// Whether there was a step to take.
+    pub fn undo_in(&mut self, i: usize, step: Step) -> bool {
+        self.outside(i, |ed| if i == ed.cur { ed.undo_do(step) } else { ed.bufs[i].undo_step(step) })
+    }
+
+    /// What `f` does to buffer `i` from outside the key pipeline. Someone
+    /// typing into this buffer has an undo step open: close it first, so
+    /// that what comes from outside is a step of its own (else one `u`
+    /// would take back both what they typed and this edit). What they type
+    /// after it is a new step.
+    fn outside<R>(&mut self, i: usize, f: impl FnOnce(&mut Editor) -> R) -> R {
         let current = i == self.cur;
         let bid = self.bufs[i].id;
-        // Someone typing into this buffer has an undo step open: close it
-        // here, so that the edit from outside is a step of its own (else one
-        // `u` would take back both what they typed and this edit). What they
-        // type after it is a new step.
         let typing = matches!(self.mode, Mode::Insert | Mode::Replace) && self.undo_snap.as_ref().is_some_and(|(b, _)| *b == bid);
         if typing {
             if let Some((b, s)) = self.undo_snap.take() {
                 self.commit_undo(b, s);
             }
         }
-        let snap = self.bufs[i].snapshot();
-        f(&mut self.bufs[i]);
-        self.commit_undo(bid, snap);
+        let r = f(self);
         if typing {
             self.undo_snap = Some((bid, self.bufs[i].snapshot()));
         }
@@ -2990,6 +3005,7 @@ impl Editor {
         if current {
             self.scroll_to_cursor();
         }
+        r
     }
 
     /// Bracketed paste from the terminal (or RPC): inserted literally.

@@ -118,6 +118,15 @@ Several edits in one call, positions as before any of them. If one is out
 of range, does not hold its `expect`, or overlaps another, none goes in
 (`data.index` says which). One undo step.
 
+### `rpc-undo` `rpc-redo`
+
+Take one step back (or forward) in a buffer's undo tree, as `u` (`Ctrl-R`)
+does: the newest change first, whoever made it, an agent or the person.
+`path` picks the buffer (the one on screen without it); `if_version` gives
+409 if it changed since. Someone typing in that buffer has what they typed
+so far made a step of its own first, and goes on typing. The answer has
+`moved`: false when there was no step to take, which is not an error.
+
 ### `rpc-search`
 
 `{"pattern": "..."}`: the matches, as `/` finds them (`\v` for Rust's regular
@@ -144,7 +153,9 @@ after each change.
 ### `rpc-hello` `rpc-agents`
 
 `hello` tells the session who is connected (`name`, `role`: `agent`,
-`viewer` for a window that only looks, or `ghost`). `agents` lists the
+`viewer` for a window that only looks, `ghost`, or `resident` for a
+person editing on a screen other than kiri's, such as the hub's editor in a
+browser: it writes as an agent does and is not counted as one). `agents` lists the
 connections now: name, `role`, seconds since its last request, the file it
 was last at; a ghost's row also has its report now (`report`). kiri keeps no
 record of who changed what.
