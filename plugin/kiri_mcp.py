@@ -41,8 +41,9 @@ of everything and checks and commits it.
 bridge: `KIRI_ROLE=ghost claude --agent kiri:kiri-ghost`) makes the bridge a
 ghost (#102): it says `hello` with the role `ghost`, so that kiri refuses
 all it could change, it offers only the tools that read, and kiri_report,
-which puts what the ghost finds on its list (`kiri --status`, kiri view). A
-ghost needs a shared session: it does not start a kiri of its own.
+which puts what the ghost finds on its list (`kiri --status`, kiri view,
+and kiri_ghosts for the agents). A ghost needs a shared session: it does
+not start a kiri of its own.
 
 The tools (lines are numbered from 1, as editors show them):
 
@@ -61,6 +62,7 @@ The tools (lines are numbered from 1, as editors show them):
     kiri_agents         the agents connected to the session now, and the file each was last at
     kiri_wait_changes   wait until someone changes a file (--socket only)
     kiri_help           kiri's help: a key, an Ex command, an option, deep fog, these tools
+    kiri_ghosts         what the ghosts of the session find now (all of it, or about one file)
     kiri_report         (a ghost's only) the problems the ghost finds now, replacing the ones before
 
 In a shared session the bridge says who it is (`hello`, the name from
@@ -339,6 +341,21 @@ TOOLS = [
         },
     },
     {
+        "name": "kiri_ghosts",
+        "description": (
+            "What the ghosts of this session find now: programs and read-only Claude Code sessions that watch the edits, "
+            "unsaved ones included, and tell what is broken or stale (a build error, a caller, test or doc still saying the old "
+            "thing) without changing anything. Each ghost's list is what it finds now, not a history. Look before you say you "
+            "are done or commit; with `path`, only what they say about that file. Others' half-done work can show up too (in a "
+            "deep fog, that is normal): fix what is about your own changes."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"path": {"type": "string", "description": "Only the problems in this file. Default: all."}},
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "kiri_report",
         "description": (
             "Tell the person what you, a ghost, find now: the list replaces the one you reported before, so give all the "
@@ -372,7 +389,7 @@ TOOLS = [
 ]
 
 # The tools a ghost has (`--role ghost`, #102): those that read, and its report.
-GHOST_TOOLS = {"kiri_list_buffers", "kiri_read", "kiri_search", "kiri_agents", "kiri_wait_changes", "kiri_help", "kiri_report"}
+GHOST_TOOLS = {"kiri_list_buffers", "kiri_read", "kiri_search", "kiri_agents", "kiri_wait_changes", "kiri_help", "kiri_ghosts", "kiri_report"}
 
 # The fog's branch and pull request (#123).
 FOG_PR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kiri_fog_pr.py")
@@ -1262,7 +1279,7 @@ class Bridge:
             done = "Call kiri_fog with `leave` when your part is done."
             if r["brought"]:
                 return f"joined the deep fog: you brought it, and its diff starts now. {done}" + ("" if pr else self.fog_pr_start())
-            return f"joined the deep fog: {r['members']} member(s) now, you included. {done}" + self.fog_pr_note(pr)
+            return f"joined the deep fog: {r['members']} member(s) now, you included. {done}" + (self.fog_pr_note(pr) or self.fog_pr_missing())
         if action == "leave" and not r["last"]:
             return f"left the deep fog; {r['members']} other member(s) still in it. The last one to leave checks and commits the whole change."
         rows = [f"{f['path']}\t+{f['added']} -{f['removed']}" for f in r["files"]]
@@ -1282,8 +1299,8 @@ class Bridge:
         out = head + (": nothing changed" if not rows else ". Changed since it came:\n" + "\n".join(rows))
         if action == "enter" and r["deepfog"]:
             out += "\n\n" + (self.fog_pr_note(pr) if pr else self.fog_pr_start()).strip()
-        elif action == "status" and pr:
-            out += "\n\n" + self.fog_pr_note(pr).strip()
+        elif action == "status" and r["deepfog"]:
+            out += "\n\n" + (self.fog_pr_note(pr) or self.fog_pr_missing()).strip()
         if r.get("diff"):
             fd, saved = tempfile.mkstemp(prefix="kiri-fog-", suffix=".diff")
             with os.fdopen(fd, "w") as f:
@@ -1311,6 +1328,16 @@ class Bridge:
                 f"part: `python3 {FOG_PR} start` (the deep-fog skill; the pull request is the fog's, named when it is finished).")
 
     @staticmethod
+    def fog_pr_missing():
+        """For a session that did not bring the fog (`:set deepfog`, someone
+        else's `enter` or `join`), when it has no pull request: the person
+        who brought it by hand was told nothing, and the draft is needed
+        before the first member is done."""
+        return (f" This fog has no draft pull request yet. Unless the person said not to, open it before anyone is done, for "
+                f"everyone to write their part in: `python3 {FOG_PR} start` (the fog's, not one of your own; the deep-fog skill). If "
+                "you cannot run commands, ask the person to.")
+
+    @staticmethod
     def fog_pr_note(pr):
         if not pr:
             return ""
@@ -1332,7 +1359,7 @@ class Bridge:
         pr = self.fog_pr()
         return ("\n\n(A deep fog is on in this editor: everyone's changes since it came go into one commit when it clears, these "
                 "included. Do not commit them or open a pull request of your own." + (self.fog_pr_note(pr) or " Whoever brought "
-                "the fog commits the whole change; tell the person what your part was.") + ")")
+                "the fog commits the whole change; tell the person what your part was." + self.fog_pr_missing()) + ")")
 
     def busy_others(self):
         """The other Claude Code sessions on this editor at work now (the
@@ -1364,7 +1391,8 @@ class Bridge:
                 continue
             if a["role"] == "ghost":   # not an agent: it only looks (#102)
                 n = len(a.get("report") or [])
-                ghosts.append(f"{a['name'] or a['connection']} (a ghost)\t{n or 'no'} problem{'' if n == 1 else 's'} reported")
+                ghosts.append(f"{a['name'] or a['connection']} (a ghost)\t{n or 'no'} problem{'' if n == 1 else 's'} reported"
+                              + (" (kiri_ghosts reads them)" if n else ""))
                 continue
             if a.get("connection") is None:   # a Claude Code session whose bridge has not connected (#104)
                 name, quiet = f"(Claude Code {a.get('cell') or a.get('claude_pid')})", "not connected yet"
@@ -1383,6 +1411,29 @@ class Bridge:
             rows = [f"{'  '.join(m['names']) or m['title']}\t({m['file']}: {m['title']})" for m in r["matches"]]
             return f"{len(rows)} topics match; ask for one by a name:\n" + "\n".join(rows)
         return r["text"]
+
+    def kiri_ghosts(self, args):
+        if not self.shared():
+            return "no ghosts: this editor is private to you (--embed)"
+        st = self.kiri.call("state")
+        want = os.path.realpath(self.path(args)) if args.get("path") else None
+        out = []
+        for a in self.kiri.call("agents")["agents"]:
+            if a["role"] != "ghost":
+                continue
+            items = []
+            for it in a.get("report") or []:
+                path = self.full(st, it["path"]) if it.get("path") else None
+                if want and (not path or os.path.realpath(path) != want):
+                    continue
+                where = ":".join(str(x) for x in (path, it.get("line"), it.get("col")) if x is not None) or "-"
+                items.append(f"  {where}: {it.get('severity') or 'info'}: {it.get('text', '')}")
+            name = a.get("name") or f"#{a['connection']}"
+            state = f" ({CLAUDE_STATES[a['state']]})" if a.get("state") in CLAUDE_STATES else ""
+            n = len(items)
+            about = f" in {args['path']}" if want else ""
+            out += [f"{name}{state}: {n or 'no'} problem{'' if n == 1 else 's'}{about}"] + items
+        return "\n".join(out) if out else "no ghost is in this session"
 
     def kiri_report(self, args):
         st = self.kiri.call("state")

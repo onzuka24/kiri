@@ -106,6 +106,8 @@ c = Client("--embed", KIRI)
 c.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
 text = c.tool("kiri_fog", action="enter")[0]
 check("enter with no pull request tells how to open one", ("kiri_fog_pr.py start`" in text, "This fog has" in text), (True, False))
+text = c.tool("kiri_fog")[0]
+check("status in a fog with no pull request says so", ("This fog has no draft pull request yet" in text, "kiri_fog_pr.py start`" in text), (True, True))
 c.tool("kiri_fog", action="clear")
 c.close()
 
@@ -129,6 +131,8 @@ c = Client("--embed", KIRI)
 c.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
 text = c.tool("kiri_fog", action="enter")[0]
 check("enter with a pull request tells where to write", (f"This fog has a draft pull request, https://github.com/example/repo/pull/7: before you are done, write your part in {draft}" in text, "start --title" in text), (True, False))
+text = c.tool("kiri_fog")[0]
+check("status with a pull request tells where to write", (f"write your part in {draft}" in text, "no draft pull request" in text), (True, False))
 c.tool("kiri_replace", path="a.py", old_text="two = 2", new_text="two = 20", save=True)
 c.tool("kiri_write", path="c.py", content="new = 1\n", save=True)
 c.tool("kiri_read", path=draft)
