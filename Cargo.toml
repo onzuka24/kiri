@@ -38,6 +38,10 @@ image = []             # #34 images: the image buffer, gx, pictures in the termi
 ghostty = []           # #91 programs in a Ghostty split, typed to from kiri's input line (:Ghostty, :Claude)
 help = []              # #94 the help in Japanese and English (:help, the RPC help), doc/ja and doc/en
 toggles = []           # #43 the switches: a popup (:Toggles), the RPC's toggles / toggle and toggled
+# Not in the default build (#10: a feature with a socket and threads):
+# `cargo build --release --features claude`. Even then nothing runs before
+# :ClaudeCode.
+claude = []            # #17 Claude Code's IDE integration: a WebSocket for its /ide (:ClaudeCode, :ClaudeCodeSend, its diffs)
 
 [profile.release]
 lto = true

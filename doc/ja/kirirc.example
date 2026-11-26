@@ -90,6 +90,11 @@ nnoremap <leader>Z <Cmd>FogOfWar<CR>
 nnoremap <leader>D <Cmd>set deepfog!<CR>
 " ヘルプの目次
 nnoremap <leader>? <Cmd>help<CR>
+" Claude Code の IDE 連携（--features claude でビルドした kiri だけ。:ClaudeCode でつなぐ）
+" カーソルの行・選んだ行を Claude に渡す（本文ではなく @ファイル#L行 の参照）。
+" <leader>e は上のファイルのツリーと同じなので、使うならどちらかを変える
+" nmap <leader>e <Plug>(kiri-claude-send)
+" xmap <leader>e <Plug>(kiri-claude-send)
 
 " ここから Ghostty の中で使うもの（ほかの端末ではメッセージが出るだけ）
 " 分割と入力欄を開く / 行か選択を送って実行する / Ctrl-C を送る / 素通しモード

@@ -85,7 +85,7 @@ work in one file and still leave one commit each. kiri itself keeps no record
 of who changed what. A change made on top of someone else's uncommitted change
 cannot be committed alone: the commit is refused until theirs is in.
 """
-import argparse, difflib, glob, json, os, re, shutil, socket, subprocess, sys, tempfile, time
+import argparse, contextlib, difflib, glob, json, os, re, shutil, socket, subprocess, sys, tempfile, time
 
 PROTOCOL = "2025-06-18"
 
@@ -261,12 +261,17 @@ TOOLS = [
             "the user made to the same files stay uncommitted, for them to commit. Also writes the files to disk. If one of your "
             "changes was made on top of someone else's change that is not committed yet (you edited a line they had added or changed), "
             "nothing is committed and the answer says where: call again with `wait_seconds` to wait for their commit. Do not use `git` yourself for "
-            "this: `git commit` would take everyone's changes."
+            "this: `git commit` would take everyone's changes, and a commit you build by hand from the working tree cannot tell yours "
+            "from theirs. On an editor shared with others, every agent's commits go on one branch of the remote that kiri keeps "
+            "for them (made on the default branch when there is none open), which is pushed, with one draft pull request for it "
+            "that each commit adds its part to; the local HEAD, index and checkout stay as they are. On an editor of your own "
+            "(--embed): on the local HEAD."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "message": {"type": "string", "description": "The commit message."},
+                "body": {"type": "string", "description": "On a shared editor: your part of the pull request's description (what the diff does not say; `Closes #N` for an issue it settles). Default: the message's body."},
                 "paths": {"type": "array", "items": {"type": "string"}, "description": "Commit only your changes to these files. Default: all files you changed."},
                 "wait_seconds": {"type": "number", "description": "If your changes sit on someone else's uncommitted change, wait up to this long for their commit instead of refusing at once. Default: 0."},
             },
@@ -290,14 +295,16 @@ TOOLS = [
             "agents' edits go in without anyone minding the order or each other's half-done work, and nobody commits on their own "
             "(kiri_commit is refused). `status`: which files changed since, with lines added and removed (with `path`, that file's "
             "diff). `clear`: the fog clears and the answer is the diff of everything since `enter`, to check (run the tests) and "
-            "commit in one go. `join` / `leave` are for sessions working as equals with nobody to run them: the first `join` "
-            "brings the fog, and the last `leave` clears it and gets the diff."
+            "commit in one go; refused while another Claude Code session on this editor is at work, unless `force`. `join` / "
+            "`leave` are for sessions working as equals with nobody to run them: the first `join` brings the fog, and the last "
+            "`leave` clears it and gets the diff."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["enter", "status", "clear", "join", "leave"], "description": "Default: status."},
                 "path": {"type": "string", "description": "With status: the diff of this file."},
+                "force": {"type": "boolean", "description": "With clear: clear although others are at work (their half-done changes go in)."},
             },
             "additionalProperties": False,
         },
@@ -369,6 +376,8 @@ GHOST_TOOLS = {"kiri_list_buffers", "kiri_read", "kiri_search", "kiri_agents", "
 
 # The fog's branch and pull request (#123).
 FOG_PR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kiri_fog_pr.py")
+# The tools that change files: the first of them in a deep fog says so (#123).
+FOG_EDITS = {"kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_write", "kiri_save"}
 
 # kiri_fog for sessions working as equals (`--fog peer`, #88).
 PEER_FOG = {
@@ -602,7 +611,10 @@ def numbered(lines, first):
 
 
 class Bridge:
-    def __init__(self, sock_path=None, embed=None, log=None, tools=None, name=None, kiri_bin=None, fog=None, role="agent"):
+    def __init__(self, sock_path=None, embed=None, log=None, tools=None, name=None, kiri_bin=None, fog=None, role="agent", commit_head=False):
+        # kiri_commit on the local HEAD even on a shared editor (#141), for
+        # experiments in a repository of their own (tools/agent_dogfood.py).
+        self.commit_head = commit_head
         self.name = name or (f"ghost-{os.getpid()}" if role == "ghost" else None)
         self.role = role
         self.kiri = Kiri(sock_path, embed, self.name, role, kiri_bin=kiri_bin)
@@ -621,6 +633,9 @@ class Bridge:
         # through this bridge. Subagents of one Claude Code share the bridge,
         # so kiri_write also takes the version the caller itself read.
         self.known = {}
+        # This bridge's agent knows the fog is on (it brought or joined it,
+        # or was told on its first edit in it, #123).
+        self.fog_told = False
 
     @staticmethod
     def path(args):
@@ -888,12 +903,18 @@ class Bridge:
             if rel.startswith(".."):
                 raise ToolError(f"{p} is outside the repository {root}: commit it separately with `paths`")
             rels[p] = rel
+        # On a shared editor (#141): onto the branch of the remote that all the
+        # agents share, not the local HEAD, which stays where it is with the
+        # index and the working tree.
+        shared = (not self.commit_head and self.shared()
+                  and self._git(root, "remote", "get-url", "origin", check=False).returncode == 0)   # a repository with no remote: HEAD
+        target = self._shared_target(root) if shared else None
         # A change of mine that sits on someone else's uncommitted change has
         # to wait for their commit: keep trying for `wait_seconds`.
         deadline = time.time() + float(args.get("wait_seconds") or 0)
         races = 0
         while True:
-            head = self._git(root, "rev-parse", "HEAD").stdout.decode().strip()
+            head = self._branch_parent(root, target) if target else self._git(root, "rev-parse", "HEAD").stdout.decode().strip()
             files, problems = {}, []
             for p, hunks in mine.items():
                 rel = rels[p]
@@ -948,8 +969,24 @@ class Bridge:
                 tree = self._git(root, "write-tree", env=env).stdout.decode().strip()
             if tree == self._git(root, "rev-parse", f"{head}^{{tree}}").stdout.decode().strip():
                 self._forget(mine)
-                return "nothing to commit: your changes are in HEAD already"
+                return f"nothing to commit: your changes are in {target['branch'] if target else 'HEAD'} already"
             commit = self._git(root, "commit-tree", tree, "-p", head, "-m", message).stdout.decode().strip()
+            if target:
+                if self._git(root, "push", "-q", target["remote"], f"{commit}:refs/heads/{target['branch']}", check=False).returncode:
+                    races += 1   # pushed to meanwhile: do it again on what is there now
+                    if races > 5:
+                        raise ToolError(f"could not push to {target['branch']}: it kept moving, or the remote refused. Nothing was changed here")
+                    continue
+                self._forget(mine)
+                for p in mine:
+                    try:
+                        self.kiri.call("save", path=p)
+                    except ToolError:
+                        pass
+                pr = self._draft_pr(root, target, message, args.get("body"))
+                return (f"committed {commit[:9]} ({message.splitlines()[0]}) on {target['branch']} and pushed it: your changes to "
+                        f"{', '.join(sorted(files))}. {pr} Changes by others stay uncommitted; the local HEAD and working tree are as "
+                        f"they were.{note}")
             if self._git(root, "update-ref", "HEAD", commit, head, check=False).returncode:
                 races += 1  # someone committed in between: do it again on their commit
                 if races > 20:
@@ -971,6 +1008,110 @@ class Bridge:
     def _forget(self, mine):
         for p in mine:
             self.mine.pop(p, None)
+
+    @staticmethod
+    def _gh(root, *a):
+        try:
+            return subprocess.run(["gh", *a], cwd=root, capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError) as e:
+            return subprocess.CompletedProcess(a, 1, "", str(e))
+
+    def _shared_target(self, root):
+        """The branch all the agents on this editor commit to (#141), kept in
+        `<git dir>/kiri/pr/shared.json`: the one there while its pull
+        request is open (or not opened yet), else a new `kiri/<date>` on the
+        remote's default branch. Chosen under a lock, so that two agents
+        committing at once do not make two."""
+        with self._pr_lock(root) as d:
+            return self._shared_target_locked(root, d)
+
+    @contextlib.contextmanager
+    def _pr_lock(self, root):
+        """`<git dir>/kiri/pr/`, locked against the other agents' bridges."""
+        import fcntl
+        common = self._git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.decode().strip()
+        d = os.path.join(common, "kiri", "pr")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "shared.lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield d
+
+    def _shared_target_locked(self, root, d):
+        state = os.path.join(d, "shared.json")
+        try:
+            with open(state) as f:
+                t = json.load(f)
+        except (OSError, ValueError):
+            t = None
+        if t:
+            view = self._gh(root, "pr", "view", t["branch"], "--json", "url,state")
+            try:
+                pr = json.loads(view.stdout) if view.returncode == 0 else None
+            except ValueError:
+                pr = None
+            if pr and pr.get("state") != "OPEN":
+                t = None   # merged or closed: the next work goes on a new branch
+        if not t:
+            remote = "origin"
+            got = self._git(root, "symbolic-ref", "--short", f"refs/remotes/{remote}/HEAD", check=False).stdout.decode().strip()
+            name = time.strftime("kiri/%Y%m%d-%H%M%S")
+            branch, n = name, 1
+            while self._git(root, "ls-remote", "--exit-code", "--heads", remote, f"refs/heads/{branch}", check=False).returncode == 0:
+                n += 1
+                branch = f"{name}-{n}"
+            t = {"remote": remote, "base": got.split("/", 1)[1] if "/" in got else "main", "branch": branch}
+            with open(state, "w") as f:
+                json.dump(t, f, indent=1)
+        t["draft"] = os.path.join(d, t["branch"].replace("/", "%") + ".md")
+        return t
+
+    def _branch_parent(self, root, t):
+        """The commit to put mine on: the branch's tip on the remote, or the
+        base's for a new branch (fetched now)."""
+        r, base, branch = t["remote"], t["base"], t["branch"]
+        self._git(root, "fetch", "-q", r, f"+refs/heads/{base}:refs/remotes/{r}/{base}")
+        if self._git(root, "ls-remote", "--exit-code", "--heads", r, f"refs/heads/{branch}", check=False).returncode == 0:
+            self._git(root, "fetch", "-q", r, f"+refs/heads/{branch}:refs/remotes/{r}/{branch}")
+            return self._git(root, "rev-parse", f"refs/remotes/{r}/{branch}").stdout.decode().strip()
+        return self._git(root, "rev-parse", f"refs/remotes/{r}/{base}").stdout.decode().strip()
+
+    def _draft_pr(self, root, t, message, body):
+        """Add this commit's part to the shared branch's description (a file
+        outside the working tree, as the fog's, #123, which the agents may
+        edit through kiri too), and open the draft pull request if there is
+        none or put the description on it; what to say of it."""
+        with self._pr_lock(root):
+            return self._draft_pr_locked(root, t, message, body)
+
+    def _draft_pr_locked(self, root, t, message, body):
+        end = "<!-- parts end: add yours above this line -->"
+        try:
+            with open(t["draft"]) as f:
+                text = f.read()
+        except OSError:
+            text = ("<!-- kiri (#141): the agents on one editor commit to this one branch, each its own changes (kiri_commit), "
+                    "and each commit adds its part below. The person writes the summary and the title before it is ready. -->\n\n"
+                    "## Summary\n\n(to write before it is ready)\n\n## Parts\n\n" + end + "\n")
+        first, _, rest = message.partition("\n")
+        part = f"### {self.name or f'agent-{os.getpid()}'}: {first}\n\n{(body or rest).strip() or '(no more said)'}\n\n"
+        text = text.replace(end, part + end) if end in text else text.rstrip("\n") + "\n\n" + part
+        with open(t["draft"], "w") as f:
+            f.write(text)
+        view = self._gh(root, "pr", "view", t["branch"], "--json", "url,state")
+        try:
+            url = json.loads(view.stdout).get("url") if view.returncode == 0 else None
+        except ValueError:
+            url = None
+        if url:
+            edit = self._gh(root, "pr", "edit", url, "--body-file", t["draft"])
+            said = "" if edit.returncode == 0 else f" (its description was not updated: {(edit.stderr or edit.stdout).strip()})"
+            return f"The shared pull request {url} has your part{said}; description: {t['draft']}."
+        made = self._gh(root, "pr", "create", "--draft", "--base", t["base"], "--head", t["branch"], "--title",
+                        time.strftime("kiri: %Y-%m-%d"), "--body-file", t["draft"])
+        if made.returncode:
+            return f"No pull request was opened ({(made.stderr or made.stdout).strip()}); the description is in {t['draft']}."
+        return (f"Opened the shared draft pull request {made.stdout.strip().splitlines()[-1]} (description: {t['draft']}); the "
+                "other agents' commits go on the same branch, and it stays a draft for the person.")
 
     def kiri_replace(self, args):
         path = self.path(args)
@@ -1110,8 +1251,13 @@ class Bridge:
         params = {} if action == "status" else {action: True}
         if args.get("path") and action in ("enter", "status"):
             params["path"] = self.path(args)
+        if action == "clear" and not args.get("force") and (busy := self.busy_others()):
+            raise ToolError(f"Nothing was cleared: {', '.join(busy)} still at work on this editor, and their half-done changes would go "
+                            "into the fog's commit. Clear when they are done (kiri_agents tells: waiting for the person), or with force: "
+                            "true.")
         r = self.kiri.call("fog", **params)
-        pr = self.fog_pr() if action in ("enter", "join", "leave", "clear") else None
+        self.fog_told = action in ("enter", "join", "status") and bool(r.get("deepfog"))
+        pr = self.fog_pr() if action in ("enter", "join", "leave", "clear") or (action == "status" and r.get("deepfog")) else None
         if action == "join":
             done = "Call kiri_fog with `leave` when your part is done."
             if r["brought"]:
@@ -1136,6 +1282,8 @@ class Bridge:
         out = head + (": nothing changed" if not rows else ". Changed since it came:\n" + "\n".join(rows))
         if action == "enter" and r["deepfog"]:
             out += "\n\n" + (self.fog_pr_note(pr) if pr else self.fog_pr_start()).strip()
+        elif action == "status" and pr:
+            out += "\n\n" + self.fog_pr_note(pr).strip()
         if r.get("diff"):
             fd, saved = tempfile.mkstemp(prefix="kiri-fog-", suffix=".diff")
             with os.fdopen(fd, "w") as f:
@@ -1159,15 +1307,48 @@ class Bridge:
 
     @staticmethod
     def fog_pr_start():
-        return (f" To open a branch and a draft pull request for the fog, in which each member writes their part: "
-                f"`python3 {FOG_PR} start --title <title>` (the deep-fog skill).")
+        return (f" To open a branch and a draft pull request for the fog, in which everyone who changes something writes their "
+                f"part: `python3 {FOG_PR} start` (the deep-fog skill; the pull request is the fog's, named when it is finished).")
 
     @staticmethod
     def fog_pr_note(pr):
         if not pr:
             return ""
-        return (f" This fog has a draft pull request, {pr['url']}: before leaving, write your part in {pr['draft']} through kiri "
-                "(above its \"parts end\" line, with save: true) and keep the others' parts.")
+        return (f" This fog has a draft pull request, {pr['url']}: before you are done, write your part in {pr['draft']} through "
+                "kiri (above its \"parts end\" line, with save: true; `Closes #N` for an issue your part settles) and keep the "
+                "others' parts.")
+
+    def fog_once(self):
+        """The first edit of this bridge in a deep fog it did not bring or
+        join: what it must know (#123). Mixing is the fog's way, so its
+        changes go in the fog's commit like everyone's; it must not commit
+        them or open a pull request of its own."""
+        if not self._fog_on():
+            self.fog_told = False
+            return ""
+        if self.fog_told:
+            return ""
+        self.fog_told = True
+        pr = self.fog_pr()
+        return ("\n\n(A deep fog is on in this editor: everyone's changes since it came go into one commit when it clears, these "
+                "included. Do not commit them or open a pull request of your own." + (self.fog_pr_note(pr) or " Whoever brought "
+                "the fog commits the whole change; tell the person what your part was.") + ")")
+
+    def busy_others(self):
+        """The other Claude Code sessions on this editor at work now (the
+        state their hooks gave, #104), by name."""
+        if not self.shared():
+            return []
+        mine = claude_pid()
+        out = []
+        for a in self.kiri.call("agents")["agents"]:
+            if a.get("state") != "working" or a["role"] != "agent" or (mine and a.get("claude_pid") == mine):
+                continue
+            if a["name"] and a["name"] == (self.name or f"agent-{os.getpid()}"):
+                continue
+            name = a["name"] or f"(Claude Code {a.get('cell') or a.get('claude_pid')})"
+            out.append(name + (f" in cell {a['cell']}" if a.get("cell") and a["name"] else ""))
+        return out
 
     def shared(self):
         """The socket of the session, if the editor is a shared one."""
@@ -1312,6 +1493,8 @@ class Bridge:
                 text, failed = str(e), True
             except (KeyError, ValueError, TypeError) as e:
                 text, failed = f"bad arguments for {name}: {e!r}", True
+            if not failed and name in FOG_EDITS:
+                text += self.fog_once()
             if self.kiri.private and self.kiri.r is not None:
                 # Once: the agent (and the person, through it) learns that
                 # its edits are not in the kiri on the screen (#112).
@@ -1339,6 +1522,7 @@ def main():
     ap.add_argument("--tools", metavar="LIST", help="offer only these tools, by name, comma-separated (e.g. kiri_read,kiri_replace,kiri_save)")
     ap.add_argument("--name", help="the name this agent goes by in the session (default: agent-<pid>)")
     ap.add_argument("--fog", choices=["peer"], help="peer: a session working as an equal of others (kiri_fog only joins, leaves and tells)")
+    ap.add_argument("--commit-head", action="store_true", help="kiri_commit on the local HEAD even on a shared editor (not on the shared branch of the remote)")
     ap.add_argument("--role", choices=["agent", "ghost"], default=os.environ.get("KIRI_ROLE") if os.environ.get("KIRI_ROLE") == "ghost" else "agent",
                     help="ghost: only read, and tell what it finds with kiri_report (#102; default: agent, or KIRI_ROLE)")
     opts = ap.parse_args()
@@ -1350,7 +1534,7 @@ def main():
             ap.error(f"unknown tools: {', '.join(sorted(unknown))} (there are: {', '.join(t['name'] for t in TOOLS)})")
     # (The socket path is used as given: Unix socket paths are limited to
     # about 100 bytes, and a relative one may be the only one short enough.)
-    bridge = Bridge(opts.socket, opts.embed, opts.log, tools, opts.name, opts.kiri, opts.fog, opts.role)
+    bridge = Bridge(opts.socket, opts.embed, opts.log, tools, opts.name, opts.kiri, opts.fog, opts.role, opts.commit_head)
     # MCP over stdio: one JSON-RPC message per line, both ways.
     for line in sys.stdin:
         line = line.strip()

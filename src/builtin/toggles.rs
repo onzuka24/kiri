@@ -56,6 +56,8 @@ pub const ROWS: &[Row] = &[
     opt!(deepfog, "deep fog: one diff at the end"),
     #[cfg(feature = "preview")]
     Row { name: "preview", label: "Markdown preview of this window", kind: Kind::Command("Preview"), on: crate::builtin::preview::here },
+    #[cfg(feature = "claude")]
+    Row { name: "claudecode", label: "Claude Code can connect (/ide, :Claude)", kind: Kind::Command("ClaudeCode"), on: |e| crate::builtin::claude::port(e).is_some() },
     opt!(number, "line numbers"),
     opt!(relativenumber, "relative line numbers"),
     opt!(cursorline, "cursor line coloured"),

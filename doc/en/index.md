@@ -13,6 +13,7 @@ The same help is in Japanese (`:help @ja`).
 - [builtins.md](builtins.md): the built-in features (`:Git`, quickfix, the listing, the preview, diagrams, images, the input source)
 - [ai.md](ai.md): kiri for programs and AI agents (`--embed`, `--listen`, the RPC, the MCP tools)
 - [ghostty.md](ghostty.md): working with a Ghostty split
+- [ide.md](ide.md): Claude Code's IDE integration (`:ClaudeCode`; only in a build with the feature `claude`)
 
 ## Settings: the kirirc
 

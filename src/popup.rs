@@ -144,6 +144,8 @@ impl Editor {
         self.diagram_take();
         #[cfg(feature = "ghostty")]
         crate::builtin::ghostty::take(self);
+        #[cfg(feature = "claude")]
+        crate::builtin::claude::take(self);
     }
 
     /// Open `p` over the windows.

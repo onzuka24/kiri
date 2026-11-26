@@ -260,6 +260,10 @@ pub struct Editor {
     /// The help's buffers (#94, `builtin::help`).
     #[cfg(feature = "help")]
     pub help: crate::builtin::help::Help,
+    /// Claude Code's IDE integration (#17, `builtin::claude`): nothing
+    /// until `:ClaudeCode`.
+    #[cfg(feature = "claude")]
+    pub claude: crate::builtin::claude::Claude,
 }
 
 /// A key (or `<Cmd>`) waiting in the typeahead.
@@ -414,6 +418,8 @@ impl Editor {
             input_line: Default::default(),
             #[cfg(feature = "help")]
             help: Default::default(),
+            #[cfg(feature = "claude")]
+            claude: Default::default(),
         }
     }
 
@@ -667,6 +673,12 @@ impl Editor {
     /// A typed key. Mappings apply, so it may wait for the keys after it
     /// (`keys_waiting`).
     pub fn handle_key(&mut self, key: Key) {
+        // Without a screen nothing wakes the editor: what Claude Code sent
+        // (#17) is taken before a key.
+        #[cfg(feature = "claude")]
+        if self.waker.is_none() {
+            crate::builtin::claude::take(self);
+        }
         if self.popup.is_some() {
             return self.popup_key(key);
         }
@@ -1057,6 +1069,10 @@ impl Editor {
         }
         #[cfg(feature = "ghostty")]
         if crate::builtin::ghostty::key(self, key) {
+            return;
+        }
+        #[cfg(feature = "claude")]
+        if crate::builtin::claude::key(self, key) {
             return;
         }
         self.pending.push(key);
@@ -3051,6 +3067,10 @@ impl Editor {
         }
         #[cfg(feature = "ghostty")]
         if crate::builtin::ghostty::key(self, key) {
+            return;
+        }
+        #[cfg(feature = "claude")]
+        if crate::builtin::claude::key(self, key) {
             return;
         }
         self.pending.push(key);
