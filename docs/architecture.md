@@ -53,7 +53,7 @@ flowchart LR
 - **エディタの外側のプログラム**: MCP のブリッジ（#50）とブラウザの窓（#71）は、kiri 本体には何も足さず、`--listen` か `--embed` につなぎます。どちらも Python の標準ライブラリだけで書いてあります
 - **管理用のマス**（#103、`kiri --status`）: 同じ実行ファイルですが、`Editor` を作らず、ブラウザの窓と同じく `viewer` として `--listen` につなぎ、エージェント、霧、ゴーストの報告を文字で描きます（`status::run`。描くのは `render::Frame` と `render::Terminal`）
 - **Claude Code の IDE 連携**（#17、feature `claude`。既定のビルドには入らない）: `:ClaudeCode` で `claudews::Server` が 127.0.0.1 の WebSocket を自前で待ち受け（crate を足さない）、ロックファイルを書きます。受けたメッセージは `--listen` とは別のチャネルで届き、画面のループを `Editor::waker` で起こして、`take_background` の中の `claude::take` が MCP（JSON-RPC）として答えます。選択の知らせ（`selection_changed`）と、閉じた差分のタブページの断りは、メッセージを処理した後の `claude::after` です。MCP のブリッジとは向きが逆で、Claude Code が kiri を IDE として使います
-- **予定のもの**: 言語サーバー（#19）は、まだありません。作るときは Cargo の feature（`lsp`）にし、既定のビルドには入れません（下の「組み込み機能の分類」）
+- **予定のもの**: 言語サーバー（#143）は、まだありません。作るときは Cargo の feature（`lsp`）にし、既定のビルドには入れません（下の「組み込み機能の分類」）
 
 ## モジュールの依存
 
