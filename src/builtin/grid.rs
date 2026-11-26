@@ -322,28 +322,19 @@ pub fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// `tools/kiri_ghost.py` (#102), next to the kiri that runs (its build in
-/// the repository) or under the working directory.
-fn ghost_tool() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok();
-    let cwd = std::env::current_dir().ok();
-    exe.iter().flat_map(|e| e.ancestors().skip(1)).chain(cwd.as_deref()).map(|d| d.join("tools/kiri_ghost.py")).find(|p| p.is_file())
-}
-
 /// What is typed in each terminal once the grid is made: Claude Code (in
-/// its shell, for the shell's PATH) told its cell, the input lines' and
-/// the status cell's kiris (with `exec`: when they quit, their split
-/// closes), the ghost's check.
-pub fn starts(l: &Layout, ids: &[(String, Option<String>)], claude: bool, exe: &Path, sock: &Path, ghost: Option<&Path>) -> Vec<(String, Vec<Act>)> {
+/// its shell, for the shell's PATH) told its cell, in the ghost's cell as
+/// the plugin's read-only ghost (#102: any project with the kiri plugin
+/// has it), the input lines' and the status cell's kiris (with `exec`:
+/// when they quit, their split closes). A grid of shells types nothing in
+/// the agents' and the ghost's cells.
+pub fn starts(l: &Layout, ids: &[(String, Option<String>)], claude: bool, exe: &Path, sock: &Path) -> Vec<(String, Vec<Act>)> {
     let (exe, sock) = (sh_quote(&exe.to_string_lossy()), sh_quote(&sock.to_string_lossy()));
     let mut v = Vec::new();
     for (c, (top, input)) in l.cells.iter().zip(ids) {
         let program = match c.kind {
             Kind::Agent if claude => Some(format!("KIRI_CELL={} claude", c.label)),
-            Kind::Ghost => Some(match ghost {
-                Some(g) => format!("python3 {} check --socket {sock}", sh_quote(&g.to_string_lossy())),
-                None => "echo 'kiri: tools/kiri_ghost.py is not next to kiri nor here'".into(),
-            }),
+            Kind::Ghost if claude => Some(format!("KIRI_CELL={} KIRI_ROLE=ghost claude --agent kiri:kiri-ghost", c.label)),
             Kind::Status => Some(format!("exec {exe} --status --socket {sock}")),
             _ => None,
         };
@@ -479,7 +470,7 @@ pub fn done(ed: &mut Editor, step: Step, res: Result<String, String>) {
                     t.ids = ids;
                     let exe = std::env::current_exe().unwrap_or_else(|_| "kiri".into());
                     let sock = ed.socket.clone().unwrap_or_default();
-                    let v = starts(&t.layout, &t.ids, t.claude, &exe, &sock, ghost_tool().as_deref());
+                    let v = starts(&t.layout, &t.ids, t.claude, &exe, &sock);
                     ghostty::submit(ed, Job::Grid(ghostty::send_all_script(&v), Step::Start));
                 }
                 Err(e) => {
@@ -751,18 +742,18 @@ mod tests {
     fn starting() {
         let l = parse(DEFAULT).unwrap();
         let ids: Vec<(String, Option<String>)> = (0..7).map(|i| (format!("T{i}"), l.cells[i].has_input().then(|| format!("I{i}")))).collect();
-        let v = starts(&l, &ids, true, Path::new("/bin/ki ri"), Path::new("/tmp/s.sock"), Some(Path::new("/r/tools/kiri_ghost.py")));
+        let v = starts(&l, &ids, true, Path::new("/bin/ki ri"), Path::new("/tmp/s.sock"));
         let text = |id: &str| v.iter().find(|x| x.0 == id).map(|x| x.1.clone());
         assert_eq!(text("T0"), Some(ghostty::line("KIRI_CELL=1 claude")));
         assert_eq!(text("I3"), Some(ghostty::line("exec env KIRI_CELL=4 '/bin/ki ri' --input-for 'T3' --socket '/tmp/s.sock'")));
         assert_eq!(text("T4"), None);
         assert_eq!(text("T5"), Some(ghostty::line("exec '/bin/ki ri' --status --socket '/tmp/s.sock'")));
-        assert_eq!(text("T6"), Some(ghostty::line("python3 '/r/tools/kiri_ghost.py' check --socket '/tmp/s.sock'")));
+        assert_eq!(text("T6"), Some(ghostty::line("KIRI_CELL=G KIRI_ROLE=ghost claude --agent kiri:kiri-ghost")));
         assert_eq!(text("I6"), Some(ghostty::line("exec env KIRI_CELL=G '/bin/ki ri' --input-for 'T6' --socket '/tmp/s.sock'")));
-        // Shells: nothing typed in the agents' cells.
-        let v = starts(&l, &ids, false, Path::new("k"), Path::new("s"), None);
-        assert!(!v.iter().any(|x| x.0 == "T0"));
-        assert!(v.iter().any(|x| x.0 == "T6" && x.1 == ghostty::line("echo 'kiri: tools/kiri_ghost.py is not next to kiri nor here'")));
+        // Shells: nothing typed in the agents' cells nor the ghost's.
+        let v = starts(&l, &ids, false, Path::new("k"), Path::new("s"));
+        assert!(!v.iter().any(|x| x.0 == "T0" || x.0 == "T6"));
+        assert!(v.iter().any(|x| x.0 == "I6"));
     }
 
     /// The moves of the issue, in the default grid.

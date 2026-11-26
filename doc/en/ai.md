@@ -290,13 +290,16 @@ the fog's pull request (`plugin/kiri_fog_pr.py`: a branch and a draft pull
 request made when the fog comes, whose description each member writes their
 part of; #123), the answers to `enter` and `join` give the description's
 draft file, and the last `leave` tells how to `finish`; without one, `enter`
-and a `join` that brought the fog tell how to open it. The fog's pull
+and a `join` that brought the fog tell how to open it, and `status` and a
+`join` into a fog brought otherwise (`:set deepfog`, say) say it has none
+yet and how to open it. The fog's pull
 request is the fog's, not one task's: whatever is changed through this
 editor while the fog lasts goes in, whoever changed it and for whatever
 task. An agent that neither brought nor joined the fog is told on its
 first edit in it, in one line: the fog is on, it commits nothing and opens
-no pull request of its own, and where the draft is when there is one
-(`status` gives the pull request too). `clear` is refused, naming them,
+no pull request of its own, and where the draft is when there is one, or
+how to open the fog's when there is none (`status` gives the pull request
+too). `clear` is refused, naming them,
 while another Claude Code session is at work (its hooks say `working`);
 `force: true` clears anyway.
 
@@ -308,6 +311,15 @@ Who is connected now; wait until someone changes a file.
 
 This help: a topic by name (`gc`, `:s`, `'deepfog'`, `kiri_fog`) or a word.
 English unless `lang` is `ja`.
+
+### `kiri_ghosts`
+
+What the ghosts of the session find now, ghost by ghost: `file:line:col:
+severity: text`, with the file as a full path. With `path`, only what is
+about that file. The lists are what each ghost finds now (they replace
+the ones before, and go with the ghost), not a history. For the agents:
+look before you say you are done or commit, and fix what is about your own
+changes. A ghost has it too (to not tell what another already tells).
 
 ### `kiri_report`
 
@@ -344,4 +356,7 @@ ghost's list at its top.
 - `KIRI_ROLE=ghost claude --agent kiri:kiri-ghost`: Claude Code as a ghost
   you can talk to. Its bridge says it is a ghost, so kiri refuses its
   writes; it reads with the kiri tools and tells what it finds with
-  `kiri_report`
+  `kiri_report`. The ghost's cell of a Ghostty grid (`'ghosttygrid'`)
+  starts this one
+
+The agents read what the ghosts find with `kiri_ghosts`.

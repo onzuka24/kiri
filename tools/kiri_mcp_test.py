@@ -68,10 +68,11 @@ check("initialize", (r["result"]["protocolVersion"], r["result"]["serverInfo"]["
 check("initialized is a notification", c.send("notifications/initialized", notify=True), None)
 check("ping", c.send("ping")["result"], {})
 tools = c.send("tools/list")["result"]["tools"]
-check("tools/list", [t["name"] for t in tools], ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_search", "kiri_write", "kiri_save", "kiri_commit", "kiri_agents", "kiri_fog", "kiri_wait_changes", "kiri_help"])
+check("tools/list", [t["name"] for t in tools], ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_search", "kiri_write", "kiri_save", "kiri_commit", "kiri_agents", "kiri_fog", "kiri_wait_changes", "kiri_help", "kiri_ghosts"])
 check("every tool has a schema", all(t["inputSchema"]["type"] == "object" and t["description"] for t in tools), True)
 check("unknown method", c.send("nope")["error"]["code"], -32601)
 check("unknown tool", c.send("tools/call", {"name": "rm", "arguments": {}})["error"]["code"], -32602)
+check("kiri_ghosts: none in a private editor", c.tool("kiri_ghosts")[0], "no ghosts: this editor is private to you (--embed)")
 
 open("a.py", "w").write("def add(a, b):\n    return a + b\n\nprint(add(1, 2))\n")
 text, err = c.tool("kiri_read", path="a.py")
@@ -236,16 +237,23 @@ g = Client("--socket", "k.sock", env=dict(os.environ, KIRI_ROLE="ghost"))
 r = g.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
 check("ghost: told it is one", "You are a ghost" in r["result"]["instructions"], True)
 check("ghost: its tools", sorted(t["name"] for t in g.send("tools/list")["result"]["tools"]),
-      ["kiri_agents", "kiri_help", "kiri_list_buffers", "kiri_read", "kiri_report", "kiri_search", "kiri_wait_changes"])
+      ["kiri_agents", "kiri_ghosts", "kiri_help", "kiri_list_buffers", "kiri_read", "kiri_report", "kiri_search", "kiri_wait_changes"])
 check("ghost: no kiri_report for an agent", "kiri_report" in [t["name"] for t in a.send("tools/list")["result"]["tools"]], False)
 check("ghost: reads", g.tool("kiri_read", path="s.py")[0].splitlines()[0], "     1\talpha = 10")
+check("kiri_ghosts: a ghost that found nothing yet", a.tool("kiri_ghosts")[0], f"ghost-{g.p.pid}: no problems")
 check("ghost: cannot replace", g.send("tools/call", {"name": "kiri_replace", "arguments": {}})["error"]["code"], -32602)
 text, err = g.tool("kiri_report", items=[{"path": os.path.realpath("s.py"), "line": 2, "severity": "warning", "text": "beta is stale"},
                                           {"text": "no file"}])
 check("ghost: reports", (text, err), ("reported 2 problems", False))
 rows = a.tool("kiri_agents")[0].splitlines()
 check("ghost: not an agent, but in the list", (rows[0], [r for r in rows[1:] if "(a ghost)" in r and r.startswith("ghost-")][0].split("\t")[1]),
-      ("2 agent(s) connected now:", "2 problems reported"))
+      ("2 agent(s) connected now:", "2 problems reported (kiri_ghosts reads them)"))
+# The agents read what the ghosts found (kiri_ghosts): all of it, or about one file.
+text = a.tool("kiri_ghosts")[0].splitlines()
+check("kiri_ghosts: all", (text[0], text[1].startswith("  /"), text[1].endswith("/s.py:2: warning: beta is stale"), text[2:]),
+      (f"ghost-{g.p.pid}: 2 problems", True, True, ["  -: error: no file"]))
+check("kiri_ghosts: one file", b.tool("kiri_ghosts", path="s.py")[0].splitlines(), [f"ghost-{g.p.pid}: 1 problem in s.py", text[1]])
+check("kiri_ghosts: nothing about this file", a.tool("kiri_ghosts", path="other.txt")[0], f"ghost-{g.p.pid}: no problems in other.txt")
 obs = socket.socket(socket.AF_UNIX); obs.connect("k.sock")
 obs_r, obs_w = obs.makefile("r", encoding="utf-8"), obs.makefile("w", encoding="utf-8")
 obs_w.write(json.dumps({"id": 1, "method": "hello", "params": {"name": "o", "role": "viewer"}}) + "\n")
@@ -488,7 +496,9 @@ check("--fog peer offers join, status and leave", fog["inputSchema"]["properties
 check("--fog peer hides enter and clear", (a.tool("kiri_fog", action="enter")[1], a.tool("kiri_fog", action="clear")[1], a.tool("kiri_fog")[0]), (True, True, "deep fog is off: nothing changed"))
 text, err = a.tool("kiri_fog", action="join")
 check("the first join brings the fog", (text.startswith("joined the deep fog: you brought it"), err), (True, False))
-check("the second only joins", b.tool("kiri_fog", action="join")[0].startswith("joined the deep fog: 2 member(s) now"), True)
+text = b.tool("kiri_fog", action="join")[0]
+check("the second only joins, and is told the fog has no pull request", (text.startswith("joined the deep fog: 2 member(s) now"),
+      "This fog has no draft pull request yet" in text, "kiri_fog_pr.py start`" in text), (True, True, True))
 check("both are in the fog", [r.endswith("\tin the deep fog") for r in a.tool("kiri_agents")[0].splitlines()[1:]], [True, True])
 a.tool("kiri_replace", path="p.py", old_text="one = 1", new_text="one = 10")
 b.tool("kiri_insert", path="p.py", line=3, text="three = 3", save=True)
@@ -599,6 +609,7 @@ lead.tool("kiri_fog", action="enter")
 first = other.tool("kiri_replace", path="h.py", old_text="x = 1", new_text="x = 2")[0]
 again = other.tool("kiri_insert", path="h.py", line=2, text="y = 1")[0]
 check("an edit in someone's fog is told once", ("(A deep fog is on in this editor" in first, "Do not commit them or open a pull request" in first, "deep fog" in again), (True, True, False))
+check("and that the fog has no pull request yet", ("This fog has no draft pull request yet" in first, "kiri_fog_pr.py start`" in first), (True, True))
 ask("agent_state", claude_pid=claude.pid, session_id="s-1", state="working", cwd=work, cell="c2")
 text, err = lead.tool("kiri_fog", action="clear")
 check("clear is refused while another session is at work", (err, text.startswith("Nothing was cleared: (Claude Code c2) still at work"), lead.tool("kiri_fog")[0].startswith("deep fog is on")), (True, True, True))
