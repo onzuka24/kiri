@@ -1,0 +1,1480 @@
+//! The LSP client (#143): language servers give the diagnostics, the way to
+//! a definition and the references.
+//!
+//! #10's third kind: a Cargo feature (`lsp`) left out of the default build,
+//! and off even when built. With 'lsp' on, a buffer whose 'filetype' has a
+//! server in 'lspservers' starts the server the first time one is shown
+//! (only with a screen, #52), or when a key asks the server something. One
+//! server runs for each command and project root (the nearest directory
+//! with `.git`, else the file's directory).
+//!
+//! Each server has two threads: one writes to its standard input, one
+//! reads its standard output (`Content-Length` frames of JSON-RPC). The
+//! editor never waits for a server while a screen is there: what is read
+//! comes back through a channel and `Editor::waker`, and the screen's loop
+//! takes it (`take`). The text goes as a whole (`didChange` with the full
+//! text): the editor hands the writer a copy of the rope (O(1)) after each
+//! batch of events, and the writer sends the newest one when nothing came
+//! for `DEBOUNCE`, or before any other message.
+//!
+//! Positions: the client offers `utf-8` and `utf-16` and takes what the
+//! server picks; columns are turned from and to characters with the line
+//! at hand.
+//!
+//! The diagnostics of a file are kept by its path (`Lsp::diags`), and an
+//! open buffer has a copy (`Buffer::diags`) for the sign column, `]d` and
+//! the message of the cursor line. As the quickfix entries, they do not
+//! follow edits: the server sends them again.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+
+use ropey::Rope;
+use serde_json::{json, Value};
+
+use super::quickfix::Entry;
+use super::{file_url, url_path};
+use crate::buffer::Pos;
+use crate::editor::{same_file, Editor, Mode, Waker};
+use crate::key::{Builtin, Key};
+
+/// How long the writer waits for more changes before it sends the text.
+const DEBOUNCE: Duration = Duration::from_millis(150);
+/// How long a request waits for its answer without a screen.
+const WAIT: Duration = Duration::from_secs(10);
+/// The errors of an answer that are not worth a message.
+const CONTENT_MODIFIED: i64 = -32801;
+const REQUEST_CANCELLED: i64 = -32800;
+
+// ---- positions --------------------------------------------------------------
+
+/// What a column of the protocol counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Enc {
+    Utf8,
+    Utf16,
+    Utf32,
+}
+
+impl Enc {
+    /// The `positionEncoding` a server picked (UTF-16 when it said none).
+    fn of(name: Option<&str>) -> Enc {
+        match name {
+            Some("utf-8") => Enc::Utf8,
+            Some("utf-32") => Enc::Utf32,
+            _ => Enc::Utf16,
+        }
+    }
+
+    fn len(self, c: char) -> usize {
+        match self {
+            Enc::Utf8 => c.len_utf8(),
+            Enc::Utf16 => c.len_utf16(),
+            Enc::Utf32 => 1,
+        }
+    }
+}
+
+/// The column of character `col` of `line`, in units of `enc`.
+fn to_units(line: &str, col: usize, enc: Enc) -> usize {
+    line.chars().take(col).map(|c| enc.len(c)).sum()
+}
+
+/// The character of `line` that holds unit `units` of `enc` (the end of
+/// the line if it is past it).
+fn to_chars(line: &str, units: usize, enc: Enc) -> usize {
+    let mut n = 0;
+    for (i, c) in line.chars().enumerate() {
+        n += enc.len(c);
+        if n > units {
+            return i;
+        }
+    }
+    line.chars().count()
+}
+
+/// The byte column (from 1) of the character at `units` of `line`, as a
+/// quickfix entry has it.
+fn byte_col(line: &str, units: usize, enc: Enc) -> usize {
+    line.chars().take(to_chars(line, units, enc)).map(char::len_utf8).sum::<usize>() + 1
+}
+
+// ---- diagnostics ------------------------------------------------------------
+
+/// One diagnostic, where it starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diag {
+    /// From 0.
+    pub line: usize,
+    /// The column in units of `enc`.
+    pub unit: usize,
+    pub enc: Enc,
+    /// `E` (an error), `W` (a warning), `I` (information) or `H` (a hint),
+    /// as the sign column shows it.
+    pub kind: char,
+    pub message: String,
+    /// Who found it (`rustc`, `rust-analyzer`), if the server says.
+    pub source: String,
+}
+
+impl Diag {
+    /// Its column in characters of `line`.
+    fn col(&self, line: &str) -> usize {
+        to_chars(line, self.unit, self.enc)
+    }
+
+    /// As the message line shows it: the kind, the first line of the
+    /// message and who found it.
+    fn echo(&self) -> String {
+        let word = match self.kind {
+            'E' => "error",
+            'W' => "warning",
+            'I' => "info",
+            _ => "hint",
+        };
+        let first = self.message.lines().next().unwrap_or("");
+        let src = if self.source.is_empty() { String::new() } else { format!(" [{}]", self.source) };
+        format!("{word}: {first}{src}")
+    }
+}
+
+/// The more severe first.
+fn severity(kind: char) -> usize {
+    "EWIH".find(kind).unwrap_or(4)
+}
+
+/// The diagnostics of a `publishDiagnostics`, in order of place.
+fn diags_of(list: &[Value], enc: Enc) -> Vec<Diag> {
+    let mut v: Vec<Diag> = list
+        .iter()
+        .filter_map(|d| {
+            let s = &d["range"]["start"];
+            Some(Diag {
+                line: s["line"].as_u64()? as usize,
+                unit: s["character"].as_u64()? as usize,
+                enc,
+                kind: match d["severity"].as_u64() {
+                    Some(2) => 'W',
+                    Some(3) => 'I',
+                    Some(4) => 'H',
+                    _ => 'E',
+                },
+                message: d["message"].as_str().unwrap_or("").to_string(),
+                source: d["source"].as_str().unwrap_or("").to_string(),
+            })
+        })
+        .collect();
+    v.sort_by_key(|d| (d.line, d.unit, severity(d.kind)));
+    v
+}
+
+// ---- 'lspservers' -----------------------------------------------------------
+
+/// The items of 'lspservers': `{filetype}:{command}`, split at the commas
+/// (`\,` is a comma of a command).
+pub fn servers(v: &str) -> Result<Vec<(String, String)>, String> {
+    let mut items = Vec::new();
+    let mut cur = String::new();
+    let mut it = v.chars();
+    while let Some(c) = it.next() {
+        match c {
+            '\\' => match it.next() {
+                Some(',') => cur.push(','),
+                Some(c) => {
+                    cur.push('\\');
+                    cur.push(c);
+                }
+                None => cur.push('\\'),
+            },
+            ',' => items.push(std::mem::take(&mut cur)),
+            c => cur.push(c),
+        }
+    }
+    items.push(cur);
+    items
+        .into_iter()
+        .filter(|i| !i.is_empty())
+        .map(|i| match i.split_once(':') {
+            Some((ft, cmd)) if !ft.is_empty() && !cmd.trim().is_empty() => Ok((ft.to_string(), cmd.trim().to_string())),
+            _ => Err(format!("{i}: not {{filetype}}:{{command}}")),
+        })
+        .collect()
+}
+
+/// A server's name: the file name of its program (`rust-analyzer`).
+fn server_name(cmd: &str) -> String {
+    let w = cmd.split_whitespace().next().unwrap_or("");
+    Path::new(w).file_name().map_or_else(|| w.to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// The `languageId` of a 'filetype' (the same name, but a few).
+fn language_id(ft: &str) -> &str {
+    match ft {
+        "sh" | "bash" | "zsh" => "shellscript",
+        ft => ft,
+    }
+}
+
+/// The project a file is in: the nearest directory with `.git`, else the
+/// file's directory.
+fn root_of(path: &Path) -> PathBuf {
+    let dir = path.parent().unwrap_or(Path::new("/"));
+    dir.ancestors().find(|d| d.join(".git").exists()).unwrap_or(dir).to_path_buf()
+}
+
+// ---- the threads ------------------------------------------------------------
+
+/// From a server's reader to the editor.
+enum In {
+    /// The answer to `initialize` came: the server is ready.
+    Ready(Enc),
+    /// An answer, or its error's code and message.
+    Reply(i64, Result<Value, (i64, String)>),
+    Diagnostics(String, Vec<Value>),
+    /// `window/showMessage`: its type (1 an error ... 4 a log) and text.
+    Show(u64, String),
+    /// What the server is busy with (`$/progress`); empty when done.
+    Progress(String),
+    /// Its output ended: it stopped.
+    Exit,
+}
+
+/// To a server's writer.
+enum Out {
+    /// From the reader: `initialize` was answered.
+    Ready(Enc),
+    Open { uri: String, lang: String, version: i64, text: Rope, empty: bool },
+    Change { uri: String, version: i64, text: Rope, empty: bool },
+    Save(String),
+    Close(String),
+    /// A request at a place: the column in characters of `text`, the line.
+    Request { id: i64, method: &'static str, uri: String, line: usize, col: usize, text: String, context: Value },
+    /// The answer to a request of the server.
+    Reply(Value, Result<Value, (i64, String)>),
+    Stop,
+}
+
+/// A buffer's text as a file holds it.
+fn whole(text: &Rope, empty: bool) -> String {
+    if empty {
+        return String::new();
+    }
+    let mut s = text.to_string();
+    s.push('\n');
+    s
+}
+
+fn frame(w: &mut impl Write, v: &Value) -> bool {
+    let s = v.to_string();
+    write!(w, "Content-Length: {}\r\n\r\n{s}", s.len()).and_then(|_| w.flush()).is_ok()
+}
+
+struct Writer {
+    w: ChildStdin,
+    /// Set when the server is ready; until then, what comes waits in
+    /// `queue` (but the answers to the server's requests).
+    enc: Option<Enc>,
+    queue: Vec<Out>,
+    /// The newest text of each document not sent yet.
+    changes: Vec<(String, i64, Rope, bool)>,
+}
+
+impl Writer {
+    fn send(&mut self, v: Value) -> bool {
+        frame(&mut self.w, &v)
+    }
+
+    fn notify(&mut self, method: &str, params: Value) -> bool {
+        self.send(json!({"jsonrpc": "2.0", "method": method, "params": params}))
+    }
+
+    fn flush(&mut self) -> bool {
+        for (uri, version, text, empty) in std::mem::take(&mut self.changes) {
+            let p = json!({"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": whole(&text, empty)}]});
+            if !self.notify("textDocument/didChange", p) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// False when the server is gone, or told to stop.
+    fn take(&mut self, m: Out) -> bool {
+        match m {
+            Out::Reply(id, res) => {
+                let v = match res {
+                    Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
+                    Err((code, msg)) => json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": msg}}),
+                };
+                self.send(v)
+            }
+            Out::Ready(enc) => {
+                self.enc = Some(enc);
+                if !self.notify("initialized", json!({})) {
+                    return false;
+                }
+                std::mem::take(&mut self.queue).into_iter().all(|m| self.take(m))
+            }
+            Out::Stop if self.enc.is_none() => false,
+            m if self.enc.is_none() => {
+                self.queue.push(m);
+                true
+            }
+            Out::Change { uri, version, text, empty } => {
+                match self.changes.iter_mut().find(|c| c.0 == uri) {
+                    Some(c) => *c = (uri, version, text, empty),
+                    None => self.changes.push((uri, version, text, empty)),
+                }
+                true
+            }
+            m => {
+                if !self.flush() {
+                    return false;
+                }
+                match m {
+                    Out::Open { uri, lang, version, text, empty } => {
+                        self.notify("textDocument/didOpen", json!({"textDocument": {"uri": uri, "languageId": lang, "version": version, "text": whole(&text, empty)}}))
+                    }
+                    Out::Save(uri) => self.notify("textDocument/didSave", json!({"textDocument": {"uri": uri}})),
+                    Out::Close(uri) => self.notify("textDocument/didClose", json!({"textDocument": {"uri": uri}})),
+                    Out::Request { id, method, uri, line, col, text, context } => {
+                        let character = to_units(&text, col, self.enc.unwrap_or(Enc::Utf16));
+                        let mut params = json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}});
+                        if !context.is_null() {
+                            params["context"] = context;
+                        }
+                        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+                    }
+                    Out::Stop => {
+                        let _ = self.send(json!({"jsonrpc": "2.0", "id": -1, "method": "shutdown"}));
+                        let _ = self.send(json!({"jsonrpc": "2.0", "method": "exit"}));
+                        false
+                    }
+                    Out::Reply(..) | Out::Ready(_) | Out::Change { .. } => true,
+                }
+            }
+        }
+    }
+}
+
+fn write_loop(w: ChildStdin, rx: Receiver<Out>, init: Value) {
+    let mut wr = Writer { w, enc: None, queue: Vec::new(), changes: Vec::new() };
+    if !wr.send(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": init})) {
+        return;
+    }
+    loop {
+        let m = if wr.changes.is_empty() {
+            rx.recv().ok()
+        } else {
+            match rx.recv_timeout(DEBOUNCE) {
+                Ok(m) => Some(m),
+                Err(RecvTimeoutError::Timeout) => {
+                    if !wr.flush() {
+                        return;
+                    }
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => None,
+            }
+        };
+        // The editor dropped the server: stop it.
+        if !wr.take(m.unwrap_or(Out::Stop)) {
+            return;
+        }
+    }
+}
+
+/// One message of the server; None at the end of its output.
+fn read_msg(r: &mut impl BufRead) -> Option<Value> {
+    loop {
+        let mut len = None;
+        loop {
+            let mut l = String::new();
+            if r.read_line(&mut l).ok()? == 0 {
+                return None;
+            }
+            let l = l.trim_end();
+            if l.is_empty() {
+                break;
+            }
+            if let Some((k, v)) = l.split_once(':') {
+                if k.eq_ignore_ascii_case("content-length") {
+                    len = v.trim().parse::<usize>().ok();
+                }
+            }
+        }
+        let Some(n) = len else { continue };
+        let mut buf = vec![0; n];
+        r.read_exact(&mut buf).ok()?;
+        return Some(serde_json::from_slice(&buf).unwrap_or(Value::Null));
+    }
+}
+
+struct Reader {
+    key: usize,
+    to_ed: Sender<(usize, In)>,
+    to_w: Sender<Out>,
+    wake: Option<Waker>,
+    /// The workspace folders, for `workspace/workspaceFolders`.
+    folders: Value,
+    /// The titles of the progress going on, by token.
+    titles: HashMap<String, String>,
+}
+
+impl Reader {
+    fn tell(&self, m: In) -> bool {
+        let ok = self.to_ed.send((self.key, m)).is_ok();
+        if let Some(w) = &self.wake {
+            w();
+        }
+        ok
+    }
+
+    fn take(&mut self, v: Value) -> bool {
+        match (v["method"].as_str(), v.get("id")) {
+            (None, Some(id)) => {
+                let id = id.as_i64().unwrap_or(-1);
+                let res = match v.get("error") {
+                    Some(e) => Err((e["code"].as_i64().unwrap_or(0), e["message"].as_str().unwrap_or("error").to_string())),
+                    None => Ok(v["result"].clone()),
+                };
+                if id != 0 {
+                    return self.tell(In::Reply(id, res));
+                }
+                match res {
+                    Ok(r) => {
+                        let enc = Enc::of(r["capabilities"]["positionEncoding"].as_str());
+                        let _ = self.to_w.send(Out::Ready(enc));
+                        self.tell(In::Ready(enc))
+                    }
+                    Err((_, e)) => {
+                        self.tell(In::Show(1, format!("initialize: {e}")));
+                        false
+                    }
+                }
+            }
+            // A request of the server: what a client that keeps no settings
+            // answers.
+            (Some(m), Some(id)) => {
+                let res = match m {
+                    "workspace/configuration" => Ok(Value::Array(vec![Value::Null; v["params"]["items"].as_array().map_or(0, Vec::len)])),
+                    "workspace/workspaceFolders" => Ok(self.folders.clone()),
+                    "client/registerCapability"
+                    | "client/unregisterCapability"
+                    | "window/workDoneProgress/create"
+                    | "window/showMessageRequest"
+                    | "workspace/diagnostic/refresh"
+                    | "workspace/semanticTokens/refresh"
+                    | "workspace/inlayHint/refresh"
+                    | "workspace/codeLens/refresh" => Ok(Value::Null),
+                    _ => Err((-32601, format!("{m} is not supported"))),
+                };
+                let _ = self.to_w.send(Out::Reply(id.clone(), res));
+                true
+            }
+            (Some("textDocument/publishDiagnostics"), None) => {
+                let p = &v["params"];
+                self.tell(In::Diagnostics(p["uri"].as_str().unwrap_or("").to_string(), p["diagnostics"].as_array().cloned().unwrap_or_default()))
+            }
+            (Some("window/showMessage"), None) => {
+                let p = &v["params"];
+                self.tell(In::Show(p["type"].as_u64().unwrap_or(4), p["message"].as_str().unwrap_or("").to_string()))
+            }
+            (Some("$/progress"), None) => {
+                let p = &v["params"];
+                let (token, val) = (p["token"].to_string(), &p["value"]);
+                let text = match val["kind"].as_str() {
+                    Some("begin") => {
+                        let t = val["title"].as_str().unwrap_or("").to_string();
+                        let s = progress(&t, val);
+                        self.titles.insert(token, t);
+                        s
+                    }
+                    Some("report") => progress(self.titles.get(&token).map_or("", String::as_str), val),
+                    _ => {
+                        self.titles.remove(&token);
+                        String::new()
+                    }
+                };
+                self.tell(In::Progress(text))
+            }
+            _ => true,
+        }
+    }
+}
+
+fn progress(title: &str, v: &Value) -> String {
+    let mut s = title.to_string();
+    if let Some(m) = v["message"].as_str() {
+        s.push(' ');
+        s.push_str(m);
+    }
+    if let Some(p) = v["percentage"].as_u64() {
+        s.push_str(&format!(" {p}%"));
+    }
+    s.trim().to_string()
+}
+
+fn read_loop(out: impl Read, mut rd: Reader) {
+    let mut r = BufReader::new(out);
+    while let Some(v) = read_msg(&mut r) {
+        if !rd.take(v) {
+            break;
+        }
+    }
+    rd.tell(In::Exit);
+}
+
+/// What kiri can do, as `initialize` tells it.
+fn capabilities() -> Value {
+    json!({
+        "general": {"positionEncodings": ["utf-8", "utf-16"]},
+        "textDocument": {
+            "synchronization": {"didSave": true},
+            "publishDiagnostics": {},
+            "definition": {"linkSupport": true},
+            "typeDefinition": {"linkSupport": true},
+            "implementation": {"linkSupport": true},
+            "references": {},
+        },
+        "window": {"workDoneProgress": true, "showMessage": {}},
+        "workspace": {"configuration": true, "workspaceFolders": true},
+    })
+}
+
+// ---- the editor's side ------------------------------------------------------
+
+struct Server {
+    key: usize,
+    name: String,
+    root: PathBuf,
+    out: Sender<Out>,
+    /// None until the server answered `initialize`.
+    enc: Option<Enc>,
+    child: Option<Child>,
+    progress: String,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+/// A buffer a server has open.
+struct Doc {
+    server: usize,
+    uri: String,
+    /// The real path.
+    path: PathBuf,
+    /// `Buffer::version` when the text was last given.
+    seen: u64,
+    /// The protocol's version: up by one each time (an undo takes the
+    /// buffer's back).
+    version: i64,
+}
+
+/// What an answer is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pending {
+    /// To a place: the one, or the list of them in quickfix.
+    Goto,
+    /// The references, in quickfix.
+    References,
+}
+
+/// What the readers send the editor, with the key of their server.
+type Chan = (Sender<(usize, In)>, Receiver<(usize, In)>);
+
+/// The language servers and what goes with them (`Editor::lsp`). Nothing
+/// until a buffer needs a server.
+#[derive(Default)]
+pub struct Lsp {
+    chan: Option<Chan>,
+    servers: Vec<Server>,
+    next_key: usize,
+    /// By `Buffer::id`.
+    docs: HashMap<usize, Doc>,
+    /// The requests not answered, by id: the server and what for.
+    pending: HashMap<i64, (usize, Pending)>,
+    next_id: i64,
+    /// The diagnostics of each file (open or not), and the server's key.
+    diags: HashMap<PathBuf, (usize, Vec<Diag>)>,
+    /// The servers that would not start or stopped by themselves, with
+    /// their root: not started again before `:lsp restart`.
+    failed: Vec<(String, PathBuf)>,
+    /// Servers `:lsp disable` turned off, by name.
+    off: Vec<String>,
+    /// Buffers that are not for a server (or whose server stopped), with
+    /// the 'filetype' they had then: not looked at again until it changes.
+    skip: HashMap<usize, String>,
+    /// 'lspservers' when `skip` was made.
+    skip_for: String,
+}
+
+impl Lsp {
+    fn server(&self, key: usize) -> Option<&Server> {
+        self.servers.iter().find(|s| s.key == key)
+    }
+
+    fn send(&self, key: usize, m: Out) {
+        if let Some(s) = self.server(key) {
+            let _ = s.out.send(m);
+        }
+    }
+
+    fn enc(&self, key: usize) -> Enc {
+        self.server(key).and_then(|s| s.enc).unwrap_or(Enc::Utf16)
+    }
+
+    fn name(&self, key: usize) -> String {
+        self.server(key).map_or_else(|| "lsp".to_string(), |s| s.name.clone())
+    }
+}
+
+/// Start the server `cmd` for `root`.
+fn start(ed: &mut Editor, name: &str, cmd: &str, root: &Path) -> Result<usize, String> {
+    let words: Vec<&str> = cmd.split_whitespace().collect();
+    let mut child = Command::new(words[0])
+        .args(&words[1..])
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{name}: {e}"))?;
+    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        let _ = child.kill();
+        return Err(format!("{name}: no pipes"));
+    };
+    let to_ed = ed.lsp.chan.get_or_insert_with(mpsc::channel).0.clone();
+    let (to_w, rx) = mpsc::channel();
+    let uri = file_url(root);
+    let folder = root.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let folders = json!([{"uri": uri, "name": folder}]);
+    let init = json!({
+        "processId": std::process::id(),
+        "clientInfo": {"name": "kiri", "version": env!("CARGO_PKG_VERSION")},
+        "rootUri": uri,
+        "rootPath": root,
+        "workspaceFolders": folders,
+        "capabilities": capabilities(),
+    });
+    std::thread::spawn(move || write_loop(stdin, rx, init));
+    let key = ed.lsp.next_key;
+    ed.lsp.next_key += 1;
+    let rd = Reader { key, to_ed, to_w: to_w.clone(), wake: ed.waker.clone(), folders, titles: HashMap::new() };
+    std::thread::spawn(move || read_loop(stdout, rd));
+    ed.lsp.servers.push(Server { key, name: name.to_string(), root: root.to_path_buf(), out: to_w, enc: None, child: Some(child), progress: String::new() });
+    Ok(key)
+}
+
+/// Give buffer `i` to its server (started if it is not running). False
+/// when the buffer is not for a server; an error when its server would not
+/// start. Either way the buffer is not looked at again by `after`.
+fn attach(ed: &mut Editor, i: usize) -> Result<bool, String> {
+    let (id, ft) = (ed.bufs[i].id, ed.bufs[i].opt.filetype.clone());
+    if ed.lsp.docs.contains_key(&id) {
+        return Ok(true);
+    }
+    let res = attach_new(ed, i);
+    if !matches!(res, Ok(true)) {
+        ed.lsp.skip.insert(id, ft);
+    }
+    res
+}
+
+fn attach_new(ed: &mut Editor, i: usize) -> Result<bool, String> {
+    let b = &ed.bufs[i];
+    let Some(path) = b.path.as_deref() else { return Ok(false) };
+    let specs = servers(&ed.set.lspservers).unwrap_or_default();
+    let Some((ft, cmd)) = specs.into_iter().find(|(f, _)| *f == b.opt.filetype) else { return Ok(false) };
+    let name = server_name(&cmd);
+    if ed.lsp.off.contains(&name) {
+        return Ok(false);
+    }
+    let path = std::fs::canonicalize(path).or_else(|_| std::path::absolute(path)).unwrap_or_else(|_| path.to_path_buf());
+    let root = root_of(&path);
+    let key = match ed.lsp.servers.iter().find(|s| s.name == name && s.root == root) {
+        Some(s) => s.key,
+        None if ed.lsp.failed.contains(&(name.clone(), root.clone())) => return Err(format!("{name} is not running (:lsp restart)")),
+        None => match start(ed, &name, &cmd, &root) {
+            Ok(k) => k,
+            Err(e) => {
+                ed.lsp.failed.push((name, root));
+                return Err(e);
+            }
+        },
+    };
+    let b = &ed.bufs[i];
+    let uri = file_url(&path);
+    let (id, seen) = (b.id, b.version);
+    ed.lsp.send(key, Out::Open { uri: uri.clone(), lang: language_id(&ft).to_string(), version: 1, text: b.text.clone(), empty: b.empty });
+    ed.lsp.docs.insert(id, Doc { server: key, uri, path: path.clone(), seen, version: 1 });
+    let d = ed.lsp.diags.get(&path).map(|d| d.1.clone()).unwrap_or_default();
+    if !d.is_empty() {
+        ed.bufs[i].diags = d;
+        ed.sync_layout();
+    }
+    Ok(true)
+}
+
+/// Give the servers the texts that changed; close the buffers that went.
+fn sync(ed: &mut Editor) {
+    let (bufs, lsp) = (&ed.bufs, &mut ed.lsp);
+    let Lsp { docs, servers, .. } = lsp;
+    let tell = |key: usize, m: Out| {
+        if let Some(s) = servers.iter().find(|s| s.key == key) {
+            let _ = s.out.send(m);
+        }
+    };
+    docs.retain(|id, d| {
+        let Some(b) = bufs.iter().find(|b| b.id == *id) else {
+            tell(d.server, Out::Close(d.uri.clone()));
+            return false;
+        };
+        if b.version != d.seen {
+            d.seen = b.version;
+            d.version += 1;
+            tell(d.server, Out::Change { uri: d.uri.clone(), version: d.version, text: b.text.clone(), empty: b.empty });
+        }
+        true
+    });
+}
+
+/// After a batch of events (the screen's loop): with 'lsp', the buffers
+/// shown get their servers and the servers the changes; 'lsp' turned off
+/// stops them all.
+pub fn after(ed: &mut Editor) {
+    if !ed.set.lsp {
+        if !ed.lsp.servers.is_empty() {
+            let keys: Vec<usize> = ed.lsp.servers.iter().map(|s| s.key).collect();
+            keys.into_iter().for_each(|k| stop_server(ed, k));
+            ed.lsp.skip.clear();
+        }
+        return;
+    }
+    if ed.lsp.skip_for != ed.set.lspservers {
+        ed.lsp.skip.clear();
+        ed.lsp.skip_for = ed.set.lspservers.clone();
+    }
+    if ed.has_screen {
+        for i in 0..ed.bufs.len() {
+            let b = &ed.bufs[i];
+            if ed.lsp.docs.contains_key(&b.id) || ed.lsp.skip.get(&b.id) == Some(&b.opt.filetype) {
+                continue;
+            }
+            if let Err(e) = attach(ed, i) {
+                ed.msg = Some((e, true));
+            }
+        }
+    }
+    sync(ed);
+}
+
+/// Buffer `i` was written: its server hears it (`didSave`), after the text.
+pub fn written(ed: &mut Editor, i: usize) {
+    let id = ed.bufs[i].id;
+    if !ed.lsp.docs.contains_key(&id) {
+        return;
+    }
+    sync(ed);
+    if let Some(d) = ed.lsp.docs.get(&id) {
+        ed.lsp.send(d.server, Out::Save(d.uri.clone()));
+    }
+}
+
+/// Take what the servers sent (the screen's loop, woken by a reader).
+pub fn take(ed: &mut Editor) {
+    while let Some((key, m)) = ed.lsp.chan.as_ref().and_then(|c| c.1.try_recv().ok()) {
+        handle(ed, key, m, true);
+    }
+}
+
+/// Wait up to `d` for something from the servers and take it, and what
+/// came with it. False if nothing came.
+#[cfg(test)]
+fn wait(ed: &mut Editor, d: Duration) -> bool {
+    let Some(m) = ed.lsp.chan.as_ref().and_then(|c| c.1.recv_timeout(d).ok()) else { return false };
+    handle(ed, m.0, m.1, false);
+    while let Some((key, m)) = ed.lsp.chan.as_ref().and_then(|c| c.1.try_recv().ok()) {
+        handle(ed, key, m, false);
+    }
+    true
+}
+
+/// `bg`: from the screen's loop, not inside a key.
+fn handle(ed: &mut Editor, key: usize, m: In, bg: bool) {
+    match m {
+        In::Ready(enc) => {
+            if let Some(s) = ed.lsp.servers.iter_mut().find(|s| s.key == key) {
+                s.enc = Some(enc);
+            }
+        }
+        In::Progress(t) => {
+            if let Some(s) = ed.lsp.servers.iter_mut().find(|s| s.key == key) {
+                s.progress = t;
+            }
+        }
+        In::Show(kind, text) if kind <= 2 => {
+            let name = ed.lsp.name(key);
+            ed.msg = Some((format!("{name}: {text}"), kind == 1));
+        }
+        In::Show(..) => {}
+        In::Diagnostics(uri, list) => diagnostics(ed, key, &uri, &list),
+        In::Reply(id, res) => {
+            let Some((server, what)) = ed.lsp.pending.remove(&id) else { return };
+            match res {
+                // The text changed while the server was at it, or it gave
+                // up: nothing to say (Neovim says nothing either).
+                Err((CONTENT_MODIFIED | REQUEST_CANCELLED, _)) => {}
+                Err((_, e)) => ed.msg = Some((format!("{}: {e}", ed.lsp.name(server)), true)),
+                // A place the person is no longer waiting for.
+                Ok(_) if bg && ed.mode != Mode::Normal => {}
+                Ok(v) => {
+                    let enc = ed.lsp.enc(server);
+                    if let Err(e) = answer(ed, what, &v, enc) {
+                        ed.msg = Some((e, true));
+                    }
+                    if bg {
+                        ed.finish_key();
+                    }
+                }
+            }
+        }
+        In::Exit => {
+            // One stopped on purpose is gone already.
+            let Some(pos) = ed.lsp.servers.iter().position(|s| s.key == key) else { return };
+            let s = ed.lsp.servers.remove(pos);
+            ed.lsp.failed.push((s.name.clone(), s.root.clone()));
+            forget(ed, key);
+            ed.msg = Some((format!("{}: the language server stopped (:lsp restart)", s.name), true));
+        }
+    }
+}
+
+/// The diagnostics of a file came.
+fn diagnostics(ed: &mut Editor, key: usize, uri: &str, list: &[Value]) {
+    let path = url_path(uri);
+    let list = diags_of(list, ed.lsp.enc(key));
+    let mut changed = false;
+    for (id, d) in &ed.lsp.docs {
+        if d.path == path {
+            if let Some(b) = ed.bufs.iter_mut().find(|b| b.id == *id) {
+                changed |= b.diags.is_empty() != list.is_empty();
+                b.diags = list.clone();
+            }
+        }
+    }
+    if list.is_empty() {
+        ed.lsp.diags.remove(&path);
+    } else {
+        ed.lsp.diags.insert(path, (key, list));
+    }
+    // The sign column came or went.
+    if changed {
+        ed.sync_layout();
+    }
+}
+
+/// What a stopped server had: its buffers (looked at again only when their
+/// 'filetype' changes), diagnostics and requests.
+fn forget(ed: &mut Editor, key: usize) {
+    let ids: Vec<usize> = ed.lsp.docs.iter().filter(|(_, d)| d.server == key).map(|(id, _)| *id).collect();
+    for id in ids {
+        ed.lsp.docs.remove(&id);
+        if let Some(b) = ed.bufs.iter_mut().find(|b| b.id == id) {
+            b.diags.clear();
+            ed.lsp.skip.insert(id, b.opt.filetype.clone());
+        }
+    }
+    ed.lsp.diags.retain(|_, d| d.0 != key);
+    ed.lsp.pending.retain(|_, p| p.0 != key);
+    ed.sync_layout();
+}
+
+/// Wait (without a screen) at most a few seconds: a server busy reading
+/// the project at first may need them.
+fn reap(mut c: Child) {
+    std::thread::spawn(move || {
+        let end = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < end {
+            if let Ok(Some(_)) = c.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = c.kill();
+        let _ = c.wait();
+    });
+}
+
+fn stop_server(ed: &mut Editor, key: usize) {
+    let Some(pos) = ed.lsp.servers.iter().position(|s| s.key == key) else { return };
+    let mut s = ed.lsp.servers.remove(pos);
+    let _ = s.out.send(Out::Stop);
+    if let Some(c) = s.child.take() {
+        reap(c);
+    }
+    forget(ed, key);
+}
+
+/// kiri ends: the servers are told to stop, and stopped if they have not
+/// within a second.
+pub fn quit(ed: &mut Editor) {
+    let mut children = Vec::new();
+    for s in &mut ed.lsp.servers {
+        let _ = s.out.send(Out::Stop);
+        children.extend(s.child.take());
+    }
+    let end = Instant::now() + Duration::from_secs(1);
+    while !children.is_empty() && Instant::now() < end {
+        children.retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for mut c in children {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    ed.lsp.servers.clear();
+}
+
+// ---- asking a server --------------------------------------------------------
+
+/// Ask the server of the current buffer `method` at the cursor. Without a
+/// screen, waits for the answer.
+fn request(ed: &mut Editor, method: &'static str, what: Pending) -> Result<(), String> {
+    if !ed.set.lsp {
+        return Err("The language servers are off (:lsp enable)".into());
+    }
+    let i = ed.cur;
+    // Asked for: a server that is not running is tried again.
+    ed.lsp.skip.remove(&ed.bufs[i].id);
+    if !attach(ed, i)? {
+        let b = ed.buf();
+        return Err(match b.path {
+            None => "No language server for a buffer without a file".into(),
+            Some(_) => format!("No language server for filetype \"{}\" ('lspservers')", b.opt.filetype),
+        });
+    }
+    sync(ed);
+    let b = ed.buf();
+    let (line, col, text) = (b.cursor.line, b.cursor.col, b.line_string(b.cursor.line));
+    let d = &ed.lsp.docs[&b.id];
+    let (server, uri) = (d.server, d.uri.clone());
+    ed.lsp.next_id += 1;
+    let id = ed.lsp.next_id;
+    let context = if what == Pending::References { json!({"includeDeclaration": true}) } else { Value::Null };
+    ed.lsp.send(server, Out::Request { id, method, uri, line, col, text, context });
+    ed.lsp.pending.insert(id, (server, what));
+    if ed.waker.is_none() {
+        wait_for(ed, id)?;
+    }
+    Ok(())
+}
+
+fn wait_for(ed: &mut Editor, id: i64) -> Result<(), String> {
+    let end = Instant::now() + WAIT;
+    while ed.lsp.pending.contains_key(&id) {
+        let left = end.saturating_duration_since(Instant::now());
+        match ed.lsp.chan.as_ref().map(|c| c.1.recv_timeout(left)) {
+            Some(Ok((key, m))) => handle(ed, key, m, false),
+            _ => {
+                ed.lsp.pending.remove(&id);
+                return Err("The language server did not answer".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The places of an answer: a `Location`, a list of them or of
+/// `LocationLink`s, or null. (path, line, column in units)
+fn locations(v: &Value) -> Vec<(PathBuf, usize, usize)> {
+    let one = |l: &Value| {
+        let uri = l.get("targetUri").or_else(|| l.get("uri"))?.as_str()?;
+        let s = &l.get("targetSelectionRange").or_else(|| l.get("range"))?["start"];
+        Some((url_path(uri), s["line"].as_u64()? as usize, s["character"].as_u64()? as usize))
+    };
+    match v {
+        Value::Array(a) => a.iter().filter_map(one).collect(),
+        Value::Null => Vec::new(),
+        v => one(v).into_iter().collect(),
+    }
+}
+
+fn answer(ed: &mut Editor, what: Pending, v: &Value, enc: Enc) -> Result<(), String> {
+    let locs = locations(v);
+    match (what, locs.len()) {
+        (Pending::Goto, 0) => ed.info("No locations found"),
+        (Pending::References, 0) => ed.info("No references found"),
+        (Pending::Goto, 1) => {
+            let (p, l, u) = &locs[0];
+            goto(ed, p, *l, *u, enc)?;
+        }
+        _ => {
+            let entries = entries(ed, &locs, enc);
+            ed.qf_set(entries);
+            ed.qf_open(None)?;
+        }
+    }
+    Ok(())
+}
+
+/// To a place: a jump (`CTRL-O` comes back).
+fn goto(ed: &mut Editor, path: &Path, line: usize, unit: usize, enc: Enc) -> Result<(), String> {
+    match ed.bufs.iter().position(|b| b.path.as_deref().is_some_and(|q| same_file(q, path))) {
+        Some(i) if i == ed.cur => ed.set_pcmark(),
+        Some(i) => ed.switch_buffer(i),
+        None => ed.open(path)?,
+    }
+    let b = ed.bufm();
+    let l = line.min(b.last_line());
+    let col = to_chars(&b.line_string(l), unit, enc).min(b.line_len(l).saturating_sub(1));
+    b.cursor = Pos::new(l, col);
+    Ok(())
+}
+
+/// Line `l` of `p`: from its buffer if it is open, else from the file
+/// (read once into `files`).
+fn line_of(ed: &Editor, files: &mut HashMap<PathBuf, Vec<String>>, p: &Path, l: usize) -> String {
+    if let Some(b) = ed.bufs.iter().find(|b| b.path.as_deref().is_some_and(|q| same_file(q, p))) {
+        return if l <= b.last_line() { b.line_string(l) } else { String::new() };
+    }
+    let lines = files.entry(p.to_path_buf()).or_insert_with(|| std::fs::read_to_string(p).map(|s| s.lines().map(String::from).collect()).unwrap_or_default());
+    lines.get(l).cloned().unwrap_or_default()
+}
+
+/// Quickfix entries of places: their lines as the text.
+fn entries(ed: &Editor, locs: &[(PathBuf, usize, usize)], enc: Enc) -> Vec<Entry> {
+    let mut files = HashMap::new();
+    locs.iter()
+        .map(|(p, l, u)| {
+            let text = line_of(ed, &mut files, p, *l);
+            Entry { path: Some(p.clone()), line: l + 1, col: byte_col(&text, *u, enc), text: text.trim().to_string(), valid: true, ..Default::default() }
+        })
+        .collect()
+}
+
+/// `<Plug>(kiri-lsp-definition)`, and `CTRL-]` outside the help.
+pub fn definition(ed: &mut Editor) -> Result<(), String> {
+    request(ed, "textDocument/definition", Pending::Goto)
+}
+
+// ---- the diagnostics' keys --------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Next,
+    Prev,
+    First,
+    Last,
+}
+
+/// `]d` `[d` `]D` `[D`: to a diagnostic of this buffer (round the end, as
+/// Neovim), a jump; its message on the message line.
+fn jump(ed: &mut Editor, step: Step, count: usize) {
+    let b = ed.buf();
+    let at: Vec<(Pos, usize)> = b
+        .diags
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.line <= b.last_line())
+        .map(|(i, d)| (Pos::new(d.line, d.col(&b.line_string(d.line)).min(b.line_len(d.line).saturating_sub(1))), i))
+        .collect();
+    if at.is_empty() {
+        ed.info("No more valid diagnostics to move to");
+        return;
+    }
+    let pick = match step {
+        Step::First => 0,
+        Step::Last => at.len() - 1,
+        Step::Next | Step::Prev => {
+            let (mut p, mut idx) = (b.cursor, 0);
+            for _ in 0..count.max(1) {
+                idx = if step == Step::Next { at.iter().position(|(q, _)| *q > p).unwrap_or(0) } else { at.iter().rposition(|(q, _)| *q < p).unwrap_or(at.len() - 1) };
+                p = at[idx].0;
+            }
+            idx
+        }
+    };
+    let (pos, i) = at[pick];
+    let text = b.diags[i].echo();
+    ed.set_pcmark();
+    ed.bufm().cursor = pos;
+    ed.info(text);
+}
+
+/// With 'lsp', the cursor resting in Normal mode on a line with a
+/// diagnostic shows it on the message line (the most severe), unless
+/// another message is showing. Only with a screen (#52).
+pub(crate) fn echo(ed: &mut Editor) {
+    if !ed.set.lsp || !ed.has_screen || ed.msg.is_some() || ed.mode != Mode::Normal || !ed.pending.is_empty() {
+        return;
+    }
+    let b = ed.buf();
+    let Some(d) = b.diags.iter().filter(|d| d.line == b.cursor.line).min_by_key(|d| severity(d.kind)) else { return };
+    let t = d.echo();
+    ed.info(t);
+}
+
+/// `<Plug>(kiri-lsp-diagnostics)`: the diagnostics of every file in the
+/// quickfix list, its window opened.
+fn to_quickfix(ed: &mut Editor) -> Result<(), String> {
+    let mut paths: Vec<&PathBuf> = ed.lsp.diags.keys().collect();
+    paths.sort();
+    let mut files = HashMap::new();
+    let mut list = Vec::new();
+    for p in paths {
+        for d in &ed.lsp.diags[p].1 {
+            let text = line_of(ed, &mut files, p, d.line);
+            let kind = match d.kind {
+                'E' => 'e',
+                'W' => 'w',
+                'I' => 'i',
+                _ => 'n',
+            };
+            let src = if d.source.is_empty() { String::new() } else { format!(" [{}]", d.source) };
+            list.push(Entry { path: Some(p.clone()), line: d.line + 1, col: byte_col(&text, d.unit, d.enc), kind, text: format!("{}{src}", d.message.replace('\n', " ")), valid: true, ..Default::default() });
+        }
+    }
+    if list.is_empty() {
+        ed.info("No diagnostics");
+        return Ok(());
+    }
+    ed.qf_set(list);
+    ed.qf_open(None)
+}
+
+/// The count typed before a key.
+fn count(ed: &Editor) -> usize {
+    let s: String = ed.pending.iter().map_while(|k| if let Key::Char(c @ '0'..='9') = k { Some(*c) } else { None }).collect();
+    s.parse().unwrap_or(1)
+}
+
+/// The `<Plug>(kiri-lsp-…)` keys.
+pub fn key(ed: &mut Editor, key: Key) -> bool {
+    let Key::Builtin(b) = key else { return false };
+    let n = count(ed);
+    let step = |ed: &mut Editor, s: Step| {
+        jump(ed, s, n);
+        Ok(())
+    };
+    let res = match b {
+        Builtin::LspDefinition => definition(ed),
+        Builtin::LspTypeDefinition => request(ed, "textDocument/typeDefinition", Pending::Goto),
+        Builtin::LspImplementation => request(ed, "textDocument/implementation", Pending::Goto),
+        Builtin::LspReferences => request(ed, "textDocument/references", Pending::References),
+        Builtin::LspDiagnosticNext => step(ed, Step::Next),
+        Builtin::LspDiagnosticPrev => step(ed, Step::Prev),
+        Builtin::LspDiagnosticFirst => step(ed, Step::First),
+        Builtin::LspDiagnosticLast => step(ed, Step::Last),
+        Builtin::LspDiagnostics => to_quickfix(ed),
+        _ => return false,
+    };
+    ed.pending.clear();
+    if let Err(e) = res {
+        ed.error(e);
+    }
+    true
+}
+
+// ---- :lsp -------------------------------------------------------------------
+
+/// `:lsp [enable|disable|restart|stop] [name ...]` (Neovim 0.12's names);
+/// without a subcommand, what is running.
+pub fn ex(ed: &mut Editor, name: &str, arg: &str) -> Option<Result<(), String>> {
+    let is = |full: &str, min: usize| name.len() >= min && full.starts_with(name);
+    if !is("lsp", 3) {
+        return None;
+    }
+    let mut words = arg.split_whitespace();
+    let sub = words.next();
+    let names: Vec<String> = words.map(String::from).collect();
+    Some(match sub {
+        None => {
+            status(ed);
+            Ok(())
+        }
+        Some("enable") => enable(ed, &names),
+        Some("disable") => {
+            if names.is_empty() {
+                ed.set.lsp = false;
+                after(ed);
+            } else {
+                ed.lsp.off.extend(names.iter().cloned());
+                stop(ed, &names);
+            }
+            Ok(())
+        }
+        Some("stop") => {
+            let names = targets(ed, names);
+            stop(ed, &names);
+            Ok(())
+        }
+        Some("restart") => {
+            let names = targets(ed, names);
+            stop(ed, &names);
+            ed.lsp.failed.retain(|(n, _)| !names.contains(n));
+            ed.lsp.skip.clear();
+            attach_here(ed)
+        }
+        Some(s) => Err(format!("Invalid subcommand '{s}'")),
+    })
+}
+
+/// The servers a subcommand without names is for: the current buffer's.
+fn targets(ed: &Editor, names: Vec<String>) -> Vec<String> {
+    if !names.is_empty() {
+        return names;
+    }
+    let ft = &ed.buf().opt.filetype;
+    servers(&ed.set.lspservers).unwrap_or_default().into_iter().filter(|(f, _)| f == ft).map(|(_, c)| server_name(&c)).collect()
+}
+
+fn stop(ed: &mut Editor, names: &[String]) {
+    let keys: Vec<usize> = ed.lsp.servers.iter().filter(|s| names.contains(&s.name)).map(|s| s.key).collect();
+    keys.into_iter().for_each(|k| stop_server(ed, k));
+}
+
+fn enable(ed: &mut Editor, names: &[String]) -> Result<(), String> {
+    if names.is_empty() {
+        ed.lsp.off.clear();
+        ed.lsp.failed.clear();
+    } else {
+        ed.lsp.off.retain(|n| !names.contains(n));
+        ed.lsp.failed.retain(|(n, _)| !names.contains(n));
+    }
+    ed.set.lsp = true;
+    ed.lsp.skip.clear();
+    attach_here(ed)
+}
+
+/// The current buffer to its server now (the others when the screen's loop
+/// comes to `after`).
+fn attach_here(ed: &mut Editor) -> Result<(), String> {
+    if !ed.set.lsp {
+        return Err("The language servers are off (:lsp enable)".into());
+    }
+    attach(ed, ed.cur).map(|_| ())
+}
+
+/// `:lsp`: the servers, their roots and what they are doing.
+fn status(ed: &mut Editor) {
+    let mut lines = Vec::new();
+    if !ed.set.lsp {
+        lines.push("The language servers are off ('lsp')".to_string());
+    }
+    for s in &ed.lsp.servers {
+        let n = ed.lsp.docs.values().filter(|d| d.server == s.key).count();
+        let state = if s.enc.is_none() { "starting" } else { "running" };
+        let busy = if s.progress.is_empty() { String::new() } else { format!(", {}", s.progress) };
+        lines.push(format!("{}  {}  {state}, {n} file{}{busy}", s.name, s.root.display(), if n == 1 { "" } else { "s" }));
+    }
+    for (n, r) in &ed.lsp.failed {
+        lines.push(format!("{n}  {}  stopped (:lsp restart)", r.display()));
+    }
+    if lines.is_empty() {
+        lines.push("No language server is running".into());
+    }
+    if lines.len() > 1 {
+        lines.push("Press ENTER to continue".into());
+    }
+    ed.info(lines.join("\n"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns() {
+        let l = "aé🦀b";
+        assert_eq!(to_units(l, 3, Enc::Utf8), 1 + 2 + 4);
+        assert_eq!(to_units(l, 3, Enc::Utf16), 1 + 1 + 2);
+        assert_eq!(to_units(l, 3, Enc::Utf32), 3);
+        for enc in [Enc::Utf8, Enc::Utf16, Enc::Utf32] {
+            for c in 0..=4 {
+                assert_eq!(to_chars(l, to_units(l, c, enc), enc), c, "{enc:?} {c}");
+            }
+        }
+        // Inside a character: that character.
+        assert_eq!(to_chars(l, 4, Enc::Utf8), 2);
+        assert_eq!(to_chars(l, 99, Enc::Utf16), 4);
+        assert_eq!(byte_col(l, 4, Enc::Utf16), 8);
+    }
+
+    #[test]
+    fn lspservers() {
+        assert_eq!(servers("rust:rust-analyzer").unwrap(), [("rust".to_string(), "rust-analyzer".to_string())]);
+        let v = servers("python:pyright-langserver --stdio,sh:x --a\\,b,").unwrap();
+        assert_eq!(v[0], ("python".into(), "pyright-langserver --stdio".into()));
+        assert_eq!(v[1], ("sh".into(), "x --a,b".into()));
+        assert!(servers("").unwrap().is_empty());
+        assert!(servers("rust").is_err());
+        assert!(servers(":x").is_err());
+        assert!(servers("rust: ").is_err());
+        assert_eq!(server_name("/usr/local/bin/rust-analyzer --x"), "rust-analyzer");
+    }
+
+    #[test]
+    fn answers() {
+        let loc = json!({"uri": "file:///a%20b/c.rs", "range": {"start": {"line": 2, "character": 3}, "end": {"line": 2, "character": 5}}});
+        assert_eq!(locations(&loc), [(PathBuf::from("/a b/c.rs"), 2, 3)]);
+        let link = json!([{"targetUri": "file:///d.rs", "targetRange": {"start": {"line": 0, "character": 0}}, "targetSelectionRange": {"start": {"line": 4, "character": 1}}}]);
+        assert_eq!(locations(&link), [(PathBuf::from("/d.rs"), 4, 1)]);
+        assert!(locations(&Value::Null).is_empty());
+        let d = diags_of(&[json!({"range": {"start": {"line": 1, "character": 0}}, "severity": 2, "message": "w"}), json!({"range": {"start": {"line": 1, "character": 0}}, "message": "e\nmore", "source": "rustc"})], Enc::Utf8);
+        assert_eq!(d.iter().map(|d| d.kind).collect::<String>(), "EW");
+        assert_eq!(d[0].echo(), "error: e [rustc]");
+    }
+
+    // ---- with a server --------------------------------------------------
+
+    /// A project in a directory of its own, `a.rs` in it.
+    fn project(tag: &str, text: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("kiri-lsp-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join("a.rs"), text).unwrap();
+        std::fs::canonicalize(dir).unwrap()
+    }
+
+    /// An editor with the test server (`tests/fake_lsp.py`) for Rust,
+    /// `args` given to it, and `a.rs` of `dir` open.
+    fn editor(dir: &Path, args: &str) -> Editor {
+        let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_lsp.py");
+        let log = dir.join("log");
+        let mut e = Editor::new();
+        let cmd = format!("python3 {fake} --log {} {args}", log.display()).trim().replace(' ', "\\ ");
+        e.exec_ex(&format!("set lsp lspservers=rust:{cmd}")).unwrap();
+        e.open(&dir.join("a.rs")).unwrap();
+        e
+    }
+
+    /// Take what comes until `ok`, for 5 seconds at most.
+    fn until(e: &mut Editor, ok: impl Fn(&Editor) -> bool) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !ok(e) {
+            assert!(Instant::now() < end, "not in time; message {:?}", e.msg);
+            wait(e, Duration::from_millis(100));
+        }
+    }
+
+    fn log(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("log")).unwrap_or_default()
+    }
+
+    #[test]
+    fn diagnostics_signs_and_keys() {
+        for (tag, args) in [("utf8", ""), ("utf16", "--enc utf-16")] {
+            let dir = project(tag, "fn main() {\n    let é = \"🦀\"; BROKEN;\n    ODD\n}\n");
+            let mut e = editor(&dir, args);
+            e.has_screen = true;
+            after(&mut e);
+            until(&mut e, |e| e.buf().diags.len() == 2);
+            let b = e.buf();
+            assert_eq!(crate::window::sign_at(b, 1), Some('E'));
+            assert_eq!(crate::window::sign_at(b, 2), Some('W'));
+            assert!(crate::window::shows_signs(b, &e.set));
+            // `]d` to the column of the error, in characters.
+            let col = b.line_string(1).chars().position(|c| c == 'B').unwrap();
+            e.feed_str("]d");
+            assert_eq!(e.buf().cursor, Pos::new(1, col), "{tag}");
+            assert_eq!(e.msg.as_ref().unwrap().0, "error: broken here [fake]");
+            e.feed_str("]d");
+            assert_eq!(e.buf().cursor, Pos::new(2, 4));
+            // Round the end; `[D` to the first, `]D` to the last.
+            e.feed_str("]d");
+            assert_eq!(e.buf().cursor.line, 1);
+            e.feed_str("2[d");
+            assert_eq!(e.buf().cursor.line, 1);
+            e.feed_str("]D");
+            assert_eq!(e.buf().cursor.line, 2);
+            e.feed_str("<C-o>");
+            assert_eq!(e.buf().cursor.line, 1, "a jump");
+            // Fixed and written: the server hears the text, then the save.
+            e.feed_str(":2d<CR>:w<CR>");
+            until(&mut e, |e| e.buf().diags.len() == 1);
+            let l = log(&dir);
+            let (c, s) = (l.find("textDocument/didChange").unwrap(), l.find("textDocument/didSave").unwrap());
+            assert!(c < s, "{l}");
+            // In quickfix.
+            e.exec_ex("nmap Q <Plug>(kiri-lsp-diagnostics)").unwrap();
+            e.feed_str("Q");
+            assert_eq!(e.qf.entries.len(), 1);
+            assert_eq!((e.qf.entries[0].line, e.qf.entries[0].col, e.qf.entries[0].kind), (2, 5, 'w'));
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn going_to_places() {
+        let text = "fn target() {}\ntype Thing = u8;\nimpl Thing {}\nimpl Thing {}\nfn main() { let ü = 1; target(); let t: Thing = 0; }\n";
+        let dir = project("goto", text);
+        let mut e = editor(&dir, "--enc utf-16");
+        // `CTRL-]` outside the help: the definition, a jump.
+        e.feed_str("5G0/target<CR><C-]>");
+        assert_eq!(e.buf().cursor, Pos::new(0, 3), "{:?}", e.msg);
+        e.feed_str("<C-o>");
+        assert_eq!(e.buf().cursor.line, 4);
+        // `grt`: a `LocationLink`.
+        e.feed_str("5G$FTgrt");
+        assert_eq!(e.buf().cursor, Pos::new(1, 5));
+        // `gri`: two places, in quickfix.
+        e.feed_str("5G$FTgri");
+        assert_eq!(e.qf.entries.iter().map(|q| q.line).collect::<Vec<_>>(), [3, 4]);
+        assert!(e.qf_here());
+        assert_eq!(e.qf.entries[0].text, "impl Thing {}");
+        // `grr`: every place of the word.
+        e.exec_ex("cclose").unwrap();
+        e.feed_str("1G0wgrr");
+        assert_eq!(e.qf.entries.iter().map(|q| (q.line, q.col)).collect::<Vec<_>>(), [(1, 4), (5, 25)]);
+        // The server asked kiri something and had an answer.
+        assert!(log(&dir).contains("answer [null]"), "{}", log(&dir));
+        // `:lsp`, `:lsp stop`, `:lsp restart` (for the current buffer's
+        // server: not the quickfix list's).
+        e.exec_ex("cclose").unwrap();
+        e.exec_ex("lsp").unwrap();
+        assert!(e.msg.as_ref().unwrap().0.starts_with("python3  "), "{:?}", e.msg);
+        e.exec_ex("lsp stop").unwrap();
+        assert!(e.lsp.servers.is_empty());
+        e.exec_ex("lsp").unwrap();
+        assert_eq!(e.msg.as_ref().unwrap().0, "No language server is running");
+        e.exec_ex("lsp restart").unwrap();
+        assert_eq!(e.lsp.servers.len(), 1);
+        assert!(e.exec_ex("lsp what").is_err());
+        // Off: nothing runs, the keys say so.
+        e.exec_ex("set nolsp").unwrap();
+        after(&mut e);
+        assert!(e.lsp.servers.is_empty());
+        e.feed_str("grr");
+        assert!(e.msg.as_ref().unwrap().0.contains(":lsp enable"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn no_server() {
+        let dir = project("none", "fn main() {}\n");
+        let mut e = Editor::new();
+        e.exec_ex("set lsp lspservers=rust:kiri-no-such-server").unwrap();
+        e.open(&dir.join("a.rs")).unwrap();
+        e.feed_str("grr");
+        assert!(e.msg.as_ref().unwrap().0.starts_with("kiri-no-such-server: "), "{:?}", e.msg);
+        e.feed_str("grr");
+        assert!(e.msg.as_ref().unwrap().0.contains(":lsp restart"), "{:?}", e.msg);
+        // Another file type has none.
+        e.exec_ex("set ft=python").unwrap();
+        e.feed_str("grr");
+        assert!(e.msg.as_ref().unwrap().0.contains("\"python\""), "{:?}", e.msg);
+        assert!(e.exec_ex("set lspservers=rust").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

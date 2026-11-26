@@ -731,14 +731,23 @@ pub fn shows_signs(b: &Buffer, set: &Settings) -> bool {
     match set.signcolumn.as_str() {
         "yes" => true,
         "no" => false,
+        #[cfg(feature = "lsp")]
+        _ if !b.diags.is_empty() => true,
         _ => !b.signs.is_empty(),
     }
 }
 
-/// The kind of the sign on line `l` of buffer `b` (`E`, `W`, `I`).
+/// The kind of the sign on line `l` of buffer `b` (`E`, `W`, `I`, and `H`
+/// for a hint of a language server): the more severe of the quickfix
+/// entry's and the diagnostics'.
 #[cfg(feature = "quickfix")]
 pub fn sign_at(b: &Buffer, l: usize) -> Option<char> {
-    b.signs.iter().find(|s| s.line == l).map(|s| s.kind)
+    let qf = b.signs.iter().find(|s| s.line == l).map(|s| s.kind);
+    #[cfg(feature = "lsp")]
+    if let Some(d) = b.diags.iter().filter(|d| d.line == l).map(|d| d.kind).min_by_key(|k| "EWIH".find(*k)) {
+        return Some(qf.filter(|k| "EWIH".find(*k) <= "EWIH".find(d)).unwrap_or(d));
+    }
+    qf
 }
 
 /// Without the quickfix feature there are no signs: the column is there

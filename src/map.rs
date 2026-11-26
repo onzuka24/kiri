@@ -109,6 +109,24 @@ const DEFAULTS: &[(&str, &str, &str)] = &[
     ("nx", "gx", "<Plug>(kiri-open-external)"),
     #[cfg(feature = "help")]
     ("n", "<C-]>", "<Plug>(kiri-help-follow)"),
+    // Neovim 0.12's keys of the language servers (#143). With the help,
+    // its `CTRL-]` goes to the definition outside the help.
+    #[cfg(all(feature = "lsp", not(feature = "help")))]
+    ("n", "<C-]>", "<Plug>(kiri-lsp-definition)"),
+    #[cfg(feature = "lsp")]
+    ("n", "grt", "<Plug>(kiri-lsp-type-definition)"),
+    #[cfg(feature = "lsp")]
+    ("n", "gri", "<Plug>(kiri-lsp-implementation)"),
+    #[cfg(feature = "lsp")]
+    ("n", "grr", "<Plug>(kiri-lsp-references)"),
+    #[cfg(feature = "lsp")]
+    ("n", "]d", "<Plug>(kiri-lsp-diagnostic-next)"),
+    #[cfg(feature = "lsp")]
+    ("n", "[d", "<Plug>(kiri-lsp-diagnostic-prev)"),
+    #[cfg(feature = "lsp")]
+    ("n", "[D", "<Plug>(kiri-lsp-diagnostic-first)"),
+    #[cfg(feature = "lsp")]
+    ("n", "]D", "<Plug>(kiri-lsp-diagnostic-last)"),
 ];
 
 

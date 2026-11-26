@@ -14,6 +14,7 @@ The same help is in Japanese (`:help @ja`).
 - [ai.md](ai.md): kiri for programs and AI agents (`--embed`, `--listen`, the RPC, the MCP tools)
 - [ghostty.md](ghostty.md): working with a Ghostty split
 - [ide.md](ide.md): Claude Code's IDE integration (`:ClaudeCode`; only in a build with the feature `claude`)
+- [lsp.md](lsp.md): language servers: diagnostics, definitions, references (`:lsp`; only in a build with the feature `lsp`)
 
 ## Settings: the kirirc
 
@@ -64,7 +65,8 @@ missing a topic gives way to the next. The default is `ja,en` when `LC_ALL`,
 ### `<C-]>` `<Plug>(kiri-help-follow)`
 
 In the help, opens the topic named by the code span (or the word) under the
-cursor. `<C-o>` goes back. Outside the help it fails (kiri has no tags).
+cursor. `<C-o>` goes back. Outside the help it fails (kiri has no tags), but
+with the language servers on (`'lsp'`), it goes to the definition ([lsp.md](lsp.md)).
 `<C-]>` is a default mapping to `<Plug>(kiri-help-follow)`.
 
 ## Writing the help

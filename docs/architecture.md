@@ -20,13 +20,13 @@ flowchart LR
         hub["Hub と接続ごとのスレッド（server.rs）"]
         ide["Claude Code の IDE 連携（builtin/claude.rs、feature claude）"]
         ws["WebSocket とロックファイル（builtin/claudews.rs）"]
-        lsp["LSP のクライアント（feature lsp、予定）"]
+        lsp["LSP のクライアント（builtin/lsp.rs、feature lsp）"]
         tui --> core
         hub --> rpc
         rpc --> core
         ws -->|"Event（mpsc）"| ide
         ide --> core
-        lsp -.-> core
+        lsp -->|"In（mpsc）"| core
     end
 
     tui -->|"要求を渡す"| hub
@@ -41,10 +41,7 @@ flowchart LR
     browser["ブラウザ"] <-->|"HTTP と SSE"| view
     status["管理用のマス（kiri --status、builtin/status.rs）"] <-->|"Unix ソケット（--listen）"| hub
     claudeide["Claude Code（IDE として、/ide）"] <-->|"WebSocket（127.0.0.1、MCP）"| ws
-    langsrv["言語サーバー（予定）"] -.->|"標準入出力（予定）"| lsp
-
-    classDef planned stroke-dasharray: 5 5
-    class lsp,langsrv planned
+    langsrv["言語サーバー（rust-analyzer など、子プロセス）"] <-->|"標準入出力（JSON-RPC、Content-Length）"| lsp
 ```
 
 - **画面のループ**（`main.rs` の `run_tui`）: 端末のイベントを読むスレッドと、ソケットの接続ごとのスレッドが、1 本のチャネル（`mpsc`）にメッセージを送ります。ループはそれを受けて `Editor` に渡し、まとめて届いた分を処理してから 1 回描きます
@@ -53,7 +50,7 @@ flowchart LR
 - **エディタの外側のプログラム**: MCP のブリッジ（#50）とブラウザの窓（#71）は、kiri 本体には何も足さず、`--listen` か `--embed` につなぎます。どちらも Python の標準ライブラリだけで書いてあります
 - **管理用のマス**（#103、`kiri --status`）: 同じ実行ファイルですが、`Editor` を作らず、ブラウザの窓と同じく `viewer` として `--listen` につなぎ、エージェント、霧、ゴーストの報告を文字で描きます（`status::run`。描くのは `render::Frame` と `render::Terminal`）
 - **Claude Code の IDE 連携**（#17、feature `claude`。既定のビルドには入らない）: `:ClaudeCode` で `claudews::Server` が 127.0.0.1 の WebSocket を自前で待ち受け（crate を足さない）、ロックファイルを書きます。受けたメッセージは `--listen` とは別のチャネルで届き、画面のループを `Editor::waker` で起こして、`take_background` の中の `claude::take` が MCP（JSON-RPC）として答えます。選択の知らせ（`selection_changed`）と、閉じた差分のタブページの断りは、メッセージを処理した後の `claude::after` です。MCP のブリッジとは向きが逆で、Claude Code が kiri を IDE として使います
-- **予定のもの**: 言語サーバー（#143）は、まだありません。作るときは Cargo の feature（`lsp`）にし、既定のビルドには入れません（下の「組み込み機能の分類」）
+- **言語サーバー**（#143、feature `lsp`。既定のビルドには入らない）: `'lsp'` がオンのとき、`lsp::after`（画面のループの各メッセージの後）が画面に出たバッファのサーバーを起動し、変わったテキストをロープの複製で書くスレッドへ渡します（書くスレッドが 150ms まとめて全文を送る）。読むスレッドが受けた答えと診断は `--listen` とは別のチャネルで届き、`Editor::waker` で起こされた画面のループが `take_background` の中の `lsp::take` で受けます。画面がないとき（`--embed`、テスト）は、キーがその場で答えを待ちます
 
 ## モジュールの依存
 
@@ -116,13 +113,13 @@ flowchart LR
     end
     hk --> b8["inputline::typed（素通しモード）、claude::take（画面がないとき）"]
     xk --> b9["inputline::key（入力欄の #lt;CR#gt;）"]
-    nk --> b1["explorer、brainfog、quickfix、git、preview、help、image、ghostty、toggles、claude::key（visual_key からも）"]
-    fk --> b2["image::guard、help::guard、inputline::unmodified、ghostty::follow_tab（タブページ）、lint_echo（quickfix）"]
-    wr --> b3["lint_written、gaslight::written、diagram_written"]
+    nk --> b1["explorer、brainfog、quickfix、git、preview、help、image、ghostty、toggles、claude::key（visual_key からも）、lsp::key"]
+    fk --> b2["image::guard、help::guard、inputline::unmodified、ghostty::follow_tab（タブページ）、lint_echo（quickfix）、lsp::echo"]
+    wr --> b3["lint_written、gaslight::written、diagram_written、lsp::written"]
     sb --> b4["gaslight::entered"]
-    ee --> b5["git::ex、gaslight::ex、ghostty::ex、help::ex、toggles::ex、claude::ex、builtin::missing（外した機能）"]
+    ee --> b5["git::ex、gaslight::ex、ghostty::ex、help::ex、toggles::ex、claude::ex、lsp::ex、builtin::missing（外した機能）"]
     rb --> b6["highlight（Palette）、fogofwar::shade、preview::doc、inputline::label"]
-    loop --> b7["preview::refresh、picture::prepare、fogofwar::seen、gaslight::focus、ime、claude::after、claude::quit"]
+    loop --> b7["preview::refresh、picture::prepare、fogofwar::seen、gaslight::focus、ime、claude::after、claude::quit、lsp::after、lsp::quit"]
     wc --> b10["grid::edge（Ghostty の隣のマス）"]
     rx --> b11["image::guard、help::guard、ghostty::follow_tab"]
     rs --> b12["ghostty::resized（ズームが逆だったか）"]
@@ -291,8 +288,8 @@ flowchart TB
         s2[":set の真偽値（ideographicspace、gaslight、lint、imeauto）"]
     end
     subgraph t3["種類 3: 外部プロセス、ソケット、crate が要る"]
-        a3["Claude Code の IDE 連携（claude）"]
-        a4["LSP、端末（予定）"]
+        a3["Claude Code の IDE 連携（claude）、言語サーバー（lsp）"]
+        a4["端末（予定）"]
         s3["Cargo の feature（既定のビルドに入れない）"]
     end
     a1 --- s1

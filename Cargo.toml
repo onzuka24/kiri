@@ -42,6 +42,9 @@ toggles = []           # #43 the switches: a popup (:Toggles), the RPC's toggles
 # `cargo build --release --features claude`. Even then nothing runs before
 # :ClaudeCode.
 claude = []            # #17 Claude Code's IDE integration: a WebSocket for its /ide (:ClaudeCode, :ClaudeCodeSend, its diffs)
+# Not in the default build either (child processes and threads): with
+# `--features lsp`, nothing runs before `:set lsp` (or `:lsp enable`).
+lsp = ["quickfix"]     # #143 language servers: diagnostics, going to a definition, references (:lsp, 'lsp', 'lspservers')
 
 [profile.release]
 lto = true

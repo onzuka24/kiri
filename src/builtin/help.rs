@@ -418,6 +418,15 @@ fn open(ed: &mut Editor, doc: usize, line: usize) -> Result<(), String> {
 /// first. Elsewhere it fails, as `CTRL-]` without tags does.
 pub fn follow(ed: &mut Editor) {
     let Some(doc) = doc_of(ed, ed.buf().id) else {
+        // Outside the help, with the language servers: the definition, as
+        // Neovim's `CTRL-]` with a server (#143).
+        #[cfg(feature = "lsp")]
+        if ed.set.lsp {
+            if let Err(e) = crate::builtin::lsp::definition(ed) {
+                ed.error(e);
+            }
+            return;
+        }
         ed.beeped = true;
         return;
     };

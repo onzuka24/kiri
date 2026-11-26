@@ -1,0 +1,79 @@
+# Language servers (LSP)
+
+kiri talks to language servers (rust-analyzer and others): their problems (the diagnostics) show in the sign column, and keys go to a definition or list the references. A server sees the buffers as they are now, changes not written included.
+
+The Cargo feature `lsp` brings it, and the default build leaves it out: build with `cargo install --path . --locked --features lsp`. Even then nothing runs while `'lsp'` is off (the default): no thread, no child process. In a build without it, `:lsp` fails with `E319`, the keys of this page are not there, and `'lsp'` and `'lspservers'` are taken and do nothing (so that one kirirc fits every build).
+
+With this in the kirirc, opening a Rust file starts rust-analyzer:
+
+```vim
+silent! set lsp
+```
+
+Not yet: hover, renaming, code actions, completion as you type, formatting.
+
+## Starting and settings
+
+### `'lsp'`
+
+Use the language servers. kiri only (`silent! set lsp`); off. On, a buffer of a file type that has a server in `'lspservers'` starts that server when it is shown, and the server gets the buffer (without a screen, `--embed` and `--headless`, nothing starts by itself: only the keys below start one). One server runs for each command and project root (the nearest directory up from the file with `.git`, else the file's directory). Off, every server stops. The `lsp` row of `:Toggles` turns it too.
+
+### `'lspservers'`
+
+The server of each file type, `{filetype}:{command}`, separated by `,`. kiri only; `rust:rust-analyzer`. The command runs without a shell, split at blanks. In `:set`, write a blank as `\ ` and a comma of a command as `\\,`.
+
+```vim
+silent! set lspservers=rust:rust-analyzer,python:pyright-langserver\ --stdio
+```
+
+A server's name is the file name of the command's first word (`rust-analyzer`): the name `:lsp` takes.
+
+### `:lsp`
+
+Alone, `:lsp` shows the servers running, their roots, how many files they have and what they are busy with (how far they have read the project).
+
+`:lsp enable [{name} ...]` turns `'lsp'` on and gives the current buffer to its server at once. With names, a server `:lsp disable` stopped is used again.
+
+`:lsp disable [{name} ...]`: without names, turns `'lsp'` off and stops everything; with names, stops those servers, which do not start again before `:lsp enable`.
+
+`:lsp stop [{name} ...]` stops servers (without names, the current buffer's). Its buffers stay as they are; opening another file starts it again.
+
+`:lsp restart [{name} ...]` stops and starts again. A server that would not start, or stopped by itself, does not start again before this.
+
+The subcommands are Neovim 0.12's `:lsp`'s; the names are the commands' names, not Neovim's configurations'.
+
+## Going places
+
+Each asks the server at the cursor. One answer: the cursor goes there (a jump, so `<C-o>` comes back). Several: they go into the quickfix list and its window opens. With a screen, typing goes on while the server thinks; when the answer comes, the cursor goes if kiri is in Normal mode.
+
+### `<Plug>(kiri-lsp-definition)`
+
+To the definition. Its key is `<C-]>`: in the help, it opens a topic; outside it, with `'lsp'` on, it goes to the definition (as in Neovim with a server). In a build without the help feature, `<C-]>` is a default mapping to `<Plug>(kiri-lsp-definition)`.
+
+### `grt` `<Plug>(kiri-lsp-type-definition)`
+
+To the definition of the type. `grt` is a default mapping (as in Neovim 0.12).
+
+### `gri` `<Plug>(kiri-lsp-implementation)`
+
+To the implementations. `gri` is a default mapping.
+
+### `grr` `<Plug>(kiri-lsp-references)`
+
+The references (the declaration too) into the quickfix list, its window opened, even for one. `grr` is a default mapping.
+
+## Diagnostics
+
+The problems a server finds show in the sign column on their lines: `E` (an error), `W` (a warning), `I` (information), `H` (a hint). On a line with a quickfix entry too, the more severe shows. In Normal mode, the cursor on such a line shows the most severe on the message line (when no other message is there). The diagnostics do not follow edits until the server sends them again; rust-analyzer sends the results of `cargo check` when a file is written.
+
+### `]d` `[d` `<Plug>(kiri-lsp-diagnostic-next)` `<Plug>(kiri-lsp-diagnostic-prev)`
+
+To the next (the previous) diagnostic of the current buffer, its message shown; past the end, round to the other end. A count goes that many. A jump. `]d` and `[d` are default mappings (as in Neovim 0.12).
+
+### `]D` `[D` `<Plug>(kiri-lsp-diagnostic-last)` `<Plug>(kiri-lsp-diagnostic-first)`
+
+To the last (the first) diagnostic of the current buffer. `]D` and `[D` are default mappings.
+
+### `<Plug>(kiri-lsp-diagnostics)`
+
+The diagnostics of every file a server told of (files not open too) into the quickfix list, its window opened. No default key.

@@ -40,6 +40,8 @@ pub mod imagefile;
 pub mod ime;
 #[cfg(feature = "ghostty")]
 pub mod inputline;
+#[cfg(feature = "lsp")]
+pub mod lsp;
 #[cfg(feature = "image")]
 pub mod picture;
 #[cfg(feature = "preview")]
@@ -70,6 +72,7 @@ const GATED: &[Gated] = &[
     ("help", cfg!(feature = "help"), &[("help", 1)], &[]),
     ("toggles", cfg!(feature = "toggles"), &[], &["Toggles"]),
     ("claude", cfg!(feature = "claude"), &[], &["ClaudeCode", "ClaudeCodeAdd", "ClaudeCodeSend", "ClaudeCodeDiffAccept", "ClaudeCodeDiffDeny"]),
+    ("lsp", cfg!(feature = "lsp"), &[("lsp", 3)], &[]),
     ("quickfix", cfg!(feature = "quickfix"), &[("cc", 2), ("cnext", 2), ("cNext", 2), ("cprevious", 2), ("crewind", 2), ("clist", 2), ("cfirst", 4), ("clast", 3), ("copen", 4), ("cclose", 3), ("make", 3)], &[]),
 ];
 
@@ -92,6 +95,43 @@ pub fn missing(name: &str) -> Option<String> {
 /// with their whole name (for the help's tests, #94).
 pub fn gated() -> impl Iterator<Item = (&'static str, usize)> {
     GATED.iter().flat_map(|g| g.2.iter().copied().chain(g.3.iter().map(|n| (*n, n.len()))))
+}
+
+/// `file://` and the path, with what is not plain in a URL escaped
+/// (Claude Code #17, the language servers #143).
+#[cfg(any(feature = "claude", feature = "lsp"))]
+pub(crate) fn file_url(p: &std::path::Path) -> String {
+    let mut s = String::from("file://");
+    for b in p.to_string_lossy().bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            s.push(b as char);
+        } else {
+            s.push_str(&format!("%{b:02X}"));
+        }
+    }
+    s
+}
+
+/// The path of a `file://` URL (or of a path).
+#[cfg(any(all(feature = "claude", feature = "quickfix"), feature = "lsp"))]
+pub(crate) fn url_path(u: &str) -> std::path::PathBuf {
+    let s = u.strip_prefix("file://").unwrap_or(u).as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < s.len() {
+        let hex = s.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (s[i], hex) {
+            (b'%', Some(b)) => {
+                out.push(b);
+                i += 3;
+            }
+            (c, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    std::path::PathBuf::from(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// Open `path` in another application with 'openprg' (its words, then the

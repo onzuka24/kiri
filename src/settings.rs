@@ -124,6 +124,14 @@ pub struct Settings {
     /// `/`, `c` an agent (Claude Code or a shell), `k` this kiri, `s` the
     /// status, `g` the ghost. kiri only; `cccc/kksg`.
     pub ghosttygrid: String,
+    /// The language servers (#143, `builtin::lsp`): a buffer whose
+    /// 'filetype' has one in 'lspservers' starts it. kiri only (`silent!
+    /// set …`); off. A build without the lsp feature takes it and does
+    /// nothing.
+    pub lsp: bool,
+    /// `{filetype}:{command}`, split at commas: the server of each file
+    /// type. kiri only; `rust:rust-analyzer`.
+    pub lspservers: String,
     /// The global values of the options each buffer has its own copy of:
     /// what a new buffer starts with.
     pub buf: BufOpts,
@@ -310,6 +318,8 @@ impl Default for Settings {
             imageprotocol: "auto".into(),
             helplang: helplang_default(),
             ghosttygrid: "cccc/kksg".into(),
+            lsp: false,
+            lspservers: "rust:rust-analyzer".into(),
             buf: BufOpts::default(),
             win: Default::default(),
         }
@@ -336,7 +346,7 @@ pub const ALL: &[&str] = &[
     "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks", "showagents",
     "makeprg", "errorformat", "lint", "signcolumn", "termguicolors", "imeauto", "imerestore", "imeabc", "imecmd",
     "autoread", "humor", "fogfocus", "gaslight", "brainfog", "claudelog", "explorerdotfiles", "openprg", "diagramprg", "diagramtext", "imageprotocol",
-    "helplang", "ghosttygrid",
+    "helplang", "ghosttygrid", "lsp", "lspservers",
 ];
 
 /// A set of options that `:set` arguments can be applied to.
@@ -384,6 +394,12 @@ pub trait Options {
                         #[cfg(feature = "ghostty")]
                         "ghosttygrid" => {
                             if let Err(e) = crate::builtin::grid::parse(v) {
+                                return Err(format!("E474: Invalid argument: {a} ({e})"));
+                            }
+                        }
+                        #[cfg(feature = "lsp")]
+                        "lspservers" => {
+                            if let Err(e) = crate::builtin::lsp::servers(v) {
                                 return Err(format!("E474: Invalid argument: {a} ({e})"));
                             }
                         }
@@ -494,6 +510,8 @@ impl Options for Settings {
             "imageprotocol" => ("imageprotocol", Opt::Str(&mut self.imageprotocol)),
             "helplang" | "hlg" => ("helplang", Opt::Str(&mut self.helplang)),
             "ghosttygrid" => ("ghosttygrid", Opt::Str(&mut self.ghosttygrid)),
+            "lsp" => ("lsp", Opt::Bool(&mut self.lsp)),
+            "lspservers" => ("lspservers", Opt::Str(&mut self.lspservers)),
             _ => return None,
         })
     }

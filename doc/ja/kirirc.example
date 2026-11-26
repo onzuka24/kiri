@@ -95,6 +95,13 @@ nnoremap <leader>? <Cmd>help<CR>
 " <leader>e は上のファイルのツリーと同じなので、使うならどちらかを変える
 " nmap <leader>e <Plug>(kiri-claude-send)
 " xmap <leader>e <Plug>(kiri-claude-send)
+" 言語サーバー（--features lsp でビルドした kiri だけ。下の 'lsp' をオンにする）
+" 既定のキーは Neovim と同じ <C-]> grt gri grr ]d [d。ここでは VS Code の <leader>v の割り当ても足す
+" nmap <leader>vd <Plug>(kiri-lsp-definition)
+" nmap <leader>vt <Plug>(kiri-lsp-type-definition)
+" nmap <leader>vi <Plug>(kiri-lsp-implementation)
+" nmap <leader>vr <Plug>(kiri-lsp-references)
+" nmap <leader>vq <Plug>(kiri-lsp-diagnostics)
 
 " ここから Ghostty の中で使うもの（ほかの端末ではメッセージが出るだけ）
 " 分割と入力欄を開く / 行か選択を送って実行する / Ctrl-C を送る / 素通しモード
@@ -138,6 +145,9 @@ silent! set imeauto imerestore
 " silent! set ghosttygrid=cc/kk
 " Claude Code の会話を作業ディレクトリの .kiri/claude/ に Markdown で書き出す
 " silent! set claudelog
+" 言語サーバーを使う（--features lsp。既定は Rust の rust-analyzer だけ）
+" silent! set lsp
+" silent! set lspservers=rust:rust-analyzer,python:pyright-langserver\ --stdio
 " 起動したら --listen を付けなくてもソケットで聞く（Claude Code のプラグインがつなぐ）
 " silent! Listen
 

@@ -97,6 +97,13 @@ nnoremap <leader>? <Cmd>help<CR>
 " above: to use these, change one of them
 " nmap <leader>e <Plug>(kiri-claude-send)
 " xmap <leader>e <Plug>(kiri-claude-send)
+" Language servers (only in a kiri built with --features lsp; turn 'lsp' on below).
+" The default keys are Neovim's <C-]> grt gri grr ]d [d; these add VS Code's <leader>v ones
+" nmap <leader>vd <Plug>(kiri-lsp-definition)
+" nmap <leader>vt <Plug>(kiri-lsp-type-definition)
+" nmap <leader>vi <Plug>(kiri-lsp-implementation)
+" nmap <leader>vr <Plug>(kiri-lsp-references)
+" nmap <leader>vq <Plug>(kiri-lsp-diagnostics)
 
 " From here, for Ghostty (other terminals show a message only)
 " Open the split and the input line / run the line or the selection / send Ctrl-C /
@@ -141,6 +148,9 @@ silent! set imeauto imerestore
 " silent! set ghosttygrid=cc/kk
 " Write Claude Code's conversations as Markdown into .kiri/claude/ of the working directory
 " silent! set claudelog
+" Use the language servers (--features lsp; by default only rust-analyzer for Rust)
+" silent! set lsp
+" silent! set lspservers=rust:rust-analyzer,python:pyright-langserver\ --stdio
 " Listen on a socket from the start, without --listen (Claude Code's plugin connects)
 " silent! Listen
 

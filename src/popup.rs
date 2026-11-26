@@ -146,6 +146,8 @@ impl Editor {
         crate::builtin::ghostty::take(self);
         #[cfg(feature = "claude")]
         crate::builtin::claude::take(self);
+        #[cfg(feature = "lsp")]
+        crate::builtin::lsp::take(self);
     }
 
     /// Open `p` over the windows.

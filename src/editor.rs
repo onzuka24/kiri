@@ -264,6 +264,10 @@ pub struct Editor {
     /// until `:ClaudeCode`.
     #[cfg(feature = "claude")]
     pub claude: crate::builtin::claude::Claude,
+    /// The language servers (#143, `builtin::lsp`): nothing until a buffer
+    /// needs one.
+    #[cfg(feature = "lsp")]
+    pub lsp: crate::builtin::lsp::Lsp,
 }
 
 /// A key (or `<Cmd>`) waiting in the typeahead.
@@ -420,6 +424,8 @@ impl Editor {
             help: Default::default(),
             #[cfg(feature = "claude")]
             claude: Default::default(),
+            #[cfg(feature = "lsp")]
+            lsp: Default::default(),
         }
     }
 
@@ -899,6 +905,8 @@ impl Editor {
         self.sync_other_views();
         #[cfg(feature = "quickfix")]
         self.lint_echo();
+        #[cfg(feature = "lsp")]
+        crate::builtin::lsp::echo(self);
         self.scroll_to_cursor();
         self.check_scrollbind();
         self.check_cursorbind();
@@ -947,6 +955,8 @@ impl Editor {
         crate::builtin::gaslight::written(&mut self.bufs[i]);
         #[cfg(feature = "diagram")]
         self.diagram_written(i);
+        #[cfg(feature = "lsp")]
+        crate::builtin::lsp::written(self, i);
         let dir = self.undo_dir();
         let undofile = self.set.undofile;
         let b = &mut self.bufs[i];
@@ -1076,6 +1086,10 @@ impl Editor {
         }
         #[cfg(feature = "claude")]
         if crate::builtin::claude::key(self, key) {
+            return;
+        }
+        #[cfg(feature = "lsp")]
+        if crate::builtin::lsp::key(self, key) {
             return;
         }
         self.pending.push(key);

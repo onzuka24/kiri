@@ -621,7 +621,7 @@ impl Editor {
     }
 
     /// A new list: its current entry is the first valid one.
-    fn qf_set(&mut self, entries: Vec<Entry>) {
+    pub(crate) fn qf_set(&mut self, entries: Vec<Entry>) {
         self.qf.idx = entries.iter().position(|e| e.valid).unwrap_or(0);
         self.qf.entries = entries;
         self.qf.signs = signs(&self.qf.entries);
@@ -694,7 +694,7 @@ impl Editor {
 
     /// `:copen [height]`: the window of the list, at the bottom across the
     /// whole width (10 lines high, as in Neovim); to it if it is open.
-    fn qf_open(&mut self, height: Option<usize>) -> Result<(), String> {
+    pub(crate) fn qf_open(&mut self, height: Option<usize>) -> Result<(), String> {
         let bi = match self.qf_buffer_index() {
             Some(bi) => bi,
             None => {

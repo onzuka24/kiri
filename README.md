@@ -7,7 +7,7 @@ kiri は、人と AI のエージェントが同じ画面で同時に編集す�
 - **霧にちなんだ機能**: 外で変わったファイルを知らせる gaslight、休憩の後に戻る場所を見せる brain fog、まだ読んでいない行を霧に沈める fog of war
 - **日本語を使う人のための作り**: 全角文字の幅、ひらがな・カタカナ・漢字の切れ目で止まる単語の移動、全角空白の強調、ノーマルモードに戻ったときの入力ソースの切り替え（macOS、`imeauto`）
 
-操作は Vim と同じです。キー、Ex コマンド、オプションは Vim と同じ名前で同じに動き、Neovim 0.12 の実物と同じキーを送って結果（ファイル、カーソル、レジスタ）を比べる 1530 のケースで確かめています（「[Vim との互換性の検証](#vim-との互換性の検証)」）。設定ファイルも Neovim と同じ Ex コマンドで書けます。LSP（#143）はまだなく、予定です。ほかにまだできないことは「[まだできないこと](#まだできないこと)」にあります。
+操作は Vim と同じです。キー、Ex コマンド、オプションは Vim と同じ名前で同じに動き、Neovim 0.12 の実物と同じキーを送って結果（ファイル、カーソル、レジスタ）を比べる 1530 のケースで確かめています（「[Vim との互換性の検証](#vim-との互換性の検証)」）。設定ファイルも Neovim と同じ Ex コマンドで書けます。言語サーバー（LSP、#143）は、診断と定義・参照への移動があり（`--features lsp` でビルドした kiri だけ）、ホバー、名前の変更、コードアクションはまだです。ほかにまだできないことは「[まだできないこと](#まだできないこと)」にあります。
 
 kiri は Vim / Neovim とは関係のない、独自に書いた実装です。Vim / Neovim のソースコード、ヘルプの文章、テストのファイルは使っていません。互換は、実物を外から動かして結果を比べることで確かめています。
 
@@ -80,6 +80,8 @@ Claude Code のプラグイン（下の「Claude Code のプラグインを入�
 組み込みの機能の多くは Cargo の feature で、既定のビルドにはすべて入っています（`explorer` `git` `diff` `quickfix` `gaslight` `brainfog` `fogofwar` `ime` `diagram` `preview` `image` `ghostty` `help` `toggles`。中身は [Cargo.toml](Cargo.toml)）。`cargo install --path . --locked --no-default-features` で全部を外した一番小さい kiri になり、`--no-default-features --features git,quickfix` のように要るものだけを入れられます。外した機能のコマンドは、Vim にもあるもの（`:make` など）は Vim と同じ `E319` で、kiri だけのもの（`:Git` など）はどの feature がないかを言って失敗します。オプションは `:set` で受け付けて何もしないので、同じ kirirc をどのビルドでも使えます。
 
 Claude Code の IDE 連携（`claude`。下の「できること」）は、既定のビルドに入っていません。使うときは `cargo install --path . --locked --features claude` で入れます。入れても、`:ClaudeCode` を打つまではスレッドもソケットも作りません。
+
+言語サーバー（`lsp`。下の「できること」）も、既定のビルドに入っていません。`cargo install --path . --locked --features lsp`（両方なら `--features claude,lsp`）で入れます。入れても、`'lsp'` をオンにするまではスレッドも子プロセスも作りません。
 
 ### Claude Code のプラグインを入れる
 
@@ -185,8 +187,9 @@ nmap <leader>ft <Plug>(kiri-grid-shell)
 - **分割をタブページに結びつける**: Ghostty の分割と並べたマスは、それを開いたタブページのもの。ほかのタブページ（`:tabnew`、`gt`）にいる間は、kiri の端末を Ghostty の窓いっぱいに広げて分割を隠し（中のプログラムは動き続ける）、戻ると元の並びに戻す。エージェントと話す作業場と、画面全体を使う編集の作業場を `gt` / `gT` で行き来できる（`:help :Ghostty` のページの「タブページ」）
 - **Claude の会話をプロジェクトに残す（`claudelog`）**: kirirc に `silent! set claudelog` と書くと（kiri だけのオプション、既定はオフ）、kiri のプラグインのフックが、Claude Code の会話を応答が終わるたびに `.kiri/claude/` へ Markdown で書き出す。並べたマスごとに `<並べた日時>/cell-<マス>.md`、並べていないセッションは `<日付>/session-<id>.md`。元は画面ではなく Claude Code 自身の記録で、人の指示と Claude の文章はそのまま、道具の呼び出しは 1 行。書いたファイルを kiri で開いていれば読み直し、最後の行にいれば `tail -f` のようについていく。git に入れるかは人が決める
 - **Claude Code の IDE 連携（`:ClaudeCode`、feature `claude`）**: claudecode.nvim の代わり。`--features claude` でビルドした kiri だけ。`:ClaudeCode` で `127.0.0.1` の空いているポートに WebSocket のサーバーを立て（WebSocket は自前で書いていて、crate は増えない）、自分だけが読めるロックファイル `~/.claude/ide/{ポート}.lock`（接続のときに確かめる鍵が入る）を書く。別の端末で動かした Claude Code から `/ide` でつなぐ（`:Claude` で起動したものは最初からつながる）。もう一度打つか kiri を終えると止まり、ロックファイルを消す。`:ClaudeCodeAdd {ファイル} [始め [終わり]]`、`:[範囲]ClaudeCodeSend`、`<Plug>(kiri-claude-send)`（ノーマルモードはカーソルの行、ビジュアルモードは選んだ行。既定のキーはない。[サンプル](doc/ja/kirirc.example)では `<leader>e`）で、ファイルや行を Claude に渡す。渡すのは本文ではなく `@src/editor.rs#L512-540` のような参照で、ファイルのないバッファからは渡さず、空行だけなら何も渡さない。Claude は kiri でファイルを開き、今の選択と開いているファイルを読み、保存でき、kiri は選択やカーソルが動くたびに Claude に知らせる。Claude が変更を提案すると、新しいタブページにファイルと提案を左右に並べた差分モードで開く。提案の側を書き換えてもよく、`:ClaudeCodeDiffAccept` で受け入れると Claude がファイルに書き、`:ClaudeCodeDiffDeny` かタブページを閉じると断る。Claude が kiri を道具として使う MCP のブリッジ（下の「[AI のエージェントから使う（MCP）](#ai-のエージェントから使うmcp)」）とは向きが逆で、両方を一緒に使える。詳しくは `:help :ClaudeCode`
+- **言語サーバー（`'lsp'`、feature `lsp`）**: `--features lsp` でビルドした kiri だけ。kirirc に `silent! set lsp` と書くと（kiri だけのオプション、既定はオフ）、`'lspservers'`（既定は `rust:rust-analyzer`）にサーバーのあるファイルタイプのファイルを開いたときに、そのサーバーをプロジェクト（`.git` のあるディレクトリ）ごとに起動する。サーバーは保存していない変更も含めた今の中身を見る。問題はサインの列に `E` `W` `I` `H` で出て、カーソルの行のものはメッセージの行に出る。キーは Neovim 0.12 と同じで、`<C-]>`（ヘルプの外）で定義、`grt` で型の定義、`gri` で実装へ移り（いくつもあれば quickfix）、`grr` で参照を quickfix に入れ、`]d` `[d` `]D` `[D` で診断へ移る。画面では答えを待たずに打ち続けられる。`:lsp` で動いているサーバーを見て、`:lsp enable|disable|stop|restart` で切り替える。まだないのは、ホバー、名前の変更、コードアクション、入力中の補完。詳しくは `:help :lsp`
 
-`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace deepfog showmarks showagents makeprg errorformat lint signcolumn termguicolors imeauto imerestore imeabc imecmd autoread humor fogfocus gaslight brainfog claudelog explorerdotfiles diagramprg diagramtext openprg imageprotocol scrollbind cursorbind diff foldmethod foldenable foldlevel foldignore foldminlines foldnestmax foldmarker foldcolumn`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` `deepfog` `showmarks` `showagents` `lint` `imeauto` `imerestore` `imeabc` `imecmd` `humor` `fogfocus` `gaslight` `brainfog` `claudelog` `diagramprg` `diagramtext` `openprg` `imageprotocol` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` のように書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
+`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace deepfog showmarks showagents makeprg errorformat lint signcolumn termguicolors imeauto imerestore imeabc imecmd autoread humor fogfocus gaslight brainfog claudelog explorerdotfiles diagramprg diagramtext openprg imageprotocol lsp lspservers scrollbind cursorbind diff foldmethod foldenable foldlevel foldignore foldminlines foldnestmax foldmarker foldcolumn`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` `deepfog` `showmarks` `showagents` `lint` `imeauto` `imerestore` `imeabc` `imecmd` `humor` `fogfocus` `gaslight` `brainfog` `claudelog` `diagramprg` `diagramtext` `openprg` `imageprotocol` `lsp` `lspservers` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` のように書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
 
 ## Vim との互換性の検証
 
@@ -432,7 +435,7 @@ kiri は、C（Vim）や C と Lua（Neovim）から Rust に置き換えると�
 ## まだできないこと
 
 - `linebreak` / `breakindent` / `smoothscroll`、マウス、ウィンドウの入れ替え（`Ctrl-W x` `r` `H` `J` `K` `L`）
-- プラグインと LSP、スワップファイル、`undodir` の複数指定と `.`（ファイルと同じ場所）、`:undolist`、`undolevels`（Undo ツリーは 1 万状態を超えると古い方から捨てる）
+- プラグイン、LSP のホバー・名前の変更・コードアクション・入力中の補完、スワップファイル、`undodir` の複数指定と `.`（ファイルと同じ場所）、`:undolist`、`undolevels`（Undo ツリーは 1 万状態を超えると古い方から捨てる）
 - Vim の正規表現の後方参照（`\1` をパターンの中で使う）、`\zs` / `\ze`、複数行にまたがるパターン
 - `listchars` の `extends` `precedes` `multispace`（受け付けるが描かない）。`tab:` のない `listchars` で、Neovim はタブを `^I` と表示するが、kiri は空白のまま。`list` と `eol` があり行がちょうど画面の幅で終わるとき、Neovim は `eol` のために 1 行足すが、kiri は足さない
 - タブページの `g<Tab>`（直前のタブページへ）、`:tabdo`、`showtabline` / `tabline` オプション、タブページごとの作業ディレクトリ。`:bd` で消したバッファを映していたほかのタブページのウィンドウは、閉じずに隣のバッファへ切り替える（Vim は閉じる）
