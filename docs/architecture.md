@@ -111,17 +111,21 @@ flowchart LR
         rb["render::build（描くとき）"]
         loop["run_tui（フレームの前、フォーカス）"]
         wc["wincmd（窓の端の h j k l）"]
+        rx["run_ex（Ex コマンド 1 つの終わり）"]
+        rs["resize（端末の大きさ）"]
     end
     hk --> b8["inputline::typed（素通しモード）、claude::take（画面がないとき）"]
     xk --> b9["inputline::key（入力欄の #lt;CR#gt;）"]
     nk --> b1["explorer、brainfog、quickfix、git、preview、help、image、ghostty、toggles、claude::key（visual_key からも）"]
-    fk --> b2["image::guard、help::guard、inputline::unmodified、lint_echo（quickfix）"]
+    fk --> b2["image::guard、help::guard、inputline::unmodified、ghostty::follow_tab（タブページ）、lint_echo（quickfix）"]
     wr --> b3["lint_written、gaslight::written、diagram_written"]
     sb --> b4["gaslight::entered"]
     ee --> b5["git::ex、gaslight::ex、ghostty::ex、help::ex、toggles::ex、claude::ex、builtin::missing（外した機能）"]
     rb --> b6["highlight（Palette）、fogofwar::shade、preview::doc、inputline::label"]
     loop --> b7["preview::refresh、picture::prepare、fogofwar::seen、gaslight::focus、ime、claude::after、claude::quit"]
     wc --> b10["grid::edge（Ghostty の隣のマス）"]
+    rx --> b11["image::guard、help::guard、ghostty::follow_tab"]
+    rs --> b12["ghostty::resized（ズームが逆だったか）"]
 ```
 
 `builtin::missing` は、外した機能のコマンドが打たれたときに、`E319` か「この kiri には入っていない」というエラーを返す表（`GATED`）です。

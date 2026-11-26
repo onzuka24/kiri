@@ -886,7 +886,14 @@ impl Editor {
 
     /// The terminal size changed (or was first known).
     pub fn resize(&mut self, width: usize, height: usize) {
+        #[cfg(feature = "ghostty")]
+        let before = self.screen;
         self.screen = (width.max(1), height.max(2));
+        // After the Ghostty zoom (#119): whether it went the way asked.
+        #[cfg(feature = "ghostty")]
+        if self.screen != before {
+            crate::builtin::ghostty::resized(self);
+        }
         self.relayout();
     }
 

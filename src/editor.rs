@@ -893,6 +893,9 @@ impl Editor {
         crate::builtin::help::guard(self);
         #[cfg(feature = "ghostty")]
         crate::builtin::inputline::unmodified(self);
+        // The Ghostty splits hidden away from their tab page (#119).
+        #[cfg(feature = "ghostty")]
+        crate::builtin::ghostty::follow_tab(self);
         self.sync_other_views();
         #[cfg(feature = "quickfix")]
         self.lint_echo();
@@ -3486,6 +3489,12 @@ impl Editor {
         crate::builtin::image::guard(self);
         #[cfg(feature = "help")]
         crate::builtin::help::guard(self);
+        // An Ex command from the RPC (a cell's `:tabnew`, #103) goes to
+        // another tab page with no key (#119).
+        #[cfg(feature = "ghostty")]
+        if self.undo_suspend == 0 {
+            crate::builtin::ghostty::follow_tab(self);
+        }
     }
 
     fn do_search(&mut self, text: &str, fwd: bool) {

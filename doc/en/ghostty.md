@@ -88,6 +88,16 @@ Scrolls the split 3 lines (with a count, that many) up, down (`<C-y>` `<C-e>` in
 
 Scrolls the split to the top, to the bottom (`gg` `G` in the input line).
 
+## Tab pages
+
+The Ghostty split and the grid's cells belong to the tab page they were opened in. In any other tab page (`:tabnew`, `gt`, `gT`, ...) kiri's terminal is zoomed to the whole Ghostty window and the splits are hidden (Ghostty's `toggle_split_zoom`); back in theirs, they are shown again as they were. The programs in them go on running while hidden. So a new tab page has the whole screen for editing, and `gt` / `gT` go between it and the place where you talk to the agents. This happens when a key or an Ex command is done, not for going there and back inside `:normal`.
+
+- While they are hidden, `<C-w>h` `<C-w>j` `<C-w>k` `<C-w>l` at the edge of the windows do not go to the cells
+- `:Ghostty`, `:Claude` or `<Plug>(kiri-grid-claude)` in another tab page make the splits that tab page's, shown
+- When the tab page that owns them closes, the tab page you are in owns them (when the input line's window is gone, the split closes as ever)
+- Before they close (the input line's window closed, `:GhosttyGridClose`, quitting kiri), they are shown again
+- If you zoom or unzoom with Ghostty's own key, it is the other way from what kiri thinks: after each toggle kiri looks at the size its terminal gets, and when it went the other way, toggles once more
+
 ## The grid of cells
 
 One key lays a Ghostty window out in cells (`'ghosttygrid'`): Claude Code (or shells) across the top, each with its own input line under it, kiri's editing area, the status cell and the ghost's cell. The input lines are small kiris of their own; the focus only goes to kiris, never to a program. kiri listens first if it does not yet (`:Listen`): the cells' kiris talk to it. In the kirirc:
