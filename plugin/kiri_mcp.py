@@ -356,6 +356,49 @@ TOOLS = [
         },
     },
     {
+        "name": "kiri_diagnostics",
+        "description": (
+            "The problems the language servers (rust-analyzer and others) find now in the files as they are in the editor, "
+            "unsaved changes included: errors, warnings and hints, each at file:line:column (from 1). With `path`, that file "
+            "(its server starts if it was not running); without, every file a server told of, open or not. Waits up to "
+            "`wait_seconds` for the servers to finish with the latest text (reading the project at first; rust-analyzer runs "
+            "`cargo check` after a save). Faster than a build to see whether an edit broke something. Needs kiri built with "
+            "its lsp feature and the language servers on (`'lsp'`)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Only this file. Default: every file."},
+                "wait_seconds": {"type": "number", "description": "Wait at most this long for the servers. Default: 20."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "kiri_lsp",
+        "description": (
+            "Ask the language server about a name in a file: where it is defined (`definition`), where its type is defined "
+            "(`type_definition`), its implementations (`implementation`), or every place that uses it (`references`). Give "
+            "the line (from 1) and the name as written on that line (`symbol`; `occurrence` for its 2nd, 3rd ... on the "
+            "line). Answers file:line:column (from 1) with each line's text. It reads the editor's text, unsaved changes "
+            "included, and knows the language: more exact than a text search for callers or a definition. Needs kiri built "
+            "with its lsp feature and the language servers on (`'lsp'`)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Path of the file."},
+                "line": {"type": "integer", "description": "The line the name is on, from 1."},
+                "symbol": {"type": "string", "description": "The name, as written on that line."},
+                "occurrence": {"type": "integer", "description": "Which of the name's places on the line, from 1. Default: 1."},
+                "what": {"type": "string", "enum": ["definition", "type_definition", "implementation", "references"], "description": "Default: definition."},
+                "wait_seconds": {"type": "number", "description": "Wait at most this long for the answer. Default: 20."},
+            },
+            "required": ["path", "line", "symbol"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "kiri_report",
         "description": (
             "Tell the person what you, a ghost, find now: the list replaces the one you reported before, so give all the "
@@ -389,7 +432,7 @@ TOOLS = [
 ]
 
 # The tools a ghost has (`--role ghost`, #102): those that read, and its report.
-GHOST_TOOLS = {"kiri_list_buffers", "kiri_read", "kiri_search", "kiri_agents", "kiri_wait_changes", "kiri_help", "kiri_ghosts", "kiri_report"}
+GHOST_TOOLS = {"kiri_list_buffers", "kiri_read", "kiri_search", "kiri_agents", "kiri_wait_changes", "kiri_help", "kiri_ghosts", "kiri_report", "kiri_diagnostics", "kiri_lsp"}
 
 # The fog's branch and pull request (#123).
 FOG_PR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kiri_fog_pr.py")
@@ -1461,6 +1504,72 @@ class Bridge:
             about = f" in {args['path']}" if want else ""
             out += [f"{name}{state}: {n or 'no'} problem{'' if n == 1 else 's'}{about}"] + items
         return "\n".join(out) if out else "no ghost is in this session"
+
+    # ---- the language servers (#143) ----------------------------------
+
+    def _lsp_on(self):
+        """A private kiri is this agent's own: its language servers are
+        turned on here. A shared one is the person's: it says if they are off."""
+        if not self.shared() and not getattr(self, "lsp_on", False):
+            self.kiri.call("ex", cmd="set lsp")
+            self.lsp_on = True
+
+    def kiri_diagnostics(self, args):
+        self._lsp_on()
+        params = {"path": self.path(args)} if args.get("path") else {}
+        end = time.time() + float(args.get("wait_seconds", 20))
+        # Ready twice in a row: a server starts its work (`cargo check`
+        # after a save) a moment after it is given the text.
+        streak = 0
+        while True:
+            r = self.kiri.call("lsp_diagnostics", **params)
+            streak = streak + 1 if r["ready"] else 0
+            if streak >= 2 or time.time() >= end:
+                break
+            time.sleep(0.3)
+        st = self.kiri.call("state")
+        rows = []
+        for d in r["diagnostics"]:
+            src = f" [{d['source']}]" if d.get("source") else ""
+            msg = " ".join(d["message"].split("\n"))
+            rows.append(f"{self.full(st, d['path'])}:{d['line'] + 1}:{d['col'] + 1}: {d['severity']}: {msg}{src}")
+        busy = [f"{s['name']} ({s['progress'] or 'starting' if not s['ready'] else s['progress'] or 'at work'})" for s in r["servers"] if s["busy"] or not s["ready"]]
+        about = f" in {args['path']}" if args.get("path") else ""
+        head = f"{len(rows)} problem{'' if len(rows) == 1 else 's'}{about}" if rows else f"no problems{about}"
+        if not r["ready"]:
+            head += " so far: " + (f"still at work: {', '.join(busy)}" if busy else "the server has not answered the latest text yet") + "; ask again for the newest"
+        return "\n".join([head] + rows)
+
+    def kiri_lsp(self, args):
+        self._lsp_on()
+        path = self.path(args)
+        line = int(args["line"]) - 1
+        symbol, nth = args["symbol"], int(args.get("occurrence") or 1)
+        what = args.get("what") or "definition"
+        lines = self.kiri.call("get_text", path=path)["text"].split("\n")
+        if not 0 <= line < len(lines):
+            raise ToolError(f"line {line + 1} is outside {path} ({len(lines)} lines)")
+        col = -1
+        for _ in range(nth):
+            col = lines[line].find(symbol, col + 1)
+            if col < 0:
+                raise ToolError(f"`{symbol}` is not on line {line + 1} {'' if nth == 1 else f'{nth} times '}of {path}: {lines[line]}")
+        r = self.kiri.call("lsp_request", path=path, line=line, col=col, what=what)
+        end = time.time() + float(args.get("wait_seconds", 20))
+        while True:
+            res = self.kiri.call("lsp_result", id=r["id"])
+            if res["done"]:
+                break
+            if time.time() >= end:
+                raise ToolError("the language server did not answer in time (it may still be reading the project): ask again")
+            time.sleep(0.05)
+        name = what.replace("_", " ")
+        later = " (the server is still reading the project: ask again in a moment)" if res.get("busy") else ""
+        if not res["locations"]:
+            return f"no {name} found for `{symbol}`{later}"
+        st = self.kiri.call("state")
+        rows = [f"{self.full(st, p['path'])}:{p['line'] + 1}:{p['col'] + 1}: {p['text']}" for p in res["locations"]]
+        return f"{name} of `{symbol}`{later}:\n" + "\n".join(rows)
 
     def kiri_report(self, args):
         st = self.kiri.call("state")

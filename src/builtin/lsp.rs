@@ -237,8 +237,9 @@ enum In {
     Diagnostics(String, Vec<Value>),
     /// `window/showMessage`: its type (1 an error ... 4 a log) and text.
     Show(u64, String),
-    /// What the server is busy with (`$/progress`); empty when done.
-    Progress(String),
+    /// What the server is busy with (`$/progress`), empty when done, and
+    /// whether some work is still going on.
+    Progress(String, bool),
     /// Its output ended: it stopped.
     Exit,
 }
@@ -500,7 +501,8 @@ impl Reader {
                         String::new()
                     }
                 };
-                self.tell(In::Progress(text))
+                let busy = !self.titles.is_empty();
+                self.tell(In::Progress(text, busy))
             }
             _ => true,
         }
@@ -557,6 +559,9 @@ struct Server {
     enc: Option<Enc>,
     child: Option<Child>,
     progress: String,
+    /// Some work it reported (`$/progress`) is going on: reading the
+    /// project, `cargo check`.
+    busy: bool,
 }
 
 impl Drop for Server {
@@ -579,6 +584,8 @@ struct Doc {
     /// The protocol's version: up by one each time (an undo takes the
     /// buffer's back).
     version: i64,
+    /// The server sent diagnostics after the text it has now.
+    fresh: bool,
 }
 
 /// What an answer is for.
@@ -588,6 +595,8 @@ enum Pending {
     Goto,
     /// The references, in quickfix.
     References,
+    /// The places, for the RPC's `lsp_result` (`Lsp::results`).
+    Rpc,
 }
 
 /// What the readers send the editor, with the key of their server.
@@ -604,6 +613,9 @@ pub struct Lsp {
     docs: HashMap<usize, Doc>,
     /// The requests not answered, by id: the server and what for.
     pending: HashMap<i64, (usize, Pending)>,
+    /// The answers to the RPC's `lsp_request` not fetched yet, by id: the
+    /// places (`place_json`), or what went wrong.
+    results: HashMap<i64, Result<Vec<Value>, String>>,
     next_id: i64,
     /// The diagnostics of each file (open or not), and the server's key.
     diags: HashMap<PathBuf, (usize, Vec<Diag>)>,
@@ -672,7 +684,7 @@ fn start(ed: &mut Editor, name: &str, cmd: &str, root: &Path) -> Result<usize, S
     ed.lsp.next_key += 1;
     let rd = Reader { key, to_ed, to_w: to_w.clone(), wake: ed.waker.clone(), folders, titles: HashMap::new() };
     std::thread::spawn(move || read_loop(stdout, rd));
-    ed.lsp.servers.push(Server { key, name: name.to_string(), root: root.to_path_buf(), out: to_w, enc: None, child: Some(child), progress: String::new() });
+    ed.lsp.servers.push(Server { key, name: name.to_string(), root: root.to_path_buf(), out: to_w, enc: None, child: Some(child), progress: String::new(), busy: false });
     Ok(key)
 }
 
@@ -717,7 +729,7 @@ fn attach_new(ed: &mut Editor, i: usize) -> Result<bool, String> {
     let uri = file_url(&path);
     let (id, seen) = (b.id, b.version);
     ed.lsp.send(key, Out::Open { uri: uri.clone(), lang: language_id(&ft).to_string(), version: 1, text: b.text.clone(), empty: b.empty });
-    ed.lsp.docs.insert(id, Doc { server: key, uri, path: path.clone(), seen, version: 1 });
+    ed.lsp.docs.insert(id, Doc { server: key, uri, path: path.clone(), seen, version: 1, fresh: false });
     let d = ed.lsp.diags.get(&path).map(|d| d.1.clone()).unwrap_or_default();
     if !d.is_empty() {
         ed.bufs[i].diags = d;
@@ -743,6 +755,7 @@ fn sync(ed: &mut Editor) {
         if b.version != d.seen {
             d.seen = b.version;
             d.version += 1;
+            d.fresh = false;
             tell(d.server, Out::Change { uri: d.uri.clone(), version: d.version, text: b.text.clone(), empty: b.empty });
         }
         true
@@ -818,9 +831,10 @@ fn handle(ed: &mut Editor, key: usize, m: In, bg: bool) {
                 s.enc = Some(enc);
             }
         }
-        In::Progress(t) => {
+        In::Progress(t, busy) => {
             if let Some(s) = ed.lsp.servers.iter_mut().find(|s| s.key == key) {
                 s.progress = t;
+                s.busy = busy;
             }
         }
         In::Show(kind, text) if kind <= 2 => {
@@ -831,6 +845,12 @@ fn handle(ed: &mut Editor, key: usize, m: In, bg: bool) {
         In::Diagnostics(uri, list) => diagnostics(ed, key, &uri, &list),
         In::Reply(id, res) => {
             let Some((server, what)) = ed.lsp.pending.remove(&id) else { return };
+            if what == Pending::Rpc {
+                let enc = ed.lsp.enc(server);
+                let r = res.map(|v| places_json(ed, &locations(&v), enc)).map_err(|(_, e)| e);
+                ed.lsp.results.insert(id, r);
+                return;
+            }
             match res {
                 // The text changed while the server was at it, or it gave
                 // up: nothing to say (Neovim says nothing either).
@@ -865,8 +885,9 @@ fn diagnostics(ed: &mut Editor, key: usize, uri: &str, list: &[Value]) {
     let path = url_path(uri);
     let list = diags_of(list, ed.lsp.enc(key));
     let mut changed = false;
-    for (id, d) in &ed.lsp.docs {
+    for (id, d) in &mut ed.lsp.docs {
         if d.path == path {
+            d.fresh = true;
             if let Some(b) = ed.bufs.iter_mut().find(|b| b.id == *id) {
                 changed |= b.diags.is_empty() != list.is_empty();
                 b.diags = list.clone();
@@ -896,6 +917,10 @@ fn forget(ed: &mut Editor, key: usize) {
         }
     }
     ed.lsp.diags.retain(|_, d| d.0 != key);
+    let gone: Vec<i64> = ed.lsp.pending.iter().filter(|(_, p)| p.0 == key && p.1 == Pending::Rpc).map(|(id, _)| *id).collect();
+    for id in gone {
+        ed.lsp.results.insert(id, Err("the language server stopped".into()));
+    }
     ed.lsp.pending.retain(|_, p| p.0 != key);
     ed.sync_layout();
 }
@@ -1063,6 +1088,18 @@ fn entries(ed: &Editor, locs: &[(PathBuf, usize, usize)], enc: Enc) -> Vec<Entry
         .collect()
 }
 
+/// Places as the RPC gives them: the path, the line and the column (from
+/// 0, in characters) and the line's text.
+fn places_json(ed: &Editor, locs: &[(PathBuf, usize, usize)], enc: Enc) -> Vec<Value> {
+    let mut files = HashMap::new();
+    locs.iter()
+        .map(|(p, l, u)| {
+            let text = line_of(ed, &mut files, p, *l);
+            json!({"path": p, "line": l, "col": to_chars(&text, *u, enc), "text": text.trim()})
+        })
+        .collect()
+}
+
 /// `<Plug>(kiri-lsp-definition)`, and `CTRL-]` outside the help.
 pub fn definition(ed: &mut Editor) -> Result<(), String> {
     request(ed, "textDocument/definition", Pending::Goto)
@@ -1184,6 +1221,131 @@ pub fn key(ed: &mut Editor, key: Key) -> bool {
         ed.error(e);
     }
     true
+}
+
+// ---- the RPC and Claude Code ------------------------------------------------
+
+/// A severity as a word.
+fn severity_word(kind: char) -> &'static str {
+    match kind {
+        'E' => "error",
+        'W' => "warning",
+        'I' => "info",
+        _ => "hint",
+    }
+}
+
+/// The diagnostics of every file (or of `want`), in order of path and
+/// place: the path, the line and the column (from 0, in characters).
+pub(crate) fn listed(ed: &Editor, want: Option<&Path>) -> Vec<(PathBuf, usize, usize, Diag)> {
+    let mut paths: Vec<&PathBuf> = ed.lsp.diags.keys().filter(|p| want.is_none_or(|w| same_file(w, p))).collect();
+    paths.sort();
+    let mut files = HashMap::new();
+    let mut out = Vec::new();
+    for p in paths {
+        for d in &ed.lsp.diags[p].1 {
+            let col = d.col(&line_of(ed, &mut files, p, d.line));
+            out.push((p.clone(), d.line, col, d.clone()));
+        }
+    }
+    out
+}
+
+/// The diagnostics as LSP gives them (#17's `getDiagnostics`), by file:
+/// the columns in characters.
+#[cfg(any(feature = "claude", test))]
+pub(crate) fn for_claude(ed: &Editor, want: Option<&Path>) -> Vec<(PathBuf, Value)> {
+    listed(ed, want)
+        .into_iter()
+        .map(|(p, l, c, d)| {
+            let severity = 1 + severity(d.kind).min(3);
+            let at = json!({"line": l, "character": c});
+            (p, json!({"message": d.message, "severity": severity, "range": {"start": at, "end": at}, "source": d.source}))
+        })
+        .collect()
+}
+
+/// The buffer the RPC names by `path` (opened in the background if it is
+/// not open), given to its server.
+fn rpc_doc(ed: &mut Editor, p: &Value) -> Result<usize, (i64, String)> {
+    let path = p.get("path").and_then(Value::as_str).ok_or((400, "path is required".to_string()))?;
+    let i = ed.open_background(Path::new(path)).map_err(|e| (400, e))?;
+    match attach(ed, i) {
+        Ok(true) => Ok(i),
+        Ok(false) => Err((400, format!("no language server for {path} (filetype \"{}\" is not in 'lspservers')", ed.bufs[i].opt.filetype))),
+        Err(e) => Err((503, e)),
+    }
+}
+
+/// The RPC (#143): `lsp_diagnostics` (the diagnostics now, and whether
+/// the servers are done with the latest text), `lsp_request` (ask a
+/// server about a place; answers an id at once) and `lsp_result` (its
+/// answer, once it came). None waits: an agent asks again (with a screen,
+/// the editor's thread must not stop; the bridge does the waiting).
+pub fn rpc(ed: &mut Editor, method: &str, p: &Value) -> Result<Value, (i64, String)> {
+    // Without a screen nothing else takes what the servers sent.
+    take(ed);
+    if !ed.set.lsp {
+        return Err((400, "the language servers are off in this kiri ('lsp'; :lsp enable turns them on)".into()));
+    }
+    match method {
+        "lsp_diagnostics" => {
+            let want = match p.get("path") {
+                Some(_) => {
+                    let i = rpc_doc(ed, p)?;
+                    Some(ed.lsp.docs[&ed.bufs[i].id].path.clone())
+                }
+                None => None,
+            };
+            sync(ed);
+            let lsp = &ed.lsp;
+            let docs_ready = lsp.docs.values().filter(|d| want.as_ref().is_none_or(|w| *w == d.path)).all(|d| d.fresh);
+            let servers_ready = lsp.servers.iter().all(|s| s.enc.is_some() && !s.busy);
+            let list: Vec<Value> = listed(ed, want.as_deref())
+                .into_iter()
+                .map(|(path, line, col, d)| json!({"path": path, "line": line, "col": col, "severity": severity_word(d.kind), "message": d.message, "source": d.source}))
+                .collect();
+            let servers: Vec<Value> = ed.lsp.servers.iter().map(|s| json!({"name": s.name, "root": s.root, "ready": s.enc.is_some(), "busy": s.busy, "progress": s.progress})).collect();
+            Ok(json!({"diagnostics": list, "ready": docs_ready && servers_ready, "servers": servers}))
+        }
+        "lsp_request" => {
+            let i = rpc_doc(ed, p)?;
+            let what = p.get("what").and_then(Value::as_str).unwrap_or("definition");
+            let method = match what {
+                "definition" => "textDocument/definition",
+                "type_definition" => "textDocument/typeDefinition",
+                "implementation" => "textDocument/implementation",
+                "references" => "textDocument/references",
+                w => return Err((400, format!("what: {w} is not definition, type_definition, implementation or references"))),
+            };
+            let num = |k: &str| p.get(k).and_then(Value::as_u64).map(|n| n as usize).ok_or((400, format!("{k} is required")));
+            let (line, col) = (num("line")?, num("col")?);
+            let b = &ed.bufs[i];
+            if line > b.last_line() || col > b.line_len(line) {
+                return Err((400, format!("line {line}, col {col} is outside the buffer ({} lines)", b.line_count())));
+            }
+            let text = b.line_string(line);
+            sync(ed);
+            let d = &ed.lsp.docs[&ed.bufs[i].id];
+            let (server, uri) = (d.server, d.uri.clone());
+            ed.lsp.next_id += 1;
+            let id = ed.lsp.next_id;
+            let context = if what == "references" { json!({"includeDeclaration": true}) } else { Value::Null };
+            ed.lsp.send(server, Out::Request { id, method, uri, line, col, text, context });
+            ed.lsp.pending.insert(id, (server, Pending::Rpc));
+            Ok(json!({"id": id}))
+        }
+        _ => {
+            let id = p.get("id").and_then(Value::as_i64).ok_or((400, "id is required".to_string()))?;
+            let busy = ed.lsp.servers.iter().any(|s| s.busy || s.enc.is_none());
+            match ed.lsp.results.remove(&id) {
+                Some(Ok(places)) => Ok(json!({"done": true, "locations": places, "busy": busy})),
+                Some(Err(e)) => Err((502, e)),
+                None if ed.lsp.pending.contains_key(&id) => Ok(json!({"done": false, "busy": busy})),
+                None => Err((404, format!("no request {id}"))),
+            }
+        }
+    }
 }
 
 // ---- :lsp -------------------------------------------------------------------
@@ -1457,6 +1619,57 @@ mod tests {
         assert!(e.lsp.servers.is_empty());
         e.feed_str("grr");
         assert!(e.msg.as_ref().unwrap().0.contains(":lsp enable"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Call the RPC until `done` says yes, for 5 seconds at most.
+    fn poll(e: &mut Editor, method: &str, p: &Value, done: impl Fn(&Value) -> bool) -> Value {
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            let r = rpc(e, method, p).unwrap();
+            if done(&r) {
+                return r;
+            }
+            assert!(Instant::now() < end, "not in time: {r}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn rpc_for_agents() {
+        let dir = project("rpc", "fn target() {}\nfn main() { target(); BROKEN }\n");
+        let mut e = editor(&dir, "--enc utf-16");
+        let path = dir.join("a.rs").display().to_string();
+        let p = json!({"path": path});
+        e.set.lsp = false;
+        assert_eq!(rpc(&mut e, "lsp_diagnostics", &p).unwrap_err().0, 400);
+        e.set.lsp = true;
+        // Ready once the server sent diagnostics for the text it has.
+        let r = poll(&mut e, "lsp_diagnostics", &p, |r| r["ready"] == true);
+        assert_eq!(r["diagnostics"], json!([{"path": path, "line": 1, "col": 22, "severity": "error", "message": "broken here\nsecond line", "source": "fake"}]));
+        // Changed: not ready until the server saw it.
+        e.exec_ex("2s/BROKEN/ODD/").unwrap();
+        assert_eq!(rpc(&mut e, "lsp_diagnostics", &p).unwrap()["ready"], false);
+        let r = poll(&mut e, "lsp_diagnostics", &json!({}), |r| r["ready"] == true);
+        assert_eq!(r["diagnostics"][0]["severity"], "warning");
+        assert_eq!(r["servers"][0]["name"], "python3");
+        // As #17's getDiagnostics has them.
+        let c = for_claude(&e, Some(&dir.join("a.rs")));
+        assert_eq!(c[0].1["severity"], 2);
+        assert_eq!(c[0].1["range"]["start"], json!({"line": 1, "character": 22}));
+        // A request answers an id; its answer is fetched once.
+        let q = json!({"path": path, "line": 0, "col": 3, "what": "references"});
+        let id = rpc(&mut e, "lsp_request", &q).unwrap()["id"].as_i64().unwrap();
+        let r = poll(&mut e, "lsp_result", &json!({"id": id}), |r| r["done"] == true);
+        assert_eq!(r["locations"], json!([{"path": path, "line": 0, "col": 3, "text": "fn target() {}"}, {"path": path, "line": 1, "col": 12, "text": "fn main() { target(); ODD }"}]));
+        assert_eq!(rpc(&mut e, "lsp_result", &json!({"id": id})).unwrap_err().0, 404);
+        // Nothing is rounded: a place outside the buffer is refused.
+        assert_eq!(rpc(&mut e, "lsp_request", &json!({"path": path, "line": 9, "col": 0})).unwrap_err().0, 400);
+        assert_eq!(rpc(&mut e, "lsp_request", &json!({"path": path, "line": 0, "col": 0, "what": "hover"})).unwrap_err().0, 400);
+        // A file of a type without a server.
+        std::fs::write(dir.join("b.txt"), "x\n").unwrap();
+        let r = rpc(&mut e, "lsp_diagnostics", &json!({"path": dir.join("b.txt")}));
+        assert!(r.unwrap_err().1.contains("'lspservers'"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

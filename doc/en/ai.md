@@ -220,6 +220,14 @@ the Ex `command` that shows them (run it with `rpc-ex`). A count that moves
 sends `toggled` too, with its name in `changed`. `outside` reads no disk: it
 counts what kiri found when it last looked.
 
+### `rpc-lsp_diagnostics`
+
+The diagnostics the language servers tell now ([lsp.md](lsp.md); only in a build with the feature `lsp`, and with `'lsp'` on: off, 400). With `path`, that file goes to its server (opened in the background if it is not open) and only its diagnostics come; without, those of every file a server told of, open or not. Each has `path`, `line` and `col` (from 0, in characters), `severity` (`error`, `warning`, `info`, `hint`), `message` and `source`. `ready` says whether every server is ready and idle (no `$/progress` work going on) and has sent diagnostics for the latest text of the files given to it. `servers` lists the servers running: `name`, `root`, `ready`, `busy`, `progress`. It answers at once: for the newest results, ask again until `ready`.
+
+### `rpc-lsp_request` `rpc-lsp_result`
+
+`lsp_request` asks the server about `line` and `col` of `path` (from 0, in characters; outside the buffer, 400): `what` is `definition` (the default), `type_definition`, `implementation` or `references`. It answers an `id` at once. Given that `id`, `lsp_result` answers `done: false` while the answer has not come, else `done: true` and `locations` (each `path`, `line`, `col` and the line's `text`), and forgets it (the same `id` again is 404). An error of the server is 502. `busy` says whether a server is still getting ready or at work: an empty answer then may change if asked again later.
+
 ## The MCP tools
 
 `plugin/kiri_mcp.py` is a bridge between an MCP client (Claude Code) and
@@ -327,6 +335,14 @@ A ghost's only (a bridge started with `--role ghost`, or `KIRI_ROLE=ghost`):
 replace the list of problems the ghost tells of now (`rpc-report`), the
 whole list each time. A ghost's bridge offers only the tools that read, and
 this one.
+
+### `kiri_diagnostics`
+
+The problems the language servers find now, as `file:line:column: severity: text [source]` (lines and columns from 1), in the text as it is in the editor, unsaved changes included. With `path`, only that file, whose server starts if it is not running. Waits up to `wait_seconds` (20 by default) for the servers to be done with the latest text, and says so when it could not wait that long. In a kiri the bridge started for itself, it turns `'lsp'` on; in a shared kiri where it is off, it fails until the person turns it on (`:lsp enable`). Ghosts have it too.
+
+### `kiri_lsp`
+
+Asks the language server about a name in a file: its definition (`definition`, the default), the definition of its type (`type_definition`), its implementations (`implementation`) or every place that uses it (`references`). The place is the line (`line`, from 1) and the name as written on it (`symbol`; `occurrence` for its 2nd, 3rd ... on the line). The answer lists `file:line:column: the line`. It answers for the text with its unsaved changes, so it is more exact than a text search, for callers for one.
 
 ## Ghosts
 

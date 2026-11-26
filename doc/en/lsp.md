@@ -12,6 +12,10 @@ silent! set lsp
 
 Not yet: hover, renaming, code actions, completion as you type, formatting.
 
+## For agents
+
+AI agents can ask the same servers: the MCP tools `kiri_diagnostics` (the diagnostics now, waiting for the servers to be done with the latest text) and `kiri_lsp` (the definition, the type's definition, the implementations or the references of a name given by its line), and the RPC's `lsp_diagnostics`, `lsp_request` and `lsp_result` ([ai.md](ai.md)). All answer for the text with its unsaved changes, so an agent learns what its edit broke without waiting for a build. The `getDiagnostics` of Claude Code's IDE integration ([ide.md](ide.md)) gives these diagnostics too, with the quickfix list's. In a shared kiri with `'lsp'` off, agents do not turn it on: they fail until the person does (`:lsp enable`). A kiri an agent started for itself gets it turned on.
+
 ## Starting and settings
 
 ### `'lsp'`

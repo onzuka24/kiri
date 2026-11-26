@@ -68,7 +68,7 @@ check("initialize", (r["result"]["protocolVersion"], r["result"]["serverInfo"]["
 check("initialized is a notification", c.send("notifications/initialized", notify=True), None)
 check("ping", c.send("ping")["result"], {})
 tools = c.send("tools/list")["result"]["tools"]
-check("tools/list", [t["name"] for t in tools], ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_search", "kiri_write", "kiri_save", "kiri_commit", "kiri_agents", "kiri_fog", "kiri_wait_changes", "kiri_help", "kiri_ghosts"])
+check("tools/list", [t["name"] for t in tools], ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_search", "kiri_write", "kiri_save", "kiri_commit", "kiri_agents", "kiri_fog", "kiri_wait_changes", "kiri_help", "kiri_ghosts", "kiri_diagnostics", "kiri_lsp"])
 check("every tool has a schema", all(t["inputSchema"]["type"] == "object" and t["description"] for t in tools), True)
 check("unknown method", c.send("nope")["error"]["code"], -32601)
 check("unknown tool", c.send("tools/call", {"name": "rm", "arguments": {}})["error"]["code"], -32602)
@@ -159,7 +159,34 @@ check("help: a topic", (text.startswith("### ") and "'helplang'" in text.splitli
 check("help: in Japanese", c.tool("kiri_help", topic="'helplang'", lang="ja")[0] != text, True)
 check("help: several", "topics match" in c.tool("kiri_help", topic="help")[0], True)
 check("help: none", c.tool("kiri_help", topic="no-such-topic-anywhere")[1], True)
+# The language servers (#143): a build without them says so. With them, a
+# private kiri turns 'lsp' on itself; the server is the tests' own.
+text, err = c.tool("kiri_diagnostics", wait_seconds=0)
 c.close()
+if "not in this build" in text:
+    check("lsp: not in this build", err, True)
+    print("(kiri is built without lsp: the language server tools are not tried)")
+else:
+    fake = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests", "fake_lsp.py")
+    rc = os.path.join(work, "lsp.rc")
+    open(rc, "w").write(f"set lspservers=rust:{sys.executable}\\ {fake}\n")
+    # --embed reads no kirirc: `-u` gives it one.
+    wrap = os.path.join(work, "kiri-u")
+    open(wrap, "w").write(f"#!/bin/sh\nexec '{KIRI}' -u '{rc}' \"$@\"\n")
+    os.chmod(wrap, 0o755)
+    os.makedirs("lsp/.git")
+    open("lsp/a.rs", "w").write("fn target() {}\nfn main() { target(); BROKEN }\n")
+    a = os.path.realpath("lsp/a.rs")
+    l = Client("--embed", wrap)
+    l.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
+    text, err = l.tool("kiri_diagnostics", path="lsp/a.rs")
+    check("lsp: diagnostics", (err, text.splitlines()), (False, ["1 problem in lsp/a.rs", f"{a}:2:23: error: broken here second line [fake]"]))
+    text, err = l.tool("kiri_lsp", path="lsp/a.rs", line=2, symbol="target", what="references")
+    check("lsp: references", (err, text.splitlines()), (False, ["references of `target`:", f"{a}:1:4: fn target() {{}}", f"{a}:2:13: fn main() {{ target(); BROKEN }}"]))
+    check("lsp: definition", l.tool("kiri_lsp", path="lsp/a.rs", line=2, symbol="target")[0].splitlines(), ["definition of `target`:", f"{a}:1:4: fn target() {{}}"])
+    check("lsp: none", l.tool("kiri_lsp", path="lsp/a.rs", line=2, symbol="BROKEN")[0], "no definition found for `BROKEN`")
+    check("lsp: a name not on the line", l.tool("kiri_lsp", path="lsp/a.rs", line=1, symbol="main")[1], True)
+    l.close()
 
 # ---- 2. two agents in one session that has a screen ----------------------
 open("s.py", "w").write("alpha = 1\nbeta = 2\ngamma = 3\n")
@@ -247,7 +274,7 @@ g = Client("--socket", "k.sock", env=dict(os.environ, KIRI_ROLE="ghost"))
 r = g.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
 check("ghost: told it is one", "You are a ghost" in r["result"]["instructions"], True)
 check("ghost: its tools", sorted(t["name"] for t in g.send("tools/list")["result"]["tools"]),
-      ["kiri_agents", "kiri_ghosts", "kiri_help", "kiri_list_buffers", "kiri_read", "kiri_report", "kiri_search", "kiri_wait_changes"])
+      ["kiri_agents", "kiri_diagnostics", "kiri_ghosts", "kiri_help", "kiri_list_buffers", "kiri_lsp", "kiri_read", "kiri_report", "kiri_search", "kiri_wait_changes"])
 check("ghost: no kiri_report for an agent", "kiri_report" in [t["name"] for t in a.send("tools/list")["result"]["tools"]], False)
 check("ghost: reads", g.tool("kiri_read", path="s.py")[0].splitlines()[0], "     1\talpha = 10")
 check("kiri_ghosts: a ghost that found nothing yet", a.tool("kiri_ghosts")[0], f"ghost-{g.p.pid}: no problems")

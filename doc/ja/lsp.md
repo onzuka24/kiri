@@ -12,6 +12,10 @@ silent! set lsp
 
 まだないもの: ホバー、名前の変更、コードアクション、入力中の補完、整形。
 
+## エージェントから使う
+
+AI のエージェントも同じサーバーに聞ける。MCP の道具の `kiri_diagnostics`（今の診断。サーバーが最新の中身を見終えるまで待つ）と `kiri_lsp`（行と名前で示した所の定義、型の定義、実装、参照）、RPC の `lsp_diagnostics`、`lsp_request`、`lsp_result`（[ai.md](ai.md)）。どれも保存していない変更を含めた中身について答えるので、エージェントはビルドを待たずに、自分の編集で何が壊れたかを知れる。Claude Code の IDE 連携（[ide.md](ide.md)）の `getDiagnostics` も、quickfix の一覧に加えてこの診断を返す。共有の kiri で `'lsp'` がオフなら、エージェントは自分でオンにせず、人が `:lsp enable` で入れるまで失敗する（エージェントが自分で起動した kiri ではオンにする）。
+
 ## 起動と設定
 
 ### `'lsp'`

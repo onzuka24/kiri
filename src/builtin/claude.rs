@@ -299,7 +299,7 @@ fn tools() -> Value {
         tool("getLatestSelection", "The last selection that was not empty", &[], &[]),
         tool("getOpenEditors", "The files open in kiri", &[], &[]),
         tool("getWorkspaceFolders", "kiri's working directory", &[], &[]),
-        tool("getDiagnostics", "Problems found in the files (kiri's quickfix list)", &[("uri", "string", "file:// URL of one file")], &[]),
+        tool("getDiagnostics", "Problems found in the files (kiri's quickfix list, and the language servers' diagnostics)", &[("uri", "string", "file:// URL of one file")], &[]),
         tool("checkDocumentDirty", "Whether the buffer of a file has changes not written", &[file], &["filePath"]),
         tool("saveDocument", "Write the buffer of a file", &[file], &["filePath"]),
         tool("close_tab", "Close a diff by its name", &[("tab_name", "string", "Name of the diff")], &["tab_name"]),
@@ -478,6 +478,14 @@ fn diagnostics(ed: &Editor, uri: Option<&str>) -> Value {
         };
         let (l, c) = (e.line.saturating_sub(1), e.col.saturating_sub(1));
         let d = json!({"message": e.text, "severity": severity, "range": {"start": {"line": l, "character": c}, "end": {"line": l, "character": c}}, "source": "kiri"});
+        match files.iter_mut().find(|(f, _)| *f == p) {
+            Some((_, ds)) => ds.push(d),
+            None => files.push((p, vec![d])),
+        }
+    }
+    // And the language servers' (#143).
+    #[cfg(feature = "lsp")]
+    for (p, d) in crate::builtin::lsp::for_claude(ed, want.as_deref()) {
         match files.iter_mut().find(|(f, _)| *f == p) {
             Some((_, ds)) => ds.push(d),
             None => files.push((p, vec![d])),
