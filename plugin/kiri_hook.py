@@ -46,8 +46,9 @@ is new is added; then kiri is told the file (`log`), to read it again if
 it is open.
 
 At SessionStart, in a repository where kiri keeps its files
-(`<git dir>/kiri/`, the fog's pull requests, #123), the branch is brought
-up to its upstream when a pull request was merged (#133): `kiri_fog_pr.py
+(`<git dir>/kiri/`, the pull requests, #123), the checkout is put where it
+belongs (#133, #145: back on the default branch when the branch's pull
+request was merged, up to the upstream when it has more): `kiri_fog_pr.py
 sync --log` runs in the background, as `git fetch` may take longer than
 the hook's time.
 """

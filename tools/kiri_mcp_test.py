@@ -322,7 +322,7 @@ def git(*args):
 os.mkdir("repo"); os.chdir("repo")
 SRC = "def one():\n    return 1\n\n\ndef two():\n    x = 2\n    return x\n\n\ndef three():\n    return 3\n"
 open("f.py", "w").write(SRC)
-git("init", "-q"); git("add", "f.py"); git("commit", "-q", "-m", "start")
+git("init", "-q", "-b", "main"); git("add", "f.py"); git("commit", "-q", "-m", "start")
 pid, fd = pty.fork()
 if pid == 0:
     os.environ["TERM"] = "xterm"; os.execv(KIRI, [KIRI, "--clean", "--listen", "k.sock", "f.py"])
@@ -415,9 +415,10 @@ a.tool("kiri_insert", path="notes.txt", line=2, text="more"); a.tool("kiri_repla
 check("commit one file of two", a.tool("kiri_commit", message="A: notes", paths=["notes.txt"])[1], False)
 check("the other is still to commit", (git("show", "--format=", "--name-only", "HEAD").split(), a.tool("kiri_commit", message="A: eleven")[1]), (["notes.txt"], False))
 a.close(); b.close()
-# With a remote (#141): every agent's commits go on one branch that kiri
-# keeps for the editor, pushed, with one draft pull request; the local HEAD,
-# index and working tree stay. A stand-in `gh` records what it is asked.
+# With a remote (#141, #145): every agent's commits go on the branch checked
+# out (on main, a new one made there first), pushed, with one draft pull
+# request; HEAD and the index move with them, the working tree's files do
+# not. A stand-in `gh` records what it is asked.
 remote3 = os.path.join(work, "remote3.git")
 subprocess.run(["git", "init", "-q", "--bare", "-b", "main", remote3])
 git("remote", "add", "origin", remote3); git("push", "-q", "origin", "HEAD:refs/heads/main"); git("fetch", "-q", "origin")
@@ -448,17 +449,20 @@ head0 = git("rev-parse", "HEAD")
 p, q = Client("--socket", "k.sock", "--name", "p"), Client("--socket", "k.sock", "--name", "q")
 p.tool("kiri_replace", path="g.py", old_text="return 2", new_text="return 22")
 q.tool("kiri_replace", path="g.py", old_text="def h():", new_text="def h():  # q")
+g0 = git("show", "HEAD:g.py")
 text, err = p.tool("kiri_commit", message="P: twenty-two\n\nWhy P did it.", body="P's part. Closes #1.")
-branch = json.load(open(os.path.join(".git", "kiri", "pr", "shared.json")))["branch"]
-check("a commit on the shared branch of the remote", (err, f"on {branch} and pushed it" in text, "Opened the shared draft pull request https://github.com/example/repo/pull/9" in text, branch.startswith("kiri/")), (False, True, True, True))
+branch = git("branch", "--show-current").strip()
+check("a commit on a new branch, checked out", (err, f"on {branch} and pushed it; HEAD is on it" in text, "Opened the shared draft pull request https://github.com/example/repo/pull/9" in text, branch.startswith("kiri/")), (False, True, True, True))
 tip = git("ls-remote", remote3, f"refs/heads/{branch}").split()[0]
-check("on the base, with P's change only", (git("rev-parse", f"{tip}^").strip(), git("show", f"{tip}:g.py")), (head0.strip(), git("show", "HEAD:g.py").replace("return 2\n", "return 22\n")))
-check("the local HEAD and index stay", (git("rev-parse", "HEAD"), git("diff", "--cached", "--name-only")), (head0, ""))
+check("on the base, with P's change only", (git("rev-parse", f"{tip}^").strip(), git("show", f"{tip}:g.py")), (head0.strip(), g0.replace("return 2\n", "return 22\n")))
+check("HEAD and the index are on it", (git("rev-parse", "HEAD").strip(), git("diff", "--cached", "--name-only"), git("rev-parse", "--abbrev-ref", "@{upstream}").strip()), (tip, "", f"origin/{branch}"))
+check("only Q's change is left in the working tree", [l for l in git("diff").splitlines() if l[:1] in "+-" and l[:3] not in ("+++", "---")], ["-def h():", "+def h():  # q"])
 create = [c for c in gh3() if c["args"][:2] == ["pr", "create"]]
 check("one draft pull request, with P's part", (len(create), create[0]["args"][2], "### p: P: twenty-two\n\nP's part. Closes #1." in create[0]["body"]), (1, "--draft", True))
 text, err = q.tool("kiri_commit", message="Q: a note on h")
 tip2 = git("ls-remote", remote3, f"refs/heads/{branch}").split()[0]
-check("Q's commit goes on the same branch, on P's", (err, git("rev-parse", f"{tip2}^").strip(), "The shared pull request https://github.com/example/repo/pull/9 has your part" in text), (False, tip, True))
+check("Q's commit goes on the same branch, on P's", (err, git("rev-parse", f"{tip2}^").strip(), "The shared pull request https://github.com/example/repo/pull/9 has your part" in text, git("rev-parse", "HEAD").strip()), (False, tip, True, tip2))
+check("nothing left to commit", git("status", "--porcelain", "--untracked-files=no"), "")
 check("Q's commit has Q's change only", [l for l in git("show", "--format=", tip2).splitlines() if l[:1] in "+-" and l[:3] not in ("+++", "---")], ["-def h():", "+def h():  # q"])
 edit = [c for c in gh3() if c["args"][:2] == ["pr", "edit"]][-1]
 check("the description has both parts", ("### p: P: twenty-two" in edit["body"], "### q: Q: a note on h\n\n(no more said)" in edit["body"], len([c for c in gh3() if c["args"][:2] == ["pr", "create"]])), (True, True, 1))
@@ -468,9 +472,9 @@ json.dump(prs, open(os.path.join(work, "gh3.log.prs"), "w"))
 subprocess.run(["git", "-C", remote3, "update-ref", "refs/heads/main", tip2])   # as GitHub merges it
 p.tool("kiri_replace", path="g.py", old_text="return 22", new_text="return 23")
 text, err = p.tool("kiri_commit", message="P: twenty-three")
-branch2 = json.load(open(os.path.join(".git", "kiri", "pr", "shared.json")))["branch"]
-check("once it is merged, a new branch and pull request", (err, "pull/10" in text, git("ls-remote", remote3, f"refs/heads/{branch2}") != ""), (False, True, True))
-check("HEAD still stays", git("rev-parse", "HEAD"), head0)
+branch2 = git("branch", "--show-current").strip()
+check("once it is merged, a new branch and pull request", (err, "pull/10" in text, branch2 != branch, git("ls-remote", remote3, f"refs/heads/{branch2}") != ""), (False, True, True, True))
+check("from main as merged, and the merged branch is gone here", (git("rev-parse", "HEAD^").strip(), git("rev-parse", "main").strip(), git("branch", "--list", branch), "was merged; on main" in text), (tip2, tip2, "", True))
 p.close(); q.close()
 os.write(fd, b":qa!\r")
 for _ in range(50):

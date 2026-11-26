@@ -279,15 +279,18 @@ on top of someone else's uncommitted change is refused (`wait_seconds` waits
 for their commit). Not offered in the deep fog.
 
 On a shared kiri (`--listen`), in a repository with an `origin` remote, the
-commit goes not on the local `HEAD` but on the one branch all the agents of
-the editor use (`kiri/<date>`, kept in `.git/kiri/pr/shared.json`), which is
-pushed, with one draft pull request for it. Each agent's commits stay its
-own, and each adds its part to the description (`.git/kiri/pr/<branch>.md`:
-what `body` says, else the message after its first line). The local `HEAD`,
-index, checkout and working tree stay as they are. Once the pull request is
-merged or closed, the next commit starts a new branch. On a kiri of your own
-(`--embed`), in a repository with no remote, or with the bridge's
-`--commit-head`, it goes on `HEAD` as before.
+commit goes on the `HEAD` of the branch checked out, which is pushed, with
+one draft pull request for it (#141, #145). On the default branch (`main`,
+say), a `kiri/<date>` branch is made from the same commit first and checked
+out (no file changes); on any other branch, the commit goes on that branch.
+Each agent's commits stay its own, and each adds its part to the
+description (`.git/kiri/pr/<branch>.md`: what `body` says, else the message
+after its first line). `HEAD` and the index move with the commit, so what
+is committed no longer shows as a change in the working tree. `sync` runs
+first: once the pull request is merged, it goes back to the default branch,
+and the commit starts a new branch. On a kiri of your own (`--embed`), in a
+repository with no remote, or with the bridge's `--commit-head`, it goes on
+the `HEAD` of the branch checked out, with no push and no pull request.
 
 ### `kiri_fog`
 

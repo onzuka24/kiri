@@ -990,18 +990,26 @@ class Bridge:
             if rel.startswith(".."):
                 raise ToolError(f"{p} is outside the repository {root}: commit it separately with `paths`")
             rels[p] = rel
-        # On a shared editor (#141): onto the branch of the remote that all the
-        # agents share, not the local HEAD, which stays where it is with the
-        # index and the working tree.
+        # On a shared editor (#141, #145): onto the branch checked out (on
+        # the remote's default branch, a new one made there), pushed, with
+        # its draft pull request; under a lock, so that the agents' commits
+        # go on one after another.
         shared = (not self.commit_head and self.shared()
                   and self._git(root, "remote", "get-url", "origin", check=False).returncode == 0)   # a repository with no remote: HEAD
-        target = self._shared_target(root) if shared else None
+        if not shared:
+            return self._commit(root, mine, rels, args, message, note, None)
+        with self._pr_lock(root) as d:
+            return self._commit(root, mine, rels, args, message, note, self._shared_target(root, d))
+
+    def _commit(self, root, mine, rels, args, message, note, target):
+        """kiri_commit's commit, on HEAD; pushed, with its part in the draft
+        pull request, when there is a `target` (a shared editor)."""
         # A change of mine that sits on someone else's uncommitted change has
         # to wait for their commit: keep trying for `wait_seconds`.
         deadline = time.time() + float(args.get("wait_seconds") or 0)
         races = 0
         while True:
-            head = self._branch_parent(root, target) if target else self._git(root, "rev-parse", "HEAD").stdout.decode().strip()
+            head = self._git(root, "rev-parse", "HEAD").stdout.decode().strip()
             files, problems = {}, []
             for p, hunks in mine.items():
                 rel = rels[p]
@@ -1060,21 +1068,16 @@ class Bridge:
             commit = self._git(root, "commit-tree", tree, "-p", head, "-m", message).stdout.decode().strip()
             if target:
                 if self._git(root, "push", "-q", target["remote"], f"{commit}:refs/heads/{target['branch']}", check=False).returncode:
-                    races += 1   # pushed to meanwhile: do it again on what is there now
+                    races += 1   # the remote has more of the branch: up to it, and again on that
                     if races > 5:
-                        raise ToolError(f"could not push to {target['branch']}: it kept moving, or the remote refused. Nothing was changed here")
+                        raise ToolError(f"could not push to {target['branch']}: it kept moving, or the remote refused. Nothing was committed")
+                    fp = self._fog_pr_module()
+                    fp.sync_first(fp.Repo(root))
                     continue
-                self._forget(mine)
-                for p in mine:
-                    try:
-                        self.kiri.call("save", path=p)
-                    except ToolError:
-                        pass
-                pr = self._draft_pr(root, target, message, args.get("body"))
-                return (f"committed {commit[:9]} ({message.splitlines()[0]}) on {target['branch']} and pushed it: your changes to "
-                        f"{', '.join(sorted(files))}. {pr} Changes by others stay uncommitted; the local HEAD and working tree are as "
-                        f"they were.{note}")
             if self._git(root, "update-ref", "HEAD", commit, head, check=False).returncode:
+                if target:
+                    raise ToolError(f"{commit[:9]} was pushed to {target['branch']}, but HEAD moved here meanwhile (a commit made by "
+                                    f"hand?), so HEAD is not on it: look at `git log`, then `python3 {FOG_PR} sync`")
                 races += 1  # someone committed in between: do it again on their commit
                 if races > 20:
                     raise ToolError("could not commit: HEAD kept moving (others are committing). Try again")
@@ -1090,6 +1093,13 @@ class Bridge:
                     self.kiri.call("save", path=p)
                 except ToolError:
                     pass
+            if target:
+                fp = self._fog_pr_module()
+                fp.track(fp.Repo(root), target["remote"], target["branch"])
+                pr = self._draft_pr_locked(root, target, message, args.get("body"))
+                synced = f" (First: {target['synced']}.)" if target.get("synced") else ""
+                return (f"committed {commit[:9]} ({message.splitlines()[0]}) on {target['branch']} and pushed it; HEAD is on it: your "
+                        f"changes to {', '.join(sorted(files))}. {pr} Changes by others stay uncommitted.{synced}{note}")
             return f"committed {commit[:9]} ({message.splitlines()[0]}): your changes to {', '.join(sorted(files))}. Changes by others stay uncommitted.{note}"
 
     def _forget(self, mine):
@@ -1103,14 +1113,28 @@ class Bridge:
         except (OSError, subprocess.SubprocessError) as e:
             return subprocess.CompletedProcess(a, 1, "", str(e))
 
-    def _shared_target(self, root):
-        """The branch all the agents on this editor commit to (#141), kept in
-        `<git dir>/kiri/pr/shared.json`: the one there while its pull
-        request is open (or not opened yet), else a new `kiri/<date>` on the
-        remote's default branch. Chosen under a lock, so that two agents
-        committing at once do not make two."""
-        with self._pr_lock(root) as d:
-            return self._shared_target_locked(root, d)
+    @staticmethod
+    def _fog_pr_module():
+        """plugin/kiri_fog_pr.py, next to the bridge (#123, #145)."""
+        sys.path.insert(0, os.path.dirname(FOG_PR))
+        try:
+            import kiri_fog_pr
+        finally:
+            sys.path.pop(0)
+        return kiri_fog_pr
+
+    def _shared_target(self, root, d):
+        """The branch to commit on (#141, #145): the one checked out, after
+        `sync` (which also leaves a merged one for the default branch). On
+        the remote's default branch, a new `kiri/<date>` is made there and
+        checked out (the same commit: no file changes)."""
+        fp = self._fog_pr_module()
+        try:
+            branch, base, remote, said = fp.branch_for(fp.Repo(root), "kiri/")
+        except fp.Fail as e:
+            raise ToolError(f"Nothing was committed: {e}")
+        return {"remote": remote, "base": base, "branch": branch, "synced": said,
+                "draft": os.path.join(d, branch.replace("/", "%") + ".md")}
 
     @contextlib.contextmanager
     def _pr_lock(self, root):
@@ -1123,62 +1147,17 @@ class Bridge:
             fcntl.flock(lock, fcntl.LOCK_EX)
             yield d
 
-    def _shared_target_locked(self, root, d):
-        state = os.path.join(d, "shared.json")
-        try:
-            with open(state) as f:
-                t = json.load(f)
-        except (OSError, ValueError):
-            t = None
-        if t:
-            view = self._gh(root, "pr", "view", t["branch"], "--json", "url,state")
-            try:
-                pr = json.loads(view.stdout) if view.returncode == 0 else None
-            except ValueError:
-                pr = None
-            if pr and pr.get("state") != "OPEN":
-                t = None   # merged or closed: the next work goes on a new branch
-        if not t:
-            remote = "origin"
-            got = self._git(root, "symbolic-ref", "--short", f"refs/remotes/{remote}/HEAD", check=False).stdout.decode().strip()
-            name = time.strftime("kiri/%Y%m%d-%H%M%S")
-            branch, n = name, 1
-            while self._git(root, "ls-remote", "--exit-code", "--heads", remote, f"refs/heads/{branch}", check=False).returncode == 0:
-                n += 1
-                branch = f"{name}-{n}"
-            t = {"remote": remote, "base": got.split("/", 1)[1] if "/" in got else "main", "branch": branch}
-            with open(state, "w") as f:
-                json.dump(t, f, indent=1)
-        t["draft"] = os.path.join(d, t["branch"].replace("/", "%") + ".md")
-        return t
-
-    def _branch_parent(self, root, t):
-        """The commit to put mine on: the branch's tip on the remote, or the
-        base's for a new branch (fetched now)."""
-        r, base, branch = t["remote"], t["base"], t["branch"]
-        self._git(root, "fetch", "-q", r, f"+refs/heads/{base}:refs/remotes/{r}/{base}")
-        if self._git(root, "ls-remote", "--exit-code", "--heads", r, f"refs/heads/{branch}", check=False).returncode == 0:
-            self._git(root, "fetch", "-q", r, f"+refs/heads/{branch}:refs/remotes/{r}/{branch}")
-            return self._git(root, "rev-parse", f"refs/remotes/{r}/{branch}").stdout.decode().strip()
-        return self._git(root, "rev-parse", f"refs/remotes/{r}/{base}").stdout.decode().strip()
-
-    def _draft_pr(self, root, t, message, body):
-        """Add this commit's part to the shared branch's description (a file
-        outside the working tree, as the fog's, #123, which the agents may
-        edit through kiri too), and open the draft pull request if there is
-        none or put the description on it; what to say of it."""
-        with self._pr_lock(root):
-            return self._draft_pr_locked(root, t, message, body)
-
     def _draft_pr_locked(self, root, t, message, body):
+        """Add this commit's part to the branch's description (a file outside
+        the working tree, as the fog's, #123, which the agents may edit
+        through kiri too), and open the draft pull request if there is none
+        or put the description on it; what to say of it. Under `_pr_lock`."""
         end = "<!-- parts end: add yours above this line -->"
         try:
             with open(t["draft"]) as f:
                 text = f.read()
         except OSError:
-            text = ("<!-- kiri (#141): the agents on one editor commit to this one branch, each its own changes (kiri_commit), "
-                    "and each commit adds its part below. The person writes the summary and the title before it is ready. -->\n\n"
-                    "## Summary\n\n(to write before it is ready)\n\n## Parts\n\n" + end + "\n")
+            text = self._fog_pr_module().TEMPLATE
         first, _, rest = message.partition("\n")
         part = f"### {self.name or f'agent-{os.getpid()}'}: {first}\n\n{(body or rest).strip() or '(no more said)'}\n\n"
         text = text.replace(end, part + end) if end in text else text.rstrip("\n") + "\n\n" + part

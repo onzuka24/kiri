@@ -1,51 +1,58 @@
 #!/usr/bin/env python3
-"""A branch and a draft pull request for one deep fog (#123).
+"""The branch of the checkout, and its draft pull request, for a deep fog (#123, #145).
 
 In the deep fog (#75, #88) nobody commits until the end, when the whole
-change becomes one commit. So the branch and the pull request can be made
-when the fog comes, and each member writes their own part of the PR's
-description while they work. The last one puts the fog's diff on the branch
-as one commit.
+change becomes one commit. So the pull request can be opened when the fog
+comes, and each member writes their own part of the PR's description while
+they work. The last one puts the fog's diff on the branch as one commit.
 
-The pull request is the fog's, not one task's: work in a fog mixes, and
+The pull request is the branch's, not one task's: work in a fog mixes, and
 everyone who changes something while it lasts is in its diff, whatever
-their task (a session that only edits is told so on its first edit). So it
-starts with a name for the fog, and gets its title when it is finished.
+their task (a session that only edits is told so on its first edit). The
+agents' own commits (kiri_commit, #141) go on the same branch and pull
+request.
+
+The branch is the one checked out (#145): there is one working tree, and
+no other worktree is made. On the remote's default branch, a new branch is
+made from the same commit and checked out (no file changes); on any other
+branch, the work goes on that branch. Commits move HEAD and the index, so
+what is committed no longer shows as a change in the working tree.
 
     kiri_fog_pr.py start [--title "..."] [--branch fog/x] [--base main]
-        Make the branch on the remote (an empty commit on the base, as
-        GitHub opens no pull request for a branch with no commits), open a
-        draft pull request, and write the description's draft file. Says
-        the branch, the pull request and the draft. The title defaults to
-        "deep fog <date>", the branch to fog/<date>-<time>.
+        The checkout's branch (on the default branch: a new one, --branch
+        or fog/<date>-<time>, checked out), its draft pull request (opened
+        if there is none: on a branch with no commits of its own, after an
+        empty commit, as GitHub opens no pull request for a branch with no
+        commits), and the description's draft file. Says the branch, the
+        pull request and the draft. The title defaults to "deep fog <date>".
     kiri_fog_pr.py show
         The fog's pull request and draft file, if there is one.
     kiri_fog_pr.py note
         Put the draft file on the pull request as its description.
     kiri_fog_pr.py finish --diff FILE [--diff FILE2] [-m MESSAGE] [--title T]
         Put the fog's diff (what kiri_fog answers when it clears, saved in a
-        file by the bridge) on the branch as one commit, push it, and put
-        the draft on the pull request (and `--title` as its title, for all
-        that went in). The pull request stays a draft. The
-        fixes made after the fog cleared are not in its diff: make them in
-        a fog of their own and give its diff too, after the first.
+        file by the bridge) on the branch as one commit (in place of the
+        empty one), push it, move HEAD and the index to it, and put the
+        draft on the pull request (and `--title` as its title, for all that
+        went in). The pull request stays a draft. The fixes made after the
+        fog cleared are not in its diff: make them in a fog of their own and
+        give its diff too, after the first.
     kiri_fog_pr.py drop
-        Forget the fog's pull request (it and the branch stay on GitHub).
+        Forget the fog's pull request (it and the branch stay).
     kiri_fog_pr.py sync [--log]
-        Bring the branch up to its upstream after a pull request was merged
-        (#133): the changes it took are often in the working tree already,
-        uncommitted, and `git pull` refuses then. A file left as it was
-        gets the new text, one that has it already stays, one changed since
-        stays and is named; then HEAD and the index move (`git reset`,
-        not `--hard`). Nothing changes when the branch has commits of its
-        own, or the index has changes. `start` and `finish` run it first,
-        and the plugin's SessionStart hook in the background (`--log`:
-        into `<git dir>/kiri/sync.log`).
+        Put the checkout where it belongs (#133, #145). When the branch's
+        pull request was merged: onto the default branch as the remote has
+        it, and the branch is deleted. When the remote has more of the
+        branch: up to it. A file left as it was gets the new text, one that
+        has it already stays, one changed since stays and is named; then
+        HEAD and the index move (`git reset`, not `--hard`). Nothing
+        changes when one end has commits the other has not, or the index
+        has changes. `start`, `finish` and kiri_commit run it first, and
+        the plugin's SessionStart hook in the background (`--log`: into
+        `<git dir>/kiri/sync.log`).
 
-The working tree and its checkout are never touched: the person and other
-sessions may be working there, on another branch. The branch is made on
-the remote only, and the commit is made with a temporary index from the
-fog's diff, so what was in the working tree before the fog does not go in.
+The fog's commit is made with a temporary index from its diff, so what was
+in the working tree before the fog does not go in: it stays a change.
 
 The draft is a file outside the working tree (`<git dir>/kiri/pr/`), which
 the members edit through kiri like any other file: an edit is refused when
@@ -57,19 +64,22 @@ PATH and logged in.
 
 import argparse, fcntl, json, os, re, subprocess, sys, tempfile, time
 
-TEMPLATE = """<!-- deep fog (kiri, #123). Everyone who changes something in the fog, whatever their task, writes their own part
-under "Parts" through kiri (kiri_replace with save: true: replace the "parts end" line with your part followed by that line,
-with `Closes #N` for an issue it settles) and keeps the others' parts. The one who finishes writes the summary and gives
-the title. `kiri_fog_pr.py note` puts this file on the pull request. -->
+TEMPLATE = """<!-- kiri (#123, #145): the draft pull request of this branch. Each agent's kiri_commit adds its part under "Parts".
+In a deep fog, everyone who changes something, whatever their task, writes their own part there through kiri (kiri_replace
+with save: true: replace the "parts end" line with your part followed by that line, with `Closes #N` for an issue it
+settles) and keeps the others' parts. The person writes the summary and the title before it is ready.
+`kiri_fog_pr.py note` puts this file on the pull request. -->
 
 ## Summary
 
-(the last one writes this when the fog clears)
+(to write before it is ready)
 
 ## Parts
 
 <!-- parts end: add yours above this line -->
 """
+
+BUSY = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG")
 
 
 class Fail(Exception):
@@ -101,6 +111,15 @@ class Repo:
     def git(self, *args, **kw):
         return git(self.top, *args, **kw)
 
+    def g(self, *args, check=True, input=None):
+        """git on the real index: not the temporary one of a commit being
+        made by hand (GIT_INDEX_FILE in the environment)."""
+        env = {k: v for k, v in os.environ.items() if k not in ("GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE")}
+        p = subprocess.run(["git", *args], cwd=self.top, env=env, input=input, capture_output=True, text=True)
+        if check and p.returncode != 0:
+            raise Fail(f"git {args[0]} failed: {(p.stderr or p.stdout).strip()}")
+        return p
+
     def current(self):
         try:
             with open(self.state) as f:
@@ -122,27 +141,163 @@ def describe(pr):
     return f"branch: {pr['branch']} (on {pr['remote']}, base {pr['base']})\npull request: {pr['url']}\ndraft: {pr['draft']}"
 
 
+def branch_of(repo):
+    """The checked-out branch, or "" (HEAD detached)."""
+    return repo.g("symbolic-ref", "-q", "--short", "HEAD", check=False).stdout.strip()
+
+
+def remote_of(repo, branch):
+    return repo.g("config", f"branch.{branch}.remote", check=False).stdout.strip() or "origin"
+
+
+def default_branch(repo, remote="origin"):
+    p = repo.g("symbolic-ref", "--short", f"refs/remotes/{remote}/HEAD", check=False)
+    return p.stdout.strip().split("/", 1)[1] if p.returncode == 0 and "/" in p.stdout else "main"
+
+
+def pr_of(repo, branch):
+    """(url, state) of the branch's pull request, or (None, None)."""
+    p = run(["gh", "pr", "view", branch, "--json", "url,state"], repo.top, check=False)
+    try:
+        got = json.loads(p.stdout) if p.returncode == 0 else {}
+    except ValueError:
+        got = {}
+    return got.get("url"), got.get("state")
+
+
+def draft_of(repo, branch):
+    return os.path.join(repo.dir, branch.replace("/", "%") + ".md")
+
+
+def ancestor(repo, a, b):
+    return repo.g("merge-base", "--is-ancestor", a, b, check=False).returncode == 0
+
+
+def unsteady(repo, branch):
+    """Why HEAD may not move now, or None."""
+    busy = [n for n in BUSY if os.path.exists(os.path.join(repo.gitdirs[1], n))]
+    if busy:
+        return f"{branch}: a {busy[0]} is in progress"
+    if repo.g("diff", "--cached", "--quiet", "HEAD", check=False).returncode != 0:
+        return f"{branch}: the index has changes"
+    return None
+
+
+def track(repo, remote, branch):
+    """The branch's upstream: the remote's branch of the same name."""
+    if repo.g("config", f"branch.{branch}.merge", check=False).stdout.strip() != f"refs/heads/{branch}":
+        repo.g("branch", "-q", f"--set-upstream-to={remote}/{branch}", branch, check=False)
+
+
+def push(repo, remote, branch, commit, lease=None):
+    lease = [f"--force-with-lease=refs/heads/{branch}:{lease}"] if lease else []
+    return repo.g("push", "-q", *lease, remote, f"{commit}:refs/heads/{branch}", check=False)
+
+
+def move(repo, old, new, branch=None):
+    """HEAD and the index from `old` (the commit the working tree is of) to
+    `new`, onto `branch` if given (made or moved to `new`), keeping the
+    working tree's own changes: a file as it was at `old` gets `new`'s
+    text, one that has it already stays, one changed since stays. What it
+    did, to say."""
+    names = repo.g("diff", "--name-only", "--no-renames", "-z", old, new).stdout.split("\0")[:-1]
+
+    def blobs(commit):
+        out = {}
+        if not names:
+            return out
+        for row in repo.g("ls-tree", "-r", "-z", "--full-tree", commit, "--", *names).stdout.split("\0")[:-1]:
+            meta, name = row.split("\t", 1)
+            mode, _, sha = meta.split()
+            out[name] = (mode, sha)
+        return out
+    was, now = blobs(old), blobs(new)
+    plain = [n for n in names if os.path.isfile(os.path.join(repo.top, n)) and not os.path.islink(os.path.join(repo.top, n))]
+    shas = repo.g("hash-object", "--stdin-paths", input="".join(n + "\n" for n in plain)).stdout.split() if plain else []
+    here = dict(zip(plain, shas))
+    update, remove, already, left = [], [], [], []
+    for n in names:
+        path = os.path.join(repo.top, n)
+        w = here.get(n) if n in here else (None if not os.path.lexists(path) else "?")
+        o, t = was.get(n), now.get(n)
+        special = any(x and x[0] in ("120000", "160000") for x in (o, t))
+        if not special and w == (t and t[1]):
+            already.append(n)
+        elif not special and w == (o and o[1]):
+            (update if t else remove).append(n)
+        else:
+            left.append(n)
+    if branch:
+        repo.g("update-ref", f"refs/heads/{branch}", new)
+        repo.g("symbolic-ref", "HEAD", f"refs/heads/{branch}")
+    repo.g("reset", "-q", new)
+    if update:
+        repo.g("checkout", "-q", "--pathspec-from-file=-", "--pathspec-file-nul", input="".join(n + "\0" for n in update))
+    for n in remove:
+        os.remove(os.path.join(repo.top, n))
+    said = f"{len(names)} file(s): {len(already)} were so in the working tree already, {len(update) + len(remove)} brought up"
+    if left:
+        said += f"; changed here too, the working tree's kept (see git diff): {', '.join(left)}"
+    return said
+
+
+def leave(repo, branch, remote, base, url):
+    """The branch's pull request was merged: onto the base as the remote has
+    it, and the branch is deleted."""
+    why = unsteady(repo, branch)
+    if why:
+        return False, f"{why}: still on it, though its pull request {url} was merged"
+    new = repo.g("rev-parse", f"refs/remotes/{remote}/{base}").stdout.strip()
+    mine = repo.g("rev-parse", "-q", "--verify", f"refs/heads/{base}", check=False).stdout.strip()
+    if mine and not ancestor(repo, mine, new):
+        return False, f"{base} has commits that {remote}/{base} has not: still on {branch}, though its pull request {url} was merged"
+    said = move(repo, repo.g("rev-parse", "HEAD").stdout.strip(), new, base)
+    track(repo, remote, base)
+    repo.g("branch", "-q", "-D", branch, check=False)
+    shared = os.path.join(repo.dir, "shared.json")
+    try:
+        with open(shared) as f:
+            if json.load(f).get("branch") == branch:
+                os.remove(shared)
+    except (OSError, ValueError):
+        pass
+    return True, f"{branch}: its pull request {url} was merged; on {base} at {new[:9]} now, {branch} deleted, {said}"
+
+
+def adopt(repo, base, remote):
+    """On the base, with the branch the agents committed to before #145 still
+    open (`shared.json`: kiri_commit left HEAD where it was then): onto it.
+    None when there is no such branch."""
+    try:
+        with open(os.path.join(repo.dir, "shared.json")) as f:
+            other = json.load(f).get("branch")
+    except (OSError, ValueError):
+        return None
+    if not other or other == base:
+        return None
+    new = repo.g("rev-parse", "-q", "--verify", f"refs/remotes/{remote}/{other}", check=False).stdout.strip()
+    if not new:
+        return None
+    url, state = pr_of(repo, other)
+    if state != "OPEN":
+        return None
+    why = unsteady(repo, base)
+    if why:
+        return False, f"{why}: not onto {other}, whose pull request {url} is open"
+    old = repo.g("rev-parse", "HEAD").stdout.strip()
+    mine = repo.g("rev-parse", "-q", "--verify", f"refs/heads/{other}", check=False).stdout.strip()
+    if not ancestor(repo, old, new) or (mine and not ancestor(repo, mine, new)):
+        return False, f"{base}: not onto {other} (its pull request {url} is open): one has commits the other has not"
+    said = move(repo, old, new, other)
+    track(repo, remote, other)
+    return True, f"{base}: onto {other} at {new[:9]}, whose pull request {url} is open, {said}"
+
+
 def sync(repo):
     """`sync`: (whether HEAD moved or a file wants a look, what to say)."""
-    # Not the temporary index of a commit being made by hand (#123).
-    env = {k: v for k, v in os.environ.items() if k not in ("GIT_INDEX_FILE", "GIT_DIR", "GIT_WORK_TREE")}
-
-    def g(*args, check=True, input=None):
-        p = subprocess.run(["git", *args], cwd=repo.top, env=env, input=input, capture_output=True, text=True)
-        if check and p.returncode != 0:
-            raise Fail(f"git {args[0]} failed: {(p.stderr or p.stdout).strip()}")
-        return p
-    branch = g("symbolic-ref", "-q", "--short", "HEAD", check=False).stdout.strip()
+    branch = branch_of(repo)
     if not branch:
         return False, "not on a branch: nothing to bring up"
-    up = g("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}", check=False).stdout.strip()
-    if not up:
-        return False, f"{branch} has no upstream: nothing to bring up"
-    gitdir = repo.gitdirs[1]
-    busy = [n for n in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG")
-            if os.path.exists(os.path.join(gitdir, n))]
-    if busy:
-        return False, f"{branch}: a {busy[0]} is in progress, nothing changed"
     kiri = os.path.dirname(repo.dir)
     os.makedirs(kiri, exist_ok=True)
     with open(os.path.join(kiri, "sync.lock"), "w") as lock:
@@ -150,64 +305,41 @@ def sync(repo):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return False, "another sync is running"
-        remote = g("config", f"branch.{branch}.remote", check=False).stdout.strip() or "origin"
-        p = g("fetch", "-q", remote, check=False)
+        remote = remote_of(repo, branch)
+        p = repo.g("fetch", "-q", remote, check=False)
         if p.returncode != 0:
             return False, f"git fetch {remote} failed: {(p.stderr or p.stdout).strip()}"
-        old, new = g("rev-parse", "HEAD", "@{upstream}").stdout.split()
+        base = default_branch(repo, remote)
+        if branch != base:
+            url, state = pr_of(repo, branch)
+            if state == "MERGED":
+                return leave(repo, branch, remote, base, url)
+            if state == "CLOSED":
+                return False, f"{branch}: its pull request {url} was closed, not merged: still on it (switch by hand)"
+        elif (moved := adopt(repo, base, remote)):
+            return moved
+        up = repo.g("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}", check=False).stdout.strip()
+        if not up:
+            return False, f"{branch} has no upstream: nothing to bring up"
+        old, new = repo.g("rev-parse", "HEAD", "@{upstream}").stdout.split()
         if old == new:
             return False, f"{branch} is up to date with {up}"
-        if g("merge-base", "--is-ancestor", old, new, check=False).returncode != 0:
+        if not ancestor(repo, old, new):
             return False, f"{branch} has commits that {up} has not: nothing changed (pull by hand)"
-        if g("diff", "--cached", "--quiet", "HEAD", check=False).returncode != 0:
-            return False, f"{branch}: the index has changes, nothing changed"
-        # What each changed file is at either end, and in the working tree.
-        names = g("diff", "--name-only", "--no-renames", "-z", old, new).stdout.split("\0")[:-1]
-
-        def blobs(commit):
-            out = {}
-            for row in g("ls-tree", "-r", "-z", "--full-tree", commit, "--", *names).stdout.split("\0")[:-1]:
-                meta, name = row.split("\t", 1)
-                mode, _, sha = meta.split()
-                out[name] = (mode, sha)
-            return out
-        was, now = blobs(old), blobs(new)
-        plain = [n for n in names if os.path.isfile(os.path.join(repo.top, n)) and not os.path.islink(os.path.join(repo.top, n))]
-        shas = g("hash-object", "--stdin-paths", input="".join(n + "\n" for n in plain)).stdout.split() if plain else []
-        here = dict(zip(plain, shas))
-        update, remove, already, left = [], [], [], []
-        for n in names:
-            path = os.path.join(repo.top, n)
-            w = here.get(n) if n in here else (None if not os.path.lexists(path) else "?")
-            o, t = was.get(n), now.get(n)
-            special = any(x and x[0] in ("120000", "160000") for x in (o, t))
-            if not special and w == (t and t[1]):
-                already.append(n)
-            elif not special and w == (o and o[1]):
-                (update if t else remove).append(n)
-            else:
-                left.append(n)
-        g("reset", "-q", new)
-        if update:
-            g("checkout", "-q", "--pathspec-from-file=-", "--pathspec-file-nul", input="".join(n + "\0" for n in update))
-        for n in remove:
-            os.remove(os.path.join(repo.top, n))
-    said = f"{branch}: {old[:9]}..{new[:9]} from {up}, {len(names)} file(s): {len(already)} were so in the working tree already, " \
-           f"{len(update) + len(remove)} brought up"
-    if left:
-        said += f"; changed here too, the working tree's kept (see git diff): {', '.join(left)}"
-    return True, said
+        why = unsteady(repo, branch)
+        if why:
+            return False, f"{why}, nothing changed"
+        return True, f"{branch}: {old[:9]}..{new[:9]} from {up}, {move(repo, old, new)}"
 
 
 def sync_first(repo):
-    """`sync` before `start` and `finish`: said only when it did something,
-    and never in their way."""
+    """`sync` before `start`, `finish` and kiri_commit: said only when it did
+    something, and never in their way."""
     try:
         moved, said = sync(repo)
     except (Fail, OSError) as e:
         moved, said = True, f"not brought up to the upstream: {e}"
-    if moved:
-        print(f"sync: {said}")
+    return said if moved else None
 
 
 def sync_log(repo, said):
@@ -225,35 +357,74 @@ def sync_log(repo, said):
         f.writelines(lines)
 
 
+def branch_for(repo, prefix, name=None):
+    """The branch to commit on (#145): the checkout's, after `sync`. On the
+    remote's default branch, a new one (`name`, or `<prefix><date>`) is
+    made there and checked out (the same commit: no file changes).
+    (branch, base, remote, what sync did or None)."""
+    said = sync_first(repo)
+    branch = branch_of(repo)
+    if not branch:
+        raise Fail("HEAD is detached: check out a branch first")
+    remote = remote_of(repo, branch)
+    base = default_branch(repo, remote)
+    if branch == base:
+        new = name or time.strftime(f"{prefix}%Y%m%d-%H%M%S")
+        made, n = new, 1
+        while (repo.g("show-ref", "-q", "--verify", f"refs/heads/{made}", check=False).returncode == 0
+               or repo.g("ls-remote", "--exit-code", "--heads", remote, f"refs/heads/{made}", check=False).returncode == 0):
+            if name:
+                raise Fail(f"there is a branch {name} already")
+            n += 1
+            made = f"{new}-{n}"
+        repo.g("switch", "-q", "-c", made)
+        branch = made
+    elif name and name != branch:
+        raise Fail(f"the checkout is on {branch}: the pull request goes on it (switch to {base} to make {name})")
+    return branch, base, remote, said
+
+
 def start(repo, a):
-    sync_first(repo)
     if (pr := repo.current()):
         raise Fail(f"this repository has a fog pull request already (`drop` forgets it):\n{describe(pr)}")
-    remote = a.remote
-    base = a.base
-    if not base:
-        p = repo.git("symbolic-ref", "--short", f"refs/remotes/{remote}/HEAD", check=False)
-        base = p.stdout.strip().split("/", 1)[1] if p.returncode == 0 and "/" in p.stdout else "main"
-    branch = a.branch or time.strftime("fog/%Y%m%d-%H%M%S")
-    a.title = a.title or time.strftime("deep fog %Y-%m-%d %H:%M")
-    if repo.git("ls-remote", "--exit-code", "--heads", remote, f"refs/heads/{branch}", check=False).returncode == 0:
-        raise Fail(f"{remote} has a branch {branch} already")
-    repo.git("fetch", "-q", remote, f"+refs/heads/{base}:refs/remotes/{remote}/{base}")
-    base_commit = repo.git("rev-parse", f"refs/remotes/{remote}/{base}").stdout.strip()
-    empty = repo.git("commit-tree", f"{base_commit}^{{tree}}", "-p", base_commit, "-m", f"deep fog: {a.title} (in progress)").stdout.strip()
-    repo.git("push", "-q", remote, f"{empty}:refs/heads/{branch}")
+    branch, base, remote, said = branch_for(repo, "fog/", a.branch)
+    if said:
+        print(f"sync: {said}")
+    base = a.base or base
+    title = a.title or time.strftime("deep fog %Y-%m-%d %H:%M")
+    draft = draft_of(repo, branch)
     os.makedirs(repo.dir, exist_ok=True)
-    draft = os.path.join(repo.dir, branch.replace("/", "%") + ".md")
-    with open(draft, "w") as f:
-        f.write(TEMPLATE)
-    p = run(["gh", "pr", "create", "--draft", "--base", base, "--head", branch, "--title", a.title, "--body-file", draft],
-            repo.top, check=False)
-    if p.returncode != 0:
-        repo.git("push", "-q", remote, f":refs/heads/{branch}", check=False)
-        raise Fail(f"gh pr create failed (the branch was taken back): {(p.stderr or p.stdout).strip()}")
-    url = p.stdout.strip().splitlines()[-1]
+    if not os.path.exists(draft):
+        with open(draft, "w") as f:
+            f.write(TEMPLATE)
+    url, state = pr_of(repo, branch)
+    if state and state != "OPEN":
+        raise Fail(f"the pull request of {branch}, {url}, is {state.lower()}: switch to {base} for a new branch")
+    empty = base_commit = None
+    if not url:
+        repo.g("fetch", "-q", remote, f"+refs/heads/{base}:refs/remotes/{remote}/{base}", check=False)
+        head = repo.g("rev-parse", "HEAD").stdout.strip()
+        ahead = repo.g("rev-list", "--count", f"refs/remotes/{remote}/{base}..HEAD", check=False).stdout.strip()
+        if ahead in ("", "0"):
+            empty = repo.g("commit-tree", f"{head}^{{tree}}", "-p", head, "-m", f"deep fog: {title} (in progress)").stdout.strip()
+            repo.g("update-ref", "HEAD", empty, head)
+            base_commit = head
+        p = push(repo, remote, branch, empty or head)
+        if p.returncode != 0:
+            if empty:
+                repo.g("update-ref", "HEAD", head, empty, check=False)
+            raise Fail(f"could not push {branch}: {(p.stderr or p.stdout).strip()}")
+        track(repo, remote, branch)
+        p = run(["gh", "pr", "create", "--draft", "--base", base, "--head", branch, "--title", title, "--body-file", draft],
+                repo.top, check=False)
+        if p.returncode != 0:
+            if empty:
+                repo.g("push", "-q", remote, f":refs/heads/{branch}", check=False)
+                repo.g("update-ref", "HEAD", head, empty, check=False)
+            raise Fail(f"gh pr create failed{' (the empty commit was taken back)' if empty else ''}: {(p.stderr or p.stdout).strip()}")
+        url = p.stdout.strip().splitlines()[-1]
     pr = {"branch": branch, "remote": remote, "base": base, "base_commit": base_commit, "empty": empty,
-          "url": url, "draft": draft, "title": a.title}
+          "url": url, "draft": draft, "title": title}
     with open(repo.state, "w") as f:
         json.dump(pr, f, indent=1)
     print(describe(pr))
@@ -307,16 +478,20 @@ def hunks_len(lines):
 
 
 def finish(repo, pr, a):
-    sync_first(repo)
+    said = sync_first(repo)
+    if said:
+        print(f"sync: {said}")
     diffs = [sys.stdin.read() if d == "-" else open(d).read() for d in a.diff]
     cwd = os.path.abspath(a.cwd or os.getcwd())
     remote, branch = pr["remote"], pr["branch"]
-    repo.git("fetch", "-q", remote, f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}")
-    tip = repo.git("rev-parse", f"refs/remotes/{remote}/{branch}").stdout.strip()
-    # The empty commit made at `start` gives way to the fog's commit: the
-    # branch ends with one commit. If someone pushed to it since, build on
-    # what they pushed.
-    parent = pr["base_commit"] if tip == pr["empty"] else tip
+    on = branch_of(repo)
+    if on != branch:
+        raise Fail(f"the checkout is on {on or 'no branch'}, not the fog's branch {branch}: check it out and finish again")
+    head = repo.g("rev-parse", "HEAD").stdout.strip()
+    # The empty commit made at `start` gives way to the fog's commit. If
+    # someone pushed to the branch since, `sync` brought HEAD up to it, and
+    # the commit goes on theirs.
+    parent = pr["base_commit"] if pr.get("empty") and head == pr["empty"] else head
     top = os.path.realpath(repo.top)
     draft = os.path.realpath(pr["draft"])
     taken, skipped, fuzzy = {}, {}, ""
@@ -344,10 +519,10 @@ def finish(repo, pr, a):
             with open(os.path.join(tmp, "fog.patch"), "w") as f:
                 f.write("".join(patch))
             # A fog's diff is against the working tree when the fog came,
-            # which may have had changes of its own near the fog's (the
-            # person's work on another branch): then its context does not
-            # match the branch, and a hunk goes on with one line of context,
-            # as `patch` tries with less context.
+            # which may have had changes of its own near the fog's (work not
+            # committed yet): then its context does not match the branch,
+            # and a hunk goes on with one line of context, as `patch` tries
+            # with less context.
             for context in ([], ["-C1"]):
                 p = repo.git("apply", "--cached", *context, os.path.join(tmp, "fog.patch"), env=env, check=False)
                 if p.returncode == 0:
@@ -364,8 +539,15 @@ def finish(repo, pr, a):
             raise Fail("nothing to commit: the branch has these changes already")
         message = a.message or a.title or pr["title"]
         commit = repo.git("commit-tree", tree, "-p", parent, "-F", "-", input=message + "\n").stdout.strip()
-    push = ["push", "-q"] + ([] if parent == tip else [f"--force-with-lease=refs/heads/{branch}:{tip}"])
-    repo.git(*push, remote, f"{commit}:refs/heads/{branch}")
+    p = push(repo, remote, branch, commit, lease=head if parent != head else None)
+    if p.returncode != 0:
+        raise Fail(f"could not push to {branch}, nothing was committed (if someone pushed to it, finish again: it goes on "
+                   f"theirs): {(p.stderr or p.stdout).strip()}")
+    # HEAD and the index to the commit; the working tree has it already,
+    # and keeps what it had before the fog as a change.
+    repo.g("update-ref", "HEAD", commit, head)
+    repo.g("reset", "-q", "HEAD", "--", *taken)
+    track(repo, remote, branch)
     os.remove(repo.state)
     noted = ""
     try:
@@ -376,7 +558,7 @@ def finish(repo, pr, a):
         p = run(["gh", "pr", "edit", pr["url"], "--title", a.title], repo.top, check=False)
         if p.returncode != 0:
             noted += f"\nThe title was not changed: {(p.stderr or p.stdout).strip()}"
-    print(f"committed {commit[:9]} on {branch} ({len(taken)} file(s): {', '.join(taken)}) and pushed it{fuzzy}.")
+    print(f"committed {commit[:9]} on {branch} ({len(taken)} file(s): {', '.join(taken)}) and pushed it{fuzzy}; HEAD is on it.")
     if skipped:
         print(f"Left out (not files of the working tree): {', '.join(skipped)}.")
     print(f"The pull request stays a draft: {pr['url']}{noted}")
@@ -385,11 +567,10 @@ def finish(repo, pr, a):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("start", help="make the branch and the draft pull request")
+    s = sub.add_parser("start", help="the checkout's branch and its draft pull request")
     s.add_argument("--title", help="default: deep fog <date>; the fog's pull request gets its title at finish")
-    s.add_argument("--branch", help="default: fog/<date>-<time>")
+    s.add_argument("--branch", help="the new branch, when on the default branch (default: fog/<date>-<time>)")
     s.add_argument("--base", help="the branch to merge into (default: the remote's default branch)")
-    s.add_argument("--remote", default="origin")
     sub.add_parser("show", help="the fog's pull request and draft file")
     sub.add_parser("note", help="put the draft on the pull request")
     f = sub.add_parser("finish", help="commit the fog's diff on the branch and push it")
@@ -399,7 +580,7 @@ def main(argv=None):
     f.add_argument("--title", help="the pull request's title now, for all that went in")
     f.add_argument("--cwd", help="the directory the diff's names are relative to: kiri's (default: this one)")
     sub.add_parser("drop", help="forget the fog's pull request")
-    y = sub.add_parser("sync", help="bring the branch up to its upstream, keeping the working tree's changes")
+    y = sub.add_parser("sync", help="put the checkout where it belongs, keeping the working tree's changes")
     y.add_argument("--log", action="store_true", help="say it in <git dir>/kiri/sync.log (for the SessionStart hook)")
     a = ap.parse_args(argv)
     try:
@@ -417,7 +598,7 @@ def main(argv=None):
         elif a.cmd == "drop":
             need(repo)
             os.remove(repo.state)
-            print("forgot the fog's pull request (it and the branch stay on the remote)")
+            print("forgot the fog's pull request (it and the branch stay)")
         elif a.cmd == "sync":
             try:
                 said = sync(repo)[1]
