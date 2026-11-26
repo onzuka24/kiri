@@ -3090,6 +3090,10 @@ impl Editor {
         if crate::builtin::claude::key(self, key) {
             return;
         }
+        #[cfg(feature = "lsp")]
+        if crate::builtin::lsp::key(self, key) {
+            return;
+        }
         self.pending.push(key);
         // As in `normal_key`: no command, no change to the desired column.
         let cmd = match parse_visual(&self.pending) {
@@ -3443,6 +3447,8 @@ impl Editor {
         self.mode = Mode::Normal;
         #[cfg(feature = "explorer")]
         self.explorer_cancel();
+        #[cfg(feature = "lsp")]
+        crate::builtin::lsp::cancel(self);
         match self.search_pending.take() {
             Some(SearchPending::Op { .. }) => {
                 self.dot_rec = None;
@@ -3461,6 +3467,10 @@ impl Editor {
             CmdKind::Ex => &mut self.cmd_hist,
             CmdKind::Search(_) => &mut self.search_hist,
             CmdKind::Prompt => {
+                #[cfg(feature = "lsp")]
+                if crate::builtin::lsp::answered(self, &text) {
+                    return;
+                }
                 #[cfg(feature = "explorer")]
                 self.explorer_answer(&text);
                 return;

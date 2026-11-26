@@ -25,6 +25,16 @@ pub enum Owner {
     /// The switches (`builtin::toggles`, #43), in the order of its table.
     #[cfg(feature = "toggles")]
     Toggles,
+    /// A language server's hover (`builtin::lsp`, #143): any key but those
+    /// that move in it closes it, and does what it does.
+    #[cfg(feature = "lsp")]
+    Hover,
+    /// Code actions, from the server with this key.
+    #[cfg(feature = "lsp")]
+    LspActions(usize, Vec<serde_json::Value>),
+    /// The symbols of a buffer (`Buffer::id`), where each starts.
+    #[cfg(feature = "lsp")]
+    LspSymbols(usize, crate::builtin::lsp::Enc, Vec<(usize, usize)>),
 }
 
 #[derive(Clone, Debug)]
@@ -160,6 +170,14 @@ impl Editor {
         #[cfg(feature = "finder")]
         self.finder_take();
         let Some(p) = self.popup.as_mut() else { return };
+        #[cfg(feature = "lsp")]
+        if p.owner == Owner::Hover && !matches!(key, Key::Ctrl('n' | 'p') | Key::Down | Key::Up | Key::Tab) {
+            self.popup = None;
+            if !matches!(key, Key::Esc | Key::Enter | Key::Ctrl('c')) {
+                self.handle_key(key);
+            }
+            return;
+        }
         match key {
             Key::Esc | Key::Ctrl('c') => self.popup = None,
             Key::Enter | Key::Ctrl('m') | Key::Ctrl('j') => {
@@ -210,6 +228,8 @@ impl Editor {
             }
             #[cfg(feature = "toggles")]
             Owner::Toggles => {}
+            #[cfg(feature = "lsp")]
+            o @ (Owner::Hover | Owner::LspActions(..) | Owner::LspSymbols(..)) => return crate::builtin::lsp::chosen(self, o, i),
         }
         let _ = (p.items, i);
     }

@@ -10,7 +10,7 @@ With this in the kirirc, opening a Rust file starts rust-analyzer:
 silent! set lsp
 ```
 
-Not yet: hover, renaming, code actions, completion as you type, formatting.
+Not yet: completion as you type, formatting, signature help, code lenses.
 
 ## For agents
 
@@ -65,6 +65,24 @@ To the implementations. `gri` is a default mapping.
 ### `grr` `<Plug>(kiri-lsp-references)`
 
 The references (the declaration too) into the quickfix list, its window opened, even for one. `grr` is a default mapping.
+
+## Looking and changing
+
+### `K` `<Plug>(kiri-lsp-hover)`
+
+What the server says of the name under the cursor (its type, its documentation), in a popup: the fences of the code blocks left out, long lines wrapped. `<C-n>`, `<C-p>` and the arrows up and down move in it; any other key closes it and does what it does (`j` closes it and goes down). `K` is a default mapping. Neovim maps `K` so in a buffer a server is attached to, and runs `'keywordprg'` in the others; kiri has no `'keywordprg'`, so it is this in every buffer.
+
+### `grn` `<Plug>(kiri-lsp-rename)`
+
+Renames the name under the cursor in the whole project. The command line asks `New Name: `, the name as it is to start from (`<Esc>` gives up). The changes the server gives go in as one undo step of each file. Files not open are opened in the background and changed, not written (`:wa` writes them). A change that would create, rename or delete a file is refused. `grn` is a default mapping (as in Neovim 0.12).
+
+### `gra` `v_gra` `<Plug>(kiri-lsp-code-action)`
+
+The code actions (fixes, rewrites) at the cursor, or for the range selected in Visual mode, in a popup. The diagnostics of those lines go to the server too, so their fixes are there. `<CR>` makes the chosen one: also one the server fills in only then (`codeAction/resolve`), and one that runs a command of the server (which then asks kiri for the change). `gra` is a default mapping, in Normal and Visual mode.
+
+### `gO` `<Plug>(kiri-lsp-symbols)`
+
+The symbols of the current file (functions, types, what is in them, the nested ones indented) in a popup, each as `name  kind  line`. Type to narrow it down; `<CR>` goes there (a jump). `gO` is a default mapping. Neovim puts them in the location list; kiri in a popup.
 
 ## Diagnostics
 

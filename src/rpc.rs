@@ -196,7 +196,7 @@ fn apply_edit(ed: &mut Editor, i: usize, s: usize, e: usize, text: &str, all_lin
 /// Several replacements of chars `[s, e)`, which do not overlap, as one
 /// undo step. They are made from the last to the first, so that the
 /// positions of the ones still to come stay right.
-fn apply_edits(ed: &mut Editor, i: usize, mut edits: Vec<(usize, usize, String)>, all_lines_deleted: bool) {
+pub(crate) fn apply_edits(ed: &mut Editor, i: usize, mut edits: Vec<(usize, usize, String)>, all_lines_deleted: bool) {
     edits.sort_by_key(|e| std::cmp::Reverse(e.0));
     ed.external_edit_in(i, |b| {
         for (s, e, text) in edits {

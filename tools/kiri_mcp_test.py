@@ -185,6 +185,7 @@ else:
     check("lsp: references", (err, text.splitlines()), (False, ["references of `target`:", f"{a}:1:4: fn target() {{}}", f"{a}:2:13: fn main() {{ target(); BROKEN }}"]))
     check("lsp: definition", l.tool("kiri_lsp", path="lsp/a.rs", line=2, symbol="target")[0].splitlines(), ["definition of `target`:", f"{a}:1:4: fn target() {{}}"])
     check("lsp: none", l.tool("kiri_lsp", path="lsp/a.rs", line=2, symbol="BROKEN")[0], "no definition found for `BROKEN`")
+    check("lsp: hover", l.tool("kiri_lsp", path="lsp/a.rs", line=1, symbol="target", what="hover")[0].splitlines()[:3], ["```rust", "fn target", "```"])
     check("lsp: a name not on the line", l.tool("kiri_lsp", path="lsp/a.rs", line=1, symbol="main")[1], True)
     l.close()
 

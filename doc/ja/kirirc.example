@@ -96,11 +96,16 @@ nnoremap <leader>? <Cmd>help<CR>
 " nmap <leader>e <Plug>(kiri-claude-send)
 " xmap <leader>e <Plug>(kiri-claude-send)
 " 言語サーバー（--features lsp でビルドした kiri だけ。下の 'lsp' をオンにする）
-" 既定のキーは Neovim と同じ <C-]> grt gri grr ]d [d。ここでは VS Code の <leader>v の割り当ても足す
+" 既定のキーは Neovim と同じ <C-]> grt gri grr ]d [d K grn gra gO。ここでは VS Code の <leader>v の割り当ても足す
 " nmap <leader>vd <Plug>(kiri-lsp-definition)
 " nmap <leader>vt <Plug>(kiri-lsp-type-definition)
 " nmap <leader>vi <Plug>(kiri-lsp-implementation)
 " nmap <leader>vr <Plug>(kiri-lsp-references)
+" nmap <leader>vc <Plug>(kiri-lsp-hover)
+" nmap <leader>vn <Plug>(kiri-lsp-rename)
+" nmap <leader>va <Plug>(kiri-lsp-code-action)
+" xmap <leader>va <Plug>(kiri-lsp-code-action)
+" nmap <leader>vs <Plug>(kiri-lsp-symbols)
 " nmap <leader>vq <Plug>(kiri-lsp-diagnostics)
 
 " ここから Ghostty の中で使うもの（ほかの端末ではメッセージが出るだけ）

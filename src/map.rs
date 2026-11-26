@@ -127,6 +127,16 @@ const DEFAULTS: &[(&str, &str, &str)] = &[
     ("n", "[D", "<Plug>(kiri-lsp-diagnostic-first)"),
     #[cfg(feature = "lsp")]
     ("n", "]D", "<Plug>(kiri-lsp-diagnostic-last)"),
+    // Neovim maps `K` in a buffer a server is attached to; kiri has no
+    // other `K` ('keywordprg'), so it is one for every buffer.
+    #[cfg(feature = "lsp")]
+    ("n", "K", "<Plug>(kiri-lsp-hover)"),
+    #[cfg(feature = "lsp")]
+    ("n", "grn", "<Plug>(kiri-lsp-rename)"),
+    #[cfg(feature = "lsp")]
+    ("nx", "gra", "<Plug>(kiri-lsp-code-action)"),
+    #[cfg(feature = "lsp")]
+    ("n", "gO", "<Plug>(kiri-lsp-symbols)"),
 ];
 
 

@@ -113,7 +113,7 @@ flowchart LR
     end
     hk --> b8["inputline::typed（素通しモード）、claude::take（画面がないとき）"]
     xk --> b9["inputline::key（入力欄の #lt;CR#gt;）"]
-    nk --> b1["explorer、brainfog、quickfix、git、preview、help、image、ghostty、toggles、claude::key（visual_key からも）、lsp::key"]
+    nk --> b1["explorer、brainfog、quickfix、git、preview、help、image、ghostty、toggles、claude::key と lsp::key（どちらも visual_key からも）"]
     fk --> b2["image::guard、help::guard、inputline::unmodified、ghostty::follow_tab（タブページ）、lint_echo（quickfix）、lsp::echo"]
     wr --> b3["lint_written、gaslight::written、diagram_written、lsp::written"]
     sb --> b4["gaslight::entered"]

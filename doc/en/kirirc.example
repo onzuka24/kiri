@@ -98,11 +98,16 @@ nnoremap <leader>? <Cmd>help<CR>
 " nmap <leader>e <Plug>(kiri-claude-send)
 " xmap <leader>e <Plug>(kiri-claude-send)
 " Language servers (only in a kiri built with --features lsp; turn 'lsp' on below).
-" The default keys are Neovim's <C-]> grt gri grr ]d [d; these add VS Code's <leader>v ones
+" The default keys are Neovim's <C-]> grt gri grr ]d [d K grn gra gO; these add VS Code's <leader>v ones
 " nmap <leader>vd <Plug>(kiri-lsp-definition)
 " nmap <leader>vt <Plug>(kiri-lsp-type-definition)
 " nmap <leader>vi <Plug>(kiri-lsp-implementation)
 " nmap <leader>vr <Plug>(kiri-lsp-references)
+" nmap <leader>vc <Plug>(kiri-lsp-hover)
+" nmap <leader>vn <Plug>(kiri-lsp-rename)
+" nmap <leader>va <Plug>(kiri-lsp-code-action)
+" xmap <leader>va <Plug>(kiri-lsp-code-action)
+" nmap <leader>vs <Plug>(kiri-lsp-symbols)
 " nmap <leader>vq <Plug>(kiri-lsp-diagnostics)
 
 " From here, for Ghostty (other terminals show a message only)

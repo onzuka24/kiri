@@ -226,7 +226,7 @@ The diagnostics the language servers tell now ([lsp.md](lsp.md); only in a build
 
 ### `rpc-lsp_request` `rpc-lsp_result`
 
-`lsp_request` asks the server about `line` and `col` of `path` (from 0, in characters; outside the buffer, 400): `what` is `definition` (the default), `type_definition`, `implementation` or `references`. It answers an `id` at once. Given that `id`, `lsp_result` answers `done: false` while the answer has not come, else `done: true` and `locations` (each `path`, `line`, `col` and the line's `text`), and forgets it (the same `id` again is 404). An error of the server is 502. `busy` says whether a server is still getting ready or at work: an empty answer then may change if asked again later.
+`lsp_request` asks the server about `line` and `col` of `path` (from 0, in characters; outside the buffer, 400): `what` is `definition` (the default), `type_definition`, `implementation`, `references` or `hover`. It answers an `id` at once. Given that `id`, `lsp_result` answers `done: false` while the answer has not come, else `done: true` and `locations` (each `path`, `line`, `col` and the line's `text`; for `hover`, the Markdown `hover` instead), and forgets it (the same `id` again is 404). An error of the server is 502. `busy` says whether a server is still getting ready or at work: an empty answer then may change if asked again later.
 
 ## The MCP tools
 
@@ -345,7 +345,7 @@ The problems the language servers find now, as `file:line:column: severity: text
 
 ### `kiri_lsp`
 
-Asks the language server about a name in a file: its definition (`definition`, the default), the definition of its type (`type_definition`), its implementations (`implementation`) or every place that uses it (`references`). The place is the line (`line`, from 1) and the name as written on it (`symbol`; `occurrence` for its 2nd, 3rd ... on the line). The answer lists `file:line:column: the line`. It answers for the text with its unsaved changes, so it is more exact than a text search, for callers for one.
+Asks the language server about a name in a file: its definition (`definition`, the default), the definition of its type (`type_definition`), its implementations (`implementation`), every place that uses it (`references`) or its type and documentation (`hover`, in Markdown). The place is the line (`line`, from 1) and the name as written on it (`symbol`; `occurrence` for its 2nd, 3rd ... on the line). The answer lists `file:line:column: the line`. It answers for the text with its unsaved changes, so it is more exact than a text search, for callers for one.
 
 ## Ghosts
 

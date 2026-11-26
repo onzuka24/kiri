@@ -378,7 +378,8 @@ TOOLS = [
         "name": "kiri_lsp",
         "description": (
             "Ask the language server about a name in a file: where it is defined (`definition`), where its type is defined "
-            "(`type_definition`), its implementations (`implementation`), or every place that uses it (`references`). Give "
+            "(`type_definition`), its implementations (`implementation`), every place that uses it (`references`), or its "
+            "type and documentation (`hover`, Markdown). Give "
             "the line (from 1) and the name as written on that line (`symbol`; `occurrence` for its 2nd, 3rd ... on the "
             "line). Answers file:line:column (from 1) with each line's text. It reads the editor's text, unsaved changes "
             "included, and knows the language: more exact than a text search for callers or a definition. Needs kiri built "
@@ -391,7 +392,7 @@ TOOLS = [
                 "line": {"type": "integer", "description": "The line the name is on, from 1."},
                 "symbol": {"type": "string", "description": "The name, as written on that line."},
                 "occurrence": {"type": "integer", "description": "Which of the name's places on the line, from 1. Default: 1."},
-                "what": {"type": "string", "enum": ["definition", "type_definition", "implementation", "references"], "description": "Default: definition."},
+                "what": {"type": "string", "enum": ["definition", "type_definition", "implementation", "references", "hover"], "description": "Default: definition."},
                 "wait_seconds": {"type": "number", "description": "Wait at most this long for the answer. Default: 20."},
             },
             "required": ["path", "line", "symbol"],
@@ -1544,6 +1545,8 @@ class Bridge:
             time.sleep(0.05)
         name = what.replace("_", " ")
         later = " (the server is still reading the project: ask again in a moment)" if res.get("busy") else ""
+        if what == "hover":
+            return res["hover"].strip() + (f"\n{later.strip()}" if later else "") if res["hover"].strip() else f"no information about `{symbol}`{later}"
         if not res["locations"]:
             return f"no {name} found for `{symbol}`{later}"
         st = self.kiri.call("state")

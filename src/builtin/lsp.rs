@@ -37,6 +37,7 @@ use ropey::Rope;
 use serde_json::{json, Value};
 
 use super::quickfix::Entry;
+use crate::popup::{Owner, Popup};
 use super::{file_url, url_path};
 use crate::buffer::Pos;
 use crate::editor::{same_file, Editor, Mode, Waker};
@@ -119,6 +120,8 @@ pub struct Diag {
     pub message: String,
     /// Who found it (`rustc`, `rust-analyzer`), if the server says.
     pub source: String,
+    /// As the server sent it: given back with a request for code actions.
+    pub raw: Value,
 }
 
 impl Diag {
@@ -165,6 +168,7 @@ fn diags_of(list: &[Value], enc: Enc) -> Vec<Diag> {
                 },
                 message: d["message"].as_str().unwrap_or("").to_string(),
                 source: d["source"].as_str().unwrap_or("").to_string(),
+                raw: d.clone(),
             })
         })
         .collect();
@@ -240,6 +244,9 @@ enum In {
     /// What the server is busy with (`$/progress`), empty when done, and
     /// whether some work is still going on.
     Progress(String, bool),
+    /// `workspace/applyEdit`: a change the server asks kiri to make (a code
+    /// action's command), answered when it is made.
+    ApplyEdit(Value, Value),
     /// Its output ended: it stopped.
     Exit,
 }
@@ -252,8 +259,10 @@ enum Out {
     Change { uri: String, version: i64, text: Rope, empty: bool },
     Save(String),
     Close(String),
-    /// A request at a place: the column in characters of `text`, the line.
-    Request { id: i64, method: &'static str, uri: String, line: usize, col: usize, text: String, context: Value },
+    /// A request: `params`, with the document and, from `places` (line,
+    /// column in characters, the line's text), its `position` (one) or
+    /// `range` (two), which the writer counts in the server's units.
+    Request { id: i64, method: &'static str, uri: Option<String>, places: Vec<(usize, usize, String)>, params: Value },
     /// The answer to a request of the server.
     Reply(Value, Result<Value, (i64, String)>),
     Stop,
@@ -342,11 +351,19 @@ impl Writer {
                     }
                     Out::Save(uri) => self.notify("textDocument/didSave", json!({"textDocument": {"uri": uri}})),
                     Out::Close(uri) => self.notify("textDocument/didClose", json!({"textDocument": {"uri": uri}})),
-                    Out::Request { id, method, uri, line, col, text, context } => {
-                        let character = to_units(&text, col, self.enc.unwrap_or(Enc::Utf16));
-                        let mut params = json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}});
-                        if !context.is_null() {
-                            params["context"] = context;
+                    Out::Request { id, method, uri, places, mut params } => {
+                        let enc = self.enc.unwrap_or(Enc::Utf16);
+                        let pos = |(l, c, t): &(usize, usize, String)| json!({"line": l, "character": to_units(t, *c, enc)});
+                        if !params.is_object() {
+                            params = json!({});
+                        }
+                        if let Some(u) = uri {
+                            params["textDocument"] = json!({"uri": u});
+                        }
+                        match places.as_slice() {
+                            [a] => params["position"] = pos(a),
+                            [a, b] => params["range"] = json!({"start": pos(a), "end": pos(b)}),
+                            _ => {}
                         }
                         self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
                     }
@@ -458,6 +475,8 @@ impl Reader {
                     }
                 }
             }
+            // A change to make: the editor makes it and answers.
+            (Some("workspace/applyEdit"), Some(id)) => self.tell(In::ApplyEdit(id.clone(), v["params"]["edit"].clone())),
             // A request of the server: what a client that keeps no settings
             // answers.
             (Some(m), Some(id)) => {
@@ -542,9 +561,17 @@ fn capabilities() -> Value {
             "typeDefinition": {"linkSupport": true},
             "implementation": {"linkSupport": true},
             "references": {},
+            "hover": {"contentFormat": ["markdown", "plaintext"]},
+            "rename": {},
+            "documentSymbol": {"hierarchicalDocumentSymbolSupport": true},
+            "codeAction": {
+                "codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports"]}},
+                "dataSupport": true,
+                "resolveSupport": {"properties": ["edit"]},
+            },
         },
         "window": {"workDoneProgress": true, "showMessage": {}},
-        "workspace": {"configuration": true, "workspaceFolders": true},
+        "workspace": {"configuration": true, "workspaceFolders": true, "applyEdit": true, "workspaceEdit": {"documentChanges": true}, "executeCommand": {}},
     })
 }
 
@@ -597,6 +624,28 @@ enum Pending {
     References,
     /// The places, for the RPC's `lsp_result` (`Lsp::results`).
     Rpc,
+    /// The hover's text, for the RPC's `lsp_result`.
+    RpcHover,
+    /// The hover, in a popup.
+    Hover,
+    /// A `WorkspaceEdit` to make.
+    Rename,
+    /// The code actions, in a popup to choose from.
+    Actions,
+    /// A code action with its edit filled in (`codeAction/resolve`): done.
+    Resolve,
+    /// A command run (`workspace/executeCommand`): nothing to do with it.
+    Command,
+    /// The symbols of the document, in a popup.
+    Symbols,
+}
+
+impl Pending {
+    /// It shows something where the person is, or moves the cursor: not
+    /// worth doing if they went on to another mode meanwhile.
+    fn shows(self) -> bool {
+        matches!(self, Pending::Goto | Pending::References | Pending::Hover | Pending::Actions | Pending::Symbols)
+    }
 }
 
 /// What the readers send the editor, with the key of their server.
@@ -615,7 +664,7 @@ pub struct Lsp {
     pending: HashMap<i64, (usize, Pending)>,
     /// The answers to the RPC's `lsp_request` not fetched yet, by id: the
     /// places (`place_json`), or what went wrong.
-    results: HashMap<i64, Result<Vec<Value>, String>>,
+    results: HashMap<i64, Result<Value, String>>,
     next_id: i64,
     /// The diagnostics of each file (open or not), and the server's key.
     diags: HashMap<PathBuf, (usize, Vec<Diag>)>,
@@ -629,6 +678,9 @@ pub struct Lsp {
     skip: HashMap<usize, String>,
     /// 'lspservers' when `skip` was made.
     skip_for: String,
+    /// `New Name:` is being asked on the command line (`grn`), for this
+    /// buffer (`Buffer::id`) and place.
+    ask: Option<(usize, Pos)>,
 }
 
 impl Lsp {
@@ -845,9 +897,10 @@ fn handle(ed: &mut Editor, key: usize, m: In, bg: bool) {
         In::Diagnostics(uri, list) => diagnostics(ed, key, &uri, &list),
         In::Reply(id, res) => {
             let Some((server, what)) = ed.lsp.pending.remove(&id) else { return };
-            if what == Pending::Rpc {
+            if matches!(what, Pending::Rpc | Pending::RpcHover) {
                 let enc = ed.lsp.enc(server);
-                let r = res.map(|v| places_json(ed, &locations(&v), enc)).map_err(|(_, e)| e);
+                let r = res.map(|v| if what == Pending::RpcHover { json!({"hover": hover_text(&v)}) } else { json!({"locations": places_json(ed, &locations(&v), enc)}) });
+                let r = r.map_err(|(_, e)| e);
                 ed.lsp.results.insert(id, r);
                 return;
             }
@@ -856,11 +909,11 @@ fn handle(ed: &mut Editor, key: usize, m: In, bg: bool) {
                 // up: nothing to say (Neovim says nothing either).
                 Err((CONTENT_MODIFIED | REQUEST_CANCELLED, _)) => {}
                 Err((_, e)) => ed.msg = Some((format!("{}: {e}", ed.lsp.name(server)), true)),
-                // A place the person is no longer waiting for.
-                Ok(_) if bg && ed.mode != Mode::Normal => {}
+                // What the person is no longer waiting for.
+                Ok(_) if bg && ed.mode != Mode::Normal && what.shows() => {}
                 Ok(v) => {
                     let enc = ed.lsp.enc(server);
-                    if let Err(e) = answer(ed, what, &v, enc) {
+                    if let Err(e) = answer(ed, server, what, &v, enc) {
                         ed.msg = Some((e, true));
                     }
                     if bg {
@@ -868,6 +921,14 @@ fn handle(ed: &mut Editor, key: usize, m: In, bg: bool) {
                     }
                 }
             }
+        }
+        In::ApplyEdit(id, edit) => {
+            let enc = ed.lsp.enc(key);
+            let r = match apply_edit(ed, &edit, enc) {
+                Ok(_) => json!({"applied": true}),
+                Err(e) => json!({"applied": false, "failureReason": e}),
+            };
+            ed.lsp.send(key, Out::Reply(id, Ok(r)));
         }
         In::Exit => {
             // One stopped on purpose is gone already.
@@ -917,7 +978,7 @@ fn forget(ed: &mut Editor, key: usize) {
         }
     }
     ed.lsp.diags.retain(|_, d| d.0 != key);
-    let gone: Vec<i64> = ed.lsp.pending.iter().filter(|(_, p)| p.0 == key && p.1 == Pending::Rpc).map(|(id, _)| *id).collect();
+    let gone: Vec<i64> = ed.lsp.pending.iter().filter(|(_, p)| p.0 == key && matches!(p.1, Pending::Rpc | Pending::RpcHover)).map(|(id, _)| *id).collect();
     for id in gone {
         ed.lsp.results.insert(id, Err("the language server stopped".into()));
     }
@@ -973,9 +1034,9 @@ pub fn quit(ed: &mut Editor) {
 
 // ---- asking a server --------------------------------------------------------
 
-/// Ask the server of the current buffer `method` at the cursor. Without a
-/// screen, waits for the answer.
-fn request(ed: &mut Editor, method: &'static str, what: Pending) -> Result<(), String> {
+/// The current buffer, given to its server: an error if 'lsp' is off or
+/// the buffer has no server.
+fn here(ed: &mut Editor) -> Result<(), String> {
     if !ed.set.lsp {
         return Err("The language servers are off (:lsp enable)".into());
     }
@@ -990,19 +1051,43 @@ fn request(ed: &mut Editor, method: &'static str, what: Pending) -> Result<(), S
         });
     }
     sync(ed);
+    Ok(())
+}
+
+/// Ask the server of the current buffer `method` at the cursor. Without a
+/// screen, waits for the answer.
+fn request(ed: &mut Editor, method: &'static str, what: Pending) -> Result<(), String> {
+    let params = if what == Pending::References { json!({"context": {"includeDeclaration": true}}) } else { Value::Null };
+    ask(ed, method, what, None, params)
+}
+
+/// Ask the server of the current buffer `method` about the document, at
+/// `at` (the cursor if None; one place, or two for a range, the end not in
+/// it; none for the whole document), with `params`.
+fn ask(ed: &mut Editor, method: &'static str, what: Pending, at: Option<&[Pos]>, params: Value) -> Result<(), String> {
+    here(ed)?;
     let b = ed.buf();
-    let (line, col, text) = (b.cursor.line, b.cursor.col, b.line_string(b.cursor.line));
+    let place = |p: &Pos| (p.line, p.col, b.line_string(p.line));
+    let places = match at {
+        None => vec![place(&b.cursor)],
+        Some(at) => at.iter().map(place).collect(),
+    };
     let d = &ed.lsp.docs[&b.id];
     let (server, uri) = (d.server, d.uri.clone());
+    call(ed, server, method, Some(uri), places, params, what).map(|_| ())
+}
+
+/// Send a request to `server`. Without a screen, waits for the answer (but
+/// the RPC's own, which never waits). Its id.
+fn call(ed: &mut Editor, server: usize, method: &'static str, uri: Option<String>, places: Vec<(usize, usize, String)>, params: Value, what: Pending) -> Result<i64, String> {
     ed.lsp.next_id += 1;
     let id = ed.lsp.next_id;
-    let context = if what == Pending::References { json!({"includeDeclaration": true}) } else { Value::Null };
-    ed.lsp.send(server, Out::Request { id, method, uri, line, col, text, context });
+    ed.lsp.send(server, Out::Request { id, method, uri, places, params });
     ed.lsp.pending.insert(id, (server, what));
-    if ed.waker.is_none() {
+    if ed.waker.is_none() && !matches!(what, Pending::Rpc | Pending::RpcHover) {
         wait_for(ed, id)?;
     }
-    Ok(())
+    Ok(id)
 }
 
 fn wait_for(ed: &mut Editor, id: i64) -> Result<(), String> {
@@ -1035,22 +1120,299 @@ fn locations(v: &Value) -> Vec<(PathBuf, usize, usize)> {
     }
 }
 
-fn answer(ed: &mut Editor, what: Pending, v: &Value, enc: Enc) -> Result<(), String> {
-    let locs = locations(v);
-    match (what, locs.len()) {
-        (Pending::Goto, 0) => ed.info("No locations found"),
-        (Pending::References, 0) => ed.info("No references found"),
-        (Pending::Goto, 1) => {
-            let (p, l, u) = &locs[0];
-            goto(ed, p, *l, *u, enc)?;
+fn answer(ed: &mut Editor, server: usize, what: Pending, v: &Value, enc: Enc) -> Result<(), String> {
+    match what {
+        Pending::Goto | Pending::References => {
+            let locs = locations(v);
+            match (what, locs.len()) {
+                (Pending::Goto, 0) => ed.info("No locations found"),
+                (_, 0) => ed.info("No references found"),
+                (Pending::Goto, 1) => {
+                    let (p, l, u) = &locs[0];
+                    goto(ed, p, *l, *u, enc)?;
+                }
+                _ => {
+                    let entries = entries(ed, &locs, enc);
+                    ed.qf_set(entries);
+                    ed.qf_open(None)?;
+                }
+            }
         }
-        _ => {
-            let entries = entries(ed, &locs, enc);
-            ed.qf_set(entries);
-            ed.qf_open(None)?;
+        Pending::Hover => hover(ed, v),
+        Pending::Rename if v.is_null() => ed.info("Nothing to rename"),
+        Pending::Rename => {
+            let n = apply_edit(ed, v, enc)?;
+            ed.info(format!("{n} file{} changed", if n == 1 { "" } else { "s" }));
         }
+        Pending::Actions => actions(ed, server, v),
+        Pending::Resolve => run_action(ed, server, v)?,
+        Pending::Symbols => symbols(ed, v, enc),
+        Pending::Command | Pending::Rpc | Pending::RpcHover => {}
     }
     Ok(())
+}
+
+// ---- changes the servers give -------------------------------------------------
+
+/// Make a `WorkspaceEdit`: each file's edits as one undo step of its
+/// buffer (opened in the background if it is not open; written by no one).
+/// Where every edit goes is found before any goes in. How many files
+/// changed.
+fn apply_edit(ed: &mut Editor, edit: &Value, enc: Enc) -> Result<usize, String> {
+    let mut files: Vec<(PathBuf, Vec<Value>)> = Vec::new();
+    if let Some(dc) = edit.get("documentChanges").and_then(Value::as_array) {
+        for c in dc {
+            if let Some(k) = c.get("kind").and_then(Value::as_str) {
+                return Err(format!("The change would {k} a file: kiri makes only changes to text"));
+            }
+            files.push((url_path(c["textDocument"]["uri"].as_str().unwrap_or("")), c["edits"].as_array().cloned().unwrap_or_default()));
+        }
+    } else if let Some(ch) = edit.get("changes").and_then(Value::as_object) {
+        for (uri, edits) in ch {
+            files.push((url_path(uri), edits.as_array().cloned().unwrap_or_default()));
+        }
+    }
+    let mut plan = Vec::new();
+    for (p, edits) in files.into_iter().filter(|f| !f.1.is_empty()) {
+        let i = ed.open_background(&p)?;
+        let b = &ed.bufs[i];
+        let at = |pos: &Value| {
+            let l = pos["line"].as_u64().unwrap_or(0) as usize;
+            if l > b.last_line() {
+                return b.text.len_chars();
+            }
+            let c = to_chars(&b.line_string(l), pos["character"].as_u64().unwrap_or(0) as usize, enc);
+            b.pos_to_idx(Pos::new(l, c))
+        };
+        let spans: Vec<(usize, usize, String)> = edits.iter().map(|e| (at(&e["range"]["start"]), at(&e["range"]["end"]), e["newText"].as_str().unwrap_or("").to_string())).collect();
+        plan.push((i, spans));
+    }
+    let n = plan.len();
+    for (i, spans) in plan {
+        crate::rpc::apply_edits(ed, i, spans, false);
+    }
+    Ok(n)
+}
+
+// ---- hover, renaming, code actions, symbols -----------------------------------
+
+/// The widest line of the hover: longer ones are wrapped at blanks.
+const HOVER_WIDTH: usize = 78;
+
+/// The text of a hover: its `MarkupContent`, `MarkedString` or list of them.
+fn hover_text(v: &Value) -> String {
+    let one = |m: &Value| match m {
+        Value::String(s) => s.clone(),
+        m => m["value"].as_str().unwrap_or("").to_string(),
+    };
+    match &v["contents"] {
+        Value::Array(a) => a.iter().map(one).collect::<Vec<_>>().join("\n---\n"),
+        c => one(c),
+    }
+}
+
+/// Markdown as the lines of a popup: the fences of the code blocks and the
+/// blank lines at the ends and in a row left out, the long lines wrapped.
+fn hover_lines(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for l in text.lines().map(str::trim_end) {
+        if l.trim_start().starts_with("```") || (l.is_empty() && out.last().is_none_or(String::is_empty)) {
+            continue;
+        }
+        if l.chars().count() <= HOVER_WIDTH {
+            out.push(l.to_string());
+            continue;
+        }
+        let mut cur = String::new();
+        for w in l.split(' ') {
+            if !cur.is_empty() && cur.chars().count() + 1 + w.chars().count() > HOVER_WIDTH {
+                out.push(std::mem::take(&mut cur));
+            }
+            if !cur.is_empty() {
+                cur.push(' ');
+            }
+            cur.push_str(w);
+        }
+        out.push(cur);
+    }
+    while out.last().is_some_and(String::is_empty) {
+        out.pop();
+    }
+    out
+}
+
+/// `K`: what the server says of the name under the cursor, in a popup.
+fn hover(ed: &mut Editor, v: &Value) {
+    let lines = hover_lines(&hover_text(v));
+    if lines.is_empty() {
+        return ed.info("No information available");
+    }
+    let mut p = Popup::new("Hover", Owner::Hover, lines);
+    p.tail = false;
+    ed.open_popup(p);
+}
+
+/// `grn`: the new name, asked on the command line (the name under the
+/// cursor to start from).
+fn rename(ed: &mut Editor) -> Result<(), String> {
+    here(ed)?;
+    let b = ed.buf();
+    let line: Vec<char> = b.line_string(b.cursor.line).chars().collect();
+    let word = |c: &char| c.is_alphanumeric() || *c == '_';
+    let col = b.cursor.col.min(line.len());
+    let s = line[..col].iter().rposition(|c| !word(c)).map_or(0, |i| i + 1);
+    let e = line[col..].iter().position(|c| !word(c)).map_or(line.len(), |i| col + i);
+    let name: String = line[s..e.max(s)].iter().collect();
+    ed.lsp.ask = Some((b.id, b.cursor));
+    ed.enter_cmdline(crate::editor::CmdKind::Prompt, name);
+    Ok(())
+}
+
+/// The question on the command line, while one of these is asked.
+pub(crate) fn prompt(ed: &Editor) -> Option<&'static str> {
+    ed.lsp.ask.map(|_| "New Name: ")
+}
+
+/// The command line was answered: true if it was this question. An empty
+/// answer does nothing.
+pub(crate) fn answered(ed: &mut Editor, text: &str) -> bool {
+    let Some((id, at)) = ed.lsp.ask.take() else { return false };
+    let name = text.trim();
+    if name.is_empty() {
+        return true;
+    }
+    if ed.buf().id != id {
+        ed.error("The buffer changed: nothing renamed");
+        return true;
+    }
+    ed.bufm().cursor = at;
+    if let Err(e) = ask(ed, "textDocument/rename", Pending::Rename, None, json!({"newName": name})) {
+        ed.error(e);
+    }
+    true
+}
+
+/// The command line was left without an answer.
+pub(crate) fn cancel(ed: &mut Editor) {
+    ed.lsp.ask = None;
+}
+
+/// `gra`: the code actions at the cursor or for the lines selected, with
+/// the diagnostics of those lines.
+fn code_action(ed: &mut Editor) -> Result<(), String> {
+    let (s, e) = if matches!(ed.mode, Mode::Visual | Mode::VisualLine | Mode::VisualBlock) {
+        let (s, e) = ed.visual_bounds();
+        let lines = ed.mode == Mode::VisualLine;
+        ed.exit_visual();
+        let b = ed.buf();
+        if lines {
+            (Pos::new(s.line, 0), Pos::new(e.line, b.line_len(e.line)))
+        } else {
+            (s, Pos::new(e.line, (e.col + 1).min(b.line_len(e.line))))
+        }
+    } else {
+        let c = ed.buf().cursor;
+        (c, c)
+    };
+    let raw: Vec<Value> = ed.buf().diags.iter().filter(|d| (s.line..=e.line).contains(&d.line)).map(|d| d.raw.clone()).collect();
+    ask(ed, "textDocument/codeAction", Pending::Actions, Some(&[s, e]), json!({"context": {"diagnostics": raw, "triggerKind": 1}}))
+}
+
+fn actions(ed: &mut Editor, server: usize, v: &Value) {
+    let list: Vec<Value> = v.as_array().map(|a| a.iter().filter(|a| a.get("disabled").is_none()).cloned().collect()).unwrap_or_default();
+    if list.is_empty() {
+        return ed.info("No code actions available");
+    }
+    let items = list.iter().map(|a| a["title"].as_str().unwrap_or("?").to_string()).collect();
+    let mut p = Popup::new("Code actions", Owner::LspActions(server, list), items);
+    p.tail = false;
+    ed.open_popup(p);
+}
+
+/// A code action chosen: its edit, then its command; one without either
+/// is first filled in by the server (`codeAction/resolve`). A `Command`
+/// is run as it is.
+fn run_action(ed: &mut Editor, server: usize, a: &Value) -> Result<(), String> {
+    let command = |ed: &mut Editor, c: &Value| {
+        let params = json!({"command": c["command"], "arguments": c.get("arguments").cloned().unwrap_or(json!([]))});
+        call(ed, server, "workspace/executeCommand", None, Vec::new(), params, Pending::Command).map(|_| ())
+    };
+    if a["command"].is_string() {
+        return command(ed, a);
+    }
+    if a.get("edit").is_none() && a.get("command").is_none() {
+        if a.get("data").is_some() {
+            call(ed, server, "codeAction/resolve", None, Vec::new(), a.clone(), Pending::Resolve)?;
+        }
+        return Ok(());
+    }
+    if let Some(edit) = a.get("edit") {
+        apply_edit(ed, edit, ed.lsp.enc(server))?;
+    }
+    if let Some(c) = a.get("command").filter(|c| c.is_object()) {
+        command(ed, c)?;
+    }
+    Ok(())
+}
+
+/// The name of a `SymbolKind`.
+fn symbol_kind(k: u64) -> &'static str {
+    const KINDS: [&str; 26] = [
+        "file", "module", "namespace", "package", "class", "method", "property", "field", "constructor", "enum", "interface", "function", "variable", "constant", "string", "number", "boolean", "array", "object", "key", "null", "enum member", "struct", "event", "operator", "type parameter",
+    ];
+    KINDS.get((k as usize).wrapping_sub(1)).copied().unwrap_or("symbol")
+}
+
+/// `gO`: the symbols of the document (nested ones indented), in a popup to
+/// narrow down; `<CR>` goes to one.
+fn symbols(ed: &mut Editor, v: &Value, enc: Enc) {
+    fn walk(list: &[Value], depth: usize, items: &mut Vec<String>, places: &mut Vec<(usize, usize)>) {
+        for s in list {
+            let r = s.get("selectionRange").unwrap_or(&s["location"]["range"]);
+            let (l, u) = (r["start"]["line"].as_u64().unwrap_or(0) as usize, r["start"]["character"].as_u64().unwrap_or(0) as usize);
+            items.push(format!("{}{}  {}  {}", "  ".repeat(depth), s["name"].as_str().unwrap_or("?"), symbol_kind(s["kind"].as_u64().unwrap_or(0)), l + 1));
+            places.push((l, u));
+            if let Some(c) = s["children"].as_array() {
+                walk(c, depth + 1, items, places);
+            }
+        }
+    }
+    let (mut items, mut places) = (Vec::new(), Vec::new());
+    walk(v.as_array().map_or(&[][..], Vec::as_slice), 0, &mut items, &mut places);
+    if items.is_empty() {
+        return ed.info("No symbols found");
+    }
+    let mut p = Popup::new("Symbols", Owner::LspSymbols(ed.buf().id, enc, places), items);
+    p.tail = false;
+    ed.open_popup(p);
+}
+
+/// `<CR>` on item `i` of a popup of these.
+pub(crate) fn chosen(ed: &mut Editor, owner: Owner, i: usize) {
+    let res = match owner {
+        Owner::LspActions(server, list) => run_action(ed, server, &list[i]),
+        Owner::LspSymbols(id, enc, places) => match ed.bufs.iter().position(|b| b.id == id) {
+            Some(bi) => {
+                if bi == ed.cur {
+                    ed.set_pcmark();
+                } else {
+                    ed.switch_buffer(bi);
+                }
+                let (l, u) = places[i];
+                let b = ed.bufm();
+                let l = l.min(b.last_line());
+                let col = to_chars(&b.line_string(l), u, enc).min(b.line_len(l).saturating_sub(1));
+                b.cursor = Pos::new(l, col);
+                Ok(())
+            }
+            None => Err("The buffer of the symbols is gone".into()),
+        },
+        _ => Ok(()),
+    };
+    if let Err(e) = res {
+        ed.error(e);
+    }
+    ed.finish_key();
 }
 
 /// To a place: a jump (`CTRL-O` comes back).
@@ -1214,6 +1576,10 @@ pub fn key(ed: &mut Editor, key: Key) -> bool {
         Builtin::LspDiagnosticFirst => step(ed, Step::First),
         Builtin::LspDiagnosticLast => step(ed, Step::Last),
         Builtin::LspDiagnostics => to_quickfix(ed),
+        Builtin::LspHover => request(ed, "textDocument/hover", Pending::Hover),
+        Builtin::LspRename => rename(ed),
+        Builtin::LspCodeAction => code_action(ed),
+        Builtin::LspSymbols => ask(ed, "textDocument/documentSymbol", Pending::Symbols, Some(&[]), Value::Null),
         _ => return false,
     };
     ed.pending.clear();
@@ -1316,7 +1682,8 @@ pub fn rpc(ed: &mut Editor, method: &str, p: &Value) -> Result<Value, (i64, Stri
                 "type_definition" => "textDocument/typeDefinition",
                 "implementation" => "textDocument/implementation",
                 "references" => "textDocument/references",
-                w => return Err((400, format!("what: {w} is not definition, type_definition, implementation or references"))),
+                "hover" => "textDocument/hover",
+                w => return Err((400, format!("what: {w} is not definition, type_definition, implementation, references or hover"))),
             };
             let num = |k: &str| p.get(k).and_then(Value::as_u64).map(|n| n as usize).ok_or((400, format!("{k} is required")));
             let (line, col) = (num("line")?, num("col")?);
@@ -1328,18 +1695,20 @@ pub fn rpc(ed: &mut Editor, method: &str, p: &Value) -> Result<Value, (i64, Stri
             sync(ed);
             let d = &ed.lsp.docs[&ed.bufs[i].id];
             let (server, uri) = (d.server, d.uri.clone());
-            ed.lsp.next_id += 1;
-            let id = ed.lsp.next_id;
-            let context = if what == "references" { json!({"includeDeclaration": true}) } else { Value::Null };
-            ed.lsp.send(server, Out::Request { id, method, uri, line, col, text, context });
-            ed.lsp.pending.insert(id, (server, Pending::Rpc));
+            let context = if what == "references" { json!({"context": {"includeDeclaration": true}}) } else { Value::Null };
+            let pending = if what == "hover" { Pending::RpcHover } else { Pending::Rpc };
+            let id = call(ed, server, method, Some(uri), vec![(line, col, text)], context, pending).map_err(|e| (502, e))?;
             Ok(json!({"id": id}))
         }
         _ => {
             let id = p.get("id").and_then(Value::as_i64).ok_or((400, "id is required".to_string()))?;
             let busy = ed.lsp.servers.iter().any(|s| s.busy || s.enc.is_none());
             match ed.lsp.results.remove(&id) {
-                Some(Ok(places)) => Ok(json!({"done": true, "locations": places, "busy": busy})),
+                Some(Ok(mut v)) => {
+                    v["done"] = json!(true);
+                    v["busy"] = json!(busy);
+                    Ok(v)
+                }
                 Some(Err(e)) => Err((502, e)),
                 None if ed.lsp.pending.contains_key(&id) => Ok(json!({"done": false, "busy": busy})),
                 None => Err((404, format!("no request {id}"))),
@@ -1622,6 +1991,65 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn hover_rename_actions_symbols() {
+        let text = "fn target() {}\nimpl Thing {\n    fn method() {}\n}\nfn main() { target(); BROKEN }\n";
+        let dir = project("stage2", text);
+        std::fs::write(dir.join("b.rs"), "fn other() { target(); }\n").unwrap();
+        let mut e = editor(&dir, "--enc utf-16");
+        // `K`: a popup without the code fences, long lines wrapped; a key
+        // that does not move in it closes it and does what it does.
+        e.feed_str("1G0wK");
+        let items = e.popup.as_ref().expect("a hover").items.clone();
+        assert_eq!(items[0], "fn target");
+        assert!(items.iter().all(|l| !l.starts_with("```") && l.chars().count() <= HOVER_WIDTH), "{items:?}");
+        assert!(items.len() >= 6, "{items:?}");
+        e.feed_str("<Down>j");
+        assert!(e.popup.is_none());
+        assert_eq!(e.buf().cursor.line, 1);
+        // `gO`: the symbols, nested ones indented; narrowed, and gone to.
+        e.feed_str("gO");
+        let items = e.popup.as_ref().expect("symbols").items.clone();
+        assert_eq!(items, ["target  function  1", "Thing  struct  2", "  method  function  3", "main  function  5"]);
+        e.feed_str("meth<CR>");
+        assert_eq!(e.buf().cursor, Pos::new(2, 7));
+        // `grn`: asked on the command line, the name under the cursor to
+        // start from; renamed in both files, the other opened in the
+        // background (not written), one undo step each.
+        e.feed_str("1G0wgrn");
+        assert_eq!((e.mode, e.cmdline.as_str()), (Mode::Command, "target"));
+        assert_eq!(crate::builtin::lsp::prompt(&e), Some("New Name: "));
+        e.feed_str("<C-u>aim<CR>");
+        assert_eq!(e.msg.as_ref().unwrap().0, "2 files changed");
+        assert_eq!(e.buf().line_string(4), "fn main() { aim(); BROKEN }");
+        let b = e.bufs.iter().find(|b| b.path.as_ref().is_some_and(|p| p.ends_with("b.rs"))).unwrap();
+        assert_eq!((b.text.to_string().as_str(), b.modified()), ("fn other() { aim(); }", true));
+        e.feed_str("u");
+        assert_eq!(e.buf().line_string(0), "fn target() {}");
+        // Left without an answer: nothing.
+        e.feed_str("grn<Esc>");
+        assert_eq!(crate::builtin::lsp::prompt(&e), None);
+        // `gra`: the fix of the line's diagnostic (given in the context),
+        // a command and one filled in later; the disabled one is not listed.
+        e.feed_str("5G0gra");
+        assert_eq!(e.popup.as_ref().expect("actions").items, ["Fix BROKEN", "Add a note", "Resolve me"]);
+        e.feed_str("<CR>");
+        assert_eq!(e.buf().line_string(4), "fn main() { target(); FIXED }");
+        // The command: the server has kiri put a note at the top.
+        e.feed_str("1G0gra");
+        assert_eq!(e.popup.as_ref().unwrap().items, ["Add a note", "Resolve me"]);
+        e.feed_str("<CR>");
+        assert_eq!(e.buf().line_string(0), "// note");
+        e.feed_str("gra<C-n><CR>");
+        assert_eq!(e.buf().line_string(0), "// resolved");
+        assert!(log(&dir).contains("answer {\"applied\": true}"), "{}", log(&dir));
+        // In Visual mode: the lines selected.
+        e.feed_str("3GVjgra<Esc>");
+        assert!(log(&dir).contains("range 2-3"), "{}", log(&dir));
+        assert_eq!(e.mode, Mode::Normal);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Call the RPC until `done` says yes, for 5 seconds at most.
     fn poll(e: &mut Editor, method: &str, p: &Value, done: impl Fn(&Value) -> bool) -> Value {
         let end = Instant::now() + Duration::from_secs(5);
@@ -1663,9 +2091,13 @@ mod tests {
         let r = poll(&mut e, "lsp_result", &json!({"id": id}), |r| r["done"] == true);
         assert_eq!(r["locations"], json!([{"path": path, "line": 0, "col": 3, "text": "fn target() {}"}, {"path": path, "line": 1, "col": 12, "text": "fn main() { target(); ODD }"}]));
         assert_eq!(rpc(&mut e, "lsp_result", &json!({"id": id})).unwrap_err().0, 404);
+        // The hover's text.
+        let id = rpc(&mut e, "lsp_request", &json!({"path": path, "line": 0, "col": 3, "what": "hover"})).unwrap()["id"].as_i64().unwrap();
+        let r = poll(&mut e, "lsp_result", &json!({"id": id}), |r| r["done"] == true);
+        assert!(r["hover"].as_str().unwrap().starts_with("```rust\nfn target\n```"), "{r}");
         // Nothing is rounded: a place outside the buffer is refused.
         assert_eq!(rpc(&mut e, "lsp_request", &json!({"path": path, "line": 9, "col": 0})).unwrap_err().0, 400);
-        assert_eq!(rpc(&mut e, "lsp_request", &json!({"path": path, "line": 0, "col": 0, "what": "hover"})).unwrap_err().0, 400);
+        assert_eq!(rpc(&mut e, "lsp_request", &json!({"path": path, "line": 0, "col": 0, "what": "rename"})).unwrap_err().0, 400);
         // A file of a type without a server.
         std::fs::write(dir.join("b.txt"), "x\n").unwrap();
         let r = rpc(&mut e, "lsp_diagnostics", &json!({"path": dir.join("b.txt")}));

@@ -120,7 +120,7 @@ deep fog（[fog.md](fog.md)）です。`{"enter": true}` で霧を立て、`{}` 
 
 ### `rpc-lsp_request` `rpc-lsp_result`
 
-`lsp_request` は、`path` の `line` と `col`（0 から、文字で数える。バッファの外なら 400）について、`what`（`definition`（既定）、`type_definition`、`implementation`、`references`）をサーバーに聞き、答えを待たずに `id` を返します。`lsp_result` に `id` を渡すと、答えが来ていなければ `done: false`、来ていれば `done: true` と `locations`（1 つが `path`、`line`、`col`、その行の文字 `text`）を返し、その答えを忘れます（同じ `id` は 2 度目には 404）。サーバーがエラーを返したときは 502 です。`busy` は、まだ準備中か仕事中のサーバーがあるかで、そのときの空の答えは、後で聞き直すと変わることがあります。
+`lsp_request` は、`path` の `line` と `col`（0 から、文字で数える。バッファの外なら 400）について、`what`（`definition`（既定）、`type_definition`、`implementation`、`references`、`hover`）をサーバーに聞き、答えを待たずに `id` を返します。`lsp_result` に `id` を渡すと、答えが来ていなければ `done: false`、来ていれば `done: true` と `locations`（1 つが `path`、`line`、`col`、その行の文字 `text`。`hover` では代わりに Markdown の `hover`）を返し、その答えを忘れます（同じ `id` は 2 度目には 404）。サーバーがエラーを返したときは 502 です。`busy` は、まだ準備中か仕事中のサーバーがあるかで、そのときの空の答えは、後で聞き直すと変わることがあります。
 
 ## MCP の道具
 
@@ -182,7 +182,7 @@ deep fog を、エージェントを動かす者が扱います（`enter`、`sta
 
 ### `kiri_lsp`
 
-ファイルの名前について言語サーバーに聞きます。`what` は、定義（`definition`、既定）、型の定義（`type_definition`）、実装（`implementation`）、使っている所すべて（`references`）です。場所は、行（`line`、1 から）と、その行に書かれたとおりの名前（`symbol`。同じ行の 2 つ目からは `occurrence`）で示します。答えは `ファイル:行:列: その行` の並びです。保存していない変更も含めたテキストで答えるので、呼び出し側を探すときなどに、文字の検索より確かです。
+ファイルの名前について言語サーバーに聞きます。`what` は、定義（`definition`、既定）、型の定義（`type_definition`）、実装（`implementation`）、使っている所すべて（`references`）、型と説明（`hover`。Markdown で返る）です。場所は、行（`line`、1 から）と、その行に書かれたとおりの名前（`symbol`。同じ行の 2 つ目からは `occurrence`）で示します。答えは `ファイル:行:列: その行` の並びです。保存していない変更も含めたテキストで答えるので、呼び出し側を探すときなどに、文字の検索より確かです。
 
 ## ゴースト
 
