@@ -184,6 +184,9 @@ pub struct Buffer {
     /// from the quickfix list when it changes; they do not follow edits.
     #[cfg(feature = "quickfix")]
     pub signs: Vec<Sign>,
+    /// The diagnostics of its language server (#143), in order of place.
+    #[cfg(feature = "lsp")]
+    pub diags: Vec<crate::builtin::lsp::Diag>,
     /// `:FogOfWar` (#41): the lines that have been on the screen. They
     /// follow the edits, and a line that changes is unseen again.
     #[cfg(feature = "fogofwar")]
@@ -323,6 +326,8 @@ impl Buffer {
             maps: None,
             #[cfg(feature = "quickfix")]
             signs: Vec::new(),
+            #[cfg(feature = "lsp")]
+            diags: Vec::new(),
             #[cfg(feature = "brainfog")]
             changelist: Default::default(),
             #[cfg(feature = "fogofwar")]

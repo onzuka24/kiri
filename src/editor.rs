@@ -264,6 +264,10 @@ pub struct Editor {
     /// until `:ClaudeCode`.
     #[cfg(feature = "claude")]
     pub claude: crate::builtin::claude::Claude,
+    /// The language servers (#143, `builtin::lsp`): nothing until a buffer
+    /// needs one.
+    #[cfg(feature = "lsp")]
+    pub lsp: crate::builtin::lsp::Lsp,
 }
 
 /// A key (or `<Cmd>`) waiting in the typeahead.
@@ -420,6 +424,8 @@ impl Editor {
             help: Default::default(),
             #[cfg(feature = "claude")]
             claude: Default::default(),
+            #[cfg(feature = "lsp")]
+            lsp: Default::default(),
         }
     }
 
@@ -893,9 +899,14 @@ impl Editor {
         crate::builtin::help::guard(self);
         #[cfg(feature = "ghostty")]
         crate::builtin::inputline::unmodified(self);
+        // The Ghostty splits hidden away from their tab page (#119).
+        #[cfg(feature = "ghostty")]
+        crate::builtin::ghostty::follow_tab(self);
         self.sync_other_views();
         #[cfg(feature = "quickfix")]
         self.lint_echo();
+        #[cfg(feature = "lsp")]
+        crate::builtin::lsp::echo(self);
         self.scroll_to_cursor();
         self.check_scrollbind();
         self.check_cursorbind();
@@ -944,6 +955,8 @@ impl Editor {
         crate::builtin::gaslight::written(&mut self.bufs[i]);
         #[cfg(feature = "diagram")]
         self.diagram_written(i);
+        #[cfg(feature = "lsp")]
+        crate::builtin::lsp::written(self, i);
         let dir = self.undo_dir();
         let undofile = self.set.undofile;
         let b = &mut self.bufs[i];
@@ -1073,6 +1086,10 @@ impl Editor {
         }
         #[cfg(feature = "claude")]
         if crate::builtin::claude::key(self, key) {
+            return;
+        }
+        #[cfg(feature = "lsp")]
+        if crate::builtin::lsp::key(self, key) {
             return;
         }
         self.pending.push(key);
@@ -3073,6 +3090,10 @@ impl Editor {
         if crate::builtin::claude::key(self, key) {
             return;
         }
+        #[cfg(feature = "lsp")]
+        if crate::builtin::lsp::key(self, key) {
+            return;
+        }
         self.pending.push(key);
         // As in `normal_key`: no command, no change to the desired column.
         let cmd = match parse_visual(&self.pending) {
@@ -3426,6 +3447,8 @@ impl Editor {
         self.mode = Mode::Normal;
         #[cfg(feature = "explorer")]
         self.explorer_cancel();
+        #[cfg(feature = "lsp")]
+        crate::builtin::lsp::cancel(self);
         match self.search_pending.take() {
             Some(SearchPending::Op { .. }) => {
                 self.dot_rec = None;
@@ -3444,6 +3467,10 @@ impl Editor {
             CmdKind::Ex => &mut self.cmd_hist,
             CmdKind::Search(_) => &mut self.search_hist,
             CmdKind::Prompt => {
+                #[cfg(feature = "lsp")]
+                if crate::builtin::lsp::answered(self, &text) {
+                    return;
+                }
                 #[cfg(feature = "explorer")]
                 self.explorer_answer(&text);
                 return;
@@ -3486,6 +3513,12 @@ impl Editor {
         crate::builtin::image::guard(self);
         #[cfg(feature = "help")]
         crate::builtin::help::guard(self);
+        // An Ex command from the RPC (a cell's `:tabnew`, #103) goes to
+        // another tab page with no key (#119).
+        #[cfg(feature = "ghostty")]
+        if self.undo_suspend == 0 {
+            crate::builtin::ghostty::follow_tab(self);
+        }
     }
 
     fn do_search(&mut self, text: &str, fwd: bool) {

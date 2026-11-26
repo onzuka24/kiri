@@ -1,4 +1,4 @@
-"""Tests for plugin/kiri_fog_pr.py: the fog's branch and pull request (#123).
+"""Tests for plugin/kiri_fog_pr.py: the fog's branch and pull request (#123, #145).
 
 usage: python3 tools/kiri_fog_pr_test.py target/release/kiri
 A bare repository stands for GitHub's, and a stand-in `gh` on PATH records
@@ -60,18 +60,41 @@ for k, v in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_C
 bin_dir = os.path.join(work, "bin")
 os.mkdir(bin_dir)
 GH_LOG = os.path.join(work, "gh.log")
+GH_PRS = GH_LOG + ".prs"   # branch -> [url, state]
 with open(os.path.join(bin_dir, "gh"), "w") as f:
     f.write(f"""#!{sys.executable}
-import json, sys
+import json, os, sys
 args = sys.argv[1:]
 body = open(args[args.index("--body-file") + 1]).read() if "--body-file" in args else None
 with open({GH_LOG!r}, "a") as f:
     f.write(json.dumps({{"args": args, "body": body}}) + "\\n")
+have = json.load(open({GH_PRS!r})) if os.path.exists({GH_PRS!r}) else {{}}
+if args[:2] == ["pr", "view"]:
+    if args[2] not in have:
+        sys.exit(1)
+    print(json.dumps({{"url": have[args[2]][0], "state": have[args[2]][1]}}))
 if args[:2] == ["pr", "create"]:
-    print("https://github.com/example/repo/pull/7")
+    url = "https://github.com/example/repo/pull/%d" % (7 + len(have))
+    have[args[args.index("--head") + 1]] = [url, "OPEN"]
+    json.dump(have, open({GH_PRS!r}, "w"))
+    print(url)
 """)
 os.chmod(os.path.join(bin_dir, "gh"), 0o755)
 os.environ["PATH"] = bin_dir + os.pathsep + os.environ["PATH"]
+
+
+def pr_state(branch, state, url=None):
+    have = json.load(open(GH_PRS)) if os.path.exists(GH_PRS) else {}
+    have[branch] = [url or have[branch][0], state]
+    json.dump(have, open(GH_PRS, "w"))
+
+
+def merge(branch):
+    """As GitHub merges the branch's pull request (a fast-forward here)."""
+    pr_state(branch, "MERGED")
+    tip = sh("git", "ls-remote", remote, f"refs/heads/{branch}").stdout.split()[0]
+    sh("git", "-C", remote, "update-ref", "refs/heads/main", tip)
+    return tip
 
 
 def gh_calls():
@@ -93,9 +116,8 @@ sh("git", "commit", "-q", "-m", "first")
 sh("git", "push", "-q", "origin", "main")
 sh("git", "remote", "set-head", "origin", "main")
 base = sh("git", "rev-parse", "HEAD").stdout.strip()
-# The person is on another branch, with a change of their own that is not
-# part of the fog, in a file the fog changes too.
-sh("git", "switch", "-q", "-c", "theirs")
+# The person has a change of their own that is not part of the fog, in a
+# file the fog changes too.
 open("a.py", "w").write("# theirs\none = 1\ntwo = 2\nthree = 3\n")
 
 r = fog_pr("show")
@@ -116,8 +138,10 @@ r = fog_pr("start", "--title", "Fog work", "--branch", "fog/t")
 check("start", (r.returncode, r.stderr), (0, ""))
 draft = os.path.join(repo, ".git", "kiri", "pr", "fog%t.md")
 check("start says the draft", f"draft: {draft}" in r.stdout, True)
-check("the checkout is not changed", (sh("git", "branch", "--show-current").stdout.strip(), open("a.py").read().startswith("# theirs")), ("theirs", True))
 tip = sh("git", "ls-remote", remote, "refs/heads/fog/t").stdout.split()[0]
+check("the checkout goes onto the new branch, at its empty commit; the files stay", (sh("git", "branch", "--show-current").stdout.strip(),
+      sh("git", "rev-parse", "HEAD").stdout.strip() == tip, open("a.py").read().startswith("# theirs"),
+      sh("git", "rev-parse", "--abbrev-ref", "@{upstream}").stdout.strip()), ("fog/t", True, True, "origin/fog/t"))
 check("the branch is an empty commit on the base", (sh("git", "rev-parse", f"{tip}^").stdout.strip(),
       sh("git", "rev-parse", f"{tip}^{{tree}}").stdout.strip() == sh("git", "rev-parse", f"{base}^{{tree}}").stdout.strip()), (base, True))
 create = gh_calls()[-1]["args"]
@@ -159,21 +183,32 @@ check("the files: the fog's changes only", sh("git", "diff", "--name-status", ba
 check("the person's change before the fog is not in it", sh("git", "show", f"{tip}:a.py").stdout, "one = 1\ntwo = 20\nthree = 3\n")
 check("the description goes up again", "### bob" in (gh_calls()[-2]["body"] or ""), True)
 check("the pull request is forgotten", fog_pr("show").returncode, 1)
-check("the working tree is as it was", (sh("git", "branch", "--show-current").stdout.strip(), sh("git", "status", "--short").stdout.split("\n")[:2]), ("theirs", [" M a.py", "?? c.py"]))
+check("HEAD and the index on the commit: only the person's change is left", (sh("git", "branch", "--show-current").stdout.strip(),
+      sh("git", "rev-parse", "HEAD").stdout.strip() == tip, sh("git", "status", "--short").stdout.splitlines()), ("fog/t", True, [" M a.py"]))
+
+# ---- merged: back on main, and the next fog on a new branch -----------------
+r = fog_pr("start", "--title", "On", "--branch", "fog/x")
+check("while its pull request is open, the work stays on the branch", (r.returncode, "the checkout is on fog/t" in r.stderr), (1, True))
+merged = merge("fog/t")
 
 # ---- someone pushed to the branch: build on it ------------------------------
 r = fog_pr("start", "--title", "Second", "--branch", "fog/u")
+check("start after the merge: back on main first, then a new branch", (r.returncode, "was merged; on main" in r.stdout,
+      sh("git", "branch", "--show-current").stdout.strip(), sh("git", "branch", "--list", "fog/t").stdout,
+      sh("git", "rev-parse", "HEAD^").stdout.strip()), (0, True, "fog/u", "", merged))
 other = os.path.join(work, "other")
 sh("git", "clone", "-q", "-b", "fog/u", remote, other)
 open(os.path.join(other, "b.py"), "w").write("x = 2\n")
 sh("git", "commit", "-q", "-am", "theirs on the branch", cwd=other)
 sh("git", "push", "-q", "origin", "fog/u", cwd=other)
 pushed = sh("git", "rev-parse", "HEAD", cwd=other).stdout.strip()
-diff = "--- a/a.py\n+++ b/a.py\n@@ -1,3 +1,3 @@\n one = 1\n-two = 2\n+two = 22\n three = 3\n"
+diff = "--- a/a.py\n+++ b/a.py\n@@ -1,3 +1,3 @@\n one = 1\n-two = 20\n+two = 22\n three = 3\n"
 r = subprocess.run([sys.executable, SCRIPT, "finish", "--diff", "-"], input=diff, capture_output=True, text=True)
 check("finish on a branch someone pushed to", (r.returncode, r.stderr), (0, ""))
 tip = sh("git", "ls-remote", remote, "refs/heads/fog/u").stdout.split()[0]
 check("it builds on what they pushed", (sh("git", "rev-parse", f"{tip}^").stdout.strip(), sh("git", "log", "-1", "--format=%s", tip).stdout.strip()), (pushed, "Second"))
+check("HEAD is on it, and their file was brought up first", (sh("git", "rev-parse", "HEAD").stdout.strip() == tip, open("b.py").read()), (True, "x = 2\n"))
+merge("fog/u")
 
 # ---- two diffs: the fixes after the fog cleared, in a fog of their own ------
 # (and no title: the pull request is the fog's until finish names it)
@@ -181,22 +216,24 @@ r = fog_pr("start", "--branch", "fog/w")
 create = gh_calls()[-1]["args"]
 check("start with no title", (r.returncode, create[create.index("--title") + 1].startswith("deep fog 20")), (0, True))
 first = os.path.join(work, "first.diff")
-open(first, "w").write("--- a/b.py\n+++ b/b.py\n@@ -1 +1 @@\n-x = 1\n+x = 3\n--- a/d.py\n+++ b/d.py\n@@ -0,0 +1 @@\n+d = 1\n")
+open(first, "w").write("--- a/b.py\n+++ b/b.py\n@@ -1 +1 @@\n-x = 2\n+x = 3\n--- a/d.py\n+++ b/d.py\n@@ -0,0 +1 @@\n+d = 1\n")
 open("d.py", "w").write("d = 2\n")
 later = "--- a/b.py\n+++ b/b.py\n@@ -1 +1 @@\n-x = 3\n+x = 4\n--- a/d.py\n+++ b/d.py\n@@ -1 +1 @@\n-d = 1\n+d = 2\n"
 r = subprocess.run([sys.executable, SCRIPT, "finish", "--diff", first, "--diff", "-"], input=later, capture_output=True, text=True)
 check("finish with two diffs", (r.returncode, r.stderr), (0, ""))
 tip = sh("git", "ls-remote", remote, "refs/heads/fog/w").stdout.split()[0]
 check("the second goes on after the first", (sh("git", "show", f"{tip}:b.py").stdout, sh("git", "show", f"{tip}:d.py").stdout), ("x = 4\n", "d = 2\n"))
-os.remove("d.py")
+open("b.py", "w").write("x = 4\n")   # as the fogs would have left it
+merge("fog/w")
 
 # ---- a diff that does not go on: nothing is pushed --------------------------
 fog_pr("start", "--title", "Third", "--branch", "fog/v")
 before = sh("git", "ls-remote", remote, "refs/heads/fog/v").stdout.split()[0]
+check("on fog/v", (sh("git", "branch", "--show-current").stdout.strip(), sh("git", "rev-parse", "HEAD").stdout.strip()), ("fog/v", before))
 bad = "--- a/a.py\n+++ b/a.py\n@@ -1,2 +1,2 @@\n-nothing = 0\n+something = 1\n zero = 0\n"
 r = subprocess.run([sys.executable, SCRIPT, "finish", "--diff", "-"], input=bad, capture_output=True, text=True)
 check("a diff that does not go on", (r.returncode, "does not go onto the branch" in r.stderr), (1, True))
-check("nothing was pushed", sh("git", "ls-remote", remote, "refs/heads/fog/v").stdout.split()[0], before)
+check("nothing was pushed, nor moved here", (sh("git", "ls-remote", remote, "refs/heads/fog/v").stdout.split()[0], sh("git", "rev-parse", "HEAD").stdout.strip()), (before, before))
 check("and the pull request is still the fog's", fog_pr("show").returncode, 0)
 check("drop", (fog_pr("drop").returncode, fog_pr("show").returncode), (0, 1))
 
@@ -261,10 +298,13 @@ check("not on a branch with no upstream", fog_pr("sync").stdout.strip(), "loose 
 sh("git", "switch", "-q", "main")
 r = fog_pr("start", "--title", "Sync", "--branch", "fog/s")
 check("start syncs first", (r.returncode, r.stdout.startswith("sync: main: "), open("a.py").read()), (0, True, "a = 3\n"))
+check("on its new branch", sh("git", "branch", "--show-current").stdout.strip(), "fog/s")
 r = fog_pr("drop")
+sh("git", "switch", "-q", "main")   # (the person may switch: fog/s is an empty commit)
 r = fog_pr("start", "--title", "Sync again", "--branch", "fog/s2")
 check("start says nothing of an up-to-date branch", (r.returncode, r.stdout.startswith("branch: fog/s2")), (0, True))
 fog_pr("drop")
+sh("git", "switch", "-q", "main")
 
 # ---- the SessionStart hook runs sync, where kiri keeps its files ------------
 HOOK = os.path.join(ROOT, "plugin", "kiri_hook.py")
@@ -284,6 +324,24 @@ for _ in range(100):
     time.sleep(0.1)
 check("the hook brings it up, in the background", (os.path.exists(log) and "from origin/main" in open(log).read(), open("a.py").read()), (True, "a = 4\n"))
 check("not where kiri keeps no files", (os.path.exists(os.path.join(plain, ".git", "kiri")), open(os.path.join(plain, "a.py")).read()), (False, "a = 3\n"))
+
+# ---- before #145, kiri_commit left HEAD on main and committed to a branch of
+# the remote only (shared.json): sync goes onto it while it is open --------
+sh("git", "switch", "-q", "-c", "kiri/old", cwd=theirs)
+open(os.path.join(theirs, "e.py"), "w").write("e = 2\n")
+sh("git", "commit", "-q", "-am", "an agent's", cwd=theirs)
+sh("git", "push", "-q", "origin", "kiri/old", cwd=theirs)
+old_tip = sh("git", "rev-parse", "HEAD", cwd=theirs).stdout.strip()
+open("e.py", "w").write("e = 2\n")   # the agent's change, left here uncommitted
+pr_state("kiri/old", "OPEN", "https://github.com/example/repo/pull/99")
+json.dump({"remote": "origin", "base": "main", "branch": "kiri/old"}, open(os.path.join(".git", "kiri", "pr", "shared.json"), "w"))
+r = fog_pr("sync")
+check("sync goes onto the open branch of shared.json", (r.stdout.strip().startswith("main: onto kiri/old at "), sh("git", "branch", "--show-current").stdout.strip(),
+      sh("git", "rev-parse", "HEAD").stdout.strip() == old_tip, sh("git", "status", "--short", "--untracked-files=no").stdout), (True, "kiri/old", True, " M g.py\n"))   # (g.py: the person's own, from before)
+pr_state("kiri/old", "CLOSED")
+r = fog_pr("sync")
+check("a pull request closed unmerged: sync says so, and stays", (r.stdout.strip().endswith("was closed, not merged: still on it (switch by hand)"),
+      sh("git", "branch", "--show-current").stdout.strip()), (True, "kiri/old"))
 
 shutil.rmtree(work, ignore_errors=True)
 print(f"{len(failures)} failure(s)" if failures else "all passed")

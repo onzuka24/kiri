@@ -196,7 +196,7 @@ fn apply_edit(ed: &mut Editor, i: usize, s: usize, e: usize, text: &str, all_lin
 /// Several replacements of chars `[s, e)`, which do not overlap, as one
 /// undo step. They are made from the last to the first, so that the
 /// positions of the ones still to come stay right.
-fn apply_edits(ed: &mut Editor, i: usize, mut edits: Vec<(usize, usize, String)>, all_lines_deleted: bool) {
+pub(crate) fn apply_edits(ed: &mut Editor, i: usize, mut edits: Vec<(usize, usize, String)>, all_lines_deleted: bool) {
     edits.sort_by_key(|e| std::cmp::Reverse(e.0));
     ed.external_edit_in(i, |b| {
         for (s, e, text) in edits {
@@ -394,6 +394,12 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
         "toggles" | "toggle" => crate::builtin::toggles::rpc(ed, method, p).map_err(|(c, m)| RpcError::new(c, m)),
         #[cfg(not(feature = "toggles"))]
         "toggles" | "toggle" => Err(RpcError::new(400, format!("{method} is not in this build of kiri (feature toggles)"))),
+        // The language servers (#143): the diagnostics, and asking about a
+        // place without waiting (the answer is fetched by its id).
+        #[cfg(feature = "lsp")]
+        "lsp_diagnostics" | "lsp_request" | "lsp_result" => crate::builtin::lsp::rpc(ed, method, p).map_err(|(c, m)| RpcError::new(c, m)),
+        #[cfg(not(feature = "lsp"))]
+        "lsp_diagnostics" | "lsp_request" | "lsp_result" => Err(RpcError::new(400, format!("{method} is not in this build of kiri (feature lsp)"))),
         // The Ghostty grid (#103): its cells, and moving between them.
         #[cfg(feature = "ghostty")]
         "grid" => crate::builtin::grid::rpc(ed, p).map_err(|e| RpcError::new(400, e)),

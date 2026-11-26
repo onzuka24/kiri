@@ -43,7 +43,7 @@ In Normal mode tells Claude about the cursor line, in Visual mode about the sele
 
 - To open a file (`openFile`): in the current window, with the text Claude points at selected in Visual mode; or in the background, without showing it
 - The current selection (the cursor's place outside Visual mode), the last selection, the list of open files and whether each has changes not written, and kiri's working directory
-- The quickfix list (the results of `:make` or `'lint'`), as the problems of each file
+- The quickfix list (the results of `:make` or `'lint'`) and the language servers' diagnostics ([lsp.md](lsp.md); only in a build with the feature `lsp` too), as the problems of each file
 - To write an open file
 - To propose a change (`openDiff`): see "Looking at a proposal" below
 

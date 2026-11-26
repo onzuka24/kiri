@@ -12,6 +12,7 @@ kiri は、Vim のキーで使える独立したエディタです。このヘ�
 - [ai.md](ai.md): プログラムや AI のエージェントから使う（`--embed`、`--listen`、RPC、MCP の道具）
 - [ghostty.md](ghostty.md): Ghostty の分割と一緒に使う
 - [ide.md](ide.md): Claude Code の IDE 連携（`:ClaudeCode`。feature `claude` を入れたビルドだけ）
+- [lsp.md](lsp.md): 言語サーバー。診断、定義、参照（`:lsp`。feature `lsp` を入れたビルドだけ）
 
 ## 設定ファイル kirirc
 
@@ -41,7 +42,7 @@ Vim と違い、ヘルプは Markdown でバイナリに入っています（ラ
 
 ### `<C-]>` `<Plug>(kiri-help-follow)`
 
-ヘルプの中で、カーソルの下のコード（またはことば）の項目を開きます。`<C-o>` で戻ります。ヘルプの外では失敗します（kiri にはタグがありません）。`<C-]>` は `<Plug>(kiri-help-follow)` への既定のマッピングです。
+ヘルプの中で、カーソルの下のコード（またはことば）の項目を開きます。`<C-o>` で戻ります。ヘルプの外では失敗します（kiri にはタグがありません）。ただし言語サーバー（`'lsp'`）がオンなら、定義へ移ります（[lsp.md](lsp.md)）。`<C-]>` は `<Plug>(kiri-help-follow)` への既定のマッピングです。
 
 ## ヘルプの書き方
 

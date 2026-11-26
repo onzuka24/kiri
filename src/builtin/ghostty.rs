@@ -11,6 +11,12 @@
 //! pass-through mode keeps up. The scripts are made by plain functions
 //! (`open_script`, `send_script`, `log_script`) that the tests check; the
 //! tests run a stand-in for `osascript`, never the real one.
+//!
+//! The splits (this one and the grid's, #103) belong to the tab page they
+//! were opened in (#119): in any other, kiri's terminal is zoomed to the
+//! whole Ghostty window (`toggle_split_zoom`), and back there it is not.
+//! Only "is the current tab page the owner" is looked at, when a key or an
+//! Ex command is done (`follow_tab`), not each way of going to a tab page.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -81,13 +87,31 @@ pub struct Ghostty {
     thread: Option<(Sender<Job>, Receiver<Done>)>,
     /// The grid of cells (#103).
     pub grid: grid::Grid,
+    /// The tab page the splits belong to, and kiri's zoom (#119).
+    pub(crate) zoom: Zoom,
+}
+
+/// Whose the splits are and whether kiri's terminal is zoomed (#119).
+/// Ghostty's AppleScript cannot tell whether a terminal is zoomed, so this
+/// is what kiri asked for; when the person zoomed by hand it is the other
+/// way, which the size kiri's terminal gets shows (`resized`).
+#[derive(Default)]
+pub(crate) struct Zoom {
+    /// A window of the tab page that owns the splits (tab pages have no id).
+    /// When it closes, the current tab page becomes the owner.
+    pub(crate) owner: Option<usize>,
+    /// kiri's terminal is zoomed.
+    pub(crate) on: bool,
+    /// A toggle was sent and its resize not seen: zoomed after it, and the
+    /// size before.
+    sent: Option<(bool, (usize, usize))>,
 }
 
 impl Default for Ghostty {
     fn default() -> Self {
         // The unit tests never run the real one, whatever terminal they run in.
         let osascript = if cfg!(test) { "kiri-tests-run-no-osascript" } else { "osascript" };
-        Ghostty { term: None, tty: None, osascript: osascript.into(), target: None, open: false, thread: None, grid: Default::default() }
+        Ghostty { term: None, tty: None, osascript: osascript.into(), target: None, open: false, thread: None, grid: Default::default(), zoom: Zoom::default() }
     }
 }
 
@@ -157,6 +181,12 @@ pub fn send_all_script(to: &[(String, Vec<Act>)]) -> String {
     }
     s.push_str("end tell\n");
     s
+}
+
+/// Zoom kiri's terminal (on tty `tty`) to the whole window, or back: the
+/// other splits are hidden meanwhile, and what runs in them goes on (#119).
+pub fn zoom_script(tty: &str) -> String {
+    format!("tell application \"Ghostty\"\n{}\tperform action \"toggle_split_zoom\" on t\nend tell\n", find("tty", tty))
 }
 
 /// Close the terminal `id` (the split).
@@ -586,10 +616,85 @@ pub(crate) fn ready(ed: &mut Editor) -> Result<String, String> {
     g.tty.clone().ok_or_else(|| "Ghostty: kiri's terminal has no tty".into())
 }
 
+/// The tab page that has the window `id`.
+fn tab_of(ed: &Editor, id: usize) -> Option<usize> {
+    if ed.wins.iter().any(|w| w.id == id) {
+        return Some(ed.tab);
+    }
+    ed.tabs.iter().position(|t| t.wins.iter().any(|w| w.id == id))
+}
+
+/// Toggle the zoom of kiri's terminal. `check`: see whether its size goes
+/// the way asked (`resized`).
+fn toggle(ed: &mut Editor, check: bool) {
+    let Some(tty) = ed.ghostty.tty.clone() else { return };
+    let z = &mut ed.ghostty.zoom;
+    z.on = !z.on;
+    z.sent = check.then_some((z.on, ed.screen));
+    submit(ed, Job::Grid(zoom_script(&tty), Step::Zoom));
+}
+
+/// The current tab page owns the splits now, and they are shown: before a
+/// split opens or the focus goes to one, from whatever tab page.
+pub(crate) fn own(ed: &mut Editor) {
+    ed.ghostty.zoom.owner = Some(ed.win);
+    if ed.ghostty.zoom.on {
+        toggle(ed, true);
+    }
+}
+
+/// The splits are shown again, before they close.
+pub(crate) fn unzoom(ed: &mut Editor) {
+    if ed.ghostty.zoom.on {
+        toggle(ed, false);
+    }
+}
+
+/// At the end of a key or an Ex command (not inside `:normal`): kiri's
+/// terminal zoomed when there are splits and the current tab page is not
+/// theirs, else not. Nothing at all with no split and no zoom.
+pub fn follow_tab(ed: &mut Editor) {
+    let g = &ed.ghostty;
+    // An input line's kiri: its tab page commands are the editing kiri's.
+    if g.grid.peer.is_some() {
+        return;
+    }
+    let shown = g.open || g.grid.table.is_some();
+    if !shown && !g.zoom.on {
+        return;
+    }
+    let away = shown
+        && match g.zoom.owner.and_then(|id| tab_of(ed, id)) {
+            Some(t) => t != ed.tab,
+            None => {
+                ed.ghostty.zoom.owner = Some(ed.win);
+                false
+            }
+        };
+    if away != ed.ghostty.zoom.on {
+        toggle(ed, shown);
+    }
+}
+
+/// kiri's terminal got a new size. After a toggle, it grows when zoomed and
+/// shrinks when not; the other way, the person had zoomed or unzoomed by
+/// hand (Ghostty's own key), and the toggle is sent once more.
+pub fn resized(ed: &mut Editor) {
+    let Some((on, (w, h))) = ed.ghostty.zoom.sent.take() else { return };
+    let (nw, nh) = ed.screen;
+    if (nw, nh) == (w, h) || (nw * nh > w * h) == on {
+        return;
+    }
+    if let Some(tty) = ed.ghostty.tty.clone() {
+        submit(ed, Job::Grid(zoom_script(&tty), Step::Zoom));
+    }
+}
+
 /// Open a new split (`always`) or make sure there is one.
 fn split(ed: &mut Editor, always: bool) -> Result<(), String> {
     let tty = ready(ed)?;
     if always || !ed.ghostty.open {
+        own(ed);
         ed.ghostty.open = true;
         let sock = ed.socket.clone();
         submit(ed, Job::Open { tty, sock });
@@ -601,7 +706,10 @@ fn split(ed: &mut Editor, always: bool) -> Result<(), String> {
 /// or to the input line when they are open.
 pub fn open(ed: &mut Editor) -> Result<(), String> {
     split(ed, false)?;
-    inputline::open(ed, Owner::Ghostty)
+    inputline::open(ed, Owner::Ghostty)?;
+    // From another tab page: the split is this one's now (#119).
+    own(ed);
+    Ok(())
 }
 
 /// Listen if this kiri does not yet (`:Listen`, #108), for what is about
@@ -635,7 +743,9 @@ pub fn claude(ed: &mut Editor) -> Result<(), String> {
     #[cfg(not(feature = "claude"))]
     let cmd = String::from("claude");
     submit(ed, Job::Send(line(&cmd)));
-    inputline::open(ed, Owner::Ghostty)
+    inputline::open(ed, Owner::Ghostty)?;
+    own(ed);
+    Ok(())
 }
 
 /// Send `text` as a line (several lines in one paste), opening the split
@@ -654,6 +764,7 @@ pub fn close(ed: &mut Editor) {
     }
     (ed.ghostty.open, ed.ghostty.target) = (false, None);
     ed.input_line.passthrough = None;
+    unzoom(ed);
     submit(ed, Job::Close);
 }
 
@@ -661,6 +772,12 @@ pub fn close(ed: &mut Editor) {
 /// (a little), as the thread ends with kiri.
 pub fn quit(ed: &mut Editor) {
     let mut jobs = Vec::new();
+    // Shown again first (#119).
+    if std::mem::take(&mut ed.ghostty.zoom.on) {
+        if let Some(tty) = &ed.ghostty.tty {
+            jobs.push(Job::Grid(zoom_script(tty), Step::Zoom));
+        }
+    }
     if std::mem::take(&mut ed.ghostty.open) {
         jobs.push(Job::Close);
     }
@@ -681,7 +798,7 @@ pub fn quit(ed: &mut Editor) {
     while left > 0 {
         let Some(wait) = until.checked_duration_since(std::time::Instant::now()) else { break };
         match done.recv_timeout(wait) {
-            Ok(Done::Closed | Done::Grid(Step::Close, _)) => left -= 1,
+            Ok(Done::Closed | Done::Grid(Step::Close | Step::Zoom, _)) => left -= 1,
             Err(_) => break,
             Ok(_) => {}
         }
@@ -1100,6 +1217,70 @@ mod tests {
         assert_eq!(s.matches("split t direction up").count(), 2);
         assert!(s.ends_with("\tinput text \"claude\" to t\n\tsend key \"enter\" to t\nend tell\n"), "{s}");
         assert_eq!(e.ghostty.target.as_deref(), Some("term-1"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The split belongs to its tab page (#119): in another, kiri's terminal
+    /// is zoomed, back there it is not. Not for going there and back inside
+    /// `:normal`; nothing at all with no split.
+    #[test]
+    fn tab_pages() {
+        let dir = tmp("tabs");
+        let mut e = editor(&dir);
+        e.resize(40, 12);
+        let zoom = zoom_script("/dev/ttys999");
+        let zooms = |d: &Path| sent(d).matches("toggle_split_zoom").count();
+        e.feed_str(":tabnew<CR>gT:tabonly<CR>");
+        assert_eq!(sent(&dir), "");
+        e.feed_str(":Claude<CR>");
+        assert_eq!(zooms(&dir), 0);
+        e.feed_str(":tabnew<CR>");
+        assert_eq!((zooms(&dir), e.ghostty.zoom.on), (1, true));
+        assert!(sent(&dir).ends_with(&zoom), "{}", sent(&dir));
+        assert!(zoom.contains("\t\tset t to first terminal whose tty is \"/dev/ttys999\"\n") && zoom.ends_with("\tperform action \"toggle_split_zoom\" on t\nend tell\n"), "{zoom}");
+        e.feed_str("gT");
+        assert_eq!((zooms(&dir), e.ghostty.zoom.on), (2, false));
+        e.feed_str(":normal! gtgT<CR>");
+        assert_eq!(zooms(&dir), 2);
+        e.feed_str(":normal! gt<CR>");
+        assert_eq!((zooms(&dir), e.tab), (3, 1));
+        // kiri's terminal shrank instead: the person had zoomed it by hand,
+        // so once more; it is looked at once.
+        e.resize(40, 10);
+        assert_eq!((zooms(&dir), e.ghostty.zoom.on), (4, true));
+        e.resize(40, 12);
+        assert_eq!(zooms(&dir), 4);
+        // Back, and it shrank as asked: nothing more.
+        e.feed_str("gT");
+        e.resize(40, 8);
+        assert_eq!((zooms(&dir), e.ghostty.zoom.on), (5, false));
+        // `:Ghostty` in another tab page: the split is that one's, shown.
+        e.feed_str("gt");
+        assert_eq!(zooms(&dir), 6);
+        e.feed_str(":Ghostty<CR>");
+        assert_eq!((zooms(&dir), e.ghostty.zoom.on, e.buf().display_name()), (7, false, "[ghostty input]".to_string()));
+        assert_eq!(sent(&dir).matches("split t direction up").count(), 1);
+        e.feed_str("gT");
+        assert_eq!(zooms(&dir), 8);
+        // The tab page that owns it closed (the input line is still in this
+        // one): this one owns it.
+        e.feed_str(":tabclose 2<CR>");
+        assert_eq!((e.tabs.len(), zooms(&dir), e.ghostty.zoom.on, e.ghostty.open), (1, 9, false, true));
+        // Its input line closed while away: shown again, then closed.
+        e.feed_str(":tabnew<CR>");
+        assert_eq!(zooms(&dir), 10);
+        e.feed_str(":tabclose 1<CR>");
+        assert!(!e.ghostty.open);
+        assert!(sent(&dir).ends_with(&format!("{zoom}----\n{}", close_script("term-1"))), "{}", sent(&dir));
+        assert_eq!((zooms(&dir), e.ghostty.zoom.on), (11, false));
+        e.feed_str(":tabnew<CR>gT");
+        assert_eq!(zooms(&dir), 11);
+        // Quitting away from it: shown again first.
+        e.feed_str(":tabonly<CR>:GhosttyRun<CR>:tabnew<CR>");
+        assert_eq!((zooms(&dir), e.ghostty.zoom.on), (12, true));
+        quit(&mut e);
+        assert!(sent(&dir).ends_with(&format!("{zoom}----\n{}", close_script("term-1"))), "{}", sent(&dir));
+        assert_eq!(zooms(&dir), 13);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -7,7 +7,7 @@ kiri は、人と AI のエージェントが同じ画面で同時に編集す�
 - **霧にちなんだ機能**: 外で変わったファイルを知らせる gaslight、休憩の後に戻る場所を見せる brain fog、まだ読んでいない行を霧に沈める fog of war
 - **日本語を使う人のための作り**: 全角文字の幅、ひらがな・カタカナ・漢字の切れ目で止まる単語の移動、全角空白の強調、ノーマルモードに戻ったときの入力ソースの切り替え（macOS、`imeauto`）
 
-操作は Vim と同じです。キー、Ex コマンド、オプションは Vim と同じ名前で同じに動き、Neovim 0.12 の実物と同じキーを送って結果（ファイル、カーソル、レジスタ）を比べる 1530 のケースで確かめています（「[Vim との互換性の検証](#vim-との互換性の検証)」）。設定ファイルも Neovim と同じ Ex コマンドで書けます。LSP と Copilot（#19）はまだなく、予定です。ほかにまだできないことは「[まだできないこと](#まだできないこと)」にあります。
+操作は Vim と同じです。キー、Ex コマンド、オプションは Vim と同じ名前で同じに動き、Neovim 0.12 の実物と同じキーを送って結果（ファイル、カーソル、レジスタ）を比べる 1558 のケースで確かめています（「[Vim との互換性の検証](#vim-との互換性の検証)」）。設定ファイルも Neovim と同じ Ex コマンドで書けます。言語サーバー（LSP、#143）は、診断、定義・参照への移動、ホバー、シンボルの名前の変更、コードアクションがあり（`--features lsp` でビルドした kiri だけ）、入力中の補完はまだです。ほかにまだできないことは「[まだできないこと](#まだできないこと)」にあります。
 
 kiri は Vim / Neovim とは関係のない、独自に書いた実装です。Vim / Neovim のソースコード、ヘルプの文章、テストのファイルは使っていません。互換は、実物を外から動かして結果を比べることで確かめています。
 
@@ -80,6 +80,8 @@ Claude Code のプラグイン（下の「Claude Code のプラグインを入�
 組み込みの機能の多くは Cargo の feature で、既定のビルドにはすべて入っています（`explorer` `git` `diff` `quickfix` `gaslight` `brainfog` `fogofwar` `ime` `diagram` `preview` `image` `ghostty` `help` `toggles`。中身は [Cargo.toml](Cargo.toml)）。`cargo install --path . --locked --no-default-features` で全部を外した一番小さい kiri になり、`--no-default-features --features git,quickfix` のように要るものだけを入れられます。外した機能のコマンドは、Vim にもあるもの（`:make` など）は Vim と同じ `E319` で、kiri だけのもの（`:Git` など）はどの feature がないかを言って失敗します。オプションは `:set` で受け付けて何もしないので、同じ kirirc をどのビルドでも使えます。
 
 Claude Code の IDE 連携（`claude`。下の「できること」）は、既定のビルドに入っていません。使うときは `cargo install --path . --locked --features claude` で入れます。入れても、`:ClaudeCode` を打つまではスレッドもソケットも作りません。
+
+言語サーバー（`lsp`。下の「できること」）も、既定のビルドに入っていません。`cargo install --path . --locked --features lsp`（両方なら `--features claude,lsp`）で入れます。入れても、`'lsp'` をオンにするまではスレッドも子プロセスも作りません。
 
 ### Claude Code のプラグインを入れる
 
@@ -182,19 +184,21 @@ nmap <leader>ft <Plug>(kiri-grid-shell)
 - **画像**: 画像のファイル（PNG / JPEG / GIF / WebP / BMP。拡張子ではなく先頭のバイトで見分ける。SVG はテキストのまま）を開くと、中身をテキストとして読まず、ファイルの名前、形式、縦横の画素数、大きさを出すバッファになる。このバッファは変えられず、`:w` しても画像のファイルには何も書かない（ほかのファイルへの `:w` はエラー）。`<CR>` で `openprg` のアプリで開く。`gx` は Neovim と同じく、カーソルの下のパスや URL を開く（Markdown ではリンクや `![](path)` の行き先、ディレクトリの一覧では項目、ビジュアルモードでは選んだ文字。キーは `<Plug>(kiri-open-external)` への既定のマッピング）。Ghostty と Kitty では、PNG を端末の中に描く（画像のバッファでは情報の下、Markdown のプレビューでは画像の行の下）。`imageprotocol`（kiri だけのオプション、既定は `auto`）が `auto` なら環境変数で Ghostty / Kitty と分かったときだけ描き、ターミナル.app や VS Code では描かない。`kitty` で必ず描き、`none` で描かない。描くのは Kitty の画像の方式で、ファイルのパスを端末に渡し、画像を文字のマス（Unicode のプレースホルダ）に結びつけるので、スクロールや分割にそのまま乗る。端末に問い合わせて待つことはしない
 - **Ghostty の分割で対話するプログラムを動かす（`:Ghostty`）**: kiri の端末の上に Ghostty の分割を開き（中はシェル）、kiri の一番上に入力欄の窓を開く。入力欄の窓を閉じると分割も閉じる（kiri を終えたときも）。分割は表示だけでフォーカスせず、入力欄で書いたものを `<CR>`（ノーマルモードでも挿入モードでも）で分割へ送って実行する（Ghostty の AppleScript を `osascript` で走らせる。打ちかけの行を `Ctrl-U` で消し、文字を貼り付け、Enter をキーで送る）。入力欄は Vim の操作で編集でき、`<C-p>` / `<C-n>` で送ったものをたどれる。`:GhosttyRun`（`<Plug>(kiri-ghostty-run)`）はどのバッファからでも今の行や選択範囲を送り、`:Claude` は新しい分割で Claude Code を起動し（kiri がまだ聞いていなければ先に聞き始め、プラグインがこのセッションを使う）、`:GhosttyLog` は分割のスクロールバックをファイルのないバッファで開く。Tab 補完、`Ctrl-C`、`top`、パスワードは素通しモード（`<Plug>(kiri-ghostty-passthrough)`。打ったキーをそのまま送る。`<C-\><C-n>` で戻る）で打つ。`Ctrl-C` だけなら `<Plug>(kiri-ghostty-interrupt)`。入力欄のノーマルモードの `<C-u>` `<C-d>` `<C-b>` `<C-f>` `<C-y>` `<C-e>` `gg` `G` は、入力欄ではなく真上の分割をスクロールする（フォーカスは kiri のまま。Claude Code の流れた出力をさかのぼる）。これらは入力欄のバッファのマッピングで、入力欄のファイルタイプ `kiriinput` の自動コマンドで変えられる（例: `autocmd FileType kiriinput nmap <buffer> j <Plug>(kiri-ghostty-scroll-line-down)`）。既定のキーはない（例: `nmap <leader>t <Plug>(kiri-ghostty-open)`、`nmap <leader>r <Plug>(kiri-ghostty-run)`、`xmap <leader>r <Plug>(kiri-ghostty-run)`）。Ghostty でない端末ではメッセージが出るだけ。初回は macOS が Ghostty の操作の許可を尋ねる
 - **Ghostty にマスを並べる（`<Plug>(kiri-grid-claude)`）**: キー 1 つで、Ghostty の窓を `ghosttygrid`（kiri だけのオプション。既定は `cccc/kksg`: 上の段に Claude Code が 4 つ、下の段に kiri の編集領域、管理用のマス、ゴーストのマス）の形に一度に分ける。Claude Code のマスとゴーストのマスは、すぐ下に専用の入力欄を持ち、入力欄はそれぞれが小さな kiri（`kiri --input-for`）なので、Vim の操作と自分のマッピングで指示を書いて、そのマスへ送れる。`Ctrl-W h/j/k/l` で窓の端から隣のマスへ 1 マスずつ移り、フォーカスはいつも kiri（入力欄か編集領域）にあって、プログラムの分割には移らない。`<Plug>(kiri-grid-shell)` は Claude の代わりにシェルを並べる。`:GhosttyGridClose` と kiri を終えたときに、全部を閉じる。kiri がまだ聞いていなければ、先に聞き始める（`:Listen`。マスの kiri がそのソケットにつなぐ）
+- **分割をタブページに結びつける**: Ghostty の分割と並べたマスは、それを開いたタブページのもの。ほかのタブページ（`:tabnew`、`gt`）にいる間は、kiri の端末を Ghostty の窓いっぱいに広げて分割を隠し（中のプログラムは動き続ける）、戻ると元の並びに戻す。エージェントと話す作業場と、画面全体を使う編集の作業場を `gt` / `gT` で行き来できる（`:help :Ghostty` のページの「タブページ」）
 - **Claude の会話をプロジェクトに残す（`claudelog`）**: kirirc に `silent! set claudelog` と書くと（kiri だけのオプション、既定はオフ）、kiri のプラグインのフックが、Claude Code の会話を応答が終わるたびに `.kiri/claude/` へ Markdown で書き出す。並べたマスごとに `<並べた日時>/cell-<マス>.md`、並べていないセッションは `<日付>/session-<id>.md`。元は画面ではなく Claude Code 自身の記録で、人の指示と Claude の文章はそのまま、道具の呼び出しは 1 行。書いたファイルを kiri で開いていれば読み直し、最後の行にいれば `tail -f` のようについていく。git に入れるかは人が決める
 - **Claude Code の IDE 連携（`:ClaudeCode`、feature `claude`）**: claudecode.nvim の代わり。`--features claude` でビルドした kiri だけ。`:ClaudeCode` で `127.0.0.1` の空いているポートに WebSocket のサーバーを立て（WebSocket は自前で書いていて、crate は増えない）、自分だけが読めるロックファイル `~/.claude/ide/{ポート}.lock`（接続のときに確かめる鍵が入る）を書く。別の端末で動かした Claude Code から `/ide` でつなぐ（`:Claude` で起動したものは最初からつながる）。もう一度打つか kiri を終えると止まり、ロックファイルを消す。`:ClaudeCodeAdd {ファイル} [始め [終わり]]`、`:[範囲]ClaudeCodeSend`、`<Plug>(kiri-claude-send)`（ノーマルモードはカーソルの行、ビジュアルモードは選んだ行。既定のキーはない。[サンプル](doc/ja/kirirc.example)では `<leader>e`）で、ファイルや行を Claude に渡す。渡すのは本文ではなく `@src/editor.rs#L512-540` のような参照で、ファイルのないバッファからは渡さず、空行だけなら何も渡さない。Claude は kiri でファイルを開き、今の選択と開いているファイルを読み、保存でき、kiri は選択やカーソルが動くたびに Claude に知らせる。Claude が変更を提案すると、新しいタブページにファイルと提案を左右に並べた差分モードで開く。提案の側を書き換えてもよく、`:ClaudeCodeDiffAccept` で受け入れると Claude がファイルに書き、`:ClaudeCodeDiffDeny` かタブページを閉じると断る。Claude が kiri を道具として使う MCP のブリッジ（下の「[AI のエージェントから使う（MCP）](#ai-のエージェントから使うmcp)」）とは向きが逆で、両方を一緒に使える。詳しくは `:help :ClaudeCode`
+- **言語サーバー（`'lsp'`、feature `lsp`）**: `--features lsp` でビルドした kiri だけ。kirirc に `silent! set lsp` と書くと（kiri だけのオプション、既定はオフ）、`'lspservers'`（既定は `rust:rust-analyzer`）にサーバーのあるファイルタイプのファイルを開いたときに、そのサーバーをプロジェクト（`.git` のあるディレクトリ）ごとに起動する。サーバーは保存していない変更も含めた今の中身を見る。問題はサインの列に `E` `W` `I` `H` で出て、カーソルの行のものはメッセージの行に出る。キーは Neovim 0.12 と同じで、`<C-]>`（ヘルプの外）で定義、`grt` で型の定義、`gri` で実装へ移り（いくつもあれば quickfix）、`grr` で参照を quickfix に入れ、`]d` `[d` `]D` `[D` で診断へ移る。`K` は型と説明をポップアップに出し、`grn` はシンボル（変数、関数、型など）の名前を使っている所すべてで変え（シンボルの名前の変更。開いていないファイルも裏で開いて、ファイルごとに Undo の 1 手順）、`gra` はコードアクションをポップアップから選ばせ、`gO` はファイルのシンボルを絞り込めるポップアップに並べる。画面では答えを待たずに打ち続けられる。`:lsp` で動いているサーバーを見て、`:lsp enable|disable|stop|restart` で切り替える。まだないのは、入力中の補完と整形。詳しくは `:help :lsp`
 
-`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace deepfog showmarks showagents makeprg errorformat lint signcolumn termguicolors imeauto imerestore imeabc imecmd autoread humor fogfocus gaslight brainfog claudelog explorerdotfiles diagramprg diagramtext openprg imageprotocol scrollbind cursorbind diff foldmethod foldenable foldlevel foldignore foldminlines foldnestmax foldmarker foldcolumn`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` `deepfog` `showmarks` `showagents` `lint` `imeauto` `imerestore` `imeabc` `imecmd` `humor` `fogfocus` `gaslight` `brainfog` `claudelog` `diagramprg` `diagramtext` `openprg` `imageprotocol` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` のように書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
+`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace deepfog showmarks showagents makeprg errorformat lint signcolumn termguicolors imeauto imerestore imeabc imecmd autoread humor fogfocus gaslight brainfog claudelog explorerdotfiles diagramprg diagramtext openprg imageprotocol lsp lspservers scrollbind cursorbind diff foldmethod foldenable foldlevel foldignore foldminlines foldnestmax foldmarker foldcolumn`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` `deepfog` `showmarks` `showagents` `lint` `imeauto` `imerestore` `imeabc` `imecmd` `humor` `fogfocus` `gaslight` `brainfog` `claudelog` `diagramprg` `diagramtext` `openprg` `imageprotocol` `lsp` `lspservers` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` のように書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
 
 ## Vim との互換性の検証
 
-[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Neovim 0.12 と kiri の結果を比べます。比べるのは、書き出したファイル（バイト単位）、カーソルの位置、レジスタの中身です。1530 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・マッピング（Neovim と kiri に同じ kirirc を読ませる）・マクロ・空のファイル・ウィンドウの分割など）。
+[tools/vim_compat.py](tools/vim_compat.py) は、同じテキストに同じキー入力を与えて、Neovim 0.12 と kiri の結果を比べます。比べるのは、書き出したファイル（バイト単位）、カーソルの位置、レジスタの中身です。1558 ケースを用意しています（削除・変更・ヤンク・ペースト・Undo・`.`・ビジュアル・テキストオブジェクト・検索・Ex コマンド・正規表現・日本語・CRLF・マッピング（Neovim と kiri に同じ kirirc を読ませる）・マクロ・空のファイル・ウィンドウの分割など）。
 
 ```sh
 python3 tools/vim_compat.py target/release/kiri
-# kiri == Neovim (file, cursor, registers): 1527/1530  (3 known, 0 unexpected)
-# Vim (:normal, file only) != Neovim: 433/1530
+# kiri == Neovim (file, cursor, registers): 1553/1558  (5 known, 0 unexpected)
+# Vim (:normal, file only) != Neovim: 436/1558
 ```
 
 Vim と Neovim で挙動が違う所は Neovim に合わせる方針なので、合否は Neovim との比較で決めます。Neovim は `nvim --embed` で起動し、キーを RPC（`nvim_input`）で送ります。打ったキーとして扱われるので、Undo のまとまり方などが対話的に使ったときと同じになります。既知の差（`KNOWN`）以外に一致しないケースがあると、終了コードが 1 になります。GitHub Actions でも、バージョンを固定した Vim と Neovim で毎回回しています。
@@ -310,13 +314,15 @@ claude mcp add kiri -- python3 /path/to/kiri/plugin/kiri_mcp.py --embed /path/to
 | `kiri_wait_changes` | 誰かが変えるまで待つ（`--socket` のときだけ） |
 | `kiri_help` | kiri のヘルプを引く（キー、Ex コマンド、オプション、deep fog、道具）。既定は英語で、`lang: "ja"` で日本語 |
 | `kiri_ghosts` | セッションのゴーストが今見つけている問題（`path` で 1 つのファイルのものだけ）。エージェントは終わる前やコミットの前に見る |
+| `kiri_diagnostics` | 言語サーバーが今見つけている問題（保存していない変更も含めた中身について）。サーバーが最新の中身を見終えるまで待つ。`--features lsp` で入れた kiri で、`'lsp'` がオンのとき（ブリッジが自分で起動した kiri ではブリッジがオンにする） |
+| `kiri_lsp` | 行と名前で示した場所の定義、型の定義、実装、参照（答えは `ファイル:行:列: その行`）、型と説明（`hover`）を言語サーバーに聞く |
 | `kiri_report` | ゴーストだけ（`--role ghost` か `KIRI_ROLE=ghost`）。今見つけている問題の一覧を置き換える。ゴーストのブリッジは、読む道具とこれだけを見せる |
 
 `kiri_replace` と `kiri_edit` は、置き換える文字列が読んだときのままのときだけ通ります。ほかのエージェントが先に変えていたら断られ、今の中身が返るので、エージェントはそれを見て考え直します。行番号は、エディタの表示と同じく 1 から数えます。正規表現は Python の書き方です。
 
 複数のエージェントが同じファイルを同時に編集しても、コミットはエージェントごとに分けられます。ブリッジはエージェントごとに 1 つ動いていて、自分が通した編集を覚えています。`kiri_commit` は、`HEAD` のファイルに自分の編集だけを当てたものをコミットします（kiri 本体は、誰が変えたかを記録しません）。ほかのエージェントがまだコミットしていない変更の上に重ねた編集（相手が足した行を直した、など）は、単独ではコミットできないので断ります。相手がコミットした後なら通ります。`wait_seconds` を付けると、断る代わりに相手のコミットをその秒数まで待ちます。実際の Claude Code のエージェント 3 つに、1 つのファイルの別々の関数を同時に実装させると、コミットは 3 つに分かれ、それぞれ自分の担当の関数だけを含んでいました。
 
-共有の kiri で、リポジトリにリモート `origin` があるときは、コミットは手元の `HEAD` ではなく、そのエディタのエージェント全員が使う 1 つのブランチ（`kiri/<日時>`）に積まれて push され、そのブランチの下書きの PR が 1 つ開きます（#141）。各エージェントは PR の説明に自分の節を足します（`body`）。手元の `HEAD` と作業ツリーは変えず、PR がマージされた後は `sync`（#133）が作業ツリーを合わせます。マージされるか閉じられたら、次のコミットで新しいブランチを始めます。自分だけの kiri（`--embed`）、リモートのないリポジトリ、ブリッジの `--commit-head` では、今までどおり `HEAD` にコミットします。
+共有の kiri で、リポジトリにリモート `origin` があるときは、コミットはチェックアウトしているブランチに積まれて push され、そのブランチの下書きの PR が 1 つ開きます（#141、#145）。既定のブランチにいるときは、先に同じコミットから `kiri/<日時>` を切ってそこへ移ります（ファイルは変わりません）。ほかのブランチにいれば、そのブランチに積みます。各エージェントは PR の説明に自分の節を足します（`body`）。`HEAD` とインデックスはコミットと一緒に進むので、`git status` に残るのはまだコミットしていない変更だけです。PR がマージされたら、`sync`（#133）が既定のブランチに戻ってブランチを消し、次のコミットで新しいブランチを始めます。自分だけの kiri（`--embed`）、リモートのないリポジトリ、ブリッジの `--commit-head` では、今のブランチの `HEAD` にコミットするだけです。
 
 画面つきの kiri につながっているエージェントの数は、ステータス行に `霧 3` のように出ます（`showagents`、kiri だけのオプションで既定はオン）。ブリッジはつないだときに名乗ります（`--name`、なければ `agent-<pid>`）。プラグインのフックが入った Claude Code は、許可か次の指示を待っている間、その数が `!2` のように横に出ます。誰が何をしたかの履歴は持たず、今の様子だけです。
 
@@ -340,17 +346,17 @@ claude mcp add kiri -- python3 /path/to/kiri/plugin/kiri_mcp.py --embed /path/to
 **霧の PR**（#123）: コミットは最後に 1 つにまとまるので、霧が立ったときにブランチと下書きの PR を作っておき、参加者が各自で PR の説明に自分の分を書けます。[plugin/kiri_fog_pr.py](plugin/kiri_fog_pr.py)（Python の標準ライブラリと `gh`）が手順を受け持ちます。
 
 ```sh
-python3 plugin/kiri_fog_pr.py start                    # ブランチと下書きの PR、説明の下書きのファイルを作る
+python3 plugin/kiri_fog_pr.py start                    # 今のブランチ（main なら新しく切る）の下書きの PR と、説明の下書きのファイルを作る
 python3 plugin/kiri_fog_pr.py note                     # 下書きを PR の説明に上げる
 python3 plugin/kiri_fog_pr.py finish --diff <差分> -m "…" --title "…"  # 霧の差分を 1 つのコミットにして push し、題を付ける
-python3 plugin/kiri_fog_pr.py sync                     # マージの後、作業ツリーを残したまま上流に合わせる
+python3 plugin/kiri_fog_pr.py sync                     # マージの後、作業ツリーの変更を残したまま既定のブランチに戻る
 ```
 
-- 作業ツリーとそのチェックアウトには触りません。ブランチはリモートにだけ作り、コミットは晴れたときの差分から一時的な索引で作るので、霧の前から作業ツリーにあった変更は入りません。差分はブリッジが晴れたときにファイルに残します
+- ブランチは、チェックアウトしているブランチです（#145。作業ツリーは 1 つで、worktree は作りません）。既定のブランチにいるときは、`start` が同じコミットから `fog/<日時>` を切ってそこへ移ります（ファイルは変わりません）。そのブランチに PR がもうあれば（`kiri_commit` が開いたもの）、それを使います。コミットは晴れたときの差分から一時的な索引で作るので、霧の前から作業ツリーにあった変更は入らず、作業ツリーの変更として残ります。`HEAD` とインデックスはコミットへ進みます。差分はブリッジが晴れたときにファイルに残します
 - 説明の下書きは作業ツリーの外のファイル（`.git/kiri/pr/`）で、参加者は kiri の道具で自分の節を足します。409 で守られるので誰の分も消えず、Bash を持たないサブエージェントも書けます。GitHub へは下書きを丸ごと上げるので、誰が後から上げても消えません（`gh pr edit --body` で直に書くと後勝ちになります）
 - PR は 1 つのタスクのものではなく霧のものです。霧の間にこの kiri で変えたものは、ほかのタスクの変更も入ります（混ざってよいのが霧の決まり）。そのため `start` は題を省けば `deep fog <日時>`、ブランチは `fog/<日時>` で作り、`finish --title` で全体の題を付けます。霧を立てても加わってもいないセッションには、霧の中で最初に編集したときにブリッジがそう伝え、自分の節を下書きに書かせます。ほかのセッションが作業中の間は、`kiri_fog` の `clear` を断ります（`force` で晴らせます）
 - PR は下書きのまま残し、人が見てから ready にします
-- PR がマージされても、同じ変更が作業ツリーに未コミットで残り、`git pull` はそのままでは通りません。`sync`（#133）は、作業ツリーがもう同じ中身のファイルはそのままに、誰も触っていないファイルは新しい中身にし、その後も直したファイルは残して名前を言い、HEAD を上流へ進めます。手元に push していないコミットがあるときや、インデックスに何か入っているときは何もしません。プラグインのフックが Claude Code のセッションの始まりに裏で走らせ（`.git/kiri/` のあるリポジトリだけ。結果は `.git/kiri/sync.log`）、`start` と `finish` も最初に走らせます
+- PR がマージされたら、`sync`（#133）が既定のブランチをリモートの位置まで進めてそこへ戻り、ブランチを消します。作業ツリーがもう同じ中身のファイルはそのままに、誰も触っていないファイルは新しい中身にし、その後も直したファイルは残して名前を言います。ブランチがリモートで先に進んでいれば（ほかのマシンから push した）、同じやり方で追いつきます。PR がマージされずに閉じられたときは、移らずにそう言います。手元に push していないコミットがあるときや、インデックスに何か入っているときは何もしません。プラグインのフックが Claude Code のセッションの始まりに裏で走らせ（`.git/kiri/` のあるリポジトリだけ。結果は `.git/kiri/sync.log`）、`start`、`finish`、`kiri_commit` も最初に走らせます
 
 テストを走らせながら 12 個の不具合を直す課題を 3 つのエージェントで分けたとき、エージェントごとにコミットする方式と deep fog では、速さも費用もほとんど変わりませんでした（Sonnet で各 3 回。中央値 15 秒と 20 秒、1 回あたり 0.15 ドルと 0.16 ドル。差は、エージェントがテストを読んだり走らせ直したりした回数のばらつきで、コミットの手間の分ではありません）。どちらも 3 回とも正しく直り、deep fog は 1 つのコミットになりました。deep fog の得は速さではなく、エージェントに順序や依存を考えさせずに済むことと、結果を 1 つの差分として見られることです。
 
@@ -431,7 +437,7 @@ kiri は、C（Vim）や C と Lua（Neovim）から Rust に置き換えると�
 ## まだできないこと
 
 - `linebreak` / `breakindent` / `smoothscroll`、マウス、ウィンドウの入れ替え（`Ctrl-W x` `r` `H` `J` `K` `L`）
-- プラグインと LSP、スワップファイル、`undodir` の複数指定と `.`（ファイルと同じ場所）、`:undolist`、`undolevels`（Undo ツリーは 1 万状態を超えると古い方から捨てる）
+- プラグイン、LSP の入力中の補完・整形、スワップファイル、`undodir` の複数指定と `.`（ファイルと同じ場所）、`:undolist`、`undolevels`（Undo ツリーは 1 万状態を超えると古い方から捨てる）
 - Vim の正規表現の後方参照（`\1` をパターンの中で使う）、`\zs` / `\ze`、複数行にまたがるパターン
 - `listchars` の `extends` `precedes` `multispace`（受け付けるが描かない）。`tab:` のない `listchars` で、Neovim はタブを `^I` と表示するが、kiri は空白のまま。`list` と `eol` があり行がちょうど画面の幅で終わるとき、Neovim は `eol` のために 1 行足すが、kiri は足さない
 - タブページの `g<Tab>`（直前のタブページへ）、`:tabdo`、`showtabline` / `tabline` オプション、タブページごとの作業ディレクトリ。`:bd` で消したバッファを映していたほかのタブページのウィンドウは、閉じずに隣のバッファへ切り替える（Vim は閉じる）

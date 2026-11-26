@@ -77,6 +77,8 @@ pub const ROWS: &[Row] = &[
     opt!(brainfog, "files open where left"),
     #[cfg(feature = "quickfix")]
     opt!(lint, "'makeprg' run after each write"),
+    #[cfg(feature = "lsp")]
+    opt!(lsp, "language servers ('lspservers')"),
     #[cfg(feature = "ime")]
     opt!(imeauto, "input source back to ABC"),
     #[cfg(feature = "explorer")]

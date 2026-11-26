@@ -395,6 +395,10 @@ fn list_cell((first, fill, last): ListSym, k: usize, width: usize) -> char {
 /// The features may be left out of the build: hence the allows.
 #[allow(unreachable_code, unused_variables)]
 fn prompt(ed: &Editor) -> &str {
+    #[cfg(feature = "lsp")]
+    if let Some(p) = crate::builtin::lsp::prompt(ed) {
+        return p;
+    }
     #[cfg(feature = "gaslight")]
     if let Some(p) = ed.gaslight.prompt() {
         return p;

@@ -87,6 +87,7 @@ def git(*args):
 work = os.path.realpath(tempfile.mkdtemp(prefix="kghost-"))   # the socket is named relative to it
 os.chdir(work)
 os.environ["XDG_STATE_HOME"] = os.path.join(work, "state")
+os.environ.pop("KIRI_SOCKET", None)   # given by a kiri this runs under (#108): not ours
 open(".gitignore", "w").write("k.sock\nstate/\n")
 open("check.py", "w").write(f"""import os, sys
 t = os.environ.get("CARGO_TARGET_DIR", "")

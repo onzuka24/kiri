@@ -76,40 +76,9 @@ fn absolute(p: &Path) -> PathBuf {
     std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
-/// `file://` and the path, with what is not plain in a URL escaped.
-fn file_url(p: &Path) -> String {
-    let mut s = String::from("file://");
-    for b in p.to_string_lossy().bytes() {
-        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
-            s.push(b as char);
-        } else {
-            s.push_str(&format!("%{b:02X}"));
-        }
-    }
-    s
-}
-
-/// The path of a `file://` URL (or of a path).
+use super::file_url;
 #[cfg(feature = "quickfix")]
-fn url_path(u: &str) -> PathBuf {
-    let s = u.strip_prefix("file://").unwrap_or(u).as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < s.len() {
-        let hex = s.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
-        match (s[i], hex) {
-            (b'%', Some(b)) => {
-                out.push(b);
-                i += 3;
-            }
-            (c, _) => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    PathBuf::from(String::from_utf8_lossy(&out).into_owned())
-}
+use super::url_path;
 
 fn index(ed: &Editor, id: usize) -> Option<usize> {
     ed.bufs.iter().position(|b| b.id == id)
@@ -330,7 +299,7 @@ fn tools() -> Value {
         tool("getLatestSelection", "The last selection that was not empty", &[], &[]),
         tool("getOpenEditors", "The files open in kiri", &[], &[]),
         tool("getWorkspaceFolders", "kiri's working directory", &[], &[]),
-        tool("getDiagnostics", "Problems found in the files (kiri's quickfix list)", &[("uri", "string", "file:// URL of one file")], &[]),
+        tool("getDiagnostics", "Problems found in the files (kiri's quickfix list, and the language servers' diagnostics)", &[("uri", "string", "file:// URL of one file")], &[]),
         tool("checkDocumentDirty", "Whether the buffer of a file has changes not written", &[file], &["filePath"]),
         tool("saveDocument", "Write the buffer of a file", &[file], &["filePath"]),
         tool("close_tab", "Close a diff by its name", &[("tab_name", "string", "Name of the diff")], &["tab_name"]),
@@ -509,6 +478,14 @@ fn diagnostics(ed: &Editor, uri: Option<&str>) -> Value {
         };
         let (l, c) = (e.line.saturating_sub(1), e.col.saturating_sub(1));
         let d = json!({"message": e.text, "severity": severity, "range": {"start": {"line": l, "character": c}, "end": {"line": l, "character": c}}, "source": "kiri"});
+        match files.iter_mut().find(|(f, _)| *f == p) {
+            Some((_, ds)) => ds.push(d),
+            None => files.push((p, vec![d])),
+        }
+    }
+    // And the language servers' (#143).
+    #[cfg(feature = "lsp")]
+    for (p, d) in crate::builtin::lsp::for_claude(ed, want.as_deref()) {
         match files.iter_mut().find(|(f, _)| *f == p) {
             Some((_, ds)) => ds.push(d),
             None => files.push((p, vec![d])),

@@ -24,7 +24,7 @@ pub const COMMANDS: &[&str] = &[
     "clo[se]", "cN[ext]", "cn[ext]", "colo[rscheme]", "cope[n]", "co[py]", "cp[revious]", "cr[ewind]", "d[elete]",
     "delm[arks]", "diffg[et]", "diffo[ff]", "diffpu[t]", "difft[his]", "dif[fupdate]", "di[splay]", "ea[rlier]", "e[dit]",
     "ene[w]", "exi[t]", "f[ile]", "files", "filet[ype]", "fo[ld]", "foldc[lose]", "foldo[pen]", "g[lobal]", "h[elp]",
-    "hi[ghlight]", "j[oin]", "ju[mps]", "lat[er]", "let", "ls", "mak[e]", "marks", "m[ove]", "new", "noh[lsearch]",
+    "hi[ghlight]", "j[oin]", "ju[mps]", "lat[er]", "let", "ls", "lsp", "mak[e]", "marks", "m[ove]", "new", "noh[lsearch]",
     "norm[al]", "on[ly]", "pw[d]", "qa[ll]", "q[uit]", "quita[ll]", "r[ead]", "red[o]", "reg[isters]", "res[ize]",
     "sav[eas]", "se[t]", "setg[lobal]", "setl[ocal]", "sil[ent]", "sor[t]", "so[urce]", "sp[lit]", "s[ubstitute]",
     "sy[ntax]", "t", "tab", "tabN[ext]", "tabc[lose]", "tabe[dit]", "tabfir[st]", "tabl[ast]", "tabm[ove]", "tabnew",
@@ -413,6 +413,10 @@ impl Editor {
         }
         #[cfg(feature = "claude")]
         if let Some(res) = crate::builtin::claude::ex(self, &name, range, &arg) {
+            return res;
+        }
+        #[cfg(feature = "lsp")]
+        if let Some(res) = crate::builtin::lsp::ex(self, &name, &arg) {
             return res;
         }
         if is("silent", 3) {

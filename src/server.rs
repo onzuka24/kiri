@@ -661,6 +661,8 @@ fn ghost_may(method: &str, params: &Value) -> bool {
     let flag = |k: &str| params.get(k).and_then(Value::as_bool).unwrap_or(false);
     match method {
         "state" | "subscribe" | "get_lines" | "get_text" | "search" | "registers" | "help" | "agents" | "hello" | "report" | "toggles" => true,
+        // The language servers read (#143): asking one changes no text.
+        "lsp_diagnostics" | "lsp_request" | "lsp_result" => true,
         "fog" => !["enter", "clear", "join", "leave"].iter().any(|k| flag(k)),
         _ => false,
     }

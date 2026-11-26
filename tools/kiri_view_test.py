@@ -119,6 +119,7 @@ def rpc_times(agent, n):
 work = tempfile.mkdtemp(prefix="kview-")   # the socket is named relative to it: socket paths are limited
 os.chdir(work)
 os.environ["XDG_STATE_HOME"] = os.path.join(work, "state")
+os.environ.pop("KIRI_SOCKET", None)   # given by a kiri this runs under (#108): not ours
 open("a.py", "w").write("alpha = 1\nbeta = 2\ngamma = 3\n")
 open("d.md", "w").write("# d\n\n```mermaid\ngraph TD; A-->B\n```\n\n```sh\nls\n```\n")
 open("b.txt", "w").write("".join(f"line {i} of a file to edit\n" for i in range(2000)))

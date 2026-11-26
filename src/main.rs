@@ -339,6 +339,8 @@ fn run_tui(mut ed: Editor, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg>, ends:
                         ime.mode_changed(&ed.set, before, ed.mode);
                         #[cfg(feature = "claude")]
                         kiri::builtin::claude::after(&mut ed);
+                        #[cfg(feature = "lsp")]
+                        kiri::builtin::lsp::after(&mut ed);
                         hub.notify(&ed);
                         continue;
                     }
@@ -384,6 +386,9 @@ fn run_tui(mut ed: Editor, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg>, ends:
             // The selection to Claude Code, a diff's tab page closed (#17).
             #[cfg(feature = "claude")]
             kiri::builtin::claude::after(&mut ed);
+            // The language servers get their buffers and the changes (#143).
+            #[cfg(feature = "lsp")]
+            kiri::builtin::lsp::after(&mut ed);
             hub.notify(&ed);
         }
     })();
@@ -399,6 +404,9 @@ fn run_tui(mut ed: Editor, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg>, ends:
     // Claude Code's connections close, its lock file goes (#17).
     #[cfg(feature = "claude")]
     kiri::builtin::claude::quit(&mut ed);
+    // The language servers are told to stop (#143).
+    #[cfg(feature = "lsp")]
+    kiri::builtin::lsp::quit(&mut ed);
     #[cfg(feature = "brainfog")]
     kiri::builtin::brainfog::quit(&mut ed);
     if let Ok(mut ends) = ends.lock() {

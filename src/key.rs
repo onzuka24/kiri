@@ -96,6 +96,37 @@ pub enum Builtin {
     /// Code (#17, `at_mentioned`). No default key.
     #[cfg(feature = "claude")]
     ClaudeSend,
+    /// The language servers (#143): to the definition, the type's
+    /// definition, the implementations, the references; to a diagnostic,
+    /// and all of them in quickfix.
+    #[cfg(feature = "lsp")]
+    LspDefinition,
+    #[cfg(feature = "lsp")]
+    LspTypeDefinition,
+    #[cfg(feature = "lsp")]
+    LspImplementation,
+    #[cfg(feature = "lsp")]
+    LspReferences,
+    #[cfg(feature = "lsp")]
+    LspDiagnosticNext,
+    #[cfg(feature = "lsp")]
+    LspDiagnosticPrev,
+    #[cfg(feature = "lsp")]
+    LspDiagnosticFirst,
+    #[cfg(feature = "lsp")]
+    LspDiagnosticLast,
+    #[cfg(feature = "lsp")]
+    LspDiagnostics,
+    /// What the server says of the name (`K`), renaming it everywhere
+    /// (`grn`), the code actions (`gra`), the document's symbols (`gO`).
+    #[cfg(feature = "lsp")]
+    LspHover,
+    #[cfg(feature = "lsp")]
+    LspRename,
+    #[cfg(feature = "lsp")]
+    LspCodeAction,
+    #[cfg(feature = "lsp")]
+    LspSymbols,
 }
 
 impl Builtin {
@@ -147,6 +178,32 @@ impl Builtin {
         (Builtin::Toggles, "kiri-toggles"),
         #[cfg(feature = "claude")]
         (Builtin::ClaudeSend, "kiri-claude-send"),
+        #[cfg(feature = "lsp")]
+        (Builtin::LspDefinition, "kiri-lsp-definition"),
+        #[cfg(feature = "lsp")]
+        (Builtin::LspTypeDefinition, "kiri-lsp-type-definition"),
+        #[cfg(feature = "lsp")]
+        (Builtin::LspImplementation, "kiri-lsp-implementation"),
+        #[cfg(feature = "lsp")]
+        (Builtin::LspReferences, "kiri-lsp-references"),
+        #[cfg(feature = "lsp")]
+        (Builtin::LspDiagnosticNext, "kiri-lsp-diagnostic-next"),
+        #[cfg(feature = "lsp")]
+        (Builtin::LspDiagnosticPrev, "kiri-lsp-diagnostic-prev"),
+        #[cfg(feature = "lsp")]
+        (Builtin::LspDiagnosticFirst, "kiri-lsp-diagnostic-first"),
+        #[cfg(feature = "lsp")]
+        (Builtin::LspDiagnosticLast, "kiri-lsp-diagnostic-last"),
+        #[cfg(feature = "lsp")]
+        (Builtin::LspDiagnostics, "kiri-lsp-diagnostics"),
+        #[cfg(feature = "lsp")]
+        (Builtin::LspHover, "kiri-lsp-hover"),
+        #[cfg(feature = "lsp")]
+        (Builtin::LspRename, "kiri-lsp-rename"),
+        #[cfg(feature = "lsp")]
+        (Builtin::LspCodeAction, "kiri-lsp-code-action"),
+        #[cfg(feature = "lsp")]
+        (Builtin::LspSymbols, "kiri-lsp-symbols"),
     ];
 
     pub fn name(self) -> &'static str {
