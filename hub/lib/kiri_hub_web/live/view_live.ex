@@ -1,0 +1,255 @@
+defmodule KiriHubWeb.ViewLive do
+  @moduledoc """
+  The window (#149): what `tools/kiri_view.py` showed, on LiveView. At the
+  top the deep fog, the agents connected now and what each ghost reports;
+  under them the fog map (every file a column of its lines, a changed line
+  lit and fading over 30 seconds, drawn on a canvas by window.js), the
+  changes since each file was last saved, and the Mermaid diagrams (drawn
+  by mermaid.js in the page, `securityLevel: "strict"`).
+
+  It shows the kiri the hub follows (`KiriHub.Kiri.Watcher`), and the next
+  one when that one ends. What it shows comes made from `KiriHub.View`,
+  one for every page, so more pages cost kiri nothing more. Files' contents
+  go into the page as text only.
+  """
+
+  use KiriHubWeb, :live_view
+
+  alias KiriHub.Kiri.Watcher
+  alias KiriHub.View
+
+  @impl true
+  def mount(_params, _session, socket) do
+    socket =
+      assign(socket,
+        state: :connecting,
+        sock: nil,
+        cwd: "",
+        files: %{},
+        list: [],
+        diagrams: [],
+        agents: [],
+        agents_at: 0,
+        fog: %{"deepfog" => false, "files" => []},
+        now: now()
+      )
+
+    cond do
+      not connected?(socket) ->
+        {:ok, socket}
+
+      not token?(get_connect_params(socket)["t"]) ->
+        {:ok, assign(socket, state: :refused)}
+
+      true ->
+        Phoenix.PubSub.subscribe(KiriHub.PubSub, "kiri:sessions")
+        :timer.send_interval(1_000, :tick)
+        {:ok, follow(socket, Watcher.current(watcher()))}
+    end
+  end
+
+  defp token?(t), do: is_binary(t) and Plug.Crypto.secure_compare(t, KiriHub.token())
+
+  defp watcher, do: Application.get_env(:kiri_hub, :watcher, Watcher)
+
+  defp follow(socket, nil), do: assign(socket, state: :none, sock: nil)
+
+  defp follow(socket, sock) do
+    if old = socket.assigns.sock, do: Phoenix.PubSub.unsubscribe(KiriHub.PubSub, View.topic(old))
+    Phoenix.PubSub.subscribe(KiriHub.PubSub, View.topic(sock))
+
+    case View.join(sock) do
+      nil ->
+        assign(socket, state: :none, sock: nil)
+
+      snap ->
+        socket
+        |> assign(state: :live, sock: sock, cwd: snap.cwd, files: %{}, fog: snap.fog)
+        |> agents(snap.agents)
+        |> files(snap.order, snap.files)
+    end
+  end
+
+  @impl true
+  def handle_info({:view, sock, event}, %{assigns: %{sock: sock}} = socket) do
+    {:noreply,
+     case event do
+       {:files, _now, order, records} -> files(socket, order, records)
+       {:agents, list} -> agents(socket, list)
+       {:fog, fog} -> assign(socket, fog: fog)
+       :gone -> assign(socket, state: :gone)
+     end}
+  end
+
+  def handle_info({:view, _, _}, socket), do: {:noreply, socket}
+
+  def handle_info({:session, :up, sock}, socket) do
+    if socket.assigns.sock == sock and socket.assigns.state == :live,
+      do: {:noreply, socket},
+      else: {:noreply, follow(socket, sock)}
+  end
+
+  def handle_info({:session, :down, sock}, %{assigns: %{sock: sock}} = socket),
+    do: {:noreply, assign(socket, state: :gone)}
+
+  def handle_info({:session, _, _}, socket), do: {:noreply, socket}
+  def handle_info(:tick, socket), do: {:noreply, assign(socket, now: now())}
+
+  defp agents(socket, list), do: assign(socket, agents: list, agents_at: now())
+
+  defp files(socket, order, records) do
+    files = Enum.reduce(records, socket.assigns.files, fn r, acc -> Map.put(acc, r.path, prep(r)) end)
+    files = Map.take(files, order)
+    list = for p <- order, f = files[p], do: f
+    diagrams = for f <- list, {src, i} <- Enum.with_index(f.mermaid, 1), do: {"#{f.path}##{i}", src}
+    assign(socket, files: files, list: list, diagrams: diagrams)
+  end
+
+  # What the page needs of a record, made once when it comes.
+  defp prep(r) do
+    Map.merge(r, %{
+      key: key(r.path),
+      shape_json: Jason.encode!(r.shape),
+      heat_json: Jason.encode!(r.heat),
+      height: min(max(r.lines, 1) * 3, 900),
+      diff_lines: diff_lines(r.diff)
+    })
+  end
+
+  defp key(name), do: Base.url_encode64(:crypto.hash(:sha256, name), padding: false) |> binary_part(0, 16)
+
+  defp diff_lines(""), do: []
+
+  defp diff_lines(diff) do
+    for line <- String.split(diff, "\n") do
+      class =
+        cond do
+          String.starts_with?(line, "@@") -> "hunk"
+          String.starts_with?(line, "+++") or String.starts_with?(line, "---") -> nil
+          String.starts_with?(line, "+") -> "add"
+          String.starts_with?(line, "-") -> "del"
+          true -> nil
+        end
+
+      {class, line <> "\n"}
+    end
+  end
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <header>
+      <b>kiri hub</b> <span id="cwd">{@cwd}</span>
+      · deep fog <span id="fogbadge" class={@fog["deepfog"] && "on"}>{if @fog["deepfog"], do: "on", else: "off"}</span>
+      <span id="fogfiles">{fog_files(@fog)}</span>
+      <div id="agents">
+        <span>{agents_head(@agents)}</span>
+        <span :for={a <- Enum.filter(@agents, &(&1["role"] == "agent"))}>
+          {who(a)}{if a["fog"], do: " [fog]"}{if a["file"], do: " " <> a["file"]}<span
+            :if={a["idle_s"]}
+            class="idle"
+          > {idle(a, @agents_at, @now)}s</span><span :if={a["state"] == "working"} class="idle"> at work</span><span :if={
+            a["state"] not in [nil, "working"]
+          }> <span class="waiting">{if a["state"] == "permission", do: "allow?", else: "your turn"}</span></span>
+        </span>
+        <span :if={viewers(@agents) > 0} class="idle">{plural(viewers(@agents), "viewer")}</span>
+      </div>
+      <div id="ghosts">
+        <div :for={g <- Enum.filter(@agents, &(&1["role"] == "ghost"))}>
+          <b>ghost {g["name"] || "#" <> to_string(g["connection"])}: </b><span class="idle">{found(g["report"])}</span>
+          <div :for={it <- g["report"] || []} class={it["severity"]}>{at(it)}{it["severity"]}: {it["text"]}</div>
+        </div>
+      </div>
+      <div id="status">{status(@state)}</div>
+    </header>
+    <h2>fog map</h2>
+    <div id="map">
+      <div :for={f <- @list} :key={f.path} class="col" title={f.path}>
+        <div>{f.path}</div>
+        <canvas
+          id={"map-" <> f.key}
+          phx-hook="FogMap"
+          width="120"
+          height={f.height}
+          data-lines={f.lines}
+          data-shape={f.shape_json}
+          data-heat={f.heat_json}
+          data-now={f.now}
+        >
+        </canvas>
+      </div>
+    </div>
+    <h2>changes since saved</h2>
+    <div id="diffs">
+      <div :if={Enum.all?(@list, &(&1.diff == ""))} class="none">no changes</div>
+      <details
+        :for={f <- @list}
+        :if={f.diff != ""}
+        :key={f.path}
+        id={"diff-" <> f.key}
+        open
+        phx-mounted={JS.ignore_attributes(["open"])}
+      >
+        <summary>{f.path}</summary>
+        <pre><span :for={{class, line} <- f.diff_lines} class={class}>{line}</span></pre>
+      </details>
+    </div>
+    <h2 :if={@diagrams != []}>diagrams</h2>
+    <div id="diagrams">
+      <div
+        :for={{name, src} <- @diagrams}
+        :key={name}
+        id={"dg-" <> key(name)}
+        class="diagram"
+        phx-hook="Mermaid"
+        data-src={src}
+      >
+        <div>{name}</div>
+        <div id={"dgo-" <> key(name)} phx-update="ignore"></div>
+      </div>
+    </div>
+    """
+  end
+
+  defp fog_files(%{"deepfog" => true, "files" => files}),
+    do: Enum.map_join(files, "  ", &"#{&1["path"]} +#{&1["added"]} −#{&1["removed"]}")
+
+  defp fog_files(_), do: ""
+
+  defp agents_head(agents) do
+    case Enum.count(agents, &(&1["role"] == "agent")) do
+      0 -> "no agents"
+      n -> plural(n, "agent") <> ":"
+    end
+  end
+
+  defp viewers(agents), do: Enum.count(agents, &(&1["role"] == "viewer"))
+
+  defp plural(1, word), do: "1 #{word}"
+  defp plural(n, word), do: "#{n} #{word}s"
+
+  # A Claude Code session whose bridge has not connected has no connection (#104).
+  defp who(%{"name" => name}) when is_binary(name), do: name
+  defp who(%{"connection" => nil} = a), do: "Claude #{a["cell"] || a["claude_pid"]}"
+  defp who(a), do: "##{a["connection"]}"
+
+  defp idle(a, at, now), do: round(a["idle_s"] + (now - at) / 1000)
+
+  defp found(items) when is_list(items) and items != [], do: "#{length(items)} found"
+  defp found(_), do: "nothing found"
+
+  defp at(%{"path" => path} = it) when is_binary(path) do
+    line = if it["line"], do: ":#{it["line"]}" <> if(it["col"], do: ":#{it["col"]}", else: ""), else: ""
+    path <> line <> " "
+  end
+
+  defp at(_), do: ""
+
+  defp status(:connecting), do: "connecting…"
+  defp status(:refused), do: "the URL needs the token the hub printed when it started"
+  defp status(:none), do: "no kiri session: waiting for one (kiri --listen, or :Listen)"
+  defp status(:gone), do: "the kiri session has ended: waiting for the next one"
+  defp status(:live), do: ""
+
+  defp now, do: System.os_time(:millisecond)
+end

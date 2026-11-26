@@ -1,6 +1,25 @@
 defmodule KiriHubWeb.Endpoint do
   use Phoenix.Endpoint, otp_app: :kiri_hub
 
+  # The secret is made at each start (config/runtime.exs), so a cookie lives
+  # as long as the hub. Only the window's LiveView uses the session.
+  @session_options [store: :cookie, key: "_kiri_hub", signing_salt: "kiri-hub", same_site: "Strict"]
+
+  # The window (#149). Only from the hub's own pages (127.0.0.1 or
+  # localhost); a page of another site is refused by its Origin.
+  socket "/live", Phoenix.LiveView.Socket,
+    websocket: [connect_info: [session: @session_options], check_origin: ["//127.0.0.1", "//localhost"]],
+    longpoll: false
+
+  plug :local_only
+
+  # The page's scripts: Phoenix and LiveView as their packages ship them
+  # (no build step, #147), and the window's own.
+  plug Plug.Static, at: "/assets", from: {:phoenix, "priv/static"}, only: ~w(phoenix.min.js)
+  plug Plug.Static, at: "/assets", from: {:phoenix_live_view, "priv/static"}, only: ~w(phoenix_live_view.min.js)
+  plug Plug.Static, at: "/assets", from: :kiri_hub, only: ~w(window.js window.css)
+  plug :mermaid
+
   if code_reloading? do
     plug Phoenix.CodeReloader
   end
@@ -14,5 +33,9 @@ defmodule KiriHubWeb.Endpoint do
     json_decoder: Phoenix.json_library()
 
   plug Plug.Head
+  plug Plug.Session, @session_options
   plug KiriHubWeb.Router
+
+  defp local_only(conn, opts), do: KiriHubWeb.Guard.local_only(conn, opts)
+  defp mermaid(conn, opts), do: KiriHubWeb.Guard.mermaid(conn, opts)
 end

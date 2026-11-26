@@ -12,7 +12,17 @@ defmodule KiriHub.Application do
         {DynamicSupervisor, name: KiriHub.Kiri.Sessions, strategy: :one_for_one}
       ] ++ kiri() ++ [KiriHubWeb.Endpoint]
 
-    Supervisor.start_link(children, strategy: :one_for_one, name: KiriHub.Supervisor)
+    with {:ok, pid} <- Supervisor.start_link(children, strategy: :one_for_one, name: KiriHub.Supervisor) do
+      say_url()
+      {:ok, pid}
+    end
+  end
+
+  # The window's URL carries the token made at this start (#149).
+  defp say_url do
+    if Phoenix.Endpoint.server?(:kiri_hub, KiriHubWeb.Endpoint) do
+      IO.puts("kiri hub: the window is at #{KiriHub.url()}")
+    end
   end
 
   # Following kiri and the tools' socket (#148); the tests start their own.

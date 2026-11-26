@@ -8,7 +8,8 @@ config :kiri_hub, KiriHubWeb.Endpoint,
   http: [ip: {127, 0, 0, 1}],
   adapter: Bandit.PhoenixAdapter,
   render_errors: [formats: [json: KiriHubWeb.ErrorJSON], layout: false],
-  pubsub_server: KiriHub.PubSub
+  pubsub_server: KiriHub.PubSub,
+  live_view: [signing_salt: "kiri-hub-window"]
 
 config :logger, :default_formatter, format: "$time $metadata[$level] $message\n"
 

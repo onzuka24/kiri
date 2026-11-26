@@ -1,0 +1,33 @@
+defmodule KiriHubWeb.Layouts do
+  @moduledoc """
+  The window's page (#149). Every script carries the page's nonce
+  (`KiriHubWeb.Guard`); mermaid.js is loaded by window.js only when there
+  is a diagram to draw.
+  """
+
+  use KiriHubWeb, :html
+
+  def root(assigns) do
+    ~H"""
+    <!DOCTYPE html>
+    <html lang="en">
+      <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="csrf-token" content={get_csrf_token()} />
+        <title>kiri hub</title>
+        <link rel="stylesheet" href="/assets/window.css" />
+        <script nonce={@nonce} src="/assets/phoenix.min.js">
+        </script>
+        <script nonce={@nonce} src="/assets/phoenix_live_view.min.js">
+        </script>
+        <script nonce={@nonce} src="/assets/window.js" defer>
+        </script>
+      </head>
+      <body data-fade={KiriHub.View.fade()} data-mermaid={KiriHubWeb.Guard.mermaid_url()}>
+        {@inner_content}
+      </body>
+    </html>
+    """
+  end
+end

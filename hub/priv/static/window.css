@@ -1,0 +1,30 @@
+/* The window's page (#149), as tools/kiri_view.py drew it. */
+body { margin: 0; font: 13px/1.4 ui-monospace, Menlo, monospace; background: #15181d; color: #c8ccd4; }
+header { position: sticky; top: 0; background: #1d2128; padding: 8px 12px; border-bottom: 1px solid #2c313a; z-index: 1; }
+header b { color: #e6e9ef; }
+#fogbadge { padding: 1px 6px; border-radius: 3px; background: #2c313a; }
+#fogbadge.on { background: #8a93a6; color: #15181d; }
+#agents > span { margin-right: 14px; }
+.idle { color: #6b7280; }
+.waiting { color: #15181d; background: #e5c07b; padding: 0 4px; border-radius: 3px; }
+#ghosts div { margin-top: 2px; }
+#ghosts div div { margin: 0 0 0 2em; white-space: pre-wrap; }
+#ghosts .error { color: #e07b7b; }
+#ghosts .warning { color: #d9b45f; }
+#ghosts .info { color: #6cb6d9; }
+#status { color: #e5c07b; }
+#status:empty { display: none; }
+h2 { font-size: 13px; color: #8a93a6; margin: 16px 12px 6px; text-transform: uppercase; letter-spacing: .08em; }
+#map { display: flex; gap: 14px; padding: 0 12px; overflow-x: auto; align-items: flex-start; }
+.col { flex: none; }
+.col div { width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #9aa3b2; }
+canvas { display: block; background: #1a1e24; }
+details { margin: 0 12px 8px; }
+summary { cursor: pointer; color: #e6e9ef; }
+pre { margin: 4px 0; padding: 6px 8px; background: #1a1e24; overflow-x: auto; }
+.add { color: #7fc47f; }
+.del { color: #e07b7b; }
+.hunk { color: #6cb6d9; }
+.none { color: #6b7280; margin: 0 12px; }
+.diagram { margin: 0 12px 12px; padding: 8px; background: #1a1e24; }
+.diagram .err { color: #e07b7b; white-space: pre-wrap; }

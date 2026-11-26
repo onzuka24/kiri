@@ -477,10 +477,12 @@ kiri は独自に書いた実装で、Vim / Neovim のソースコード、ヘ�
 | unicode-width | MIT OR Apache-2.0 |
 | serde_json | MIT OR Apache-2.0 |
 
-ハブ（[hub/](hub/README.md)、作っている途中。kiri のバイナリには入らない別のプログラム）が使う Hex のパッケージは、間接的なものも含めて 13 個で、MIT か Apache-2.0 です（2026-11-26 に確かめた）。直接使っているのは次の 3 つです。
+ハブ（[hub/](hub/README.md)、作っている途中。kiri のバイナリには入らない別のプログラム）が使う Hex のパッケージは、間接的なものも含めて 19 個で、MIT か Apache-2.0 です（2026-11-27 に確かめた。そのうち lazy_html と、それが使う fine、elixir_make、cc_precompiler の 4 つはテストのときだけ）。直接使っているのは次の 5 つです。
 
 | パッケージ | ライセンス |
 |---|---|
 | phoenix | MIT |
+| phoenix_live_view | MIT |
 | jason | Apache-2.0 |
 | bandit | MIT |
+| lazy_html（テストだけ） | Apache-2.0 |

@@ -1,8 +1,27 @@
 defmodule KiriHubWeb.Router do
   use KiriHubWeb, :router
 
+  import KiriHubWeb.Guard, only: [token: 2, headers: 2]
+
+  # The window (#149): the token first, so that nothing is made for a
+  # request without it.
+  pipeline :window do
+    plug :token
+    plug :accepts, ["html"]
+    plug :fetch_session
+    plug :protect_from_forgery
+    plug :headers
+    plug :put_root_layout, html: {KiriHubWeb.Layouts, :root}
+  end
+
   pipeline :api do
     plug :accepts, ["json"]
+  end
+
+  scope "/", KiriHubWeb do
+    pipe_through :window
+
+    live "/", ViewLive
   end
 
   scope "/api", KiriHubWeb do
