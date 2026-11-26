@@ -45,7 +45,7 @@ Neovim は、多くの機能をプラグインと Lua のランタイムに任�
 - 機能は 3 種類に分け、種類ごとにオンオフの仕方を変えます。呼んだときだけ動く機能には実行時のスイッチを置かず、自動で動く機能は `:set` で切り、外部プロセスや crate が要る機能は Cargo の feature にして既定のビルドに入れません（図は [architecture.md の「組み込み機能の分類」](architecture.md#組み込み機能の分類)）
 - 今ある組み込みの機能は、モジュールごとに Cargo の feature にしてあり、既定のビルドに全部入ります。`--no-default-features` で外すと、一番小さい kiri になります
 - 起動時には機能の初期化をしません。スレッド、子プロセス、ソケットは、その機能を最初に使ったときに作ります
-- 既定のビルドの依存は 5 つの crate（crossterm、ropey、regex、unicode-width、serde_json）から増やしません。release のバイナリは 4MB までです
+- 既定のビルドの依存は 5 つの crate（crossterm、ropey、regex、unicode-width、serde_json）から増やしません。release のバイナリは 5MB までです（最初は 3MB で、2026-11-20 に 4MB、2026-11-26 に 5MB に上げました）
 - キーは `<Plug>(kiri-…)` の名前への既定のマッピングにし、リマップで変えます。ビルド時に決めるのは「機能を入れるか」、実行時に決めるのは「どのキーで呼ぶか」です
 
 ## 深い霧（deep fog）で並行して作る
