@@ -212,6 +212,14 @@ typing its command does, and answers its state after. A subscriber
 or another connection: `changed` names the ones that turned, `toggles` is the
 list as it is now.
 
+The answer of `toggles` and `toggled` also carry the `notices`, what is
+waiting for the person: each has a `name` (`unsaved` for the buffers with
+changes not written, `outside` for the files kiri found changed outside and
+has not read again), a `label`, a `count` (the ones at 0 are listed too) and
+the Ex `command` that shows them (run it with `rpc-ex`). A count that moves
+sends `toggled` too, with its name in `changed`. `outside` reads no disk: it
+counts what kiri found when it last looked.
+
 ## The MCP tools
 
 `plugin/kiri_mcp.py` is a bridge between an MCP client (Claude Code) and

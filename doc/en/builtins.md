@@ -81,6 +81,14 @@ list stays open; `<Esc>` closes it. No default key: map it in the kirirc
 (`nmap <Space>o <Plug>(kiri-toggles)`). Programs read and turn the same
 switches through the RPC (`rpc-toggles`).
 
+What is waiting for you comes first in the list, on lines marked `!` (only
+while there is any): the buffers with changes not written (`unsaved`), and
+the files kiri found changed outside and has not read again (`outside`, as
+`'gaslight'` looks: when the terminal gets the focus back, when a buffer is
+shown, on `:checktime`). `<CR>` on one opens `:BrainFog` and closes the list
+(in a build without `brainfog`, `:ls` for `unsaved` and `:Gaslight` of the
+current buffer for `outside`).
+
 ## Quickfix and lint
 
 ### `'lint'`

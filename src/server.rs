@@ -432,7 +432,7 @@ pub struct Hub {
     last_fog: (bool, usize),
     /// The switches when `notify` last looked (#43, `toggles::states`).
     #[cfg(feature = "toggles")]
-    last_toggles: Option<u64>,
+    last_toggles: Option<crate::builtin::toggles::States>,
 }
 
 impl Hub {
@@ -740,11 +740,12 @@ mod tests {
         }
 
         /// The next message that is not about who is connected (those
-        /// come whenever someone comes or goes).
+        /// come whenever someone comes or goes) nor `toggled` (a buffer
+        /// unsaved is a notice, #43).
         fn recv_no_agents(&mut self) -> Value {
             loop {
                 let m = self.recv();
-                if m["method"] != "agents_changed" {
+                if m["method"] != "agents_changed" && m["method"] != "toggled" {
                     return m;
                 }
             }

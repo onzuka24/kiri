@@ -9,7 +9,12 @@
 //! (`:Fog`); each says how its state is read and which command turns it,
 //! so turning one from here does what typing the command does. Nothing of
 //! this runs until it is asked for, but `Hub::notify` reading the states
-//! after each batch of events (a few booleans).
+//! after each batch of events (a few booleans, and the notices' counts).
+//!
+//! Beside the switches, the notices: what is waiting for the person (the
+//! unsaved buffers, the files changed outside and not read again), each a
+//! count and a command that shows them (`:BrainFog`, #40). The popup lists
+//! the ones with a count first; the RPC gives them all.
 
 use serde_json::{json, Value};
 
@@ -77,13 +82,54 @@ pub const ROWS: &[Row] = &[
     opt!(humor, "playful messages"),
 ];
 
+/// Something waiting for the person, counted.
+pub struct Notice {
+    /// Not a switch's name: the two share the `changed` of `toggled`.
+    pub name: &'static str,
+    pub label: &'static str,
+    /// How many there are; cheap, as `Hub::notify` asks after each batch
+    /// of events (no disk).
+    pub count: fn(&Editor) -> usize,
+    /// The Ex command that shows them.
+    pub command: &'static str,
+}
+
+/// What shows the notices: the listing of `:BrainFog` has both, or else
+/// `:ls` and `:Gaslight` (the current buffer's).
+const SHOW: [&str; 2] = if cfg!(feature = "brainfog") { ["BrainFog", "BrainFog"] } else { ["ls", "Gaslight"] };
+
+/// The notices, in the order listed.
+pub const NOTICES: &[Notice] = &[
+    // As `:BrainFog` counts them: buffers of files and new ones, not the
+    // listings and views kiri makes.
+    Notice { name: "unsaved", label: "buffers with changes not written", count: |e| e.bufs.iter().filter(|b| b.scratch_name.is_none() && b.modified()).count(), command: SHOW[0] },
+    #[cfg(feature = "gaslight")]
+    Notice { name: "outside", label: "files changed outside, not read again", count: |e| e.bufs.iter().filter(|b| crate::builtin::gaslight::noticed(b)).count(), command: SHOW[1] },
+];
+
 fn row(name: &str) -> Option<&'static Row> {
     ROWS.iter().find(|r| r.name == name)
 }
 
-/// Each switch's state, a bit each in the order of `ROWS`.
-pub fn states(ed: &Editor) -> u64 {
-    ROWS.iter().enumerate().fold(0, |acc, (i, r)| acc | (u64::from((r.on)(ed)) << i))
+/// The switches and the notices as they are, to tell when they change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct States {
+    /// A bit for each switch, in the order of `ROWS`.
+    on: u64,
+    /// Each notice's count, in the order of `NOTICES`.
+    counts: [usize; NOTICES.len()],
+}
+
+pub fn states(ed: &Editor) -> States {
+    States {
+        on: ROWS.iter().enumerate().fold(0, |acc, (i, r)| acc | (u64::from((r.on)(ed)) << i)),
+        counts: std::array::from_fn(|i| (NOTICES[i].count)(ed)),
+    }
+}
+
+/// The notices and their counts, as the RPC gives them.
+pub fn notices(ed: &Editor) -> Value {
+    Value::Array(NOTICES.iter().map(|n| json!({"name": n.name, "label": n.label, "count": (n.count)(ed), "command": n.command})).collect())
 }
 
 /// The switches and their state, as the RPC gives them.
@@ -101,11 +147,14 @@ pub fn list(ed: &Editor) -> Value {
     Value::Array(rows)
 }
 
-/// The `toggled` notification: the switches whose state differs between
-/// `before` and `now` (from `states`), and every switch as it is now.
-pub fn toggled(ed: &Editor, before: u64, now: u64) -> String {
-    let changed: Vec<&str> = ROWS.iter().enumerate().filter(|(i, _)| (before ^ now) >> i & 1 == 1).map(|(_, r)| r.name).collect();
-    json!({"method": "toggled", "params": {"changed": changed, "toggles": list(ed)}}).to_string()
+/// The `toggled` notification: the switches and notices that differ
+/// between `before` and `now` (from `states`), and all of them as they are
+/// now.
+pub fn toggled(ed: &Editor, before: States, now: States) -> String {
+    let rows = ROWS.iter().enumerate().filter(|(i, _)| (before.on ^ now.on) >> i & 1 == 1).map(|(_, r)| r.name);
+    let counts = NOTICES.iter().enumerate().filter(|(i, _)| before.counts[*i] != now.counts[*i]).map(|(_, n)| n.name);
+    let changed: Vec<&str> = rows.chain(counts).collect();
+    json!({"method": "toggled", "params": {"changed": changed, "toggles": list(ed), "notices": notices(ed)}}).to_string()
 }
 
 /// Turn switch `name` on or off (`Some`), or over (`None`). Its state
@@ -124,7 +173,7 @@ pub fn toggle(ed: &mut Editor, name: &str, on: Option<bool>) -> Result<bool, Str
 /// The RPC: `toggles` lists the switches, `toggle` turns one.
 pub fn rpc(ed: &mut Editor, method: &str, p: &Value) -> Result<Value, (i64, String)> {
     if method == "toggles" {
-        return Ok(json!({"toggles": list(ed)}));
+        return Ok(json!({"toggles": list(ed), "notices": notices(ed)}));
     }
     let name = p.get("name").and_then(Value::as_str).ok_or((400, "missing param: name".to_string()))?;
     let on = match p.get("on") {
@@ -138,10 +187,16 @@ pub fn rpc(ed: &mut Editor, method: &str, p: &Value) -> Result<Value, (i64, Stri
     Ok(json!({"name": name, "on": on}))
 }
 
-/// The popup's lines: a check mark, the name, what it is.
+/// The popup's lines: the notices with a count (`!`, the name, what and
+/// how many), then the switches (a check mark, the name, what it is). The
+/// name is the second word, which is how `take` knows the line.
 fn items(ed: &Editor) -> Vec<String> {
-    let w = ROWS.iter().map(|r| r.name.len()).max().unwrap_or(0);
-    ROWS.iter().map(|r| format!("{} {:<w$}  {}", if (r.on)(ed) { "✓" } else { " " }, r.name, r.label)).collect()
+    let w = ROWS.iter().map(|r| r.name).chain(NOTICES.iter().map(|n| n.name)).map(str::len).max().unwrap_or(0);
+    let notices = NOTICES.iter().filter_map(|n| match (n.count)(ed) {
+        0 => None,
+        c => Some(format!("! {:<w$}  {}: {c}", n.name, n.label)),
+    });
+    notices.chain(ROWS.iter().map(|r| format!("{} {:<w$}  {}", if (r.on)(ed) { "✓" } else { " " }, r.name, r.label))).collect()
 }
 
 /// `:Toggles` and `<Plug>(kiri-toggles)`.
@@ -157,10 +212,19 @@ fn popup(ed: &Editor) -> Popup {
     p
 }
 
-/// `<CR>` on item `i` of the popup `p` (closed by now): that switch turns
-/// over, and the popup opens again as it was, with the new marks.
+/// `<CR>` on item `i` of the popup `p` (closed by now): a notice runs its
+/// command, and the popup stays closed; a switch turns over, and the popup
+/// opens again as it was, with the new marks.
 pub fn take(ed: &mut Editor, p: Popup, i: usize) {
-    if let Err(e) = toggle(ed, ROWS[i].name, None) {
+    // The mark is one character, a blank when off.
+    let name = p.items[i].split_once(' ').and_then(|(_, s)| s.split_whitespace().next()).unwrap_or_default();
+    if let Some(n) = NOTICES.iter().find(|n| n.name == name) {
+        if let Err(e) = ed.exec_ex(n.command) {
+            ed.error(e);
+        }
+        return;
+    }
+    if let Err(e) = toggle(ed, name, None) {
         ed.error(e);
     }
     let mut again = popup(ed);
@@ -193,6 +257,9 @@ mod tests {
     #[test]
     fn rows_fit_in_the_bits_and_have_one_name_each() {
         assert!(ROWS.len() <= 64);
+        for (i, n) in NOTICES.iter().enumerate() {
+            assert!(NOTICES[..i].iter().all(|o| o.name != n.name) && row(n.name).is_none(), "{}", n.name);
+        }
         for (i, r) in ROWS.iter().enumerate() {
             assert!(ROWS[..i].iter().all(|o| o.name != r.name), "{}", r.name);
             if r.kind == Kind::Option {
@@ -271,6 +338,64 @@ mod tests {
         assert_eq!(n["method"], "toggled");
         assert_eq!(n["params"]["changed"], json!(["number", "list"]));
         assert!(n["params"]["toggles"].as_array().unwrap().len() == ROWS.len());
+        assert!(n["params"]["notices"].as_array().unwrap().len() == NOTICES.len());
+    }
+
+    /// The unsaved buffers: counted (not kiri's own views), named in
+    /// `toggled` when the count moves, first in the popup while there are
+    /// any, and `<CR>` there shows them.
+    #[test]
+    fn unsaved_notice() {
+        let mut e = Editor::new();
+        e.resize(60, 20);
+        let count = |e: &Editor, name: &str| notices(e).as_array().unwrap().iter().find(|n| n["name"] == name).unwrap()["count"].clone();
+        assert_eq!(count(&e, "unsaved"), 0);
+        let before = states(&e);
+        e.feed_str("ione<Esc>");
+        assert_eq!(count(&e, "unsaved"), 1);
+        let n: Value = serde_json::from_str(&toggled(&e, before, states(&e))).unwrap();
+        assert_eq!(n["params"]["changed"], json!(["unsaved"]));
+        // A typed line goes on changing nothing.
+        let before = states(&e);
+        e.feed_str("atwo<Esc>");
+        assert_eq!(states(&e), before);
+        let r = call(&mut e, "toggles", json!({}));
+        assert_eq!(r["result"]["notices"][0]["command"], SHOW[0]);
+        e.feed_str(":Toggles<CR>");
+        let p = e.popup.as_ref().unwrap();
+        assert!(p.items[0].starts_with("! unsaved ") && p.items[0].ends_with("  buffers with changes not written: 1"), "{:?}", p.items);
+        // Switches are still known by their name, off or on.
+        e.feed_str("relativenu<CR>");
+        assert!(e.set.relativenumber);
+        e.feed_str("<Esc>:Toggles<CR><CR>");
+        assert!(e.popup.is_none());
+        #[cfg(feature = "brainfog")]
+        assert!(e.bufs.iter().any(|b| b.scratch_name.as_deref() == Some("[brain fog]")));
+        // Not counted: the listing that showed them.
+        assert_eq!(count(&e, "unsaved"), 1);
+    }
+
+    /// A file changed outside counts once kiri has noticed it (a check),
+    /// until it is read again.
+    #[cfg(feature = "gaslight")]
+    #[test]
+    fn outside_notice() {
+        let d = std::env::temp_dir().join(format!("kiri-toggles-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("a.txt");
+        std::fs::write(&p, "one\n").unwrap();
+        let mut e = Editor::new();
+        e.open(&p).unwrap();
+        let count = |e: &Editor| states(e).counts[NOTICES.iter().position(|n| n.name == "outside").unwrap()];
+        e.feed_str(":set noautoread<CR>");
+        std::fs::write(&p, "two lines\nnow\n").unwrap();
+        // Not until a check looks: the count reads no disk.
+        assert_eq!(count(&e), 0);
+        e.feed_str(":checktime<CR>");
+        assert_eq!(count(&e), 1);
+        e.feed_str(":e!<CR>");
+        assert_eq!(count(&e), 0);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
