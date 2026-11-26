@@ -1,4 +1,4 @@
-//! The input line (#91; the shell panel of #27 is to share it): a small
+//! The input line (#91): a small
 //! window across the top whose buffer is what is being written, edited
 //! with all of kiri's keys. `<CR>`, in Normal or Insert mode, hands the
 //! whole buffer to its owner and empties it (`u` brings it back); `<C-p>`

@@ -34,7 +34,6 @@ pub mod image;
 pub mod imagefile;
 #[cfg(feature = "ime")]
 pub mod ime;
-// Shared with the shell panel of #27, which is to add its feature here.
 #[cfg(feature = "ghostty")]
 pub mod inputline;
 #[cfg(feature = "image")]
