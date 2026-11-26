@@ -629,7 +629,12 @@ pub fn claude(ed: &mut Editor) -> Result<(), String> {
     ready(ed)?;
     listen(ed)?;
     split(ed, true)?;
-    submit(ed, Job::Send(line("claude")));
+    // With `:ClaudeCode` running, Claude Code connects to it by itself (#17).
+    #[cfg(feature = "claude")]
+    let cmd = crate::builtin::claude::command(ed, "claude");
+    #[cfg(not(feature = "claude"))]
+    let cmd = String::from("claude");
+    submit(ed, Job::Send(line(&cmd)));
     inputline::open(ed, Owner::Ghostty)
 }
 

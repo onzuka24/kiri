@@ -7,19 +7,26 @@ when the fog comes, and each member writes their own part of the PR's
 description while they work. The last one puts the fog's diff on the branch
 as one commit.
 
-    kiri_fog_pr.py start --title "..." [--branch fog/x] [--base main]
+The pull request is the fog's, not one task's: work in a fog mixes, and
+everyone who changes something while it lasts is in its diff, whatever
+their task (a session that only edits is told so on its first edit). So it
+starts with a name for the fog, and gets its title when it is finished.
+
+    kiri_fog_pr.py start [--title "..."] [--branch fog/x] [--base main]
         Make the branch on the remote (an empty commit on the base, as
         GitHub opens no pull request for a branch with no commits), open a
         draft pull request, and write the description's draft file. Says
-        the branch, the pull request and the draft.
+        the branch, the pull request and the draft. The title defaults to
+        "deep fog <date>", the branch to fog/<date>-<time>.
     kiri_fog_pr.py show
         The fog's pull request and draft file, if there is one.
     kiri_fog_pr.py note
         Put the draft file on the pull request as its description.
-    kiri_fog_pr.py finish --diff FILE [--diff FILE2] [-m MESSAGE]
+    kiri_fog_pr.py finish --diff FILE [--diff FILE2] [-m MESSAGE] [--title T]
         Put the fog's diff (what kiri_fog answers when it clears, saved in a
         file by the bridge) on the branch as one commit, push it, and put
-        the draft on the pull request. The pull request stays a draft. The
+        the draft on the pull request (and `--title` as its title, for all
+        that went in). The pull request stays a draft. The
         fixes made after the fog cleared are not in its diff: make them in
         a fog of their own and give its diff too, after the first.
     kiri_fog_pr.py drop
@@ -50,9 +57,10 @@ PATH and logged in.
 
 import argparse, fcntl, json, os, re, subprocess, sys, tempfile, time
 
-TEMPLATE = """<!-- deep fog (kiri, #123). Each member writes their own part under "Parts" through kiri (kiri_replace with save: true:
-replace the "parts end" line with your part followed by that line) and keeps the others' parts. The last one to leave writes
-the summary. `kiri_fog_pr.py note` puts this file on the pull request. -->
+TEMPLATE = """<!-- deep fog (kiri, #123). Everyone who changes something in the fog, whatever their task, writes their own part
+under "Parts" through kiri (kiri_replace with save: true: replace the "parts end" line with your part followed by that line,
+with `Closes #N` for an issue it settles) and keeps the others' parts. The one who finishes writes the summary and gives
+the title. `kiri_fog_pr.py note` puts this file on the pull request. -->
 
 ## Summary
 
@@ -227,6 +235,7 @@ def start(repo, a):
         p = repo.git("symbolic-ref", "--short", f"refs/remotes/{remote}/HEAD", check=False)
         base = p.stdout.strip().split("/", 1)[1] if p.returncode == 0 and "/" in p.stdout else "main"
     branch = a.branch or time.strftime("fog/%Y%m%d-%H%M%S")
+    a.title = a.title or time.strftime("deep fog %Y-%m-%d %H:%M")
     if repo.git("ls-remote", "--exit-code", "--heads", remote, f"refs/heads/{branch}", check=False).returncode == 0:
         raise Fail(f"{remote} has a branch {branch} already")
     repo.git("fetch", "-q", remote, f"+refs/heads/{base}:refs/remotes/{remote}/{base}")
@@ -353,7 +362,7 @@ def finish(repo, pr, a):
         tree = repo.git("write-tree", env=env).stdout.strip()
         if tree == repo.git("rev-parse", f"{parent}^{{tree}}").stdout.strip():
             raise Fail("nothing to commit: the branch has these changes already")
-        message = a.message or pr["title"]
+        message = a.message or a.title or pr["title"]
         commit = repo.git("commit-tree", tree, "-p", parent, "-F", "-", input=message + "\n").stdout.strip()
     push = ["push", "-q"] + ([] if parent == tip else [f"--force-with-lease=refs/heads/{branch}:{tip}"])
     repo.git(*push, remote, f"{commit}:refs/heads/{branch}")
@@ -363,6 +372,10 @@ def finish(repo, pr, a):
         note(repo, pr)
     except Fail as e:
         noted = f"\nThe description was not put on the pull request ({e}); it is in {pr['draft']}."
+    if a.title:
+        p = run(["gh", "pr", "edit", pr["url"], "--title", a.title], repo.top, check=False)
+        if p.returncode != 0:
+            noted += f"\nThe title was not changed: {(p.stderr or p.stdout).strip()}"
     print(f"committed {commit[:9]} on {branch} ({len(taken)} file(s): {', '.join(taken)}) and pushed it{fuzzy}.")
     if skipped:
         print(f"Left out (not files of the working tree): {', '.join(skipped)}.")
@@ -373,7 +386,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("start", help="make the branch and the draft pull request")
-    s.add_argument("--title", required=True)
+    s.add_argument("--title", help="default: deep fog <date>; the fog's pull request gets its title at finish")
     s.add_argument("--branch", help="default: fog/<date>-<time>")
     s.add_argument("--base", help="the branch to merge into (default: the remote's default branch)")
     s.add_argument("--remote", default="origin")
@@ -383,6 +396,7 @@ def main(argv=None):
     f.add_argument("--diff", required=True, action="append",
                    help="the fog's diff (- for stdin); again for a later fog's, which goes on after it")
     f.add_argument("-m", "--message", help="the commit message (default: the title)")
+    f.add_argument("--title", help="the pull request's title now, for all that went in")
     f.add_argument("--cwd", help="the directory the diff's names are relative to: kiri's (default: this one)")
     sub.add_parser("drop", help="forget the fog's pull request")
     y = sub.add_parser("sync", help="bring the branch up to its upstream, keeping the working tree's changes")

@@ -370,6 +370,63 @@ a.tool("kiri_insert", path="notes.txt", line=2, text="more"); a.tool("kiri_repla
 check("commit one file of two", a.tool("kiri_commit", message="A: notes", paths=["notes.txt"])[1], False)
 check("the other is still to commit", (git("show", "--format=", "--name-only", "HEAD").split(), a.tool("kiri_commit", message="A: eleven")[1]), (["notes.txt"], False))
 a.close(); b.close()
+# With a remote (#141): every agent's commits go on one branch that kiri
+# keeps for the editor, pushed, with one draft pull request; the local HEAD,
+# index and working tree stay. A stand-in `gh` records what it is asked.
+remote3 = os.path.join(work, "remote3.git")
+subprocess.run(["git", "init", "-q", "--bare", "-b", "main", remote3])
+git("remote", "add", "origin", remote3); git("push", "-q", "origin", "HEAD:refs/heads/main"); git("fetch", "-q", "origin")
+git("remote", "set-head", "origin", "main")
+GH3 = os.path.join(work, "gh3")
+os.mkdir(GH3)
+open(os.path.join(GH3, "gh"), "w").write(f"""#!{sys.executable}
+import json, os, sys
+a = sys.argv[1:]
+log = {os.path.join(work, 'gh3.log')!r}
+body = open(a[a.index("--body-file") + 1]).read() if "--body-file" in a else None
+open(log, "a").write(json.dumps({{"args": a, "body": body}}) + "\\n")
+prs = log + ".prs"   # branch -> [url, state]
+have = json.load(open(prs)) if os.path.exists(prs) else {{}}
+if a[:2] == ["pr", "view"]:
+    if a[2] not in have: sys.exit(1)
+    print(json.dumps({{"url": have[a[2]][0], "state": have[a[2]][1]}}))
+if a[:2] == ["pr", "create"]:
+    url = "https://github.com/example/repo/pull/%d" % (9 + len(have))
+    have[a[a.index("--head") + 1]] = [url, "OPEN"]
+    json.dump(have, open(prs, "w")); print(url)
+""")
+os.chmod(os.path.join(GH3, "gh"), 0o755)
+os.environ["PATH"] = GH3 + os.pathsep + os.environ["PATH"]
+def gh3():
+    return [json.loads(l) for l in open(os.path.join(work, "gh3.log"))]
+head0 = git("rev-parse", "HEAD")
+p, q = Client("--socket", "k.sock", "--name", "p"), Client("--socket", "k.sock", "--name", "q")
+p.tool("kiri_replace", path="g.py", old_text="return 2", new_text="return 22")
+q.tool("kiri_replace", path="g.py", old_text="def h():", new_text="def h():  # q")
+text, err = p.tool("kiri_commit", message="P: twenty-two\n\nWhy P did it.", body="P's part. Closes #1.")
+branch = json.load(open(os.path.join(".git", "kiri", "pr", "shared.json")))["branch"]
+check("a commit on the shared branch of the remote", (err, f"on {branch} and pushed it" in text, "Opened the shared draft pull request https://github.com/example/repo/pull/9" in text, branch.startswith("kiri/")), (False, True, True, True))
+tip = git("ls-remote", remote3, f"refs/heads/{branch}").split()[0]
+check("on the base, with P's change only", (git("rev-parse", f"{tip}^").strip(), git("show", f"{tip}:g.py")), (head0.strip(), git("show", "HEAD:g.py").replace("return 2\n", "return 22\n")))
+check("the local HEAD and index stay", (git("rev-parse", "HEAD"), git("diff", "--cached", "--name-only")), (head0, ""))
+create = [c for c in gh3() if c["args"][:2] == ["pr", "create"]]
+check("one draft pull request, with P's part", (len(create), create[0]["args"][2], "### p: P: twenty-two\n\nP's part. Closes #1." in create[0]["body"]), (1, "--draft", True))
+text, err = q.tool("kiri_commit", message="Q: a note on h")
+tip2 = git("ls-remote", remote3, f"refs/heads/{branch}").split()[0]
+check("Q's commit goes on the same branch, on P's", (err, git("rev-parse", f"{tip2}^").strip(), "The shared pull request https://github.com/example/repo/pull/9 has your part" in text), (False, tip, True))
+check("Q's commit has Q's change only", [l for l in git("show", "--format=", tip2).splitlines() if l[:1] in "+-" and l[:3] not in ("+++", "---")], ["-def h():", "+def h():  # q"])
+edit = [c for c in gh3() if c["args"][:2] == ["pr", "edit"]][-1]
+check("the description has both parts", ("### p: P: twenty-two" in edit["body"], "### q: Q: a note on h\n\n(no more said)" in edit["body"], len([c for c in gh3() if c["args"][:2] == ["pr", "create"]])), (True, True, 1))
+prs = json.load(open(os.path.join(work, "gh3.log.prs")))
+prs[branch][1] = "MERGED"
+json.dump(prs, open(os.path.join(work, "gh3.log.prs"), "w"))
+subprocess.run(["git", "-C", remote3, "update-ref", "refs/heads/main", tip2])   # as GitHub merges it
+p.tool("kiri_replace", path="g.py", old_text="return 22", new_text="return 23")
+text, err = p.tool("kiri_commit", message="P: twenty-three")
+branch2 = json.load(open(os.path.join(".git", "kiri", "pr", "shared.json")))["branch"]
+check("once it is merged, a new branch and pull request", (err, "pull/10" in text, git("ls-remote", remote3, f"refs/heads/{branch2}") != ""), (False, True, True))
+check("HEAD still stays", git("rev-parse", "HEAD"), head0)
+p.close(); q.close()
 os.write(fd, b":qa!\r")
 for _ in range(50):
     if os.waitpid(pid, os.WNOHANG)[0]: break
@@ -390,10 +447,10 @@ c.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clie
 check("the fog is off at first", c.tool("kiri_fog")[0], "deep fog is off: nothing changed")
 text, err = c.tool("kiri_fog", action="enter")
 check("enter", (text.split("\n")[0], err), ("deep fog is on: nothing changed", False))
-check("enter tells how to open the fog's pull request (#123)", "kiri_fog_pr.py start --title" in text, True)
+check("enter tells how to open the fog's pull request (#123)", "kiri_fog_pr.py start`" in text, True)
 names = [t["name"] for t in c.send("tools/list")["result"]["tools"]]
 check("kiri_commit is not offered in the fog", ("kiri_commit" in names, "kiri_fog" in names), (False, True))
-c.tool("kiri_replace", path="d.py", old_text="alpha = 1", new_text="alpha = 10")
+check("who brought the fog is not told again on an edit", "A deep fog is on" in c.tool("kiri_replace", path="d.py", old_text="alpha = 1", new_text="alpha = 10")[0], False)
 c.tool("kiri_insert", path="d.py", line=3, text="gamma = 3", save=True)
 check("an edit is still refused when its text changed", c.tool("kiri_replace", path="d.py", old_text="alpha = 1\n", new_text="x")[1], True)
 check("kiri_commit is refused in the fog", "deep fog" in c.tool("kiri_commit", message="x")[0], True)
@@ -533,6 +590,28 @@ rows = br.tool("kiri_agents")[0].splitlines()
 check("kiri_agents: the states", (rows[0], sorted(r.split("\t")[0::3] for r in rows[1:])),
       ("2 agent(s) connected now:", [["(Claude Code c2)", "waiting for the person's next prompt"], ["b1 (you)", "waiting for the person to allow a tool"]]))
 br.close()
+# A fog someone brought (#123): a session that only edits in it is told on
+# its first edit, and the fog is not cleared while another is at work.
+lead, other = Client("--socket", "h.sock", "--name", "lead"), Client("--socket", "h.sock", "--name", "other")
+for x in (lead, other):
+    x.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
+lead.tool("kiri_fog", action="enter")
+first = other.tool("kiri_replace", path="h.py", old_text="x = 1", new_text="x = 2")[0]
+again = other.tool("kiri_insert", path="h.py", line=2, text="y = 1")[0]
+check("an edit in someone's fog is told once", ("(A deep fog is on in this editor" in first, "Do not commit them or open a pull request" in first, "deep fog" in again), (True, True, False))
+ask("agent_state", claude_pid=claude.pid, session_id="s-1", state="working", cwd=work, cell="c2")
+text, err = lead.tool("kiri_fog", action="clear")
+check("clear is refused while another session is at work", (err, text.startswith("Nothing was cleared: (Claude Code c2) still at work"), lead.tool("kiri_fog")[0].startswith("deep fog is on")), (True, True, True))
+ask("agent_state", claude_pid=claude.pid, session_id="s-1", state="reply", cwd=work, cell="c2")
+text, err = lead.tool("kiri_fog", action="clear")
+check("cleared once it waits for the person", (err, "+x = 2" in text), (False, True))
+lead.tool("kiri_fog", action="enter")
+ask("agent_state", claude_pid=claude.pid, session_id="s-1", state="working", cwd=work, cell="c2")
+check("or with force", lead.tool("kiri_fog", action="clear", force=True)[0].startswith("deep fog cleared"), True)
+check("no fog: nothing said", "deep fog" in other.tool("kiri_insert", path="h.py", line=1, text="w = 0")[0], False)
+check("a new fog: told again", "(A deep fog is on" in (lead.tool("kiri_fog", action="enter"), other.tool("kiri_insert", path="h.py", line=1, text="z = 0"))[1][0], True)
+lead.tool("kiri_fog", action="clear", force=True)
+lead.close(); other.close()
 check("a compacted conversation is told again", hook("SessionStart", source="compact"), GUIDED + "\nexit 0")
 check("SessionEnd: forgotten", (hook("SessionEnd", reason="exit"), mine()), ("exit 0", []))
 # The conversation written into the project (#113): only with 'claudelog',

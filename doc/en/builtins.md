@@ -74,12 +74,22 @@ keys: map them in the kirirc (`nmap <Space>f <Plug>(kiri-find-files)`).
 
 What can be turned on and off, in a popup with a check mark on the ones that
 are on: the fog (`:Fog`, `:FogOfWar`, `'deepfog'`), the Markdown preview of
-the window, and boolean options (`'number'`, `'list'`, `'wrap'`,
+the window, the server of Claude Code's IDE integration (`:ClaudeCode`; only
+in a build with the feature `claude`), and boolean options (`'number'`,
+`'list'`, `'wrap'`,
 `'hlsearch'`, `'lint'`, `'humor'`, ...). Typing narrows the list as in
 `:Files`; `<CR>` turns the chosen one over as typing its command does, and the
 list stays open; `<Esc>` closes it. No default key: map it in the kirirc
 (`nmap <Space>o <Plug>(kiri-toggles)`). Programs read and turn the same
 switches through the RPC (`rpc-toggles`).
+
+What is waiting for you comes first in the list, on lines marked `!` (only
+while there is any): the buffers with changes not written (`unsaved`), and
+the files kiri found changed outside and has not read again (`outside`, as
+`'gaslight'` looks: when the terminal gets the focus back, when a buffer is
+shown, on `:checktime`). `<CR>` on one opens `:BrainFog` and closes the list
+(in a build without `brainfog`, `:ls` for `unsaved` and `:Gaslight` of the
+current buffer for `outside`).
 
 ## Quickfix and lint
 

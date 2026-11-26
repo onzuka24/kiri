@@ -337,6 +337,8 @@ fn run_tui(mut ed: Editor, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg>, ends:
                         #[cfg(feature = "fogofwar")]
                         kiri::builtin::fogofwar::seen(&mut ed);
                         ime.mode_changed(&ed.set, before, ed.mode);
+                        #[cfg(feature = "claude")]
+                        kiri::builtin::claude::after(&mut ed);
                         hub.notify(&ed);
                         continue;
                     }
@@ -379,6 +381,9 @@ fn run_tui(mut ed: Editor, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg>, ends:
                     break;
                 }
             }
+            // The selection to Claude Code, a diff's tab page closed (#17).
+            #[cfg(feature = "claude")]
+            kiri::builtin::claude::after(&mut ed);
             hub.notify(&ed);
         }
     })();
@@ -391,6 +396,9 @@ fn run_tui(mut ed: Editor, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg>, ends:
     // The Ghostty split closes with kiri, as with its input line (#91).
     #[cfg(feature = "ghostty")]
     kiri::builtin::ghostty::quit(&mut ed);
+    // Claude Code's connections close, its lock file goes (#17).
+    #[cfg(feature = "claude")]
+    kiri::builtin::claude::quit(&mut ed);
     #[cfg(feature = "brainfog")]
     kiri::builtin::brainfog::quit(&mut ed);
     if let Ok(mut ends) = ends.lock() {
