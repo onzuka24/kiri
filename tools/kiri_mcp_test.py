@@ -214,6 +214,16 @@ t.start(); time.sleep(0.3)
 check("A replaces", a.tool("kiri_replace", path="s.py", old_text="alpha = 1", new_text="alpha = 10")[1], False)
 t.join(timeout=6)
 check("B is told", got.get("wait"), (f"changed: {os.path.realpath('s.py')}", False))
+# A wait that sees nothing, then another: told too (the bridge read nothing
+# more after a timeout on the socket, and fell over at the next wait).
+check("B waits in vain", b.tool("kiri_wait_changes", timeout_seconds=0.3), ("nothing changed in 0.3 seconds", False))
+t = threading.Thread(target=lambda: got.update(wait=b.tool("kiri_wait_changes", timeout_seconds=5)))
+t.start(); time.sleep(0.3)
+a.tool("kiri_replace", path="s.py", old_text="alpha = 10", new_text="alpha = 11")
+t.join(timeout=6)
+check("B is told after waiting in vain", got.get("wait"), (f"changed: {os.path.realpath('s.py')}", False))
+a.tool("kiri_replace", path="s.py", old_text="alpha = 11", new_text="alpha = 10")
+check("B goes on", b.tool("kiri_read", path="s.py", start_line=1, end_line=1)[0].splitlines()[0], "     1\talpha = 10")
 check("B's watch is not one more agent", a.tool("kiri_agents")[0].splitlines()[0], "2 agent(s) connected now:")
 check("B replaces another line", b.tool("kiri_replace", path="s.py", old_text="gamma = 3", new_text="gamma = 30")[1], False)
 # The same line: the second one learns what it holds now, and goes on.

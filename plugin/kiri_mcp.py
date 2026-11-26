@@ -87,7 +87,7 @@ work in one file and still leave one commit each. kiri itself keeps no record
 of who changed what. A change made on top of someone else's uncommitted change
 cannot be committed alone: the commit is refused until theirs is in.
 """
-import argparse, contextlib, difflib, glob, json, os, re, shutil, socket, subprocess, sys, tempfile, time
+import argparse, contextlib, difflib, glob, json, os, queue, re, shutil, socket, subprocess, sys, tempfile, threading, time
 
 PROTOCOL = "2025-06-18"
 
@@ -527,7 +527,9 @@ class Kiri:
         self.sock_path, self.embed = sock_path, embed
         self.name, self.role = name, role
         self.kiri_bin = kiri_bin
-        self.r = self.w = self.proc = None
+        self.r = self.w = self.proc = self.sock = None
+        # The lines read by the connection's reading thread (`_read`).
+        self.q = None
         self.n = 0
         # Set when no shared session was found and a private kiri was
         # started instead (#112): the bridge tells the agent once.
@@ -563,6 +565,14 @@ class Kiri:
             self.sock = s
             self.r = s.makefile("r", encoding="utf-8")
             self.w = s.makefile("w", encoding="utf-8")
+        # One thread reads every line, and waiting with a timeout is a wait
+        # on the queue. A timeout on the socket itself breaks it: the file
+        # of `makefile` reads nothing more after one (`cannot read from timed
+        # out object`), which took the bridge down after a kiri_wait_changes
+        # that saw nothing (as #71 found for the browser's window).
+        self.q = queue.Queue()
+        threading.Thread(target=self._read, args=(self.r, self.q), daemon=True).start()
+        if not self.embed:
             # Say who this is (a kiri from before #81 does not know `hello`),
             # and which Claude Code runs it: its hooks say its state (#104).
             who = {"name": self.name or f"{self.role}-{os.getpid()}", "role": self.role}
@@ -573,28 +583,45 @@ class Kiri:
             except ToolError:
                 pass
 
+    @staticmethod
+    def _read(r, q):
+        """The reading thread of one connection: its lines, then "" at the
+        end (kiri gone, or the connection closed here)."""
+        try:
+            for line in r:
+                q.put(line)
+        except (OSError, ValueError):
+            pass
+        q.put("")
+
     def close(self):
-        for f in (self.r, self.w):
-            try:
-                f and f.close()
-            except OSError:
-                pass
-        self.r = self.w = None
+        # The reading thread ends at the end of what it reads: the socket
+        # shut down, or kiri's process gone. Its file is left to it (closing
+        # it here could wait for the read it is in).
+        if self.sock:
+            for end in (lambda: self.sock.shutdown(socket.SHUT_RDWR), self.sock.close):
+                try:
+                    end()
+                except OSError:
+                    pass
+            self.sock = None
         if self.proc:
             self.proc.kill()
             self.proc = None
+        try:
+            self.w and self.w.close()
+        except OSError:
+            pass
+        self.r = self.w = self.q = None
 
     def read_message(self, timeout=None):
         """The next line from kiri as JSON; None when `timeout` passes."""
-        if timeout is not None and not self.embed:
-            self.sock.settimeout(timeout)
+        if self.q is None:
+            raise ToolError("kiri closed the connection")
         try:
-            line = self.r.readline()
-        except (TimeoutError, socket.timeout):
+            line = self.q.get(timeout=timeout)
+        except queue.Empty:
             return None
-        finally:
-            if timeout is not None and not self.embed:
-                self.sock.settimeout(None)
         if not line:
             self.close()
             raise ToolError("kiri closed the connection")
