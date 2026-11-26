@@ -46,7 +46,9 @@ Neovim がプラグインに任せている機能を、kiri は本体に組み�
 
 ### `:Toggles` `<Plug>(kiri-toggles)`
 
-オンとオフを切り替えられるものを、ポップアップの一覧に出します。オンのものには印が付きます。霧（`:Fog`、`:FogOfWar`、`'deepfog'`）、今の窓の Markdown のプレビュー、真偽値のオプション（`'number'`、`'list'`、`'wrap'`、`'hlsearch'`、`'lint'`、`'humor'` など）です。文字を打つと `:Files` と同じく絞り込み、`<CR>` で選んだものを、そのコマンドを打ったときと同じに切り替えます。一覧は開いたままで、`<Esc>` で閉じます。既定のキーはないので、kirirc で割り当てます（`nmap <Space>o <Plug>(kiri-toggles)`）。プログラムは RPC（`rpc-toggles`）で同じものを読み、切り替えます。
+オンとオフを切り替えられるものを、ポップアップの一覧に出します。オンのものには印が付きます。霧（`:Fog`、`:FogOfWar`、`'deepfog'`）、今の窓の Markdown のプレビュー、Claude Code の IDE 連携のサーバー（`:ClaudeCode`。feature `claude` を入れたビルドだけ）、真偽値のオプション（`'number'`、`'list'`、`'wrap'`、`'hlsearch'`、`'lint'`、`'humor'` など）です。文字を打つと `:Files` と同じく絞り込み、`<CR>` で選んだものを、そのコマンドを打ったときと同じに切り替えます。一覧は開いたままで、`<Esc>` で閉じます。既定のキーはないので、kirirc で割り当てます（`nmap <Space>o <Plug>(kiri-toggles)`）。プログラムは RPC（`rpc-toggles`）で同じものを読み、切り替えます。
+
+一覧の先頭には、待っているものが `!` の行で出ます（あるときだけ）。保存していないバッファの数（`unsaved`）と、外で変わったのを kiri が見つけて、まだ読み直していないファイルの数（`outside`。`'gaslight'` が調べたもの。端末にフォーカスが戻ったとき、バッファを切り替えたとき、`:checktime`）です。`<CR>` で `:BrainFog` を開き、一覧は閉じます（`brainfog` のないビルドでは、`unsaved` は `:ls`、`outside` は今のバッファの `:Gaslight`）。
 
 ## quickfix と lint
 

@@ -5,6 +5,10 @@
 
 #[cfg(feature = "brainfog")]
 pub mod brainfog;
+#[cfg(feature = "claude")]
+pub mod claude;
+#[cfg(feature = "claude")]
+pub mod claudews;
 pub mod comment;
 #[cfg(feature = "diagram")]
 pub mod diagram;
@@ -34,7 +38,6 @@ pub mod image;
 pub mod imagefile;
 #[cfg(feature = "ime")]
 pub mod ime;
-// Shared with the shell panel of #27, which is to add its feature here.
 #[cfg(feature = "ghostty")]
 pub mod inputline;
 #[cfg(feature = "image")]
@@ -66,6 +69,7 @@ const GATED: &[Gated] = &[
     ("ghostty", cfg!(feature = "ghostty"), &[], &["Ghostty", "GhosttyRun", "GhosttyLog", "Claude", "GhosttyGridClose"]),
     ("help", cfg!(feature = "help"), &[("help", 1)], &[]),
     ("toggles", cfg!(feature = "toggles"), &[], &["Toggles"]),
+    ("claude", cfg!(feature = "claude"), &[], &["ClaudeCode", "ClaudeCodeAdd", "ClaudeCodeSend", "ClaudeCodeDiffAccept", "ClaudeCodeDiffDeny"]),
     ("quickfix", cfg!(feature = "quickfix"), &[("cc", 2), ("cnext", 2), ("cNext", 2), ("cprevious", 2), ("crewind", 2), ("clist", 2), ("cfirst", 4), ("clast", 3), ("copen", 4), ("cclose", 3), ("make", 3)], &[]),
 ];
 
@@ -275,6 +279,20 @@ mod tests {
             assert_eq!(e.exec_ex(cmd), Err("E319: Sorry, the command is not available in this version".into()), "{cmd}");
         }
         e.feed_str("<C-]>");
+        assert!(e.beeped);
+    }
+
+    /// Without Claude Code's IDE integration (not in the default build),
+    /// its commands and its key fail.
+    #[cfg(not(feature = "claude"))]
+    #[test]
+    fn without_claude() {
+        let mut e = crate::editor::Editor::new();
+        for cmd in ["ClaudeCode", "ClaudeCodeAdd", "ClaudeCodeSend", "ClaudeCodeDiffAccept", "ClaudeCodeDiffDeny"] {
+            assert_eq!(e.exec_ex(cmd), Err(format!("{cmd} is not in this build of kiri (feature claude)")));
+        }
+        e.run_ex("nmap <Space>c <Plug>(kiri-claude-send)");
+        e.feed_str("<Space>c");
         assert!(e.beeped);
     }
 

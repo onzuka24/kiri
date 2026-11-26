@@ -92,6 +92,10 @@ pub enum Builtin {
     /// The switches in a popup (#43).
     #[cfg(feature = "toggles")]
     Toggles,
+    /// A reference to the cursor line or the lines selected, to Claude
+    /// Code (#17, `at_mentioned`). No default key.
+    #[cfg(feature = "claude")]
+    ClaudeSend,
 }
 
 impl Builtin {
@@ -141,6 +145,8 @@ impl Builtin {
         (Builtin::HelpFollow, "kiri-help-follow"),
         #[cfg(feature = "toggles")]
         (Builtin::Toggles, "kiri-toggles"),
+        #[cfg(feature = "claude")]
+        (Builtin::ClaudeSend, "kiri-claude-send"),
     ];
 
     pub fn name(self) -> &'static str {

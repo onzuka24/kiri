@@ -91,6 +91,12 @@ nnoremap <leader>Z <Cmd>FogOfWar<CR>
 nnoremap <leader>D <Cmd>set deepfog!<CR>
 " The help's contents
 nnoremap <leader>? <Cmd>help<CR>
+" Claude Code's IDE integration (only in a kiri built with --features claude;
+" connect with :ClaudeCode). Tell Claude about the cursor line or the selected
+" lines (a reference, @file#Llines, not the text). <leader>e is the file tree's
+" above: to use these, change one of them
+" nmap <leader>e <Plug>(kiri-claude-send)
+" xmap <leader>e <Plug>(kiri-claude-send)
 
 " From here, for Ghostty (other terminals show a message only)
 " Open the split and the input line / run the line or the selection / send Ctrl-C /

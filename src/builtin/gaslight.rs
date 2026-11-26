@@ -52,6 +52,14 @@ pub fn changed_outside(b: &Buffer) -> bool {
     }
 }
 
+/// Whether kiri has noticed (on a check: the focus back, the buffer
+/// shown, `:checktime`) that buffer `b`'s file changed outside, and has
+/// not read it again since: what `changed_outside` finds, as of the last
+/// check, without looking at the disk (`:Toggles`, #43).
+pub fn noticed(b: &Buffer) -> bool {
+    b.disk.as_ref().is_some_and(|d| d.seen != d.read)
+}
+
 /// The stamp of `path`; None if there is no such file.
 pub fn stamp(path: &Path) -> Option<Stamp> {
     let m = std::fs::metadata(path).ok()?;

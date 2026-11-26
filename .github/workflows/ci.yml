@@ -36,6 +36,12 @@ jobs:
         run: |
           cargo clippy --no-default-features --all-targets -- -D warnings
           cargo test --no-default-features
+      # Claude Code's IDE integration (#17): a feature outside the default
+      # build, so the steps above never compile it.
+      - name: With the feature claude
+        run: |
+          cargo clippy --features claude --all-targets -- -D warnings
+          cargo test --features claude
 
   compat:
     runs-on: ubuntu-24.04

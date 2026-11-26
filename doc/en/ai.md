@@ -212,6 +212,14 @@ typing its command does, and answers its state after. A subscriber
 or another connection: `changed` names the ones that turned, `toggles` is the
 list as it is now.
 
+The answer of `toggles` and `toggled` also carry the `notices`, what is
+waiting for the person: each has a `name` (`unsaved` for the buffers with
+changes not written, `outside` for the files kiri found changed outside and
+has not read again), a `label`, a `count` (the ones at 0 are listed too) and
+the Ex `command` that shows them (run it with `rpc-ex`). A count that moves
+sends `toggled` too, with its name in `changed`. `outside` reads no disk: it
+counts what kiri found when it last looked.
+
 ## The MCP tools
 
 `plugin/kiri_mcp.py` is a bridge between an MCP client (Claude Code) and
@@ -258,9 +266,20 @@ Find a regular expression in a file; write a file to disk.
 
 ### `kiri_commit`
 
-Commit to git only the changes this agent made through its bridge, applied to
-`HEAD`. A change on top of someone else's uncommitted change is refused
-(`wait_seconds` waits for their commit). Not offered in the deep fog.
+Commit to git only the changes this agent made through its bridge. A change
+on top of someone else's uncommitted change is refused (`wait_seconds` waits
+for their commit). Not offered in the deep fog.
+
+On a shared kiri (`--listen`), in a repository with an `origin` remote, the
+commit goes not on the local `HEAD` but on the one branch all the agents of
+the editor use (`kiri/<date>`, kept in `.git/kiri/pr/shared.json`), which is
+pushed, with one draft pull request for it. Each agent's commits stay its
+own, and each adds its part to the description (`.git/kiri/pr/<branch>.md`:
+what `body` says, else the message after its first line). The local `HEAD`,
+index, checkout and working tree stay as they are. Once the pull request is
+merged or closed, the next commit starts a new branch. On a kiri of your own
+(`--embed`), in a repository with no remote, or with the bridge's
+`--commit-head`, it goes on `HEAD` as before.
 
 ### `kiri_fog`
 
@@ -271,7 +290,15 @@ the fog's pull request (`plugin/kiri_fog_pr.py`: a branch and a draft pull
 request made when the fog comes, whose description each member writes their
 part of; #123), the answers to `enter` and `join` give the description's
 draft file, and the last `leave` tells how to `finish`; without one, `enter`
-and a `join` that brought the fog tell how to open it.
+and a `join` that brought the fog tell how to open it. The fog's pull
+request is the fog's, not one task's: whatever is changed through this
+editor while the fog lasts goes in, whoever changed it and for whatever
+task. An agent that neither brought nor joined the fog is told on its
+first edit in it, in one line: the fog is on, it commits nothing and opens
+no pull request of its own, and where the draft is when there is one
+(`status` gives the pull request too). `clear` is refused, naming them,
+while another Claude Code session is at work (its hooks say `working`);
+`force: true` clears anyway.
 
 ### `kiri_agents` `kiri_wait_changes`
 

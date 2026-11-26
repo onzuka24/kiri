@@ -11,6 +11,7 @@ kiri は、Vim のキーで使える独立したエディタです。このヘ�
 - [builtins.md](builtins.md): 組み込みの機能（`:Git`、quickfix、一覧、プレビュー、図、画像、入力ソース）
 - [ai.md](ai.md): プログラムや AI のエージェントから使う（`--embed`、`--listen`、RPC、MCP の道具）
 - [ghostty.md](ghostty.md): Ghostty の分割と一緒に使う
+- [ide.md](ide.md): Claude Code の IDE 連携（`:ClaudeCode`。feature `claude` を入れたビルドだけ）
 
 ## 設定ファイル kirirc
 

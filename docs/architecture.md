@@ -18,12 +18,14 @@ flowchart LR
         core["エディタの本体（Editor）"]
         rpc["RPC のメソッド（rpc.rs）"]
         hub["Hub と接続ごとのスレッド（server.rs）"]
-        ide["Claude Code 連携（feature claude、予定）"]
+        ide["Claude Code の IDE 連携（builtin/claude.rs、feature claude）"]
+        ws["WebSocket とロックファイル（builtin/claudews.rs）"]
         lsp["LSP のクライアント（feature lsp、予定）"]
         tui --> core
         hub --> rpc
         rpc --> core
-        ide -.-> core
+        ws -->|"Event（mpsc）"| ide
+        ide --> core
         lsp -.-> core
     end
 
@@ -38,11 +40,11 @@ flowchart LR
     view["ブラウザの窓（tools/kiri_view.py）"] <-->|"Unix ソケット（--listen）"| hub
     browser["ブラウザ"] <-->|"HTTP と SSE"| view
     status["管理用のマス（kiri --status、builtin/status.rs）"] <-->|"Unix ソケット（--listen）"| hub
-    claudeide["Claude Code（IDE として、予定）"] -.->|"WebSocket（予定）"| ide
+    claudeide["Claude Code（IDE として、/ide）"] <-->|"WebSocket（127.0.0.1、MCP）"| ws
     langsrv["言語サーバー（予定）"] -.->|"標準入出力（予定）"| lsp
 
     classDef planned stroke-dasharray: 5 5
-    class ide,lsp,claudeide,langsrv planned
+    class lsp,langsrv planned
 ```
 
 - **画面のループ**（`main.rs` の `run_tui`）: 端末のイベントを読むスレッドと、ソケットの接続ごとのスレッドが、1 本のチャネル（`mpsc`）にメッセージを送ります。ループはそれを受けて `Editor` に渡し、まとめて届いた分を処理してから 1 回描きます
@@ -50,7 +52,8 @@ flowchart LR
 - **`--listen`**（`server.rs`）: `--listen` と `:Listen` は `Editor::listen` から `main` が渡した `Editor::listener` を呼び、`server::listen` が聞き始めて `KIRI_SOCKET` を入れます（#108）。`spawn_listener` が Unix ソケットで待ち、接続ごとのスレッドが要求を画面のループへ送ります。`Hub` が答え、`subscribe` した接続に変更を知らせます（`Hub::notify`。切り替えの表 #43 の状態が変わったときの `toggled` も、ここで `toggles::states` を比べて送ります）。接続ごとの今の様子（名前、最後に触ったファイル）と、Claude Code のフックが知らせる各セッションの今の状態（#104、`claude` の pid でブリッジの接続と結ぶ）も `Hub` が持ちます
 - **エディタの外側のプログラム**: MCP のブリッジ（#50）とブラウザの窓（#71）は、kiri 本体には何も足さず、`--listen` か `--embed` につなぎます。どちらも Python の標準ライブラリだけで書いてあります
 - **管理用のマス**（#103、`kiri --status`）: 同じ実行ファイルですが、`Editor` を作らず、ブラウザの窓と同じく `viewer` として `--listen` につなぎ、エージェント、霧、ゴーストの報告を文字で描きます（`status::run`。描くのは `render::Frame` と `render::Terminal`）
-- **予定のもの**: Claude Code の IDE 連携（#17。WebSocket は自前で書く）と言語サーバー（#19）は、まだありません。作るときは Cargo の feature（`claude`、`lsp`）にし、既定のビルドには入れません（下の「組み込み機能の分類」）
+- **Claude Code の IDE 連携**（#17、feature `claude`。既定のビルドには入らない）: `:ClaudeCode` で `claudews::Server` が 127.0.0.1 の WebSocket を自前で待ち受け（crate を足さない）、ロックファイルを書きます。受けたメッセージは `--listen` とは別のチャネルで届き、画面のループを `Editor::waker` で起こして、`take_background` の中の `claude::take` が MCP（JSON-RPC）として答えます。選択の知らせ（`selection_changed`）と、閉じた差分のタブページの断りは、メッセージを処理した後の `claude::after` です。MCP のブリッジとは向きが逆で、Claude Code が kiri を IDE として使います
+- **予定のもの**: 言語サーバー（#19）は、まだありません。作るときは Cargo の feature（`lsp`）にし、既定のビルドには入れません（下の「組み込み機能の分類」）
 
 ## モジュールの依存
 
@@ -109,15 +112,15 @@ flowchart LR
         loop["run_tui（フレームの前、フォーカス）"]
         wc["wincmd（窓の端の h j k l）"]
     end
-    hk --> b8["inputline::typed（素通しモード）"]
+    hk --> b8["inputline::typed（素通しモード）、claude::take（画面がないとき）"]
     xk --> b9["inputline::key（入力欄の #lt;CR#gt;）"]
-    nk --> b1["explorer、brainfog、quickfix、git、preview、help、image、ghostty、toggles"]
+    nk --> b1["explorer、brainfog、quickfix、git、preview、help、image、ghostty、toggles、claude::key（visual_key からも）"]
     fk --> b2["image::guard、help::guard、inputline::unmodified、lint_echo（quickfix）"]
     wr --> b3["lint_written、gaslight::written、diagram_written"]
     sb --> b4["gaslight::entered"]
-    ee --> b5["git::ex、gaslight::ex、ghostty::ex、help::ex、toggles::ex、builtin::missing（外した機能）"]
+    ee --> b5["git::ex、gaslight::ex、ghostty::ex、help::ex、toggles::ex、claude::ex、builtin::missing（外した機能）"]
     rb --> b6["highlight（Palette）、fogofwar::shade、preview::doc、inputline::label"]
-    loop --> b7["preview::refresh、picture::prepare、fogofwar::seen、gaslight::focus、ime"]
+    loop --> b7["preview::refresh、picture::prepare、fogofwar::seen、gaslight::focus、ime、claude::after、claude::quit"]
     wc --> b10["grid::edge（Ghostty の隣のマス）"]
 ```
 
@@ -284,18 +287,20 @@ flowchart TB
         s2[":set の真偽値（ideographicspace、gaslight、lint、imeauto）"]
     end
     subgraph t3["種類 3: 外部プロセス、ソケット、crate が要る"]
-        a3["Claude Code 連携、LSP、端末（どれも予定）"]
+        a3["Claude Code の IDE 連携（claude）"]
+        a4["LSP、端末（予定）"]
         s3["Cargo の feature（既定のビルドに入れない）"]
     end
     a1 --- s1
     a2 --- s2
-    a3 -.- s3
+    a3 --- s3
+    a4 -.- s3
     all["src/builtin/ の機能は、モジュールごとに Cargo の feature。既定のビルドに全部入り、--no-default-features で外せる"]
     t1 --- all
     t2 --- all
 
     classDef planned stroke-dasharray: 5 5
-    class a3,s3 planned
+    class a4 planned
 ```
 
 - 種類 2 で既定でオンにするのは、軽いものだけです（`ideographicspace`、`gaslight`、`brainfog`）。`lint` と `imeauto` は既定でオフです

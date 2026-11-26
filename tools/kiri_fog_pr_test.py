@@ -105,7 +105,7 @@ check("no pull request at first", (r.returncode, "no fog pull request" in r.stde
 c = Client("--embed", KIRI)
 c.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
 text = c.tool("kiri_fog", action="enter")[0]
-check("enter with no pull request tells how to open one", ("kiri_fog_pr.py start --title" in text, "This fog has" in text), (True, False))
+check("enter with no pull request tells how to open one", ("kiri_fog_pr.py start`" in text, "This fog has" in text), (True, False))
 c.tool("kiri_fog", action="clear")
 c.close()
 
@@ -128,7 +128,7 @@ check("only one at a time", (r.returncode, "has a fog pull request already" in r
 c = Client("--embed", KIRI)
 c.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
 text = c.tool("kiri_fog", action="enter")[0]
-check("enter with a pull request tells where to write", (f"This fog has a draft pull request, https://github.com/example/repo/pull/7: before leaving, write your part in {draft}" in text, "start --title" in text), (True, False))
+check("enter with a pull request tells where to write", (f"This fog has a draft pull request, https://github.com/example/repo/pull/7: before you are done, write your part in {draft}" in text, "start --title" in text), (True, False))
 c.tool("kiri_replace", path="a.py", old_text="two = 2", new_text="two = 20", save=True)
 c.tool("kiri_write", path="c.py", content="new = 1\n", save=True)
 c.tool("kiri_read", path=draft)
@@ -143,8 +143,9 @@ check("the draft is in the fog's diff too", "+++ b/.git/kiri/pr/fog%t.md" in ope
 c.close()
 
 # ---- finish: the fog's diff as one commit on the branch ---------------------
-r = fog_pr("finish", "--diff", saved, "-m", "Fog work\n\nTwo changes.")
+r = fog_pr("finish", "--diff", saved, "-m", "Fog work\n\nTwo changes.", "--title", "Twenty and a new file")
 check("finish", (r.returncode, r.stderr), (0, ""))
+check("finish gives the pull request its title", gh_calls()[-1]["args"], ["pr", "edit", "https://github.com/example/repo/pull/7", "--title", "Twenty and a new file"])
 check("finish says it took less context (the person's line was next to the fog's)", "with less context" in r.stdout, True)
 check("finish says what it left out", "Left out (not files of the working tree): .git/kiri/pr/fog%t.md." in r.stdout, True)
 tip = sh("git", "ls-remote", remote, "refs/heads/fog/t").stdout.split()[0]
@@ -152,7 +153,7 @@ check("one commit on the base, in place of the empty one", sh("git", "rev-parse"
 check("the message", sh("git", "log", "-1", "--format=%B", tip).stdout.strip(), "Fog work\n\nTwo changes.")
 check("the files: the fog's changes only", sh("git", "diff", "--name-status", base, tip).stdout.split("\n")[:2], ["M\ta.py", "A\tc.py"])
 check("the person's change before the fog is not in it", sh("git", "show", f"{tip}:a.py").stdout, "one = 1\ntwo = 20\nthree = 3\n")
-check("the description goes up again", "### bob" in (gh_calls()[-1]["body"] or ""), True)
+check("the description goes up again", "### bob" in (gh_calls()[-2]["body"] or ""), True)
 check("the pull request is forgotten", fog_pr("show").returncode, 1)
 check("the working tree is as it was", (sh("git", "branch", "--show-current").stdout.strip(), sh("git", "status", "--short").stdout.split("\n")[:2]), ("theirs", [" M a.py", "?? c.py"]))
 
@@ -171,7 +172,10 @@ tip = sh("git", "ls-remote", remote, "refs/heads/fog/u").stdout.split()[0]
 check("it builds on what they pushed", (sh("git", "rev-parse", f"{tip}^").stdout.strip(), sh("git", "log", "-1", "--format=%s", tip).stdout.strip()), (pushed, "Second"))
 
 # ---- two diffs: the fixes after the fog cleared, in a fog of their own ------
-fog_pr("start", "--title", "Fourth", "--branch", "fog/w")
+# (and no title: the pull request is the fog's until finish names it)
+r = fog_pr("start", "--branch", "fog/w")
+create = gh_calls()[-1]["args"]
+check("start with no title", (r.returncode, create[create.index("--title") + 1].startswith("deep fog 20")), (0, True))
 first = os.path.join(work, "first.diff")
 open(first, "w").write("--- a/b.py\n+++ b/b.py\n@@ -1 +1 @@\n-x = 1\n+x = 3\n--- a/d.py\n+++ b/d.py\n@@ -0,0 +1 @@\n+d = 1\n")
 open("d.py", "w").write("d = 2\n")
