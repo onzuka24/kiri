@@ -53,3 +53,11 @@ button.switch:disabled { cursor: default; opacity: .5; }
 #files { padding: 8px 12px; }
 #files ul { list-style: none; padding: 0; margin: 8px 0; }
 #files li { padding: 1px 0; }
+
+/* The fog's page (#173). */
+#fogstat { margin-top: 4px; color: #9aa3b2; }
+#fogpage { display: flex; flex-wrap: wrap; gap: 14px; padding: 12px; align-items: flex-start; }
+.fogpanel { flex: none; width: 220px; }
+.fphead { width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #9aa3b2; }
+.fpwho { margin-left: 6px; color: #e5c07b; }
+.fogpanel canvas { display: block; border-radius: 2px; }

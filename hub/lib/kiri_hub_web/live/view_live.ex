@@ -233,6 +233,7 @@ defmodule KiriHubWeb.ViewLive do
     <header>
       <b>kiri hub</b> <span id="cwd">{@cwd}</span>
       · <a href={edit_url(@token, nil)}>edit</a>
+      · <a href={"/fog?" <> URI.encode_query(t: @token)}>fog</a>
       · deep fog <span id="fogbadge" class={@fog["deepfog"] && "on"}>{if @fog["deepfog"], do: "on", else: "off"}</span>
       <span id="fogfiles">
         <span :for={f <- fog_files(@fog)}>
