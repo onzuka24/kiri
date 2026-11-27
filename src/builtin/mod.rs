@@ -343,6 +343,6 @@ mod tests {
     #[test]
     fn without_ime() {
         let mut e = crate::editor::Editor::new();
-        assert_eq!(e.exec_ex("set imeauto imerestore imecmd=true"), Ok(()));
+        assert_eq!(e.exec_ex("set imeauto imecmd=true"), Ok(()));
     }
 }

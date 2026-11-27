@@ -136,10 +136,10 @@ changed, and `:w` leaves the file alone.
 
 ## The input source
 
-### `'imeauto'` `'imerestore'` `'imeabc'` `'imecmd'`
+### `'imeauto'` `'imeabc'` `'imecmd'`
 
 On macOS, going back to Normal mode from Insert mode or the command line
 switches the input source to `'imeabc'` (ABC), so that the keys you type are
-commands, not Japanese. With `'imerestore'`, Insert mode gets the input
-source it had back. `'imecmd'` is a command to switch with instead (`%s` is
+commands, not Japanese. Entering Insert mode switches to ABC too, so Insert
+mode always starts alphanumeric (switch to Japanese once in it). `'imecmd'` is a command to switch with instead (`%s` is
 the source). Off by default.

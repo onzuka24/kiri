@@ -285,11 +285,7 @@ On/off, global, off. kiri only. Directory listings and the tree list the names t
 
 ### `'imeauto'`
 
-On/off, global, off. kiri only. Switches the input source to the alphanumeric one ('imeabc') when Insert mode or the command line is left, and at a few other times. [builtins.md](builtins.md)
-
-### `'imerestore'`
-
-On/off, global, off. kiri only. Entering Insert mode goes back to the input source last used in Insert mode. [builtins.md](builtins.md)
+On/off, global, off. kiri only. Switches the input source to the alphanumeric one ('imeabc') when Insert mode or the command line is left, when Insert mode is entered, and at a few other times. [builtins.md](builtins.md)
 
 ### `'imeabc'`
 

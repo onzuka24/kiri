@@ -285,11 +285,7 @@
 
 ### `'imeauto'`
 
-真偽値、全体、既定はオフ。kiri だけ。挿入モードやコマンド行を抜けたときなどに、入力ソースを英数（`imeabc`）にします。[builtins.md](builtins.md)
-
-### `'imerestore'`
-
-真偽値、全体、既定はオフ。kiri だけ。挿入モードに入ったとき、前に挿入モードで使っていた入力ソースに戻します。[builtins.md](builtins.md)
+真偽値、全体、既定はオフ。kiri だけ。挿入モードやコマンド行を抜けたときと、挿入モードに入ったときなどに、入力ソースを英数（`imeabc`）にします。[builtins.md](builtins.md)
 
 ### `'imeabc'`
 
