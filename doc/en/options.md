@@ -267,6 +267,14 @@ On/off, global, on. kiri only. Playful words in the messages of the fog features
 
 Text, global, `5`. kiri only. What `:Fog` without an argument keeps clear: a number N, the cursor's line and N lines above and below it; `paragraph`, the paragraph around the cursor; `indent`, the block of the cursor's indentation. A number below 1 or any other word is `E474`. [fog.md](fog.md)
 
+### `'fogstyle'`
+
+Text, global, `auto`. kiri only. How the fogs are drawn: `image` (a translucent picture of fog over the text, Kitty's graphics protocol), `cells` (the text in the fog's colour, and the fog's background here and there), `flat` (the text in the fog's colour only), `auto` (`image` where the terminal shows pictures, else `cells`). Any other word is `E474`. [fog.md](fog.md)
+
+### `'fogdrift'`
+
+Boolean, global, on. kiri only. With `'fogstyle'` `image`, the fog drifts slowly. [fog.md](fog.md)
+
 ### `'gaslight'`
 
 On/off, global, on. kiri only. Looks for files changed outside when a buffer is shown and when the terminal gets the focus back. `:checktime` works either way. [fog.md](fog.md)

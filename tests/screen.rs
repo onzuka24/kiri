@@ -25,7 +25,8 @@ fn text(f: &Frame) -> String {
 /// One char per cell: `.` plain, `r` reversed (selection, status line),
 /// `s` search match, `i` incremental match, `m` mode badge, `e` error,
 /// `c` other colours (syntax, line numbers), `n` inactive status line,
-/// `z` a full-width space, `f` deep fog, `a` `d` `t` an added line, a
+/// `z` a full-width space, `f` `:Fog`, `w` the deep fog, `k` `:FogOfWar`
+/// (#171), `a` `d` `t` an added line, a
 /// changed line and its changed text in diff mode (filler rows are `e`).
 fn styles(f: &Frame, y: usize) -> String {
     f.cells[y * f.w..(y + 1) * f.w]
@@ -44,6 +45,8 @@ fn style_char(s: &Style) -> char {
         (_, Some(Color::Red)) if s.bold => 'e',
         _ if s.reverse => 'r',
         (_, Some(Color::AnsiValue(244))) => 'f',
+        (_, Some(Color::AnsiValue(251))) => 'w',
+        (_, Some(Color::AnsiValue(240))) => 'k',
         (Some(Color::DarkGreen), _) => 'z',
         (Some(Color::AnsiValue(22)), _) => 'a',
         (Some(Color::AnsiValue(239)), _) => 'd',
@@ -211,13 +214,13 @@ fn ideographic_space() {
 /// the diff opens in a new tab page.
 #[test]
 fn deep_fog() {
-    let mut e = ed("one\ntwo\nthree\nfour", 30, 8, ":set nonu deepfog<CR>");
+    let mut e = ed("one\ntwo\nthree\nfour", 30, 8, ":set nonu deepfog fogstyle=flat<CR>");
     e.has_screen = true;
     let rpc = |e: &mut Editor, s: &str| kiri::rpc::handle_line(e, s);
     rpc(&mut e, r#"{"id":1,"method":"set_lines","params":{"start":1,"end":2,"lines":["TWO","2b"]}}"#);
     e.feed_str("Gix<Esc>");
     let f = check(&e, &["one", "TWO", "2b", "three", "xfour", "~", " NORMAL  [No Name] [+] [fog]", ""], (0, 4));
-    assert_eq!((styles(&f, 0), styles(&f, 1), styles(&f, 2), styles(&f, 4)), (".".repeat(30), "fff".to_string() + &".".repeat(27), "ff".to_string() + &".".repeat(28), ".".repeat(30)));
+    assert_eq!((styles(&f, 0), styles(&f, 1), styles(&f, 2), styles(&f, 4)), (".".repeat(30), "www".to_string() + &".".repeat(27), "ww".to_string() + &".".repeat(28), ".".repeat(30)));
     e.feed_str(":set nodeepfog<CR>");
     check(&e, &[" + [No Name]  [deep fog]", "--- a/[No Name]", "+++ b/[No Name]", "@@ -1,4 +1,5 @@", " one", "-two", " NORMAL  [deep fog]", "deep fog cleared: 1 file(s) ch"], (0, 1));
 }
@@ -244,7 +247,7 @@ fn fog_around() {
 #[cfg(feature = "fogofwar")]
 #[test]
 fn fog() {
-    let mut e = ed("fn a() {}\n\nfn b() {}\nfn c() {}", 40, 7, ":set nonu<CR>:Fog paragraph<CR>");
+    let mut e = ed("fn a() {}\n\nfn b() {}\nfn c() {}", 40, 7, ":set nonu fogstyle=flat<CR>:Fog paragraph<CR>");
     e.bufs[0].set_filetype("rust");
     let f = check(&e, &["fn a() {}", "", "fn b() {}", "fn c() {}", "~", " NORMAL  [No Name] rust  unix  1:1  All", "the fog rolls in"], (0, 0));
     let fogged = "f".repeat(9) + &".".repeat(31);
@@ -253,10 +256,59 @@ fn fog() {
     kiri::builtin::fogofwar::seen(&mut e);
     kiri::rpc::handle_line(&mut e, r#"{"id":1,"method":"set_lines","params":{"start":2,"end":3,"lines":["fn B() {}"]}}"#);
     let f = check(&e, &["fn a() {}", "", "fn B() {}", "fn c() {}", "~", " NORMAL  [No Name] [+] [read 75%]", "the fog of war rolls in"], (0, 0));
-    assert_eq!((styles(&f, 0), styles(&f, 2)), ("cc.c".to_string() + &".".repeat(36), fogged));
+    // Not seen yet: the shroud of `:FogOfWar` (#171).
+    assert_eq!((styles(&f, 0), styles(&f, 2)), ("cc.c".to_string() + &".".repeat(36), "k".repeat(9) + &".".repeat(31)));
     kiri::builtin::fogofwar::seen(&mut e);
     let f = build(&e, 40, 7);
     assert_eq!(styles(&f, 2), "cc.c".to_string() + &".".repeat(36));
+}
+
+/// How the fog looks (#171, 'fogstyle'). `cells`: the fog's colour, and
+/// its background in spots where it is thick (not on the lines next to
+/// the clear ones). `image`: the text keeps its colours, and the frame
+/// carries the fog for a picture over the window's text area, with holes
+/// at a search match and the cursor; the terminal gets the picture in the
+/// frame's synchronized update, and loses it when the fog lifts.
+#[cfg(feature = "fogofwar")]
+#[test]
+fn fog_styles() {
+    use kiri::mist::{byte, Kind};
+    let text: String = (0..12).map(|i| format!("fn f{i}() {{ let x = {i}; }}\n")).collect();
+    let mut e = ed(text.trim_end(), 40, 14, ":set nonu fogstyle=cells<CR>:Fog 1<CR>");
+    e.bufs[0].set_filetype("rust");
+    let f = build(&e, 40, 14);
+    let spots = |f: &Frame, y: usize| f.cells[y * f.w..(y + 1) * f.w].iter().filter(|c| c.style.bg == Some(Color::AnsiValue(237))).count();
+    assert_eq!((spots(&f, 0), spots(&f, 2)), (0, 0));
+    assert!(spots(&f, 8) > 0);
+    assert!(styles(&f, 2).starts_with("ff") && styles(&f, 8).starts_with("ff"));
+    assert!(f.fog.is_none());
+
+    e.has_screen = true;
+    e.feed_str(":set imageprotocol=kitty fogstyle=image<CR>/let<CR>");
+    let f = build(&e, 40, 14);
+    assert_eq!(styles(&f, 8), styles(&f, 0));
+    let fog = f.fog.as_ref().expect("the fog for the picture");
+    assert_eq!((fog.layers.len(), fog.layers[0].win, fog.layers[0].w, fog.layers[0].h), (1, e.win, 40, 12));
+    let at = |x: usize, y: usize| fog.cells[y * 40 + x];
+    assert_eq!((at(0, 0), at(0, 2), at(0, 3), at(0, 8)), (0, byte(Kind::Focus, 1), byte(Kind::Focus, 2), byte(Kind::Focus, 3)));
+    // "let" is a search match: it shows through.
+    assert_eq!((at(10, 8), at(9, 8)), (0, byte(Kind::Focus, 3)));
+
+    let mut term = kiri::render::Terminal::default();
+    let mut out = Vec::new();
+    term.draw(&mut out, &f).unwrap();
+    let s = String::from_utf8_lossy(&out);
+    let (begin, put, end) = (s.find("\x1b[?2026h").unwrap(), s.find("\x1b_Ga=p,").unwrap(), s.rfind("\x1b[?2026l").unwrap());
+    assert!(begin < put && put < end);
+    assert!(s.contains("\x1b_Ga=t,f=32,s=40,v=24,"));
+    assert!(term.drifting());
+    e.feed_str(":Fog<CR>");
+    let f = build(&e, 40, 14);
+    assert!(f.fog.is_none());
+    let mut out = Vec::new();
+    term.draw(&mut out, &f).unwrap();
+    assert!(String::from_utf8_lossy(&out).contains("\x1b_Ga=d,d=I,"));
+    assert!(!term.drifting());
 }
 
 /// `:Git diff` (#15): the output opens in a split above, as a diff with

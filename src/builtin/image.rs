@@ -90,25 +90,45 @@ pub fn guard(ed: &mut Editor) {
         }
         if b.text != img.text.as_str() || b.modified() {
             refused = read_only(b);
-            let text = ropey::Rope::from_str(&img.text);
-            b.set_rope(text);
-            b.empty = false;
-            b.crlf = b.saved_crlf;
-            b.fog.clear();
-            if b.fog_base.is_some() {
-                b.fog_base = Some((b.text.clone(), false));
-            }
-            #[cfg(feature = "brainfog")]
-            {
-                b.changelist = Default::default();
-            }
         }
-        b.undo = Default::default();
-        b.mark_saved();
+        put_back(b);
     }
     if let Some(e) = refused {
         ed.error(e);
         ed.clamp_cursor();
+    }
+}
+
+/// Image buffer `b` gets its text back, with nothing to undo.
+fn put_back(b: &mut Buffer) {
+    let Some(img) = &b.image else { return };
+    if b.text != img.text.as_str() || b.modified() {
+        let text = ropey::Rope::from_str(&img.text);
+        b.set_rope(text);
+        b.empty = false;
+        b.crlf = b.saved_crlf;
+        b.fog.clear();
+        if b.fog_base.is_some() {
+            b.fog_base = Some((b.text.clone(), false));
+        }
+        #[cfg(feature = "brainfog")]
+        {
+            b.changelist = Default::default();
+        }
+    }
+    b.undo = Default::default();
+    b.mark_saved();
+}
+
+/// The file of image buffer `b` was drawn again (a Mermaid diagram, #36):
+/// its lines and size are read anew. Nothing for a buffer that is not an
+/// image, or a file that is not one any more.
+pub fn reload(b: &mut Buffer) {
+    let Some(path) = b.path.clone().filter(|_| b.image.is_some()) else { return };
+    let Some((nb, _)) = open(&path) else { return };
+    if b.image != nb.image {
+        b.image = nb.image;
+        put_back(b);
     }
 }
 

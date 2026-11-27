@@ -580,21 +580,7 @@ fn sha1(data: &[u8]) -> [u8; 20] {
     out
 }
 
-/// Standard base64 with padding (encoding only).
-fn base64(data: &[u8]) -> String {
-    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for c in data.chunks(3) {
-        let byte = |i: usize| u32::from(c.get(i).copied().unwrap_or(0));
-        let n = (byte(0) << 16) | (byte(1) << 8) | byte(2);
-        let digit = |shift: u32| ABC[((n >> shift) & 63) as usize] as char;
-        out.push(digit(18));
-        out.push(digit(12));
-        out.push(if c.len() > 1 { digit(6) } else { '=' });
-        out.push(if c.len() > 2 { digit(0) } else { '=' });
-    }
-    out
-}
+use super::base64;
 
 #[cfg(test)]
 mod tests {

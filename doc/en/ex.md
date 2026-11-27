@@ -412,11 +412,11 @@ Shows a Markdown buffer laid out, read only, in a window on the right. It is mad
 
 ### `:Diagram`
 
-Draws a `.mmd` file, or the ```` ```mermaid ```` block under the cursor in Markdown, as an image with 'diagramprg', and opens it with 'openprg'. The drawing is done in the background. [builtins.md](builtins.md)
+Draws a `.mmd` file, or the ```` ```mermaid ```` block under the cursor in Markdown, as an image with 'diagramprg', and opens it: in a window of kiri where the terminal shows pictures, else with 'openprg'. The drawing is done in the background. [builtins.md](builtins.md)
 
 ### `:Fog` `:FogOfWar`
 
-`:Fog` sinks in fog everything outside the cursor's paragraph (`:Fog indent`: the block of the same indent; `:'<,'>Fog`: the selected lines); typed again, the fog lifts. `:FogOfWar` sinks the lines not yet shown on screen and clears those you have seen. [fog.md](fog.md)
+`:Fog` sinks in fog everything but the cursor's line and 5 lines above and below it (`:Fog 3`: 3 lines; `:Fog paragraph`: the cursor's paragraph; `:Fog indent`: the block of the same indent; `:'<,'>Fog`: the selected lines; what it keeps without an argument is `'fogfocus'`); typed again, the fog lifts. `:FogOfWar` sinks the lines not yet shown on screen and clears those you have seen. [fog.md](fog.md)
 
 ### `:Gaslight`
 

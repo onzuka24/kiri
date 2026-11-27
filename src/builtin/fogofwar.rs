@@ -2,7 +2,8 @@
 //! below it, its paragraph or the block of its indentation, as 'fogfocus'
 //! says; #106), or the lines selected, in fog; `:FogOfWar`
 //! puts in fog the lines not seen on the screen yet, and brings back the
-//! ones that change after they were seen. Both draw with `KiriFog`.
+//! ones that change after they were seen. `:Fog` draws with `KiriFog`,
+//! `:FogOfWar` with `KiriFogOfWar` (#171, `mist`).
 //!
 //! What has been seen is kept per buffer (`Buffer::war`) as ranges of
 //! lines that follow the edits (`Buffer::log_change`): a long file read
@@ -162,7 +163,19 @@ pub struct Shade<'a> {
 
 impl Shade<'_> {
     pub fn fogged(&self, l: usize) -> bool {
-        self.clear.is_some_and(|(a, z)| l < a || l > z) || self.seen.is_some_and(|s| !s.has(l))
+        self.kind(l).is_some()
+    }
+
+    /// Which fog line `l` is in (#171): not seen yet first, as it tells
+    /// more than `:Fog`.
+    pub fn kind(&self, l: usize) -> Option<crate::mist::Kind> {
+        if self.seen.is_some_and(|s| !s.has(l)) {
+            Some(crate::mist::Kind::War)
+        } else if self.clear.is_some_and(|(a, z)| l < a || l > z) {
+            Some(crate::mist::Kind::Focus)
+        } else {
+            None
+        }
     }
 }
 

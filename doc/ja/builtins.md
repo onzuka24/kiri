@@ -66,7 +66,7 @@ kiri だけのオプションです。書き込むたびに `'makeprg'` を裏�
 
 ### `:Diagram`
 
-バッファの Mermaid の図（`.mmd` のファイルか、Markdown ならカーソルのある ```` ```mermaid ```` のブロック）を `'diagramprg'`（既定は `mmdc`）で描き、`'openprg'` で開きます。ファイルを書くと描き直します。`'diagramtext'` があれば、プレビューは図を文字で描きます。
+バッファの Mermaid の図（`.mmd` のファイルか、Markdown ならカーソルのある ```` ```mermaid ```` のブロック）を `'diagramprg'`（既定は `mmdc`）で描いて開きます。端末が画像を出せるなら（Ghostty、`'imageprotocol'`）kiri の右の窓に、そうでなければ `'openprg'` で開きます。ファイルを書くと描き直します。プレビューは、前に描いたブロックをその画像で見せ、プレビューのある Markdown のファイルを書くと、まだ描いていないブロックを描きます。そうでなければ、`'diagramtext'` があれば、プレビューは図を文字で描きます。
 
 ## 画像
 

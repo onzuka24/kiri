@@ -412,11 +412,11 @@ Markdown のバッファを整えて、右のウィンドウに読むだけで�
 
 ### `:Diagram`
 
-`.mmd` のファイル全体か、Markdown のカーソルのある ```` ```mermaid ```` のブロックを、`diagramprg` で画像にして `openprg` のアプリで開きます。描くのは裏で行います。[builtins.md](builtins.md)
+`.mmd` のファイル全体か、Markdown のカーソルのある ```` ```mermaid ```` のブロックを、`diagramprg` で画像にして開きます。端末が画像を出せるなら kiri の窓に、そうでなければ `openprg` のアプリで開きます。描くのは裏で行います。[builtins.md](builtins.md)
 
 ### `:Fog` `:FogOfWar`
 
-`:Fog` はカーソルのある段落の外を霧に沈めます（`:Fog indent` は同じ字下げのかたまり、`:'<,'>Fog` は選んだ行）。もう一度打つと晴れます。`:FogOfWar` は、まだ画面に出ていない行を霧にし、読んだ行を晴らします。[fog.md](fog.md)
+`:Fog` はカーソルの行と上下 5 行ずつのほかを霧に沈めます（`:Fog 3` は上下 3 行ずつ、`:Fog paragraph` はカーソルのある段落、`:Fog indent` は同じ字下げのかたまり、`:'<,'>Fog` は選んだ行。引数なしで何を残すかは `'fogfocus'`）。もう一度打つと晴れます。`:FogOfWar` は、まだ画面に出ていない行を霧にし、読んだ行を晴らします。[fog.md](fog.md)
 
 ### `:Gaslight`
 

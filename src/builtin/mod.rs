@@ -57,6 +57,23 @@ pub mod status;
 #[cfg(feature = "toggles")]
 pub mod toggles;
 
+/// Standard base64 with padding (encoding only): the pictures of the
+/// terminal (#34) and of the fog (#171), Claude Code's WebSocket (#17).
+pub fn base64(data: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let byte = |i: usize| u32::from(c.get(i).copied().unwrap_or(0));
+        let n = (byte(0) << 16) | (byte(1) << 8) | byte(2);
+        let digit = |shift: u32| ABC[((n >> shift) & 63) as usize] as char;
+        out.push(digit(18));
+        out.push(digit(12));
+        out.push(if c.len() > 1 { digit(6) } else { '=' });
+        out.push(if c.len() > 2 { digit(0) } else { '=' });
+    }
+    out
+}
+
 /// The Ex commands of the features a build can leave out: the feature,
 /// whether it is built, Vim's commands (name, shortest abbreviation) and
 /// kiri's (whole names). A feature that can be left out adds its line.
