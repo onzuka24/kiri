@@ -8,7 +8,10 @@ defmodule KiriHub.Kiri.Watcher do
 
   Options: `:cwd` (default: the hub's working directory), `:socket`
   (`KIRI_SOCKET`, tried first), `:state_dir` (kiri's, for the tests),
-  `:every` (milliseconds between two looks), `:name`.
+  `:every` (milliseconds between two looks), `:name`, `:once` (a hub of one
+  kiri's, started by `hub/bin/kiri-hub`, #182: when that kiri ends, or its
+  `:socket` is gone before it was found, the hub ends with it, by calling
+  `:stop`, instead of following another one).
   """
 
   use GenServer
@@ -31,6 +34,8 @@ defmodule KiriHub.Kiri.Watcher do
        cwd: opts[:cwd] || File.cwd!(),
        find: Keyword.take(opts, [:socket, :state_dir]) |> Enum.reject(fn {_, v} -> v in [nil, ""] end),
        every: opts[:every] || 1_000,
+       once: opts[:once] == true,
+       stop: opts[:stop] || fn -> System.stop(0) end,
        session: nil
      }}
   end
@@ -47,7 +52,14 @@ defmodule KiriHub.Kiri.Watcher do
       {:noreply, %{s | session: {sock, ref}}}
     else
       _ ->
-        Process.send_after(self(), :look, s.every)
+        # A hub of one kiri's whose kiri has gone before it was found (kiri
+        # removes its socket when it ends) has nothing to wait for.
+        if s.once and is_binary(s.find[:socket]) and not File.exists?(s.find[:socket]) do
+          s.stop.()
+        else
+          Process.send_after(self(), :look, s.every)
+        end
+
         {:noreply, s}
     end
   end
@@ -56,7 +68,13 @@ defmodule KiriHub.Kiri.Watcher do
 
   def handle_info({:DOWN, ref, :process, _, _}, %{session: {sock, ref}} = s) do
     say(:down, sock)
-    Process.send_after(self(), :look, s.every)
+
+    if s.once do
+      s.stop.()
+    else
+      Process.send_after(self(), :look, s.every)
+    end
+
     {:noreply, %{s | session: nil}}
   end
 

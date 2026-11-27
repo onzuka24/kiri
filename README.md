@@ -389,6 +389,8 @@ python3 plugin/kiri_fog_pr.py sync                     # マージの後、作�
 cd hub && mix deps.get && mix phx.server
 ```
 
+kiri の中からは `hub/bin/kiri-hub`（#182）で起動できます。`:GhosttyRun kiri-hub` などで呼ぶと、その kiri のハブを起動して（動いていればそのまま）ブラウザで窓を開き、kiri が終わるとハブも終わります（[hub/README.md](hub/README.md) の「kiri の中から起動する」）。
+
 `hub/` かその上（`KIRI_HUB_DIR` があればそこ）で動いているセッションにつなぎます（kiri の中から起動したときは、その kiri）。起動すると窓の URL を 1 行出すので、それを開きます。どのページにも、上に同じ並びのリンク（now、fog、docs、files、chat）があります（#172）。
 
 - **今の様子**（`/`）: 人を待っているもの（許可を待つ Claude Code、返事を待つ Claude Code、保存していないバッファ、外で変わったファイル）を先頭に、深い霧（deep fog）の有無とその中で変わったファイル、つながっているエージェント（名前、最後に触ったファイル、黙っている秒数）、ゴースト（下）ごとの今の報告を出します。その下に、最後に保存してから変わったファイルを、足した行と消した行の数と一緒に並べます（開くと unified 形式の差分。`:Gaslight` と同じ見方）。窓自身は `viewer` として名乗るので、エージェントの数には入りません

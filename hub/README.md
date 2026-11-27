@@ -20,6 +20,23 @@ mix phx.server          # http://127.0.0.1:4000（KIRI_HUB_PORT で変えられ�
 
 kiri には `viewer` として 1 本だけつなぐので、エージェントの数には入りません。名前は `kiri hub` です。
 
+### kiri の中から起動する（#182）
+
+`bin/kiri-hub` が、ハブを起動して（もう動いていればそのまま）ブラウザで窓を開きます。URL を写す必要はありません。PATH に置くと（`ln -s "$PWD/bin/kiri-hub" ~/.local/bin/`）、kiri から次のように呼べます。
+
+```vim
+" Ghostty: ハブのログを分割に出す。kiri を終えると分割ごと止まる
+nnoremap <leader>H :GhosttyRun kiri-hub<CR>
+" ターミナル.app: 裏で起動し、ログはファイルに書く
+nnoremap <leader>H :!kiri-hub --background<CR>
+```
+
+- kiri の中から（`KIRI_SOCKET` があるとき）起動したハブは、その kiri のものです。ツールの口は `$TMPDIR/kiri/hub-<kiri のソケットから作った名前>.sock`、ポートは空いているものを OS が選び、その kiri が終わるとハブも終わります。kiri を 2 つ開けばハブも 2 つになります（1 つのハブが kiri をいくつも束ねるのは #153）
+- kiri の外から起動すると、`mix phx.server` と同じハブ（`$TMPDIR/kiri/hub.sock`、ポート 4000）です
+- 窓の URL（このマシンの人の鍵付き）は、動いているハブにツールの口の `url` で聞きます（鍵はファイルに書きません）
+- 開くのは macOS で `open`、ほかで `xdg-open`（`KIRI_HUB_OPENER` で変えられます）。`--no-open` と ssh の先では URL を出すだけです
+- Elixir がないときと、`mix setup` をまだしていないときは、そう言って終わります
+
 ## ブラウザの窓
 
 起動すると、窓の URL を 1 行出します（`kiri hub: the window is at http://127.0.0.1:4000/?t=…`）。`t=` は起動のたびに作る token で、これがない URL には答えません。ページの中身はファイルの中身そのものなので、ほかの人やほかのサイトから読めないようにしています（`127.0.0.1` と `localhost` の Host だけに答え、ページのスクリプトは nonce の付いたものと mermaid.js だけ、URL をほかのサイトに渡さない）。
@@ -84,6 +101,7 @@ kiri には `viewer` として 1 本だけつなぐので、エージェント�
 
 - `subscribe`: 今の様子（`state` `agents` `fog`）を答え、その後に知らせを送ります。`changed`（kiri の状態）、`saved`（`path`。kiri は保存を知らせないので、ハブが見つけます）、`fog`、`agents_changed`、`toggled`、`gone`（kiri が終わった）。どの知らせにも `socket` が付きます
 - `sessions`: ハブが追っているセッション
+- `url`: このマシンの人の鍵付きの窓の URL、ポート、追っているセッション（`bin/kiri-hub` が、動いているハブの窓を開くのに使う。#182）
 - 読むだけの要求（`state` `get_lines` `get_text` `search` `registers` `help` `agents` `toggles`、フラグのない `fog`、言語サーバーの `lsp_*`）は kiri に渡して答えを返します。それ以外（`ex` `keys` や編集）は 403 で断ります。kiri のソケットに届けば、`:!` で何でも走らせられるためです
 
 ```python
@@ -103,6 +121,8 @@ cargo build --release   # リポジトリ直下で。テストが本物の kiri 
 cd hub
 mix test
 ```
+
+`bin/kiri-hub` のテストは `python3 bin/kiri_hub_test.py`（1 秒ほど。偽の `mix` で動かすので Elixir は要りません）です。
 
 テストは `target/release/kiri`（`KIRI_BIN` で変えられる）を、Python の `pty.spawn` で作った端末の中で起動します。kiri がなければ、そのテストを飛ばします（CI では失敗にします）。窓のテストは LiveView のテストで、ページの HTML までを確かめます。キャンバスの絵と図は、ブラウザで見て確かめます。
 

@@ -68,6 +68,8 @@ jobs:
       - run: mix test
         env:
           KIRI_BIN: ${{ github.workspace }}/target/release/kiri
+      # The launcher (#182), with a fake mix.
+      - run: python3 bin/kiri_hub_test.py
       # The editor in the browser (#159): it is bundled from the locked npm
       # packages (the tests do not need it; this checks that it builds).
       - uses: actions/setup-node@v4
