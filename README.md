@@ -300,16 +300,17 @@ claude mcp add kiri -- python3 /path/to/kiri/plugin/kiri_mcp.py --embed /path/to
 
 #### Antigravity（`agy`）から使う
 
-Antigravity CLI は、Claude Code のプラグインを変換して入れられます（2026-11-27 に `agy` 1.5.18 で確かめました）。
+同じ [plugin/](plugin/) が Antigravity CLI のプラグインでもあります（`plugin/.antigravity-plugin/plugin.json`。Claude Code の `.claude-plugin/` と並べて置いてあり、ブリッジ、フック、スキルは同じものを使います）。2026-11-27 に `agy` 1.5.18 で確かめました。
 
 ```sh
 agy plugin install /path/to/kiri/plugin     # 消すときは agy plugin uninstall kiri
 ```
 
-- 入るのは、ブリッジ（MCP のサーバー `kiri_kiri`）、スキル、エージェントです。フックは入らないので、今の状態（作業中、返事待ち）はまだ kiri に届きません（#169）
+- 入るのは、ブリッジ（MCP のサーバー `kiri_kiri`、`plugin/mcp_config.json`）、フック（`plugin/hooks.json`）、ルール（`plugin/rules/kiri.md`。kiri の道具で読み書きすることをいつも伝える）、スキルです。エージェント（`kiri-worker`、`kiri-ghost`）は Claude Code の形なので、Antigravity は読み飛ばします
+- フックが今の状態を kiri に知らせます。モデルを呼ぶ前と道具の後は作業中、始まったときと応答が終わったときは返事待ちです。Antigravity には「許可を待っている」と「セッションが終わった」のイベントがないので、許可待ちは出ず、`agy` を終えたら kiri が忘れます。共有の kiri が見つかったときは、始まったときに kiri の道具を使うように伝えます
 - `~/.gemini/config/plugins/kiri/` に写して入るので、kiri を新しくしたら入れ直します
 - Antigravity はプラグインの MCP サーバーをプラグインのディレクトリで起動するので、ブリッジは MCP の roots（Antigravity が答えるワークスペース）を作業ディレクトリにします。相対のパスと、共有の kiri を探す場所は、そこが基準です（`KIRI_SOCKET` があればそちらが先）
-- ブリッジの使い方の案内（MCP の `instructions`）は、会話には入らず `~/.gemini/antigravity-cli/mcp/kiri_kiri/instructions.md` に置かれます。道具を必ず使わせたいときは、指示で「kiri の道具で読み書きして」と伝えます
+- ブリッジの使い方の案内（MCP の `instructions`）は、会話には入らず `~/.gemini/antigravity-cli/mcp/kiri_kiri/instructions.md` に置かれます。その代わりに、ルールが同じことを伝えます
 - MCP の道具は、既定では呼ぶたびに許可を聞かれます（Antigravity の設定で変えられます）
 - ブリッジは `agy` のプロセスをたどって名乗るので、`kiri --status` などには名前の後に `agy` と出ます（Ghostty に並べるときは `set gridagents=claude,agy`）
 

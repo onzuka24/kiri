@@ -597,8 +597,8 @@ def hook_alone(event, env=None):
     r = subprocess.run([sys.executable, HOOK], input=event if isinstance(event, str) else json.dumps(event), capture_output=True, text=True, env=env)
     return r.returncode, r.stdout, r.stderr
 sys.path.insert(0, os.path.dirname(HOOK))
-from kiri_hook import GUIDE, clock, log_path, one_line, write_log
-GUIDED = GUIDE.format(os.path.join(os.path.realpath(work), "h.sock"))
+from kiri_hook import GUIDE, TOOLS, clock, log_path, one_line, write_log
+GUIDED = GUIDE.format(os.path.join(os.path.realpath(work), "h.sock"), *TOOLS["claude"])
 check("no kiri here: the hook says nothing and exits 0", hook_alone(ev("UserPromptSubmit", sid="s-0", prompt="hi")), (0, "", ""))
 check("not JSON: nothing, and 0", hook_alone("{oops"), (0, "", ""))
 open("h.py", "w").write("x = 1\n")
@@ -631,7 +631,7 @@ check("told at the first prompt that finds kiri", hook("UserPromptSubmit", sid="
 check("and not again", hook("UserPromptSubmit", sid="s-0", prompt="more"), "exit 0")
 w = ev("SessionStart", sid="s-9", cwd="/")
 given = dict(os.environ, KIRI_SOCKET=os.path.join(work, "h.sock"))
-check("KIRI_SOCKET first", hook_alone(w, env=given)[:2], (0, GUIDE.format(os.path.join(work, "h.sock")) + "\n"))
+check("KIRI_SOCKET first", hook_alone(w, env=given)[:2], (0, GUIDE.format(os.path.join(work, "h.sock"), *TOOLS["claude"]) + "\n"))
 hook_alone(dict(w, hook_event_name="SessionEnd"), env=given)   # run under a real Claude Code, the state went to its pid
 check("elsewhere, nothing", hook_alone(w), (0, "", ""))
 check("a dead KIRI_SOCKET: nothing", hook_alone(w, env=dict(os.environ, KIRI_SOCKET=os.path.join(work, "dead.sock"))), (0, "", ""))
@@ -751,6 +751,31 @@ print(f"hook, median of 10: a state sent {sent:.0f} ms; PostToolUse while at wor
 check("at work before it goes", [r[0] for r in mine()], ["working"])
 claude.stdin.close(); claude.wait(timeout=5)
 check("gone with its process", [a for a in ask("agents")["agents"] if a.get("agent_pid") == claude.pid], [])
+# Antigravity's hooks (#169): its own events and keys, and a JSON object out.
+open("fake/agy", "w").write('while IFS= read -r line; do printf "%s\\n" "$line" | "$PY" "$HOOK" --agent agy; echo "exit $?"; done\n')
+agy = subprocess.Popen(["/bin/sh", os.path.join(work, "fake", "agy")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+def agy_hook(name, **kw):
+    agy.stdin.write(json.dumps({"conversationId": "c-1", "cwd": work, "workspacePaths": [work], "hookEventName": name, **kw}) + "\n"); agy.stdin.flush()
+    said = []
+    while not said or not said[-1].startswith("exit "):
+        said.append(agy.stdout.readline().strip())
+    return said
+def agy_rows():
+    return [(a["agent"], a["state"], a["session_id"]) for a in ask("agents")["agents"] if a.get("agent_pid") == agy.pid]
+said = agy_hook("SessionStart")
+check("agy SessionStart: the note as a step, waiting for a prompt", (json.loads(said[0])["injectSteps"][0]["systemMessage"]["systemMessage"],
+      said[1], agy_rows()), (GUIDE.format(os.path.join(os.path.realpath(work), "h.sock"), *TOOLS["agy"]), "exit 0", [("agy", "reply", "c-1")]))
+for name, kw, want in [
+    ("PreInvocation", {"invocationNum": 0}, "working"),
+    ("PostToolUse", {"toolCall": {"name": "read_file"}}, "working"),
+    ("PreInvocation", {"invocationNum": 1}, "working"),
+    ("Stop", {"fullyIdle": False, "terminationReason": "model_stop"}, "working"),   # it goes on
+    ("PostInvocation", {}, "working"),   # not looked at
+    ("Stop", {"fullyIdle": True, "terminationReason": "NO_TOOL_CALL"}, "reply"),
+]:
+    check(f"agy {name} {kw}", (agy_hook(name, **kw), [r[1] for r in agy_rows()]), (["{}", "exit 0"], [want]))
+agy.stdin.close(); agy.wait(timeout=5)
+check("agy: gone with its process", agy_rows(), [])
 os.write(fd, b":qa!\r")
 for _ in range(50):
     if os.waitpid(pid, os.WNOHANG)[0]: break

@@ -1,6 +1,6 @@
 ---
 name: kiri
-description: How to edit files through the kiri tools (mcp__plugin_kiri_kiri__*) with few round trips and without clobbering anyone else's work. Use whenever you read or change files with kiri, or share a kiri session with a person or other agents.
+description: How to edit files through the kiri tools (kiri_read, kiri_replace, ...; mcp__plugin_kiri_kiri__* in Claude Code) with few round trips and without clobbering anyone else's work. Use whenever you read or change files with kiri, or share a kiri session with a person or other agents.
 ---
 
 # Editing through kiri
