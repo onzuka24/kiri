@@ -170,7 +170,12 @@ defmodule KiriHubWeb.ViewLive do
     end
   end
 
-  defp agents(socket, list), do: assign(socket, agents: list, agents_at: now())
+  # Each with its file as shown: relative to kiri's directory.
+  defp agents(socket, list) do
+    cwd = socket.assigns.cwd
+    list = for a <- list, do: Map.put(a, "shown", is_binary(a["file"]) && KiriHub.shown(cwd, a["file"]))
+    assign(socket, agents: list, agents_at: now())
+  end
 
   # What waits for the person in kiri now (unsaved buffers, files changed
   # outside), as `:Toggles` counts it.
@@ -278,7 +283,7 @@ defmodule KiriHubWeb.ViewLive do
       <div id="agents">
         <span>{agents_head(@agents)}</span>
         <span :for={a <- Enum.filter(@agents, &(&1["role"] == "agent"))} class="agent">
-          {who(a)}{if a["fog"], do: " [fog]"} <a :if={a["file"]} href={edit_url(@token, a["file"])}>{a["file"]}</a><span
+          {who(a)}{if a["fog"], do: " [fog]"} <a :if={a["file"]} href={edit_url(@token, a["file"])}>{a["shown"]}</a><span
             :if={a["idle_s"]}
             class="idle"
           > {idle(a, @agents_at, @now)}s</span><span :if={a["state"] == "working"} class="idle"> at work</span><span :if={

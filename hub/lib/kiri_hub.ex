@@ -15,6 +15,40 @@ defmodule KiriHub do
     "http://127.0.0.1:#{port()}/?t=#{key}"
   end
 
+  @doc """
+  `path` as shown on a page: relative to `cwd` (kiri's directory) when it is
+  under it, else as it is. Symbolic links in either are followed, so that
+  an agent's `/var/…` is under kiri's `/private/var/…` (macOS).
+  """
+  def shown(cwd, path) do
+    abs = Path.expand(path, cwd)
+
+    case relative(abs, cwd) do
+      nil -> relative(real(abs), real(cwd)) || path
+      rel -> rel
+    end
+  end
+
+  defp relative(abs, cwd) do
+    rel = Path.relative_to(abs, cwd)
+    if Path.type(rel) == :absolute, do: nil, else: rel
+  end
+
+  # `path` with the symbolic links on the way to it followed (a link's
+  # target too, which may go through another; at most 40, as the system).
+  defp real(path, depth \\ 0) do
+    [root | parts] = Path.split(path)
+
+    Enum.reduce(parts, root, fn part, at ->
+      next = Path.join(at, part)
+
+      case File.read_link(next) do
+        {:ok, target} when depth < 40 -> real(Path.expand(target, at), depth + 1)
+        _ -> next
+      end
+    end)
+  end
+
   @doc "The port the hub listens on (127.0.0.1 only)."
   def port, do: KiriHubWeb.Endpoint.config(:http)[:port]
 
