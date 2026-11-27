@@ -2,7 +2,9 @@ defmodule KiriHubWeb.Layouts do
   @moduledoc """
   The window's page (#149). Every script carries the page's nonce
   (`KiriHubWeb.Guard`); mermaid.js is loaded by window.js only when there
-  is a diagram to draw.
+  is a diagram to draw. The editor (#159, `editor.js`, built from
+  `assets/`) is loaded only on the editor's page, before window.js, which
+  takes its hook.
   """
 
   use KiriHubWeb, :html
@@ -20,6 +22,8 @@ defmodule KiriHubWeb.Layouts do
         <script nonce={@nonce} src="/assets/phoenix.min.js">
         </script>
         <script nonce={@nonce} src="/assets/phoenix_live_view.min.js">
+        </script>
+        <script :if={assigns[:editor]} nonce={@nonce} src="/assets/editor.js" defer>
         </script>
         <script nonce={@nonce} src="/assets/window.js" defer>
         </script>

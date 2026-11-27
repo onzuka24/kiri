@@ -2,7 +2,7 @@
 
 kiri の外側で動くプログラムを 1 つにまとめる、Elixir / Phoenix のプログラムです（[#7](https://github.com/onzuka24/kiri/issues/7)）。kiri への接続を 1 本にまとめて、変更や霧の様子をブラウザやほかのツールに配り、lint や検査のようなプログラムを子プロセスとして持つ予定です。ハブがなくても、kiri は今のとおりに使えます。
 
-今あるのは、kiri への接続とほかのツールへ配る口（[#148](https://github.com/onzuka24/kiri/issues/148)）、それにブラウザの窓（[#149](https://github.com/onzuka24/kiri/issues/149)）です。
+今あるのは、kiri への接続とほかのツールへ配る口（[#148](https://github.com/onzuka24/kiri/issues/148)）、ブラウザの窓（[#149](https://github.com/onzuka24/kiri/issues/149)）、それにブラウザからの編集（[#158](https://github.com/onzuka24/kiri/issues/158)、[#159](https://github.com/onzuka24/kiri/issues/159)）です。
 
 ## 動かす
 
@@ -10,9 +10,11 @@ Erlang と Elixir の版は、リポジトリ直下の `mise.toml` に書いて�
 
 ```sh
 cd hub
-mix deps.get
+mix setup               # 依存を取ってきて、編集の部品（priv/static/editor.js）を作る
 mix phx.server          # http://127.0.0.1:4000（KIRI_HUB_PORT で変えられる）
 ```
+
+`mix setup` は `mix deps.get` の後に、`assets/` で `npm ci` と `npm run build` を走らせます（Node.js の版も `mise.toml` にあります）。編集を使わないなら `mix deps.get` だけでよく、窓はそのまま動きます。`assets/node_modules` があれば、`mix phx.server` の間は `assets/` を直すたびに作り直します。
 
 ハブは、このディレクトリ（`KIRI_HUB_DIR` があればそこ）か、その上で動いている `kiri --listen`（または `:Listen`）のセッションにつなぎます。kiri の中から起動したとき（`KIRI_SOCKET` があるとき）は、その kiri につなぎます。その kiri が終わると、同じ所で次の kiri が動くまで 1 秒ごとに探します。
 
@@ -30,6 +32,17 @@ kiri には `viewer` として 1 本だけつなぐので、エージェント�
 - Markdown の ```mermaid のブロックと `.mmd` のファイルの図。mermaid.js は図があるときだけ CDN の決まった版から読みます。ネットにつながらないときは `KIRI_HUB_MERMAID` に手元の `mermaid.min.js` を渡します
 
 窓をいくつ開いても、kiri への接続は 1 本で、ファイルを読み直して差分を作るのも 1 回です。窓が 1 つもなくなって 30 秒たつと、ファイルを読み直すのをやめます。
+
+## ブラウザから編集する
+
+窓の上の `edit`、またはファイルの名前から、編集のページ（`/edit`）を開きます。ファイルを選ばずに開くと、kiri で開いているバッファと `git ls-files` の一覧が出て、絞り込めます。編集できるのは kiri の作業ディレクトリの下のファイルだけです。
+
+- 編集の部品は CodeMirror 6 です。打った文字は、手を止めて 0.5 秒たつと 1 回の `edits` として kiri に送られ、kiri の Undo の 1 手順になります
+- ハブは、編集しているファイルごとに正の写し（`KiriHub.Doc`）を持ち、kiri の変更（エージェント、端末の人）とブラウザの編集を 1 本の更新の列にまとめます（`@codemirror/collab` の約束）。ブラウザの編集は `if_version` を付けて送るので、その間に kiri が変わっていれば断られ、kiri の変更を先に取り込んでから、ブラウザが打った分をその上に積み直して送り直します。どちらの変更も消えません
+- `Cmd-S` は kiri の `save`、`Cmd-Z` / `Shift-Cmd-Z`（`Cmd-Y`）は kiri の `undo` / `redo` です。端末の `u` と同じく、誰の変更でも新しいものから戻ります。まだ送っていない文字は、先に送ってから実行します
+- ページごとに kiri への接続を 1 本開き、`resident`（住人。エージェントの数に入らない）として名乗ります。名前は右上の欄で変えられ（ブラウザに覚え、ページを読み直します）、なければ `browser` です。ページを閉じると接続も閉じます
+- その接続から kiri に送るのは、`edits`（いつも `if_version` 付き）、`save`、`undo`、`redo` だけです。`keys` や `ex` を送る口はありません。書けるのはハブと同じマシンのブラウザからだけで、ほかのマシンからは読むだけです（[#161](https://github.com/onzuka24/kiri/issues/161)）
+- 深い霧の中では、ページの上にそう出ます。ブラウザの編集も RPC の編集なので、霧の印が付き、晴らした差分に入ります
 
 ## ほかのツールからつなぐ
 

@@ -28,3 +28,16 @@ pre { margin: 4px 0; padding: 6px 8px; background: #1a1e24; overflow-x: auto; }
 .none { color: #6b7280; margin: 0 12px; }
 .diagram { margin: 0 12px 12px; padding: 8px; background: #1a1e24; }
 .diagram .err { color: #e07b7b; white-space: pre-wrap; }
+a { color: #6cb6d9; text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+/* The editor (#159). */
+header .name { float: right; color: #6b7280; }
+header input, #files input { font: inherit; color: #c8ccd4; background: #15181d; border: 1px solid #2c313a; padding: 1px 4px; }
+#editor { display: flex; flex-direction: column; height: calc(100vh - 40px); }
+.editbar { color: #e5c07b; padding: 2px 12px; min-height: 1.4em; }
+.edithost { flex: 1; min-height: 0; }
+.edithost .cm-editor { height: 100%; }
+#files { padding: 8px 12px; }
+#files ul { list-style: none; padding: 0; margin: 8px 0; }
+#files li { padding: 1px 0; }

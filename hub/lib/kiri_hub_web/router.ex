@@ -22,6 +22,7 @@ defmodule KiriHubWeb.Router do
     pipe_through :window
 
     live "/", ViewLive
+    live "/edit", EditLive
   end
 
   scope "/api", KiriHubWeb do

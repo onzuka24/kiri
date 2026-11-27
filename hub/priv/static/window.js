@@ -84,9 +84,22 @@
     },
   };
 
+  // The editor page (#159) names the person's connection to kiri: the name
+  // is kept in this browser, and a new one takes a reload.
+  const store = (() => { try { return window.localStorage; } catch (e) { return null; } })();
+  const name = (store && store.getItem("kiri-name")) || "";
+  const nameBox = document.getElementById("name");
+  if (nameBox) {
+    nameBox.value = name;
+    nameBox.addEventListener("change", () => {
+      try { store && store.setItem("kiri-name", nameBox.value.trim()); } catch (e) { /* not kept */ }
+      location.reload();
+    });
+  }
+
   const live = new LiveView.LiveSocket("/live", Phoenix.Socket, {
-    params: { _csrf_token: csrf, t: token },
-    hooks: { FogMap, Mermaid },
+    params: { _csrf_token: csrf, t: token, name },
+    hooks: Object.assign({ FogMap, Mermaid }, window.kiriHooks || {}),
   });
   live.connect();
 })();

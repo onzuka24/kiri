@@ -42,9 +42,11 @@ jobs:
         run: |
           otp=$(sed -n 's/^erlang *= *"\([^"]*\)".*/\1/p' mise.toml)
           ex=$(sed -n 's/^elixir *= *"\([^"]*\)".*/\1/p' mise.toml)
-          test -n "$otp" && test -n "$ex" || { echo "erlang or elixir not found in mise.toml" >&2; exit 1; }
+          node=$(sed -n 's/^node *= *"\([^"]*\)".*/\1/p' mise.toml)
+          test -n "$otp" && test -n "$ex" && test -n "$node" || { echo "erlang, elixir or node not found in mise.toml" >&2; exit 1; }
           echo "otp=$otp" >> "$GITHUB_OUTPUT"
           echo "elixir=${ex%%-otp-*}" >> "$GITHUB_OUTPUT"
+          echo "node=$node" >> "$GITHUB_OUTPUT"
       - uses: erlef/setup-beam@v1
         with:
           otp-version: ${{ steps.v.outputs.otp }}
@@ -64,3 +66,10 @@ jobs:
       - run: mix test
         env:
           KIRI_BIN: ${{ github.workspace }}/target/release/kiri
+      # The editor in the browser (#159): it is bundled from the locked npm
+      # packages (the tests do not need it; this checks that it builds).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.v.outputs.node }}
+      - name: Build the editor (hub/assets)
+        run: mix assets.setup && mix assets.build

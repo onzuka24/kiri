@@ -1,0 +1,116 @@
+defmodule KiriHubWeb.EditLiveTest do
+  use KiriHub.KiriCase, async: false
+
+  import Phoenix.ConnTest
+  import Phoenix.LiveViewTest
+
+  alias KiriHub.Kiri.Watcher
+  alias KiriHub.Test.Raw
+
+  @endpoint KiriHubWeb.Endpoint
+
+  setup do
+    dir = tmp_dir!()
+    File.write!(Path.join(dir, "a.txt"), "alpha\nbeta\n")
+    File.mkdir_p!(Path.join(dir, "sub"))
+    File.write!(Path.join(dir, "sub/b.txt"), "b\n")
+    System.cmd("git", ["init", "-q"], cd: dir)
+    System.cmd("git", ["add", "a.txt", "sub/b.txt"], cd: dir)
+    kiri = start_kiri(dir)
+    start_supervised!({Watcher, cwd: dir, state_dir: Path.join(dir, "state/kiri"), every: 100})
+    wait_until(fn -> Watcher.current() != nil end, 3_000)
+    alice = Raw.start!(kiri.socket)
+    {:ok, _} = Raw.call(alice, "hello", %{name: "alice"})
+    {:ok, dir: dir, kiri: kiri, alice: alice}
+  end
+
+  defp open(query, name \\ nil) do
+    {:ok, view, html} =
+      build_conn()
+      |> Map.put(:host, "127.0.0.1")
+      |> put_connect_params(%{"t" => KiriHub.token(), "name" => name})
+      |> live("/edit?" <> URI.encode_query([t: KiriHub.token()] ++ query))
+
+    {view, html}
+  end
+
+  defp push(view, version, changes) do
+    update = %{"clientID" => "c1", "changes" => changes}
+    render_hook(view, "push", %{"version" => version, "updates" => [update], "changes" => changes})
+  end
+
+  defp text(alice) do
+    {:ok, got} = Raw.call(alice, "get_text", %{path: "a.txt"})
+    got["text"]
+  end
+
+  defp agents(alice) do
+    {:ok, %{"agents" => agents}} = Raw.call(alice, "agents")
+    agents
+  end
+
+  test "lists the files: those open in kiri, then git's" do
+    {view, _} = open([])
+    html = render(view)
+    assert html =~ "a.txt"
+    assert html =~ "sub/b.txt"
+    assert render_change(view, "filter", %{"q" => "sub"}) =~ "sub/b.txt"
+    refute render_change(view, "filter", %{"q" => "sub"}) =~ ~r/path=a\.txt/
+  end
+
+  test "the editor's page loads the editor, and only that page", %{} do
+    {_view, html} = open(path: "a.txt")
+    assert html =~ "/assets/editor.js"
+    {:ok, _, window} = build_conn() |> Map.put(:host, "127.0.0.1") |> live("/?t=#{KiriHub.token()}")
+    refute window =~ "/assets/editor.js"
+  end
+
+  test "typing, kiri's changes, undo and save go between the page and kiri", %{alice: alice, dir: dir} do
+    {view, _} = open([path: "a.txt"], "carol")
+    render_hook(view, "doc", %{})
+    assert_reply(view, %{text: "alpha\nbeta", version: 0, writable: true})
+
+    # The person is in kiri as a resident, by the name the page gave.
+    assert Enum.any?(agents(alice), &(&1["name"] == "carol" and &1["role"] == "resident"))
+
+    push(view, 0, [5, [0, "!"], 5])
+    assert_reply(view, %{ok: true})
+    assert_push_event(view, "updates", %{from: 0, updates: [%{"clientID" => "c1"}]})
+    assert text(alice) == "alpha!\nbeta"
+    wait_until(fn -> render(view) =~ ~s(id="modified") end, 3_000)
+
+    # An agent's edit comes to the page as an update of "kiri".
+    {:ok, _} =
+      Raw.call(alice, "edit", %{path: "a.txt", start: %{line: 1, col: 0}, end: %{line: 1, col: 4}, text: "BETA"})
+
+    kiri = %{"clientID" => "kiri", "changes" => [7, [4, "BETA"]]}
+    assert_push_event(view, "updates", %{from: 1, updates: [^kiri]}, 2_000)
+
+    # A push at the old version is refused; the page rebases and sends again.
+    push(view, 1, [11, [0, "?"]])
+    assert_reply(view, %{ok: false, stale: true})
+
+    # Undo is kiri's: the newest change first, the agent's here.
+    render_hook(view, "undo", %{})
+    assert_reply(view, %{})
+    wait_until(fn -> text(alice) == "alpha!\nbeta" end, 2_000)
+
+    render_hook(view, "save", %{})
+    assert_reply(view, %{})
+    assert File.read!(Path.join(dir, "a.txt")) == "alpha!\nbeta\n"
+    wait_until(fn -> not (render(view) =~ ~s(id="modified")) end, 3_000)
+  end
+
+  test "the person's connection ends with the page", %{alice: alice} do
+    {view, _} = open([path: "a.txt"], "dave")
+    render_hook(view, "doc", %{})
+    assert Enum.any?(agents(alice), &(&1["name"] == "dave"))
+    GenServer.stop(view.pid)
+    wait_until(fn -> not Enum.any?(agents(alice), &(&1["name"] == "dave")) end, 2_000)
+  end
+
+  test "only the files under kiri's directory" do
+    {view, _} = open(path: "../elsewhere.txt")
+    assert render(view) =~ "only the files under kiri"
+  end
+end

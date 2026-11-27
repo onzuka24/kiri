@@ -1,0 +1,238 @@
+defmodule KiriHubWeb.EditLive do
+  @moduledoc """
+  The editor in the browser (#146, #159), for people who do not use Vim:
+  `/edit?path=…` edits one file of the kiri the hub follows, `/edit`
+  lists the files to pick from (the buffers open in kiri, then `git
+  ls-files`).
+
+  The page's hook (assets/js/editor.js, CodeMirror 6) keeps in step with
+  the file's `KiriHub.Doc` through this LiveView: it asks for the text
+  (`doc`), sends what was typed (`push`), and asks for kiri's `save`,
+  `undo` and `redo`; the doc's updates come to it as the event `updates`.
+  Writing goes through the person's own connection to kiri
+  (`KiriHub.Kiri.Resident`, named as the page says: `name` in the connect
+  params, else "browser"), and only from this machine; from elsewhere the
+  page is read only (#161).
+  """
+
+  use KiriHubWeb, :live_view
+
+  alias KiriHub.Doc
+  alias KiriHub.Kiri.{Resident, Session, Watcher}
+
+  @list_max 5_000
+
+  @impl true
+  def mount(params, _session, socket) do
+    socket =
+      assign(socket,
+        editor: true,
+        state: :connecting,
+        sock: nil,
+        cwd: "",
+        path: params["path"],
+        abs: nil,
+        files: [],
+        filter: "",
+        modified: false,
+        fog: false,
+        resident: nil,
+        writable: false,
+        ready: false,
+        why: nil,
+        token: KiriHub.token()
+      )
+
+    cond do
+      not connected?(socket) -> {:ok, socket}
+      not token?(get_connect_params(socket)["t"]) -> {:ok, assign(socket, state: :refused)}
+      true -> {:ok, open(socket, Watcher.current(watcher()))}
+    end
+  end
+
+  defp token?(t), do: is_binary(t) and Plug.Crypto.secure_compare(t, KiriHub.token())
+
+  defp watcher, do: Application.get_env(:kiri_hub, :watcher, Watcher)
+
+  defp open(socket, nil), do: assign(socket, state: :none)
+
+  defp open(socket, sock) do
+    case Registry.lookup(KiriHub.Kiri.Registry, sock) do
+      [{session, _}] ->
+        Phoenix.PubSub.subscribe(KiriHub.PubSub, Session.topic(sock))
+        snap = Session.snapshot(session)
+        cwd = snap.state["cwd"] || ""
+        socket = assign(socket, sock: sock, cwd: cwd, fog: snap.fog["deepfog"] || false, state: :live)
+
+        case socket.assigns.path do
+          nil -> assign(socket, files: files(snap.state, cwd))
+          path -> edit(socket, path)
+        end
+
+      [] ->
+        assign(socket, state: :none)
+    end
+  end
+
+  # One file: its doc, and the person's connection when they may write.
+  defp edit(socket, path) do
+    %{sock: sock, cwd: cwd} = socket.assigns
+    abs = Path.expand(path, cwd)
+
+    if inside?(abs, cwd) do
+      Phoenix.PubSub.subscribe(KiriHub.PubSub, Doc.topic(sock, abs))
+      writable = local?(get_connect_info(socket, :peer_data))
+      resident = if writable, do: resident(sock, get_connect_params(socket)["name"])
+      assign(socket, abs: abs, writable: resident != nil, resident: resident)
+    else
+      assign(socket, state: :outside)
+    end
+  end
+
+  defp inside?(abs, cwd), do: abs == cwd or String.starts_with?(abs, String.trim_trailing(cwd, "/") <> "/")
+
+  defp local?(%{address: address}), do: address in [{127, 0, 0, 1}, {0, 0, 0, 0, 0, 0, 0, 1}]
+  defp local?(_), do: false
+
+  defp resident(sock, name) do
+    name = if is_binary(name), do: name |> String.trim() |> String.slice(0, 40), else: ""
+
+    case Resident.start(sock, if(name == "", do: "browser", else: name)) do
+      {:ok, pid} -> pid
+      _ -> nil
+    end
+  end
+
+  defp files(st, cwd) do
+    open = for %{"path" => p} <- st["buffers"] || [], is_binary(p), do: shown(p, cwd)
+
+    tracked =
+      case System.cmd("git", ["ls-files"], cd: cwd, stderr_to_stdout: true) do
+        {out, 0} -> out |> String.split("\n", trim: true) |> Enum.take(@list_max)
+        _ -> []
+      end
+
+    Enum.uniq(open ++ tracked)
+  end
+
+  defp shown(path, cwd) do
+    rel = Path.relative_to(Path.expand(path, cwd), cwd)
+    if Path.type(rel) == :absolute, do: path, else: rel
+  end
+
+  @impl true
+  def handle_event("doc", _, %{assigns: %{abs: abs}} = socket) when is_binary(abs) do
+    case Doc.join(socket.assigns.sock, abs) do
+      {:ok, d} ->
+        socket = assign(socket, ready: true, modified: d.modified)
+        {:reply, %{text: d.text, version: d.version, writable: socket.assigns.writable}, socket}
+
+      {:error, reason} ->
+        {:reply, %{error: message(reason)}, socket}
+    end
+  end
+
+  def handle_event("push", %{"version" => v, "updates" => ups, "changes" => changes}, socket)
+      when is_integer(v) do
+    %{sock: sock, abs: abs, resident: resident} = socket.assigns
+
+    reply =
+      if resident do
+        case Doc.push(sock, abs, v, ups, changes, resident) do
+          :ok -> %{ok: true}
+          {:error, :stale} -> %{ok: false, stale: true}
+          {:error, e} -> %{ok: false, error: message(e)}
+        end
+      else
+        %{ok: false, error: "read only"}
+      end
+
+    {:reply, reply, socket}
+  end
+
+  def handle_event(what, _, %{assigns: %{resident: r, abs: abs}} = socket)
+      when what in ["save", "undo", "redo"] and r != nil do
+    result =
+      case what do
+        "save" -> Resident.save(r, abs)
+        "undo" -> Resident.undo(r, abs)
+        "redo" -> Resident.redo(r, abs)
+      end
+
+    case result do
+      {:ok, %{"moved" => false}} -> {:reply, %{error: "nothing to #{what}"}, socket}
+      {:ok, _} -> {:reply, %{}, socket}
+      {:error, e} -> {:reply, %{error: message(e)}, socket}
+    end
+  end
+
+  def handle_event(what, _, socket) when what in ["push", "save", "undo", "redo", "doc"],
+    do: {:reply, %{error: "read only"}, socket}
+
+  def handle_event("filter", %{"q" => q}, socket), do: {:noreply, assign(socket, filter: q)}
+
+  @impl true
+  def handle_info({:doc, _, {:updates, from, ups}}, %{assigns: %{ready: true}} = socket),
+    do: {:noreply, push_event(socket, "updates", %{from: from, updates: ups})}
+
+  def handle_info({:doc, _, {:meta, %{modified: m}}}, socket), do: {:noreply, assign(socket, modified: m)}
+
+  def handle_info({:doc, _, :gone}, socket),
+    do: {:noreply, socket |> assign(state: :gone) |> push_event("gone", %{why: status(:gone)})}
+
+  def handle_info({:doc, _, _}, socket), do: {:noreply, socket}
+  def handle_info({:kiri, _, {:fog, fog}}, socket), do: {:noreply, assign(socket, fog: fog["deepfog"] || false)}
+
+  def handle_info({:kiri, _, :gone}, socket),
+    do: {:noreply, socket |> assign(state: :gone) |> push_event("gone", %{why: status(:gone)})}
+
+  def handle_info({:kiri, _, _}, socket), do: {:noreply, socket}
+
+  defp message(%{"message" => m}), do: m
+  defp message(m) when is_binary(m), do: m
+  defp message(m), do: inspect(m)
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <header>
+      <b>kiri hub</b>
+      <a href={"/?" <> URI.encode_query(t: @token)}>window</a>
+      · <a href={"/edit?" <> URI.encode_query(t: @token)}>files</a>
+      <span :if={@path}>
+        · <b id="editpath">{@path}</b>
+        <span :if={@modified} id="modified" class="waiting">modified</span>
+        <span :if={@state == :live and not @writable} class="idle">read only</span>
+      </span>
+      <span :if={@fog} id="fogbadge" class="on">deep fog: your edits go into it</span>
+      <span class="name">name <input id="name" phx-update="ignore" size="12" placeholder="browser" /></span>
+      <div id="status">{status(@state)}</div>
+    </header>
+    <div :if={@abs} id="editor" phx-hook="Editor" phx-update="ignore" data-path={@path}></div>
+    <div :if={@state == :live and @path == nil} id="files">
+      <form id="filter" phx-change="filter" phx-submit="filter">
+        <input name="q" value={@filter} placeholder="filter" autocomplete="off" phx-debounce="100" />
+      </form>
+      <ul>
+        <li :for={f <- shown_files(@files, @filter)}>
+          <a href={"/edit?" <> URI.encode_query(t: @token, path: f)}>{f}</a>
+        </li>
+      </ul>
+    </div>
+    """
+  end
+
+  defp shown_files(files, ""), do: Enum.take(files, 500)
+
+  defp shown_files(files, q) do
+    q = String.downcase(q)
+    files |> Enum.filter(&String.contains?(String.downcase(&1), q)) |> Enum.take(500)
+  end
+
+  defp status(:connecting), do: "connecting…"
+  defp status(:refused), do: "the URL needs the token the hub printed at its start"
+  defp status(:none), do: "no kiri session (kiri --listen, or :Listen in kiri)"
+  defp status(:outside), do: "only the files under kiri's directory can be edited here"
+  defp status(:gone), do: "the kiri session has ended: reload the page"
+  defp status(:live), do: ""
+end

@@ -21,6 +21,15 @@ config :kiri_hub, :kiri, watch: true
 
 if config_env() == :dev do
   config :kiri_hub, KiriHubWeb.Endpoint, code_reloader: true, debug_errors: true
+
+  # The editor (#159) is built again as assets/ changes, once `mix setup`
+  # has fetched what it is built from.
+  assets = Path.expand("../assets", __DIR__)
+
+  if File.dir?(Path.join(assets, "node_modules")) do
+    config :kiri_hub, KiriHubWeb.Endpoint, watchers: [npm: ["run", "watch", cd: assets]]
+  end
+
   config :phoenix, :plug_init_mode, :runtime
 end
 
