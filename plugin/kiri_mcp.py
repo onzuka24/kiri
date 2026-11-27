@@ -1115,6 +1115,7 @@ class Bridge:
         # to wait for their commit: keep trying for `wait_seconds`.
         deadline = time.time() + float(args.get("wait_seconds") or 0)
         races = 0
+        filemode = self._git(root, "config", "--bool", "core.fileMode", check=False).stdout.decode().strip() != "false"
         while True:
             head = self._git(root, "rev-parse", "HEAD").stdout.decode().strip()
             files, problems = {}, []
@@ -1143,9 +1144,12 @@ class Bridge:
                     break
                 for i, _, h in reversed(placed):
                     lines[i:i + len(h["old"])] = h["new"]
-                mode = "100644"
-                if existed:
-                    mode = self._git(root, "ls-tree", head, "--", rel).stdout.decode().split()[0]
+                mode = self._git(root, "ls-tree", head, "--", rel).stdout.decode().split()[0] if existed else "100644"
+                # As `git add` does: executable when the file on the disk is
+                # (a script made with kiri_write and chmod +x went in as
+                # 100644: hub/bin/kiri-hub), unless core.fileMode is false.
+                if filemode and mode in ("100644", "100755") and os.path.isfile(p):
+                    mode = "100755" if os.stat(p).st_mode & 0o100 else "100644"
                 eol = "\r\n" if crlf else "\n"
                 files[rel] = (mode, (eol.join(lines) + (eol if lines and (not existed or base.endswith("\n") or base == "") else "")).encode())
             removed = []
