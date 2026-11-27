@@ -12,6 +12,8 @@ on:
   pull_request:
     paths: [tools/tla/**, .github/workflows/tla.yml]
   workflow_dispatch:
+  # Called by release.yml (#180), whatever changed.
+  workflow_call:
 
 permissions:
   contents: read

@@ -9,6 +9,8 @@ on:
     paths: [hub/**, src/rpc.rs, src/server.rs, mise.toml, .github/workflows/hub.yml]
   pull_request:
     paths: [hub/**, src/rpc.rs, src/server.rs, mise.toml, .github/workflows/hub.yml]
+  # Called by release.yml (#180), whatever changed.
+  workflow_call:
 
 permissions:
   contents: read
