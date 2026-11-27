@@ -23,7 +23,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "1.7.4"   # TLC 2.19; .github/workflows/ci.yml fetches the same
+VERSION = "1.7.4"   # TLC 2.19; .github/workflows/tla.yml fetches the same
 URL = f"https://github.com/tlaplus/tlaplus/releases/download/v{VERSION}/tla2tools.jar"
 SHA256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 HERE = os.path.dirname(os.path.abspath(__file__))

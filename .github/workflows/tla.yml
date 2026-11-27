@@ -1,0 +1,33 @@
+name: TLA+
+
+# The TLA+ models (#156, tools/tla/). They do not read kiri's code, so they
+# run only when the models (or this file) change, or by hand: checking an
+# unchanged model again tells nothing new, and it took 7 minutes, more than
+# all the rest of CI. When the code a model stands for changes, run
+# tools/tla/check.py by hand (CLAUDE.md, step 8).
+on:
+  push:
+    branches: [main]
+    paths: [tools/tla/**, .github/workflows/tla.yml]
+  pull_request:
+    paths: [tools/tla/**, .github/workflows/tla.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      # Pinned by its hash, the same as in tools/tla/check.py.
+      - name: Fetch TLC (tla2tools.jar 1.7.4)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/tla2tools.jar" https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c
+      - run: TLA2TOOLS="$RUNNER_TEMP/tla2tools.jar" python3 tools/tla/check.py
