@@ -75,7 +75,9 @@ keys: map them in the kirirc (`nmap <Space>f <Plug>(kiri-find-files)`).
 What can be turned on and off, in a popup with a check mark on the ones that
 are on: the fog (`:Fog`, `:FogOfWar`, `'deepfog'`), the Markdown preview of
 the window, the server of Claude Code's IDE integration (`:ClaudeCode`; only
-in a build with the feature `claude`), and boolean options (`'number'`,
+in a build with the feature `claude`), the language servers (`'lsp'`; only in
+a build with the feature `lsp`; turning it off stops the running servers),
+and boolean options (`'number'`,
 `'list'`, `'wrap'`,
 `'hlsearch'`, `'lint'`, `'humor'`, ...). Typing narrows the list as in
 `:Files`; `<CR>` turns the chosen one over as typing its command does, and the
