@@ -55,7 +55,9 @@ plugin's hooks.json, with its own events and keys (`hookEventName`,
 Antigravity has no event for a tool waiting to be allowed, nor for the
 session's end: kiri forgets a session whose `agy` is gone. Its hooks must
 write a JSON object: `{}`, or at SessionStart the note (`GUIDE`) as a step
-for the model (`injectSteps`). Its conversation is not written yet (#170).
+for the model (`injectSteps`). With 'claudelog', its conversation is written
+as Claude Code's is (#170), from its record of steps (`transcriptPath`,
+`render_agy`), when an answer is done (Stop).
 
 At SessionStart, in a repository where kiri keeps its files
 (`<git dir>/kiri/`, the pull requests, #123), the checkout is put where it
@@ -199,9 +201,8 @@ def main(agent="claude"):
         s.sendall((json.dumps({"id": 1, "method": "agent_state", "params": params}) + "\n").encode())
         answer = s.makefile("r", encoding="utf-8").readline()   # kiri has it
         log = (json.loads(answer or "{}").get("result") or {}).get("log")
-        # Only Claude Code's record is read for now (#170).
-        if log and agent == "claude" and (name in ("Stop", "SessionEnd") or state == "permission"):
-            path, now = write_log(event, log, logged)
+        if log and (name in ("Stop", "SessionEnd") or state == "permission"):
+            path, now = write_log(event, log, logged, agent)
             if now != logged:
                 logged = now
                 keep()
@@ -233,7 +234,7 @@ def clock(entry, form="%H:%M"):
     """The local time of a record's entry."""
     import datetime
     try:
-        t = datetime.datetime.fromisoformat(str(entry.get("timestamp")).replace("Z", "+00:00"))
+        t = datetime.datetime.fromisoformat(str(entry.get("timestamp") or entry.get("created_at")).replace("Z", "+00:00"))
     except ValueError:
         t = datetime.datetime.now()
     return t.astimezone().strftime(form)
@@ -290,7 +291,58 @@ def render(entries, section, first):
     return "".join(out), section
 
 
-def write_log(event, log, logged):
+def agy_call(call):
+    """An Antigravity tool call: its name and input (each argument is a
+    JSON text); an MCP tool by its own name (`kiri_read`)."""
+    def value(v):
+        if isinstance(v, str):
+            try:
+                return json.loads(v)
+            except ValueError:
+                return v
+        return v
+    args = {k: value(v) for k, v in (call.get("args") or {}).items()} if isinstance(call.get("args"), dict) else {}
+    if call.get("name") == "call_mcp_tool" and args.get("ToolName"):
+        return args["ToolName"], value(args.get("Arguments")) or {}
+    return call.get("name"), args
+
+
+def render_agy(entries, section, first):
+    """Markdown for Antigravity's record of steps (#170), as `render` for
+    Claude Code's: the person's request (`USER_INPUT`, inside
+    `<USER_REQUEST>`), the model's words and tool calls (`PLANNER_RESPONSE`);
+    tool results (`GENERIC`), thinking and system messages are left out."""
+    import re
+    out = []
+    steps = [e for e in entries if e.get("type") in ("USER_INPUT", "PLANNER_RESPONSE")]
+    if first and steps:
+        model = next((e.get("model") for e in steps if e.get("model")), None)
+        out.append(f"# Antigravity {clock(steps[0], '%Y-%m-%d %H:%M')}\n\n- session: `{first}`\n" + (f"- model: `{model}`\n" if model else ""))
+        section = ""
+    for e in steps:
+        if e["type"] == "USER_INPUT":
+            text = str(e.get("content") or "")
+            m = re.search(r"(?s)<USER_REQUEST>(.*?)</USER_REQUEST>", text)
+            said = (m.group(1) if m else re.sub(r"(?s)<([A-Z_]+)>.*?</\1>", "", text)).strip()
+            if said:
+                out.append(f"\n## 人 ({clock(e)})\n\n{said}\n")
+                section = "person"
+            continue
+        text = str(e.get("content") or "").strip()
+        calls = [c for c in e.get("tool_calls") or [] if isinstance(c, dict)]
+        if (text or calls) and section not in ("claude", "tool"):
+            out.append(f"\n## Antigravity ({clock(e)})\n")
+        if text:
+            out.append(f"\n{text}\n")
+            section = "claude"
+        for c in calls:
+            name, args = agy_call(c)
+            out.append(("" if section == "tool" else "\n") + f"- `{name}` {one_line(args)}\n")
+            section = "tool"
+    return "".join(out), section
+
+
+def write_log(event, log, logged, agent="claude"):
     """Add what is new in the session's record to its log. Returns the
     log's path (None when nothing was added) and the new `log ...` line of
     the session's file."""
@@ -316,7 +368,7 @@ def write_log(event, log, logged):
             continue
         if isinstance(e, dict):
             entries.append(e)
-    text, section = render(entries, section, offset == 0 and (event.get("session_id") or "?"))
+    text, section = (render_agy if agent == "agy" else render)(entries, section, offset == 0 and (event.get("session_id") or "?"))
     line = f"log {offset + len(data)} {section}"
     path = log_path(event, log)
     if not text:

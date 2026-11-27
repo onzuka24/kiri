@@ -795,6 +795,34 @@ for name, kw, want in [
     check(f"agy {name} {kw}", (agy_hook(name, **kw), [r[1] for r in agy_rows()]), (["{}", "exit 0"], [want]))
 agy.stdin.close(); agy.wait(timeout=5)
 check("agy: gone with its process", agy_rows(), [])
+# Antigravity's record of steps (#170), written the same way at its Stop.
+AREC = os.path.join(work, "agy.jsonl")
+def stepped(*steps):
+    with open(AREC, "a") as f:
+        for s in steps:
+            f.write(json.dumps(s) + "\n")
+stepped({"type": "USER_INPUT", "created_at": "2026-11-27T01:32:30Z", "content": "<USER_REQUEST>\nfix a.txt\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>x</USER_SETTINGS_CHANGE>"},
+        {"type": "SYSTEM_MESSAGE", "created_at": "2026-11-27T01:32:30Z", "content": "<SYSTEM_MESSAGE>\nnot the person\n</SYSTEM_MESSAGE>"},
+        {"type": "PLANNER_RESPONSE", "created_at": "2026-11-27T01:32:35Z", "model": "gemini-x", "tool_calls": [
+            {"name": "call_mcp_tool", "args": {"Arguments": "{\"path\":\"a.txt\"}", "ServerName": "\"kiri_kiri\"", "ToolName": "\"kiri_read\""}},
+            {"name": "read_file", "args": {"Path": "\"/w/b.txt\""}}]},
+        {"type": "GENERIC", "created_at": "2026-11-27T01:32:37Z", "content": "1\thello"},
+        {"type": "PLANNER_RESPONSE", "created_at": "2026-11-27T01:32:43Z", "model": "gemini-x", "thinking": "hmm", "content": "Done."})
+ask("ex", cmd="silent! set claudelog")
+agy = subprocess.Popen(["/bin/sh", os.path.join(work, "fake", "agy")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+agy_hook("Stop", conversationId="a-1", fullyIdle=True, transcriptPath=AREC)
+ALOG = os.path.join(work, ".kiri", "claude", time.strftime("%Y-%m-%d"), "session-a-1.md")
+alog = open(ALOG).read() if os.path.exists(ALOG) else ""
+check("agy: its conversation in the project", alog.split("\n", 1)[1:], ["\n- session: `a-1`\n- model: `gemini-x`\n\n## 人 (" + clock({"created_at": "2026-11-27T01:32:30Z"}) + ")\n\nfix a.txt\n\n"
+      "## Antigravity (" + clock({"created_at": "2026-11-27T01:32:35Z"}) + ")\n\n- `kiri_read` {\"path\": \"a.txt\"}\n- `read_file` {\"Path\": \"/w/b.txt\"}\n\nDone.\n"])
+stepped({"type": "USER_INPUT", "created_at": "2026-11-27T01:33:00Z", "content": "<USER_REQUEST>and save</USER_REQUEST>"},
+        {"type": "PLANNER_RESPONSE", "created_at": "2026-11-27T01:33:05Z", "content": "Saved."})
+agy_hook("PreInvocation", conversationId="a-1")
+agy_hook("Stop", conversationId="a-1", fullyIdle=True, transcriptPath=AREC)
+check("agy: only what is new is added", open(ALOG).read()[len(alog):] if alog else "",
+      "\n## 人 (" + clock({"created_at": "2026-11-27T01:33:00Z"}) + ")\n\nand save\n\n## Antigravity (" + clock({"created_at": "2026-11-27T01:33:05Z"}) + ")\n\nSaved.\n")
+agy.stdin.close(); agy.wait(timeout=5)
+ask("ex", cmd="set noclaudelog")
 os.write(fd, b":qa!\r")
 for _ in range(50):
     if os.waitpid(pid, os.WNOHANG)[0]: break
