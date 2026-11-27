@@ -18,6 +18,9 @@ terminal: in a Ghostty split, which closes with kiri) or with --background
 
 The window opens with `open` (macOS) or `xdg-open`, or KIRI_HUB_OPENER;
 not with --no-open, nor over ssh (the URL is printed).
+
+It finds hub/ from where it really is, so it can be put on PATH with a
+symbolic link: `ln -s "$PWD/hub/bin/kiri-hub" ~/.local/bin/`.
 """
 
 import argparse
