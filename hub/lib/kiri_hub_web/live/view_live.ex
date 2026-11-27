@@ -48,7 +48,8 @@ defmodule KiriHubWeb.ViewLive do
     end
   end
 
-  defp token?(t), do: is_binary(t) and Plug.Crypto.secure_compare(t, KiriHub.token())
+  # The person at this machine's key, or one it gave (#154).
+  defp token?(t), do: KiriHub.Invites.find(t) != nil
 
   defp watcher, do: Application.get_env(:kiri_hub, :watcher, Watcher)
 
