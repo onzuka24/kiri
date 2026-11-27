@@ -17,6 +17,14 @@ defmodule KiriHubWeb.EditLive do
   told by the peer's address: a page through `ssh -L` comes from
   127.0.0.1 too. A key taken back stops writing at the next push.
   The links carry the page's own key, never this machine's.
+
+  At the top, kiri's fog switches (`KiriHub.Kiri.Resident.switches/0`:
+  the deep fog, `:Fog`, `:FogOfWar`), turned by a click as `:Toggles`
+  turns them, so for everyone (`:Fog` and `:FogOfWar` change what kiri's
+  screen shows), by a page that may write. Clearing the deep fog while a
+  Claude Code session is at work takes a second click, as the bridge's
+  `clear` asks for `force`. The fog drawn in the editor itself is the
+  hook's, and the page's only.
   """
 
   use KiriHubWeb, :live_view
@@ -46,7 +54,11 @@ defmodule KiriHubWeb.EditLive do
         why: nil,
         # The page's own key (the URL's, which the router checked).
         token: params["t"],
-        invite: nil
+        invite: nil,
+        session: nil,
+        switches: Map.new(Resident.switches(), &{&1, false}),
+        confirm: nil,
+        said: nil
       )
 
     if connected?(socket) do
@@ -76,7 +88,13 @@ defmodule KiriHubWeb.EditLive do
         Phoenix.PubSub.subscribe(KiriHub.PubSub, Session.topic(sock))
         snap = Session.snapshot(session)
         cwd = snap.state["cwd"] || ""
-        socket = assign(socket, sock: sock, cwd: cwd, fog: snap.fog["deepfog"] || false, state: :live)
+        socket = assign(socket, sock: sock, session: session, cwd: cwd, fog: snap.fog["deepfog"] || false, state: :live)
+
+        socket =
+          case Session.call(session, "toggles") do
+            {:ok, %{"toggles" => list}} -> switches(socket, list)
+            _ -> socket
+          end
 
         case socket.assigns.path do
           nil -> assign(socket, files: files(snap.state, cwd))
@@ -121,6 +139,20 @@ defmodule KiriHubWeb.EditLive do
     end
   end
 
+  defp switches(socket, list) when is_list(list) do
+    on = for %{"name" => n, "on" => v} <- list, n in Resident.switches(), into: %{}, do: {n, v}
+    assign(socket, switches: Map.merge(socket.assigns.switches, on))
+  end
+
+  defp switches(socket, _), do: socket
+
+  # The Claude Code sessions at work now (their hooks say so, #104).
+  defp busy(socket) do
+    for a <- Session.snapshot(socket.assigns.session).agents,
+        a["state"] == "working",
+        do: a["name"] || a["agent"] || "an agent"
+  end
+
   defp files(st, cwd) do
     open = for %{"path" => p} <- st["buffers"] || [], is_binary(p), do: shown(p, cwd)
 
@@ -143,7 +175,8 @@ defmodule KiriHubWeb.EditLive do
     case Doc.join(socket.assigns.sock, abs) do
       {:ok, d} ->
         socket = assign(socket, ready: true, modified: d.modified)
-        {:reply, %{text: d.text, version: d.version, writable: socket.assigns.writable}, socket}
+        reply = %{text: d.text, version: d.version, writable: socket.assigns.writable, fog_lines: d.fog_lines}
+        {:reply, reply, socket}
 
       {:error, reason} ->
         {:reply, %{error: message(reason)}, socket}
@@ -188,6 +221,22 @@ defmodule KiriHubWeb.EditLive do
   def handle_event(what, _, socket) when what in ["push", "save", "undo", "redo", "doc"],
     do: {:reply, %{error: "read only"}, socket}
 
+  # One of kiri's fog switches, by a click: turned over, for everyone.
+  def handle_event("switch", %{"name" => name}, %{assigns: %{resident: r}} = socket) when r != nil do
+    cond do
+      name not in Resident.switches() ->
+        {:noreply, socket}
+
+      not may_write?(socket) ->
+        {:noreply, assign(socket, said: "read only: the key may no longer write")}
+
+      true ->
+        switch(socket, name, not socket.assigns.switches[name])
+    end
+  end
+
+  def handle_event("switch", _, socket), do: {:noreply, assign(socket, said: "read only")}
+
   def handle_event("filter", %{"q" => q}, socket), do: {:noreply, assign(socket, filter: q)}
 
   @impl true
@@ -196,16 +245,36 @@ defmodule KiriHubWeb.EditLive do
 
   def handle_info({:doc, _, {:meta, %{modified: m}}}, socket), do: {:noreply, assign(socket, modified: m)}
 
+  def handle_info({:doc, _, {:fog_lines, lines}}, %{assigns: %{ready: true}} = socket),
+    do: {:noreply, push_event(socket, "fogmarks", %{lines: lines})}
+
   def handle_info({:doc, _, :gone}, socket),
     do: {:noreply, socket |> assign(state: :gone) |> push_event("gone", %{why: status(:gone)})}
 
   def handle_info({:doc, _, _}, socket), do: {:noreply, socket}
   def handle_info({:kiri, _, {:fog, fog}}, socket), do: {:noreply, assign(socket, fog: fog["deepfog"] || false)}
+  def handle_info({:kiri, _, {:toggled, params}}, socket), do: {:noreply, switches(socket, params["toggles"])}
 
   def handle_info({:kiri, _, :gone}, socket),
     do: {:noreply, socket |> assign(state: :gone) |> push_event("gone", %{why: status(:gone)})}
 
   def handle_info({:kiri, _, _}, socket), do: {:noreply, socket}
+
+  # Clearing the deep fog while someone is at work takes a second click.
+  defp switch(socket, name, on) do
+    busy = if name == "deepfog" and not on and socket.assigns.confirm != name, do: busy(socket), else: []
+
+    if busy != [] do
+      {:noreply, assign(socket, confirm: name, said: "#{Enum.join(busy, ", ")} at work: click again to clear")}
+    else
+      socket = assign(socket, confirm: nil, said: nil)
+
+      case Resident.toggle(socket.assigns.resident, name, on) do
+        {:ok, %{"on" => v}} -> {:noreply, assign(socket, switches: Map.put(socket.assigns.switches, name, v))}
+        {:error, e} -> {:noreply, assign(socket, said: message(e))}
+      end
+    end
+  end
 
   defp message(%{"message" => m}), do: m
   defp message(m) when is_binary(m), do: m
@@ -224,6 +293,21 @@ defmodule KiriHubWeb.EditLive do
         <span :if={@state == :live and not @writable} class="idle">read only</span>
       </span>
       <span :if={@fog} id="fogbadge" class="on">deep fog: your edits go into it</span>
+      <div :if={@state == :live and @path != nil} id="switches">
+        kiri:
+        <button
+          :for={{name, label} <- [{"deepfog", "deep fog"}, {"fog", "fog"}, {"fog-of-war", "fog of war"}]}
+          id={"switch-" <> name}
+          class={["switch", @switches[name] && "on", @confirm == name && "ask"]}
+          phx-click="switch"
+          phx-value-name={name}
+          disabled={not @writable}
+          title={switch_title(name)}
+        >
+          {label}
+        </button>
+        <span :if={@said} id="said" class="waiting">{@said}</span>
+      </div>
       <span :if={local?(@invite)} class="name">
         name <input id="name" phx-update="ignore" size="12" placeholder="browser" />
       </span>
@@ -247,6 +331,10 @@ defmodule KiriHubWeb.EditLive do
   # The person at this machine (before the page connects, the URL's key).
   defp local?(nil), do: true
   defp local?(invite), do: invite.name == "local"
+
+  defp switch_title("deepfog"), do: "kiri's deep fog: every change goes into one diff, shown when it clears"
+  defp switch_title("fog"), do: "kiri's :Fog: fog on kiri's screen, around its cursor"
+  defp switch_title("fog-of-war"), do: "kiri's :FogOfWar: fog on kiri's screen over the lines not seen there"
 
   defp shown_files(files, ""), do: Enum.take(files, 500)
 

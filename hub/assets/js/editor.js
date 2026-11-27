@@ -7,7 +7,8 @@
 // yet taken is rebased on them and sent again. Cmd-Z and Shift-Cmd-Z are
 // kiri's undo and redo (the newest change first, whoever made it, as `u`
 // in kiri), not CodeMirror's; Cmd-S is kiri's save. The page's LiveView
-// (KiriHubWeb.EditLive) passes everything on.
+// (KiriHubWeb.EditLive) passes everything on. The page's own fog (fog.js)
+// is turned by the buttons in the bar above the editor.
 //
 // window.js makes the LiveSocket and takes the hooks of window.kiriHooks.
 import { ChangeSet, Compartment, EditorState } from "@codemirror/state";
@@ -17,6 +18,7 @@ import {
 import { defaultKeymap, indentWithTab } from "@codemirror/commands";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
 import { collab, getSyncedVersion, receiveUpdates, sendableUpdates } from "@codemirror/collab";
+import { fogExtension, loadFogs, remote, saveFogs, setFogs, setMarks } from "./fog.js";
 
 const QUIET = 500;    // ms of no typing before what was typed is sent
 const RETRY = 1000;   // ms before sending again what kiri refused
@@ -41,14 +43,37 @@ const theme = EditorView.theme({
 const Editor = {
   mounted() {
     this.waiting = [];
+    this.fogs = loadFogs();
     this.bar = document.createElement("div");
     this.bar.className = "editbar";
+    this.bar.append("this page: ");
+    for (const [key, label, title] of [
+      ["fog", "fog", "fog over the lines further than 5 from the cursor"],
+      ["war", "fog of war", "fog over the lines not seen on this page (a line someone else changes is not seen again)"],
+      ["marks", "fog marks", "in a deep fog, mark the lines changed since it came"],
+    ]) {
+      const b = document.createElement("button");
+      b.className = "switch" + (this.fogs[key] ? " on" : "");
+      b.textContent = label;
+      b.title = title;
+      b.addEventListener("click", () => {
+        this.fogs = Object.assign({}, this.fogs, { [key]: !this.fogs[key] });
+        b.classList.toggle("on", this.fogs[key]);
+        saveFogs(this.fogs);
+        if (this.view) this.view.dispatch({ effects: setFogs.of(this.fogs) });
+      });
+      this.bar.append(b, " ");
+    }
+    this.status = document.createElement("span");
+    this.status.className = "editsay";
+    this.bar.append(this.status);
     this.host = document.createElement("div");
     this.host.className = "edithost";
     this.el.replaceChildren(this.bar, this.host);
     this.say("opening…");
     this.handleEvent("updates", (m) => this.receive(m));
     this.handleEvent("gone", (m) => this.close(m.why || "the document is closed: reload the page"));
+    this.handleEvent("fogmarks", (m) => this.view && this.view.dispatch({ effects: setMarks.of(m.lines) }));
     this.pushEvent("doc", {}, (r) => this.open(r));
   },
 
@@ -79,11 +104,13 @@ const Editor = {
           ]),
           collab({ startVersion: r.version }),
           this.mode.of(editable(writable)),
+          fogExtension,
           EditorView.updateListener.of((u) => { if (u.docChanged && this.unsent()) this.schedule(); }),
           theme,
         ],
       }),
     });
+    this.view.dispatch({ effects: [setFogs.of(this.fogs), setMarks.of(r.fog_lines || [])] });
     this.say(writable ? "" : "read only");
     this.view.focus();
   },
@@ -131,7 +158,8 @@ const Editor = {
     const fresh = updates.slice(at - from);
     if (!fresh.length) return;
     this.view.dispatch(receiveUpdates(this.view.state,
-      fresh.map((u) => ({ changes: ChangeSet.fromJSON(u.changes), clientID: u.clientID }))));
+      fresh.map((u) => ({ changes: ChangeSet.fromJSON(u.changes), clientID: u.clientID }))),
+    { annotations: remote.of(true) });
     if (!this.unsent()) return this.flush();
     if (this.waiting.length) this.push(); else this.schedule();
   },
@@ -153,7 +181,7 @@ const Editor = {
     this.pushEvent(what, {}, (r) => this.say(r.error || (what === "save" ? "saved" : "")));
   },
 
-  say(text) { this.bar.textContent = text; },
+  say(text) { this.status.textContent = text; },
 
   close(why) {
     this.say(why);

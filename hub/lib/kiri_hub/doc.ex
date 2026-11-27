@@ -24,6 +24,9 @@ defmodule KiriHub.Doc do
 
   - `{:updates, from, updates}`: the updates from version `from` on
   - `{:meta, %{modified: bool}}`: saved, or changed since
+  - `{:fog_lines, lines}`: in a deep fog, the lines (from 0) changed since
+    it came, from kiri's diff of the file (`fog` with `path`), asked again
+    when the session says the fog changed; `[]` with no fog
   - `:gone`: kiri ended, or the doc did (the page reloads it)
   """
 
@@ -32,7 +35,19 @@ defmodule KiriHub.Doc do
   alias KiriHub.Doc.Text
   alias KiriHub.Kiri.{Resident, Session}
 
-  defstruct [:socket, :path, :session, :cwd, :text, :kiri_version, modified: false, updates: [], count: 0, pages: %{}]
+  defstruct [
+    :socket,
+    :path,
+    :session,
+    :cwd,
+    :text,
+    :kiri_version,
+    modified: false,
+    updates: [],
+    count: 0,
+    pages: %{},
+    fog_lines: []
+  ]
 
   def via(socket, path), do: {:via, Registry, {KiriHub.Kiri.Registry, {:doc, socket, path}}}
   def topic(socket, path), do: "doc:" <> socket <> <<0>> <> path
@@ -84,12 +99,14 @@ defmodule KiriHub.Doc do
       [{session, _}] ->
         Process.monitor(session)
         Phoenix.PubSub.subscribe(KiriHub.PubSub, Session.topic(socket))
-        st = Session.snapshot(session).state
+        snap = Session.snapshot(session)
+        st = snap.state
         s = %__MODULE__{socket: socket, path: path, session: session, cwd: st["cwd"] || File.cwd!()}
 
         case Session.call(session, "get_text", %{path: path}) do
           {:ok, got} ->
-            {:ok, %{s | text: got["text"], kiri_version: got["version"], modified: modified(s, st) || false}}
+            s = %{s | text: got["text"], kiri_version: got["version"], modified: modified(s, st) || false}
+            {:ok, fog_lines(s, snap.fog)}
 
           {:error, e} ->
             {:stop, {:kiri, e}}
@@ -103,7 +120,7 @@ defmodule KiriHub.Doc do
   @impl true
   def handle_call({:join, page}, _from, s) do
     s = %{s | pages: Map.put_new_lazy(s.pages, page, fn -> Process.monitor(page) end)}
-    {:reply, {:ok, %{text: s.text, version: s.count, modified: s.modified}}, s}
+    {:reply, {:ok, %{text: s.text, version: s.count, modified: s.modified, fog_lines: s.fog_lines}}, s}
   end
 
   def handle_call({:push, version, _, _, _}, _from, %{count: count} = s) when version != count,
@@ -164,6 +181,13 @@ defmodule KiriHub.Doc do
     {:noreply, if(Path.expand(path, s.cwd) == s.path, do: set_modified(s, false), else: s)}
   end
 
+  def handle_info({:kiri, _, {:fog, fog}}, s) do
+    lines = s.fog_lines
+    s = fog_lines(s, fog)
+    if s.fog_lines != lines, do: publish(s, {:fog_lines, s.fog_lines})
+    {:noreply, s}
+  end
+
   def handle_info({:kiri, _, :gone}, s), do: gone(s)
   def handle_info({:kiri, _, _}, s), do: {:noreply, s}
   def handle_info({:DOWN, _, :process, pid, _}, %{session: pid} = s), do: gone(s)
@@ -193,6 +217,16 @@ defmodule KiriHub.Doc do
         s
     end
   end
+
+  # The lines of the file changed in the deep fog, from kiri's diff of it.
+  defp fog_lines(s, %{"deepfog" => true}) do
+    case Session.call(s.session, "fog", %{path: s.path}) do
+      {:ok, %{"diff" => diff}} when is_binary(diff) -> %{s | fog_lines: Text.changed_lines(diff)}
+      _ -> %{s | fog_lines: []}
+    end
+  end
+
+  defp fog_lines(s, _), do: %{s | fog_lines: []}
 
   defp add(s, updates) do
     publish(s, {:updates, s.count, updates})

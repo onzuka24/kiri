@@ -42,6 +42,28 @@ defmodule KiriHub.Doc.TextTest do
     assert Text.diff("aa", "aaa") == [2, [0, "a"]]
   end
 
+  test "the lines a unified diff changes, in the new text" do
+    diff = """
+    --- a/x
+    +++ b/x
+    @@ -1,3 +1,3 @@
+     one
+    -two
+    +TWO
+     three
+    @@ -9,2 +9,3 @@
+     nine
+    +added
+     ten
+    @@ -20,2 +21,1 @@
+     twenty
+    -gone
+    """
+
+    assert Text.changed_lines(diff) == [1, 9, 21]
+    assert Text.changed_lines("") == []
+  end
+
   test "a diff applied gives the new text" do
     chars = ["a", "b", "\n", "あ", "😀", "é"]
     random = fn -> for _ <- 1..:rand.uniform(12), into: "", do: Enum.random(chars) end

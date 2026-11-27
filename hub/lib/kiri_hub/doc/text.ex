@@ -106,6 +106,35 @@ defmodule KiriHub.Doc.Text do
   defp parts(_, _, _), do: :error
 
   @doc """
+  The lines (from 0) of the new text that a unified diff changes: those it
+  adds, and where it took lines away (the line now in their place). For
+  the deep fog's marks (#159).
+  """
+  def changed_lines(diff) do
+    diff
+    |> String.split("\n")
+    |> Enum.reduce({nil, MapSet.new()}, fn line, {at, marks} ->
+      case {line, at} do
+        {"@@" <> _, _} -> {hunk_start(line), marks}
+        {_, nil} -> {nil, marks}
+        {"+" <> _, n} -> {n + 1, MapSet.put(marks, n)}
+        {"-" <> _, n} -> {n, MapSet.put(marks, max(n, 0))}
+        {" " <> _, n} -> {n + 1, marks}
+        {_, n} -> {n, marks}
+      end
+    end)
+    |> elem(1)
+    |> Enum.sort()
+  end
+
+  defp hunk_start(line) do
+    case Regex.run(~r/^@@ -\d+(?:,\d+)? \+(\d+)/, line) do
+      [_, n] -> String.to_integer(n) - 1
+      _ -> nil
+    end
+  end
+
+  @doc """
   A change set from `a` to `b` (nil when they are the same): the common
   head and tail kept, what is between replaced. When one place changed,
   as kiri's changes mostly are, that is exactly it.

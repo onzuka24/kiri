@@ -6,7 +6,8 @@ defmodule KiriHub.Kiri.Resident do
   ends with its owner (the page).
 
   Only what the browser may do goes through it, each a function of its
-  own: `edits` (always with `if_version`), `save`, `undo` and `redo`.
+  own: `edits` (always with `if_version`), `save`, `undo` and `redo`, and
+  `toggle` of the fog's switches only (`switches/0`).
   There is no way to send anything else (`keys` or `ex` would run any
   command: `:!`).
   """
@@ -16,6 +17,10 @@ defmodule KiriHub.Kiri.Resident do
   alias KiriHub.Kiri.Conn
 
   @handshake 5_000
+  @switches ~w(deepfog fog fog-of-war)
+
+  @doc "The switches of kiri's `:Toggles` (#43) the browser may turn: the deep fog, `:Fog`, `:FogOfWar`."
+  def switches, do: @switches
 
   @doc "Connects to the kiri at `socket` as `name`, for `owner` (the connection ends when it does)."
   def start(socket, name, owner \\ self()) do
@@ -31,6 +36,9 @@ defmodule KiriHub.Kiri.Resident do
   def save(pid, path), do: call(pid, "save", %{path: path})
   def undo(pid, path), do: call(pid, "undo", %{path: path})
   def redo(pid, path), do: call(pid, "redo", %{path: path})
+
+  @doc "kiri's `toggle` of one of `switches/0`, turned `on` (true or false)."
+  def toggle(pid, name, on) when name in @switches and is_boolean(on), do: call(pid, "toggle", %{name: name, on: on})
 
   defp call(pid, method, params) do
     GenServer.call(pid, {:call, method, params}, 15_000)

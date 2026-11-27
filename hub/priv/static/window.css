@@ -35,7 +35,13 @@ a:hover { text-decoration: underline; }
 header .name { float: right; color: #6b7280; }
 header input, #files input { font: inherit; color: #c8ccd4; background: #15181d; border: 1px solid #2c313a; padding: 1px 4px; }
 #editor { display: flex; flex-direction: column; height: calc(100vh - 40px); }
-.editbar { color: #e5c07b; padding: 2px 12px; min-height: 1.4em; }
+.editbar { color: #6b7280; padding: 2px 12px; min-height: 1.4em; }
+.editsay { color: #e5c07b; margin-left: 8px; }
+#switches { margin-top: 4px; color: #6b7280; }
+button.switch { font: inherit; color: #9aa3b2; background: #2c313a; border: 1px solid #3a4250; border-radius: 3px; padding: 0 6px; margin-right: 4px; cursor: pointer; }
+button.switch.on { background: #8a93a6; color: #15181d; }
+button.switch.ask { outline: 2px solid #e5c07b; }
+button.switch:disabled { cursor: default; opacity: .5; }
 .edithost { flex: 1; min-height: 0; }
 .edithost .cm-editor { height: 100%; }
 #files { padding: 8px 12px; }

@@ -44,6 +44,11 @@ defmodule KiriHubWeb.EditLiveTest do
     got["text"]
   end
 
+  defp on?(alice, name) do
+    {:ok, %{"toggles" => list}} = Raw.call(alice, "toggles")
+    Enum.find(list, &(&1["name"] == name))["on"]
+  end
+
   defp agents(alice) do
     {:ok, %{"agents" => agents}} = Raw.call(alice, "agents")
     agents
@@ -155,6 +160,48 @@ defmodule KiriHubWeb.EditLiveTest do
     render_hook(view, "undo", %{})
     assert_reply(view, %{error: "read only: the key may no longer write"})
     assert text(alice) == "alpha!\nbeta"
+  end
+
+  test "kiri's fog switches by a click, and the deep fog's changed lines as marks", %{alice: alice} do
+    {view, _} = open([path: "a.txt"], "erin")
+    render_hook(view, "doc", %{})
+    assert_reply(view, %{fog_lines: []})
+
+    view |> element("#switch-fog") |> render_click()
+    assert on?(alice, "fog")
+    view |> element("#switch-fog") |> render_click()
+    refute on?(alice, "fog")
+
+    view |> element("#switch-deepfog") |> render_click()
+    assert on?(alice, "deepfog")
+    wait_until(fn -> render(view) =~ ~s(id="fogbadge") end, 3_000)
+
+    # An agent's edit in the fog: its line comes to the page as a mark.
+    {:ok, _} =
+      Raw.call(alice, "edit", %{path: "a.txt", start: %{line: 1, col: 0}, end: %{line: 1, col: 4}, text: "BETA"})
+
+    assert_push_event(view, "fogmarks", %{lines: [1]}, 5_000)
+
+    # Clearing while a Claude Code session is at work takes a second click.
+    me = String.to_integer(System.pid())
+    {:ok, _} = Raw.call(alice, "agent_state", %{agent_pid: me, agent: "claude", session_id: "s1", state: "working"})
+    session = KiriHub.Kiri.Session.via(Watcher.current())
+    wait_until(fn -> Enum.any?(KiriHub.Kiri.Session.snapshot(session).agents, &(&1["state"] == "working")) end, 3_000)
+
+    assert view |> element("#switch-deepfog") |> render_click() =~ "at work: click again to clear"
+    assert on?(alice, "deepfog")
+    view |> element("#switch-deepfog") |> render_click()
+    refute on?(alice, "deepfog")
+    assert_push_event(view, "fogmarks", %{lines: []}, 5_000)
+  end
+
+  test "a key that may only see cannot turn kiri's switches", %{alice: alice} do
+    on_exit(fn -> KiriHub.Invites.revoke("hana") end)
+    {:ok, viewer} = KiriHub.Invites.create("hana", false)
+    {view, _} = open([path: "a.txt"], nil, viewer)
+    assert render(view) =~ ~r/id="switch-fog"[^>]*disabled/
+    render_click(view, "switch", %{"name" => "fog"})
+    refute on?(alice, "fog")
   end
 
   test "only the files under kiri's directory" do
