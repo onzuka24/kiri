@@ -1,7 +1,7 @@
-// The window's page (#149): connects the LiveView (the token from the URL
-// goes with it), draws the fog map on canvases and the Mermaid diagrams.
-// Files' contents are only ever put in as text; the diagrams come from
-// mermaid.js with securityLevel "strict".
+// The hub's pages (#149, #172): connects the LiveView (the token from the URL
+// goes with it), draws the Mermaid diagrams (the documents' page) and the
+// fog's page. Files' contents are only ever put in as text; the diagrams
+// come from mermaid.js with securityLevel "strict".
 (() => {
   const conf = document.body.dataset;
   const fade = Number(conf.fade);
@@ -14,40 +14,6 @@
     if (text != null) e.textContent = text;
     return e;
   }
-
-  // Each file a column of its lines; a changed line is lit and fades.
-  const maps = new Set();
-  const FogMap = {
-    mounted() { maps.add(this); this.take(); },
-    updated() { this.take(); },
-    destroyed() { maps.delete(this); },
-    take() {
-      const d = this.el.dataset;
-      this.lines = Number(d.lines);
-      this.shape = JSON.parse(d.shape);
-      this.heat = JSON.parse(d.heat);
-      this.skew = Date.now() - Number(d.now);
-      this.draw();
-    },
-    draw() {
-      const cv = this.el, H = cv.height, n = Math.max(this.lines, 1), h = H / n;
-      const now = Date.now() - this.skew;
-      const g = cv.getContext("2d");
-      g.clearRect(0, 0, cv.width, H);
-      g.fillStyle = "#3a4250";
-      this.shape.forEach(([ind, len], i) => {
-        if (len > ind) g.fillRect(ind, i * h, len - ind, Math.max(h - (h >= 3 ? 1 : 0), 1));
-      });
-      for (const [i, t] of this.heat) {
-        const a = 1 - (now - t) / fade;
-        if (a > 0) {
-          g.fillStyle = `rgba(226,230,238,${(0.9 * a).toFixed(3)})`;
-          g.fillRect(0, i * h, cv.width, Math.max(h, 1));
-        }
-      }
-    },
-  };
-  setInterval(() => maps.forEach(m => m.draw()), 500);
 
   // mermaid.js is loaded only when there is a diagram to draw.
   let mermaidP = null, dn = 0;
@@ -241,7 +207,7 @@
 
   const live = new LiveView.LiveSocket("/live", Phoenix.Socket, {
     params: { _csrf_token: csrf, t: token, name },
-    hooks: Object.assign({ FogMap, Mermaid, Copy, FogPanel }, window.kiriHooks || {}),
+    hooks: Object.assign({ Mermaid, Copy, FogPanel }, window.kiriHooks || {}),
   });
   live.connect();
 })();

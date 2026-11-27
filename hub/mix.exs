@@ -26,13 +26,15 @@ defmodule KiriHub.MixProject do
 
   # Few dependencies (#147): each one has its license checked (CLAUDE.md,
   # the steps to verify, 6). LiveView is the window (#149); its tests read
-  # the pages with lazy_html.
+  # the pages with lazy_html. MDEx (comrak) makes the documents' page out of
+  # Markdown (#172), with no raw HTML and no unsafe links.
   defp deps do
     [
       {:phoenix, "~> 1.8.17"},
       {:phoenix_live_view, "~> 1.2"},
       {:jason, "~> 1.2"},
       {:bandit, "~> 1.5"},
+      {:mdex, "~> 0.14.6"},
       {:lazy_html, ">= 0.1.0", only: :test}
     ]
   end

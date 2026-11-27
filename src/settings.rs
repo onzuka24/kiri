@@ -63,12 +63,10 @@ pub struct Settings {
     /// environment (`builtin::highlight::truecolor_default`).
     pub termguicolors: bool,
     /// Switch the input source to 'imeabc' (or run 'imecmd') when Insert
-    /// mode or the command line is left, at start-up and when the terminal
-    /// gets the focus back (#57). kiri only (`silent! set …`); off.
+    /// mode or the command line is left, when Insert mode is entered, at
+    /// start-up and when the terminal gets the focus back (#57). kiri only
+    /// (`silent! set …`); off.
     pub imeauto: bool,
-    /// Entering Insert mode goes back to the input source last used in
-    /// Insert mode (#57). kiri only; off.
-    pub imerestore: bool,
     /// The id of the alphanumeric input source (macOS).
     pub imeabc: String,
     /// A shell command run instead of the macOS API; `%s` in it is the id
@@ -306,7 +304,6 @@ impl Default for Settings {
             signcolumn: "auto".into(),
             termguicolors: crate::builtin::highlight::truecolor_default(),
             imeauto: false,
-            imerestore: false,
             imeabc: "com.apple.keylayout.ABC".into(),
             imecmd: String::new(),
             autoread: true,
@@ -349,7 +346,7 @@ pub const ALL: &[&str] = &[
     "number", "relativenumber", "tabstop", "shiftwidth", "expandtab", "autoindent", "smartindent", "ignorecase", "smartcase", "hlsearch", "incsearch", "wrapscan", "scrolloff", "syntax",
     "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir", "timeout", "timeoutlen", "softtabstop", "smarttab", "list", "listchars", "clipboard",
     "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks", "showagents",
-    "makeprg", "errorformat", "lint", "signcolumn", "termguicolors", "imeauto", "imerestore", "imeabc", "imecmd",
+    "makeprg", "errorformat", "lint", "signcolumn", "termguicolors", "imeauto", "imeabc", "imecmd",
     "autoread", "humor", "fogfocus", "gaslight", "brainfog", "claudelog", "explorerdotfiles", "openprg", "diagramprg", "diagramtext", "imageprotocol",
     "helplang", "ghosttygrid", "gridagents", "lsp", "lspservers",
 ];
@@ -505,7 +502,6 @@ impl Options for Settings {
             "signcolumn" | "scl" => ("signcolumn", Opt::Str(&mut self.signcolumn)),
             "termguicolors" | "tgc" => ("termguicolors", Opt::Bool(&mut self.termguicolors)),
             "imeauto" => ("imeauto", Opt::Bool(&mut self.imeauto)),
-            "imerestore" => ("imerestore", Opt::Bool(&mut self.imerestore)),
             "imeabc" => ("imeabc", Opt::Str(&mut self.imeabc)),
             "imecmd" => ("imecmd", Opt::Str(&mut self.imecmd)),
             "autoread" | "ar" => ("autoread", Opt::Bool(&mut self.autoread)),

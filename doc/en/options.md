@@ -177,6 +177,14 @@ On/off, per window, off. Scrolls together with the other 'scrollbind' windows of
 
 On/off, per window, off. Moves the cursor to the same line in the other 'cursorbind' windows of the tab page.
 
+### `'winfixheight'` `'wfh'`
+
+On/off, per window, off. The window keeps its height when the windows are made equal: after a split, after a window is closed, and with `CTRL-W =`. The input line of `:Ghostty` and the quickfix window have it. Closing a window evens out the windows only in the direction it was in (closing one beside the others leaves the heights as they are).
+
+### `'winfixwidth'` `'wfw'`
+
+On/off, per window, off. As 'winfixheight', for the width.
+
 ### `'diff'`
 
 On/off, per window, off. Diff mode; `:diffthis` sets it. [builtins.md](builtins.md)
@@ -277,11 +285,7 @@ On/off, global, off. kiri only. Directory listings and the tree list the names t
 
 ### `'imeauto'`
 
-On/off, global, off. kiri only. Switches the input source to the alphanumeric one ('imeabc') when Insert mode or the command line is left, and at a few other times. [builtins.md](builtins.md)
-
-### `'imerestore'`
-
-On/off, global, off. kiri only. Entering Insert mode goes back to the input source last used in Insert mode. [builtins.md](builtins.md)
+On/off, global, off. kiri only. Switches the input source to the alphanumeric one ('imeabc') when Insert mode or the command line is left, when Insert mode is entered, and at a few other times. [builtins.md](builtins.md)
 
 ### `'imeabc'`
 

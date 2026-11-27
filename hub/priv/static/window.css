@@ -4,7 +4,9 @@ header { position: sticky; top: 0; background: #1d2128; padding: 8px 12px; borde
 header b { color: #e6e9ef; }
 #fogbadge { padding: 1px 6px; border-radius: 3px; background: #2c313a; }
 #fogbadge.on { background: #8a93a6; color: #15181d; }
-#agents > span { margin-right: 14px; }
+/* One line an agent, under the count. */
+#agents > span { display: block; }
+#agents > .agent { padding-left: 1em; }
 .idle { color: #6b7280; }
 .waiting { color: #15181d; background: #e5c07b; padding: 0 4px; border-radius: 3px; }
 #ghosts div { margin-top: 2px; }
@@ -15,9 +17,6 @@ header b { color: #e6e9ef; }
 #status { color: #e5c07b; }
 #status:empty { display: none; }
 h2 { font-size: 13px; color: #8a93a6; margin: 16px 12px 6px; text-transform: uppercase; letter-spacing: .08em; }
-#map { display: flex; gap: 14px; padding: 0 12px; overflow-x: auto; align-items: flex-start; }
-.col { flex: none; }
-.col div { width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #9aa3b2; }
 canvas { display: block; background: #1a1e24; }
 details { margin: 0 12px 8px; }
 summary { cursor: pointer; color: #e6e9ef; }
@@ -30,6 +29,29 @@ pre { margin: 4px 0; padding: 6px 8px; background: #1a1e24; overflow-x: auto; }
 .diagram .err { color: #e07b7b; white-space: pre-wrap; }
 a { color: #6cb6d9; text-decoration: none; }
 a:hover { text-decoration: underline; }
+
+/* The hub's pages in a row (#172), and the top page's "now". */
+nav.pages { display: inline; margin-right: 10px; }
+nav.pages a, nav.pages b { margin-right: 10px; }
+nav.pages b.here { color: #e5c07b; }
+#now { padding: 8px 12px; border-bottom: 1px solid #2c313a; }
+#now > div { margin: 2px 0; }
+#waiting .waiting, #waiting .notice { margin-left: 8px; }
+#waiting .notice { color: #e5c07b; }
+
+/* The documents' page (#172): Markdown made into HTML by MDEx. */
+.doc { max-width: 52em; padding: 8px 16px 40px; font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif; color: #d4d8de; }
+.doc h1, .doc h2, .doc h3, .doc h4 { color: #e6e9ef; text-transform: none; letter-spacing: 0; margin: 1.2em 0 .4em; font-size: inherit; }
+.doc h1 { font-size: 1.7em; border-bottom: 1px solid #2c313a; }
+.doc h2 { font-size: 1.35em; border-bottom: 1px solid #2c313a; }
+.doc h3 { font-size: 1.15em; }
+.doc code { font: 13px ui-monospace, Menlo, monospace; background: #1d2128; padding: 1px 4px; border-radius: 3px; }
+.doc pre { padding: 8px 10px; border-radius: 4px; }
+.doc pre code { background: none; padding: 0; }
+.doc table { border-collapse: collapse; margin: .6em 0; }
+.doc th, .doc td { border: 1px solid #2c313a; padding: 3px 8px; }
+.doc blockquote { margin: .6em 0; padding: 0 1em; border-left: 3px solid #3a4250; color: #9aa3b2; }
+.doc .diagram { margin: .8em 0; }
 
 /* The editor (#159). */
 header .name { float: right; color: #6b7280; }

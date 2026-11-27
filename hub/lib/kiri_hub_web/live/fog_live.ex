@@ -124,9 +124,8 @@ defmodule KiriHubWeb.FogLive do
   def render(assigns) do
     ~H"""
     <header>
-      <b>kiri hub</b> <span id="cwd">{@cwd}</span>
-      · <a href={"/?" <> URI.encode_query(t: @token)}>window</a>
-      · <a href={"/edit?" <> URI.encode_query(t: @token)}>edit</a>
+      <.nav token={@token} here={:fog} />
+      <span id="cwd" class="idle">{@cwd}</span>
       <div id="fogstat">{fog_stat(@fog, @fog_lines, @since, @now)}</div>
       <div id="status">{status(@state)}</div>
     </header>

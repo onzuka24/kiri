@@ -34,6 +34,7 @@ defmodule KiriHubWeb do
   defp html_helpers do
     quote do
       import Phoenix.HTML
+      import KiriHubWeb.Nav, only: [nav: 1]
 
       alias Phoenix.LiveView.JS
     end

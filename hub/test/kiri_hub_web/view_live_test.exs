@@ -12,7 +12,6 @@ defmodule KiriHubWeb.ViewLiveTest do
   setup do
     dir = tmp_dir!()
     File.write!(Path.join(dir, "a.txt"), "alpha\nbeta\n")
-    File.write!(Path.join(dir, "d.md"), "# d\n\n```mermaid\ngraph TD\n  A-->B\n```\n")
     kiri = start_kiri(dir)
     start_supervised!({Watcher, cwd: dir, state_dir: Path.join(dir, "state/kiri"), every: 100})
     wait_until(fn -> Watcher.current() != nil end, 3_000)
@@ -40,26 +39,39 @@ defmodule KiriHubWeb.ViewLiveTest do
 
   test "edits, saves, the deep fog and the agents come to the page", %{alice: alice} do
     view = open()
-    shows(view, "a.txt")
     shows(view, "alice")
-    assert render(view) =~ "1 agent:"
-    assert render(view) =~ "no changes"
+    html = render(view)
+    assert html =~ "1 agent:"
+    assert html =~ "no changes"
+    # The hub's pages in a row, each with the page's key (#172).
+    assert html =~ ~r{<b class="here">now</b>}
+    for page <- ["/fog", "/doc", "/edit", "/chat"], do: assert(html =~ ~s(href="#{page}?t=#{KiriHub.token()}"))
+    refute html =~ "waiting for you"
 
     edit(alice, "a.txt", 0, 0, 5, "ALPHA")
     shows(view, "+ALPHA")
     html = render(view)
     assert html =~ "-alpha"
-    # Each line of the diff opens the editor at its line (#160); so does the agent's file.
+    # Each line of the diff opens the editor at its line (#160); so does its summary.
     assert html =~ ~r{<a class="add" href="/edit\?t=[^"]*&amp;path=a.txt&amp;line=1">\+ALPHA}
     assert html =~ ~r{<a class="hunk" href="/edit\?t=[^"]*&amp;line=1">@@}
-    assert html =~ ~r{<a href="/edit\?t=[^"]*&amp;path=a.txt">a.txt</a>}
-    # The changed line is lit (its time is in the map's data).
-    assert [_, heat] = Regex.run(~r/data-heat="([^"]*)"/, html)
-    assert heat =~ ~r/\[\[0,\d+\]\]/
+    assert html =~ ~r{<span class="add">\+1</span>\s*<span class="del">−1</span>}
+    # The diff stays closed until the person opens it.
+    refute html =~ ~r{<details id="diff-[^"]*"[^>]*\sopen(=|\s|>)}
+    # The buffer unsaved is a notice of kiri's (#43): it waits for the person.
+    shows(view, "waiting for you")
+    assert render(view) =~ ~r{buffers with changes not written: 1}
 
     # A save moves no version: the page still learns of it.
     {:ok, _} = Raw.call(alice, "save", %{path: "a.txt"})
     shows(view, "no changes")
+    wait_until(fn -> not (render(view) =~ "waiting for you") end, 3_000)
+
+    # A Claude Code session asking to allow something waits for the person (#104).
+    me = String.to_integer(System.pid())
+    {:ok, _} = Raw.call(alice, "agent_state", %{agent_pid: me, agent: "claude", session_id: "s1", state: "permission"})
+    shows(view, "waiting for you")
+    assert render(view) =~ "allow?"
 
     {:ok, _} = Raw.call(alice, "fog", %{enter: true})
     shows(view, ~s(id="fogbadge" class="on"))
@@ -69,7 +81,7 @@ defmodule KiriHubWeb.ViewLiveTest do
     shows(view, ">off</span>")
   end
 
-  test "what ghosts report, and the diagrams of Markdown files", %{kiri: k, alice: alice} do
+  test "what ghosts report", %{kiri: k} do
     view = open()
     ghost = Raw.start!(k.socket)
     {:ok, _} = Raw.call(ghost, "hello", %{name: "g", role: "ghost"})
@@ -80,16 +92,11 @@ defmodule KiriHubWeb.ViewLiveTest do
     assert html =~ "1 found"
     # The text goes in as text.
     assert html =~ "a.txt:2:1 warning: beta &lt;b&gt;is&lt;/b&gt; stale"
-
-    # Reading a file opens it in kiri (in the background): it is a buffer.
-    {:ok, _} = Raw.call(alice, "get_text", %{path: "d.md"})
-    shows(view, "d.md#1")
-    assert render(view) =~ ~s(data-src="graph TD\n  A--&gt;B")
   end
 
   test "three pages, one connection to kiri; the page says when kiri ends", %{kiri: k, alice: alice} do
     views = for _ <- 1..3, do: open()
-    for v <- views, do: shows(v, "a.txt")
+    for v <- views, do: shows(v, "alice")
 
     {:ok, %{"agents" => agents}} = Raw.call(alice, "agents")
     assert [%{"role" => "viewer"}] = Enum.filter(agents, &(&1["name"] == "kiri hub"))

@@ -125,9 +125,9 @@ nnoremap <leader>fq <Cmd>GhosttyGridClose<CR>
 " ---- 4. kiri だけのオプション ----
 " コメントにしてあるのは、既定と違う値の例。
 
-" 挿入モードやコマンド行を抜けたら入力ソースを英数に、挿入モードに入ったら前の入力
-" ソースに戻す（macOS）
-silent! set imeauto imerestore
+" 挿入モードやコマンド行を抜けたときと、挿入モードに入ったときに、入力ソースを英数に
+" する（macOS）
+silent! set imeauto
 " 英数の入力ソースが「U.S.」なら
 " silent! set imeabc=com.apple.keylayout.US
 " 霧の機能のメッセージを素っ気ない言い回しにする

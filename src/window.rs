@@ -145,6 +145,10 @@ pub struct WinOpts {
     pub foldmarker: String,
     /// "0" to "9" cells, or "auto" / "auto:N" (`fold::column_width`).
     pub foldcolumn: String,
+    /// Keep this window's height (width) when windows are made equal
+    /// (#175): the input line of #91 and the quickfix window have it.
+    pub winfixheight: bool,
+    pub winfixwidth: bool,
 }
 
 impl Default for WinOpts {
@@ -161,6 +165,8 @@ impl Default for WinOpts {
             foldnestmax: 20,
             foldmarker: "{{{,}}}".into(),
             foldcolumn: "0".into(),
+            winfixheight: false,
+            winfixwidth: false,
         }
     }
 }
@@ -171,6 +177,7 @@ impl WinOpts {
         matches!(
             name,
             "scrollbind" | "scb" | "cursorbind" | "crb" | "diff" | "foldmethod" | "fdm" | "foldenable" | "fen" | "foldlevel" | "fdl" | "foldignore" | "fdi" | "foldminlines" | "fml" | "foldnestmax" | "fdn" | "foldmarker" | "fmr" | "foldcolumn" | "fdc"
+                | "winfixheight" | "wfh" | "winfixwidth" | "wfw"
         )
     }
 }
@@ -189,6 +196,8 @@ impl Options for WinOpts {
             "foldnestmax" | "fdn" => ("foldnestmax", Opt::Num(&mut self.foldnestmax)),
             "foldmarker" | "fmr" => ("foldmarker", Opt::Str(&mut self.foldmarker)),
             "foldcolumn" | "fdc" => ("foldcolumn", Opt::Str(&mut self.foldcolumn)),
+            "winfixheight" | "wfh" => ("winfixheight", Opt::Bool(&mut self.winfixheight)),
+            "winfixwidth" | "wfw" => ("winfixwidth", Opt::Bool(&mut self.winfixwidth)),
             _ => return None,
         })
     }
@@ -528,35 +537,67 @@ impl Layout {
         }
     }
 
-    /// Make all windows (about) the same size, like `CTRL-W =`.
-    pub fn equalize(&mut self) {
+    /// Make all windows (about) the same size, like `CTRL-W =`, but for the
+    /// windows `fixed` says keep their width (`true`) or height (`false`):
+    /// 'winfixwidth' and 'winfixheight' (#175).
+    pub fn equalize(&mut self, fixed: &dyn Fn(usize, bool) -> bool) {
         let (w, h) = (self.w, self.h);
-        self.equalize_to(w, h, true);
+        self.equalize_to(w, h, true, None, fixed);
     }
 
-    fn equalize_to(&mut self, w: usize, h: usize, right_edge: bool) {
+    /// Whether this frame keeps its size along `v` when windows are made
+    /// equal (Vim's `frame_fixed_width` / `frame_fixed_height`): a window
+    /// that is fixed; of frames lined up along `v`, all of them; of frames
+    /// across it, any of them.
+    fn fixed_along(&self, v: bool, fixed: &dyn Fn(usize, bool) -> bool) -> bool {
+        match &self.node {
+            Node::Leaf(id) => fixed(*id, v),
+            Node::Split { vertical, kids } if *vertical == v => kids.iter().all(|k| k.fixed_along(v, fixed)),
+            Node::Split { kids, .. } => kids.iter().any(|k| k.fixed_along(v, fixed)),
+        }
+    }
+
+    /// `dir`: equalize only along one direction (`true`: the widths), the
+    /// sizes across it kept, as Vim does after closing a window ('eadirection'
+    /// "both": the direction of the frame it was in).
+    fn equalize_to(&mut self, w: usize, h: usize, right_edge: bool, dir: Option<bool>, fixed: &dyn Fn(usize, bool) -> bool) {
         self.w = w;
         self.h = h;
         let Node::Split { vertical, kids } = &mut self.node else { return };
         let v = *vertical;
         let n = kids.len();
+        if dir.is_some_and(|d| d != v) {
+            // Not this direction: each keeps its size along it.
+            for (i, k) in kids.iter_mut().enumerate() {
+                let edge = right_edge && (!v || i == n - 1);
+                let (kw, kh) = if v { (k.w, h) } else { (w, k.h) };
+                k.equalize_to(kw, kh, edge, dir, fixed);
+            }
+            return;
+        }
+        // The fixed frames keep their size; if all are fixed, none is.
+        let mut keep: Vec<bool> = kids.iter().map(|k| k.fixed_along(v, fixed)).collect();
+        if keep.iter().all(|&k| k) {
+            keep = vec![false; n];
+        }
         // Every window lined up in this direction costs one status line
         // (stacked) or separator column (side by side), except that a window
         // at the screen's right edge has no separator. The rest is shared out
         // evenly per window, the first ones getting the remainder (Vim gives
         // `:vsplit` of 80 columns 40 + separator + 39).
-        let weights: Vec<usize> = kids.iter().map(|k| k.count(v)).collect();
+        let weights: Vec<usize> = kids.iter().zip(&keep).map(|(k, &f)| if f { 0 } else { k.count(v) }).collect();
         let overhead: Vec<usize> = weights
             .iter()
             .enumerate()
-            .map(|(i, &c)| if v && right_edge && i == n - 1 { c - 1 } else { c })
+            .map(|(i, &c)| if v && right_edge && i == n - 1 { c.saturating_sub(1) } else { c })
             .collect();
         let total = if v { w } else { h };
-        let content = total.saturating_sub(overhead.iter().sum());
-        let wsum: usize = weights.iter().sum();
+        let kept: usize = kids.iter().zip(&keep).filter(|(_, &f)| f).map(|(k, _)| k.along(v)).sum();
+        let content = total.saturating_sub(kept + overhead.iter().sum::<usize>());
+        let wsum: usize = weights.iter().sum::<usize>().max(1);
         let mut sizes: Vec<usize> = weights.iter().map(|&c| content * c / wsum).collect();
         let mut rest = content - sizes.iter().sum::<usize>();
-        for s in sizes.iter_mut() {
+        for (s, _) in sizes.iter_mut().zip(&keep).filter(|(_, &f)| !f) {
             if rest == 0 {
                 break;
             }
@@ -564,19 +605,20 @@ impl Layout {
             rest -= 1;
         }
         for (i, k) in kids.iter_mut().enumerate() {
-            let s = sizes[i] + overhead[i];
+            let s = if keep[i] { k.along(v) } else { sizes[i] + overhead[i] };
             let edge = right_edge && (!v || i == n - 1);
             if v {
-                k.equalize_to(s, h, edge);
+                k.equalize_to(s, h, edge, dir, fixed);
             } else {
-                k.equalize_to(w, s, edge);
+                k.equalize_to(w, s, edge, dir, fixed);
             }
         }
     }
 
     /// Split window `target`, adding window `new` after (below / right of) it
-    /// or before it. All windows are then made equal (Vim's 'equalalways').
-    pub fn split(&mut self, target: usize, new: usize, vertical: bool, after: bool) -> Result<(), String> {
+    /// or before it. All windows are then made equal (Vim's 'equalalways'),
+    /// but for the `fixed` ones.
+    pub fn split(&mut self, target: usize, new: usize, vertical: bool, after: bool, fixed: &dyn Fn(usize, bool) -> bool) -> Result<(), String> {
         let path = self.path(target).ok_or("E957: Invalid window number")?;
         let mut next = self.clone();
         let leaf = Layout::new(new, 0, 0);
@@ -603,7 +645,7 @@ impl Layout {
         if mw > self.w || mh > self.h {
             return Err("E36: Not enough room".into());
         }
-        next.equalize();
+        next.equalize(fixed);
         *self = next;
         Ok(())
     }
@@ -638,13 +680,18 @@ impl Layout {
         Ok(())
     }
 
-    /// Remove window `id` (never the last one) and equalize.
-    pub fn remove(&mut self, id: usize) {
+    /// Remove window `id` (never the last one) and equalize the windows in
+    /// the direction of the frame it was in, the sizes across it kept (Vim:
+    /// closing a window beside the others evens out the widths only), but for
+    /// the `fixed` ones (#175).
+    pub fn remove(&mut self, id: usize, fixed: &dyn Fn(usize, bool) -> bool) {
         let Some(path) = self.path(id) else { return };
         let Some((&last, parent)) = path.split_last() else { return };
         let p = self.at_mut(parent);
+        let mut dir = None;
         let only = match &mut p.node {
-            Node::Split { kids, .. } => {
+            Node::Split { kids, vertical } => {
+                dir = Some(*vertical);
                 kids.remove(last);
                 if kids.len() == 1 {
                     kids.pop()
@@ -658,7 +705,8 @@ impl Layout {
             p.node = only.node;
         }
         self.normalize();
-        self.equalize();
+        let (w, h) = (self.w, self.h);
+        self.equalize_to(w, h, true, dir, fixed);
     }
 
     /// Merge a split into its parent when both go the same direction.
@@ -723,6 +771,12 @@ impl Layout {
             }
         }
     }
+}
+
+/// Which of `wins` keep their width (`true`) or height (`false`) when
+/// windows are made equal: 'winfixwidth', 'winfixheight' (#175).
+pub fn fixed_sizes(wins: &[Window]) -> impl Fn(usize, bool) -> bool + '_ {
+    move |id, vertical| wins.iter().find(|w| w.id == id).is_some_and(|w| if vertical { w.opt.winfixwidth } else { w.opt.winfixheight })
 }
 
 /// Whether the signs of buffer `b` are drawn ('signcolumn').
@@ -928,7 +982,7 @@ impl Editor {
         }
         let after = if vertical { self.set.splitright } else { self.set.splitbelow };
         let id = self.next_win;
-        self.layout.split(self.win, id, vertical, after)?;
+        self.layout.split(self.win, id, vertical, after, &fixed_sizes(&self.wins))?;
         self.next_win += 1;
         self.save_view();
         let cur = &self.wins[self.win_idx(self.win)];
@@ -967,7 +1021,7 @@ impl Editor {
         self.save_view();
         let order = self.layout.ids();
         let pos = order.iter().position(|&i| i == id).unwrap_or(0);
-        self.layout.remove(id);
+        self.layout.remove(id, &fixed_sizes(&self.wins));
         let i = self.win_idx(id);
         self.wins.remove(i);
         if self.prev_win == Some(id) {
@@ -1238,7 +1292,7 @@ impl Editor {
                 }
             }
             '=' => {
-                self.layout.equalize();
+                self.layout.equalize(&fixed_sizes(&self.wins));
                 self.sync_layout();
             }
             '+' | '-' => {
@@ -1267,15 +1321,58 @@ mod tests {
         l.rects().into_iter().map(|(id, r)| (id, r.x, r.y, r.text_w(), r.text_h())).collect()
     }
 
+    // No window keeps its size.
+    const NONE: fn(usize, bool) -> bool = |_, _| false;
+
+    /// Closing a window evens out only its direction, and the fixed ones keep
+    /// their size (#175). The sizes are Neovim 0.12's (80 x 24, `nvim_ui_attach`).
+    #[test]
+    fn close_and_equalize_as_neovim() {
+        let heights = |l: &Layout| sizes(l).iter().map(|s| s.4).collect::<Vec<_>>();
+        // `topleft 3split` over the main window (23 rows of windows + the command line).
+        let top = |l: &mut Layout| {
+            *l = Layout::new(2, 80, 23);
+            l.split_edge(1, false, false, 4).unwrap();
+        };
+        let mut l = Layout::new(1, 80, 23);
+        // A tree on the left of everything, closed: the heights stay (3, 18).
+        top(&mut l);
+        l.split_edge(3, true, false, 31).unwrap();
+        l.remove(3, &NONE);
+        assert_eq!(heights(&l), vec![3, 18]);
+        assert_eq!(sizes(&l).iter().map(|s| s.3).collect::<Vec<_>>(), vec![80, 80]);
+        // A window below split and closed: the heights are evened out. Neovim
+        // gives the row left over to the current window (10, 11); kiri, as
+        // everywhere, to the first (11, 10).
+        top(&mut l);
+        l.split(2, 3, false, true, &NONE).unwrap();
+        l.remove(3, &NONE);
+        assert_eq!(heights(&l), vec![11, 10]);
+        // 'winfixheight' on the top one: 3 through split, close and CTRL-W =.
+        let fix = |id: usize, v: bool| id == 1 && !v;
+        top(&mut l);
+        l.split(2, 3, false, true, &fix).unwrap();
+        assert_eq!(heights(&l), vec![3, 9, 8]);
+        l.equalize(&fix);
+        assert_eq!(heights(&l), vec![3, 9, 8]);
+        l.remove(3, &fix);
+        assert_eq!(heights(&l), vec![3, 18]);
+        // Without it, CTRL-W = takes it too.
+        top(&mut l);
+        l.split(2, 3, false, true, &NONE).unwrap();
+        l.equalize(&NONE);
+        assert_eq!(heights(&l), vec![7, 7, 6]);
+    }
+
     #[test]
     fn split_sizes_match_vim() {
         // 80x24 terminal: 23 rows above the command line.
         let mut l = Layout::new(1, 80, 23);
-        l.split(1, 2, true, false).unwrap();
+        l.split(1, 2, true, false, &NONE).unwrap();
         // `:vsplit`: 40 columns + separator on the left, 39 on the right.
         assert_eq!(sizes(&l), vec![(2, 0, 0, 40, 22), (1, 41, 0, 39, 22)]);
         let mut l = Layout::new(1, 80, 23);
-        l.split(1, 2, false, false).unwrap();
+        l.split(1, 2, false, false, &NONE).unwrap();
         // `:split`: 11 + status, 10 + status.
         assert_eq!(sizes(&l), vec![(2, 0, 0, 80, 11), (1, 0, 12, 80, 10)]);
     }
@@ -1283,23 +1380,23 @@ mod tests {
     #[test]
     fn nested_split_and_remove() {
         let mut l = Layout::new(1, 80, 23);
-        l.split(1, 2, true, true).unwrap(); // 1 | 2
-        l.split(2, 3, false, true).unwrap(); // 1 | (2 / 3)
+        l.split(1, 2, true, true, &NONE).unwrap(); // 1 | 2
+        l.split(2, 3, false, true, &NONE).unwrap(); // 1 | (2 / 3)
         assert_eq!(l.ids(), vec![1, 2, 3]);
         let r = l.rects();
         assert_eq!((r[1].1.x, r[1].1.y), (41, 0));
         assert_eq!((r[2].1.x, r[2].1.y), (41, 12));
-        l.remove(2); // back to 1 | 3, flattened
+        l.remove(2, &NONE); // back to 1 | 3, flattened
         assert_eq!(sizes(&l), vec![(1, 0, 0, 40, 22), (3, 41, 0, 39, 22)]);
-        l.remove(3);
+        l.remove(3, &NONE);
         assert_eq!(sizes(&l), vec![(1, 0, 0, 80, 22)]);
     }
 
     #[test]
     fn same_direction_splits_are_flat() {
         let mut l = Layout::new(1, 80, 23);
-        l.split(1, 2, false, true).unwrap();
-        l.split(2, 3, false, true).unwrap();
+        l.split(1, 2, false, true, &NONE).unwrap();
+        l.split(2, 3, false, true, &NONE).unwrap();
         // Three stacked windows: 20 text rows shared 7/7/6.
         assert_eq!(sizes(&l).iter().map(|s| s.4).collect::<Vec<_>>(), vec![7, 7, 6]);
     }
@@ -1307,20 +1404,45 @@ mod tests {
     #[test]
     fn not_enough_room() {
         let mut l = Layout::new(1, 80, 5);
-        l.split(1, 2, false, true).unwrap();
-        assert!(l.split(2, 3, false, true).is_err());
+        l.split(1, 2, false, true, &NONE).unwrap();
+        assert!(l.split(2, 3, false, true, &NONE).is_err());
         assert_eq!(l.ids(), vec![1, 2]);
     }
 
     #[test]
     fn set_win_size_takes_from_next_then_previous() {
         let mut l = Layout::new(1, 80, 23);
-        l.split(1, 2, false, true).unwrap();
-        l.split(2, 3, false, true).unwrap(); // frames 8, 8, 7
+        l.split(1, 2, false, true, &NONE).unwrap();
+        l.split(2, 3, false, true, &NONE).unwrap(); // frames 8, 8, 7
         l.set_win_size(2, false, 12);
         assert_eq!(sizes(&l).iter().map(|s| s.4).collect::<Vec<_>>(), vec![7, 11, 2]);
         l.set_win_size(3, false, 100); // as much as the others allow
         assert_eq!(sizes(&l).iter().map(|s| s.4).collect::<Vec<_>>(), vec![1, 1, 18]);
+    }
+
+    /// The input line of `:Ghostty` keeps its 3 rows when the tree is opened
+    /// and closed, a window is closed, or CTRL-W = (#175).
+    #[cfg(all(feature = "ghostty", feature = "explorer"))]
+    #[test]
+    fn input_line_keeps_its_height() {
+        let mut e = Editor::new();
+        e.resize(80, 24);
+        crate::builtin::inputline::open(&mut e, crate::builtin::inputline::Owner::Ghostty).unwrap();
+        let line = e.win;
+        let h = |e: &Editor| e.win_rect(line).text_h();
+        let three = h(&e);
+        e.exec_ex("wincmd j").unwrap();
+        e.exec_ex("Lexplore").unwrap();
+        e.exec_ex("close").unwrap();
+        assert_eq!(h(&e), three);
+        e.exec_ex("split").unwrap();
+        assert_eq!(h(&e), three);
+        e.exec_ex("close").unwrap();
+        assert_eq!(h(&e), three);
+        e.exec_ex("split").unwrap();
+        e.exec_ex("wincmd =").unwrap();
+        assert_eq!(h(&e), three);
+        assert!(e.wins.iter().find(|w| w.id == line).unwrap().opt.winfixheight);
     }
 
     fn ed(text: &str) -> Editor {
@@ -1521,7 +1643,7 @@ mod tests {
     #[test]
     fn terminal_resize_adjusts_last() {
         let mut l = Layout::new(1, 80, 23);
-        l.split(1, 2, true, true).unwrap();
+        l.split(1, 2, true, true, &NONE).unwrap();
         l.resize(100, 23);
         assert_eq!(sizes(&l), vec![(1, 0, 0, 40, 22), (2, 41, 0, 59, 22)]);
     }

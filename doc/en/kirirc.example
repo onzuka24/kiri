@@ -129,8 +129,8 @@ nnoremap <leader>fq <Cmd>GhosttyGridClose<CR>
 " The commented ones are examples of values other than the default.
 
 " Switch the input source to ABC when leaving Insert mode or the command line, and
-" back to the one used before when entering Insert mode (macOS)
-silent! set imeauto imerestore
+" when entering Insert mode (macOS)
+silent! set imeauto
 " When the ABC input source is "U.S."
 " silent! set imeabc=com.apple.keylayout.US
 " Plain wording for the fog features' messages

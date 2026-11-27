@@ -306,6 +306,8 @@ cast_room = Member("room", "cast", "--cast", cast, "--topic", "配役のお題")
 until(lambda: os.path.exists(ROOM2) and ("イチ", "イチです。") in room(ROOM2).messages)
 check("cast: both joined", until(lambda: {"イチ", "ニイ"} <= set(names())) is True, True)
 check("cast: one speaks", room(ROOM2).messages, [("イチ", "イチです。")])
+# ニイ asks its Claude once it has read イチ's message: wait for that call too.
+until(lambda: {"イチ", "ニイ"} <= {c["name"] for c in calls()})
 check("cast: each its model", {c["name"]: arg(c, "--model") for c in calls() if c["name"] in ("イチ", "ニイ")},
       {"イチ": "sonnet", "ニイ": "haiku"})
 check("cast: each its persona", "一番手。" in (arg(calls("イチ")[0], "--system-prompt") or "")

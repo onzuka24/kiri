@@ -173,7 +173,7 @@ nmap <leader>ft <Plug>(kiri-grid-shell)
 - **Ex コマンド**: `:w :q :wq :x :wa :qa :e :e! :enew :bn :bp :b N :bd :ls :s :& :g :v :d :y :j :> :< :t :m :sort :norm :r :r !cmd :!cmd :{範囲}!filter :set :noh :reg :marks :delmarks :jumps :clearjumps :changes :cd :pwd :sav :up :f :undo :redo :earlier :later :map 系 :let mapleader :silent :source :setlocal :setglobal :autocmd :augroup :tabnew :tabclose などのタブページのコマンド`。`:filetype`、`:syntax on` / `off` は、Neovim と共有する kirirc のために受け付ける（ファイルタイプは常にファイル名から決める）。`:normal!` はマッピングを使わない。外部の整形ツールのためのコマンドは持たず、フィルタで通す（Terraform なら `:%!terraform fmt -`）。範囲は `% . $ N 'x '<,'> /pat/ ±N`
 - **正規表現**: Vim の magic 構文（`\(\)` `\|` `\+` `\?` `\{n,m}` `\{-}` `\<\>` `\s\d\w\a\l\u\x` `\%(\)` `\c\C`）を Rust の regex に変換して実行する。`\v` を付けると、以降を Rust の構文として扱う。`&` / `\1` / `\r` による置換に対応。`ignorecase` / `smartcase`
 - **日本語**: 全角文字の表示幅、ひらがな・カタカナ・漢字の切れ目で止まる単語移動（`w` `b` `e` `iw`）、全角空白（U+3000）の強調（背景を緑にする。`ideographicspace` オプションで、既定でオン。`:set noideographicspace` で消せる）
-- **入力ソースの自動切り替え**（macOS）: im-select やプラグインの代わり。`imeauto`（kiri だけのオプション、既定はオフ）を入れると、挿入モードやコマンド行（`:` `/`）からノーマル・ビジュアルモードに戻ったとき、起動したとき、端末にフォーカスが戻ったときに、入力ソースを英数（`imeabc`、既定は `com.apple.keylayout.ABC`。「U.S.」を使っているなら `com.apple.keylayout.US`）に切り替える。macOS の入力ソースの API を直接呼ぶ（最初に使ったときに読み込むので、オフなら起動に何も足さない）。`imerestore`（既定はオフ）を入れると、挿入モードに入ったとき、前に挿入モードで使っていた入力ソースに戻す。ただし、日本語の入力ソースは API で選んでもメニューバーの表示しか変わらないことがあり、確実ではない。`imecmd` に外部のコマンドを書くと、API の代わりにそれをシェルで実行する（別のスレッドで動くので、打鍵を待たせない。`%s` は切り替える先の入力ソースの名前）。例: `silent! set imeauto imerestore imecmd=macism\ %s`。macOS 以外では `imecmd` があるときだけ動く。ノーマルモードで打った全角の英字（`ｊ` など）は、Neovim と同じく半角のキーとしては扱わない（使いたいときは `nnoremap ｊ j` のように書く）
+- **入力ソースの自動切り替え**（macOS）: im-select やプラグインの代わり。`imeauto`（kiri だけのオプション、既定はオフ）を入れると、挿入モードやコマンド行（`:` `/`）からノーマル・ビジュアルモードに戻ったとき、挿入モードに入ったとき（挿入モードはいつも英数で始まる）、起動したとき、端末にフォーカスが戻ったときに、入力ソースを英数（`imeabc`、既定は `com.apple.keylayout.ABC`。「U.S.」を使っているなら `com.apple.keylayout.US`）に切り替える。macOS の入力ソースの API を直接呼ぶ（最初に使ったときに読み込むので、オフなら起動に何も足さない）。`imecmd` に外部のコマンドを書くと、API の代わりにそれをシェルで実行する（別のスレッドで動くので、打鍵を待たせない。`%s` は切り替える先の入力ソースの名前）。例: `silent! set imeauto imecmd=macism\ %s`。macOS 以外では `imecmd` があるときだけ動く。ノーマルモードで打った全角の英字（`ｊ` など）は、Neovim と同じく半角のキーとしては扱わない（使いたいときは `nnoremap ｊ j` のように書く）
 - **ファイル**: 改行コード（LF / CRLF）を保持、末尾の改行の扱いは Vim と同じ（空のファイルと「空行 1 行」を区別する）、`:set fileformat=unix` / `dos` で変えられる、一時ファイルに書いてから rename する保存（シンボリックリンクの先と権限を保つ）、不正な UTF-8 は置換文字に変えて読み込む
 - **外で変わったファイル（gaslight）**: エージェントや `git checkout`、別のエディタが開いているファイルを変えたら知らせる。読んだとき・書いたときのファイルの時刻と大きさを覚えておき、バッファに切り替えたとき、端末にフォーカスが戻ったとき、`:checktime` のときに 1 回だけ調べる。変わっていて、バッファに変更がなければ読み直し（`autoread`、既定でオン。読み直しは `u` で戻せる）、そうでなければ Vim と同じ W11 / W12 / W13 の警告を出す。中身が同じなら（`touch` だけなら）黙っている。外で変わったファイルに `:w` で上書きするときは、Vim と同じく `(y/n)` で聞く（画面がないときはエラーにし、`:w!` で書ける）。`:Gaslight` は、読んだときの中身と今のファイルの差分と、ファイルと保存していない変更の差分を、それぞれ新しいタブページの差分モードで見せる。自動で調べるのは `gaslight`（kiri だけのオプション、既定でオン）で切れる。kiri のメッセージは `humor`（kiri だけ、既定でオン）で遊び心のある言い回しになり、切ると素っ気ない言い回しになる（Vim の警告の文はどちらでも変わらない）
 - **配色（`:colorscheme` / `:highlight`）**: 画面の色はすべて、Vim と同じ名前の強調グループ（`Normal` `Comment` `String` `Statement` `Type` `LineNr` `CursorLine` `StatusLine` `Search` `Visual` `NonText` `Whitespace` `DiffAdd` など）と、kiri だけのグループ（`KiriFog` 深い霧と `:Fog`、`KiriIdeographicSpace` 全角空白、`KiriMark` マーク、`KiriSignError` `KiriSignWarning` `KiriSignInfo` サイン、`KiriMarked` 一覧の印、`KiriModeNormal` などステータス行のモード、`KiriAgentsWaiting` 人を待っている Claude Code の数）から取る。`:highlight {グループ} ctermfg= ctermbg= cterm= guifg= guibg= gui=`（`bold` `italic` `underline` `undercurl` `reverse` `standout` `strikethrough` `NONE`）、`:highlight {グループ}` で今の値を見る、`:highlight` で一覧、`:highlight clear [グループ]`、`:highlight[!] [default] link {グループ} {先}`。動きとエラーは Neovim と同じ。配色は組み込みの `default`（kiri のいつもの色）と `desert`（Neovim の desert と同じ色）で、`:colorscheme desert` で切り替え、`:colorscheme` で今の名前を見る。配色のファイル（Vim script / Lua）は読まない。`termguicolors` を入れると `gui` の色を 24 ビットの色で、切ると `cterm` の色（256 色の番号）で描く。既定は環境変数で決め、`COLORTERM` が `truecolor` / `24bit` ならオン、ターミナル.app ならオフ（端末には問い合わせない）。片方の色しかないグループはそちらで描き、`gui` の色しかないときは 256 色のうち最も近い色にする
@@ -191,7 +191,7 @@ nmap <leader>ft <Plug>(kiri-grid-shell)
 - **Claude Code の IDE 連携（`:ClaudeCode`、feature `claude`）**: claudecode.nvim の代わり。`--features claude` でビルドした kiri だけ。`:ClaudeCode` で `127.0.0.1` の空いているポートに WebSocket のサーバーを立て（WebSocket は自前で書いていて、crate は増えない）、自分だけが読めるロックファイル `~/.claude/ide/{ポート}.lock`（接続のときに確かめる鍵が入る）を書く。別の端末で動かした Claude Code から `/ide` でつなぐ（`:Claude` で起動したものは最初からつながる）。もう一度打つか kiri を終えると止まり、ロックファイルを消す。`:ClaudeCodeAdd {ファイル} [始め [終わり]]`、`:[範囲]ClaudeCodeSend`、`<Plug>(kiri-claude-send)`（ノーマルモードはカーソルの行、ビジュアルモードは選んだ行。既定のキーはない。[サンプル](doc/ja/kirirc.example)では `<leader>e`）で、ファイルや行を Claude に渡す。渡すのは本文ではなく `@src/editor.rs#L512-540` のような参照で、ファイルのないバッファからは渡さず、空行だけなら何も渡さない。Claude は kiri でファイルを開き、今の選択と開いているファイルを読み、保存でき、kiri は選択やカーソルが動くたびに Claude に知らせる。Claude が変更を提案すると、新しいタブページにファイルと提案を左右に並べた差分モードで開く。提案の側を書き換えてもよく、`:ClaudeCodeDiffAccept` で受け入れると Claude がファイルに書き、`:ClaudeCodeDiffDeny` かタブページを閉じると断る。Claude が kiri を道具として使う MCP のブリッジ（下の「[AI のエージェントから使う（MCP）](#ai-のエージェントから使うmcp)」）とは向きが逆で、両方を一緒に使える。詳しくは `:help :ClaudeCode`
 - **言語サーバー（`'lsp'`、feature `lsp`）**: `--features lsp` でビルドした kiri だけ。kirirc に `silent! set lsp` と書くと（kiri だけのオプション、既定はオフ）、`'lspservers'`（既定は `rust:rust-analyzer`）にサーバーのあるファイルタイプのファイルを開いたときに、そのサーバーをプロジェクト（`.git` のあるディレクトリ）ごとに起動する。サーバーは保存していない変更も含めた今の中身を見る。問題はサインの列に `E` `W` `I` `H` で出て、カーソルの行のものはメッセージの行に出る。キーは Neovim 0.12 と同じで、`<C-]>`（ヘルプの外）で定義、`grt` で型の定義、`gri` で実装へ移り（いくつもあれば quickfix）、`grr` で参照を quickfix に入れ、`]d` `[d` `]D` `[D` で診断へ移る。`K` は型と説明をポップアップに出し、`grn` はシンボル（変数、関数、型など）の名前を使っている所すべてで変え（シンボルの名前の変更。開いていないファイルも裏で開いて、ファイルごとに Undo の 1 手順）、`gra` はコードアクションをポップアップから選ばせ、`gO` はファイルのシンボルを絞り込めるポップアップに並べる。画面では答えを待たずに打ち続けられる。`:lsp` で動いているサーバーを見て、`:lsp enable|disable|stop|restart` で切り替える。まだないのは、入力中の補完と整形。詳しくは `:help :lsp`
 
-`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace deepfog showmarks showagents makeprg errorformat lint signcolumn termguicolors imeauto imerestore imeabc imecmd autoread humor fogfocus gaslight brainfog claudelog explorerdotfiles diagramprg diagramtext openprg imageprotocol lsp lspservers scrollbind cursorbind diff foldmethod foldenable foldlevel foldignore foldminlines foldnestmax foldmarker foldcolumn`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` `deepfog` `showmarks` `showagents` `lint` `imeauto` `imerestore` `imeabc` `imecmd` `humor` `fogfocus` `gaslight` `brainfog` `claudelog` `diagramprg` `diagramtext` `openprg` `imageprotocol` `lsp` `lspservers` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` のように書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
+`:set` で変えられる項目: `number relativenumber tabstop shiftwidth expandtab autoindent smartindent ignorecase smartcase hlsearch incsearch wrapscan scrolloff syntax cursorline splitbelow splitright startofline wrap textwidth undofile undodir timeout timeoutlen softtabstop smarttab list listchars fileformat clipboard filetype commentstring ideographicspace deepfog showmarks showagents makeprg errorformat lint signcolumn termguicolors imeauto imeabc imecmd autoread humor fogfocus gaslight brainfog claudelog explorerdotfiles diagramprg diagramtext openprg imageprotocol lsp lspservers scrollbind cursorbind diff foldmethod foldenable foldlevel foldignore foldminlines foldnestmax foldmarker foldcolumn`（`belloff` と `mouse` は受け付けるだけ。`ideographicspace` `deepfog` `showmarks` `showagents` `lint` `imeauto` `imeabc` `imecmd` `humor` `fogfocus` `gaslight` `brainfog` `claudelog` `diagramprg` `diagramtext` `openprg` `imageprotocol` `lsp` `lspservers` は kiri だけのオプションなので、Neovim と共有する kirirc では `silent! set noideographicspace` のように書く）。値の中の空白は `\ ` と書く（`commentstring=--\ %s`）。既定値は Neovim 寄りです（`number`、`expandtab`、`sw=4`、`ignorecase smartcase`、`scrolloff=3`、`J` で空白を 1 つだけ入れる、`nostartofline` で `G` や `dd` の後も列を保つ）。
 
 ## Vim との互換性の検証
 
@@ -389,15 +389,13 @@ python3 plugin/kiri_fog_pr.py sync                     # マージの後、作�
 cd hub && mix deps.get && mix phx.server
 ```
 
-`hub/` かその上（`KIRI_HUB_DIR` があればそこ）で動いているセッションにつなぎます（kiri の中から起動したときは、その kiri）。起動すると窓の URL を 1 行出すので、それを開きます。窓に出るもの:
+`hub/` かその上（`KIRI_HUB_DIR` があればそこ）で動いているセッションにつなぎます（kiri の中から起動したときは、その kiri）。起動すると窓の URL を 1 行出すので、それを開きます。どのページにも、上に同じ並びのリンク（now、fog、docs、files、chat）があります（#172）。
 
-- **霧の地図**: セッションのファイルを 1 つずつ縦の列にして、行を細い線で描きます。変わった行は濃い霧に覆われ、30 秒かけて晴れていきます。誰が変えたかは出しません（#49）
-- **差分**: ファイルごとに、最後に保存してからの変更を unified 形式で出します（`:Gaslight` と同じ見方）
-- 上の欄に、深い霧（deep fog）の有無と、その中で変わったファイル、つながっているエージェント（名前、最後に触ったファイル、黙っている秒数）、ゴースト（下）ごとの今の報告を出します。窓自身は `viewer` として名乗るので、エージェントの数には入りません
-- Markdown の ```` ```mermaid ```` のブロックと `.mmd` のファイルは、図にして描きます。mermaid.js は、描く図があるときにだけ CDN から（版は固定）読みます。`KIRI_HUB_MERMAID` に手元の `mermaid.min.js` のパスを入れると、そちらを使います
+- **今の様子**（`/`）: 人を待っているもの（許可を待つ Claude Code、返事を待つ Claude Code、保存していないバッファ、外で変わったファイル）を先頭に、深い霧（deep fog）の有無とその中で変わったファイル、つながっているエージェント（名前、最後に触ったファイル、黙っている秒数）、ゴースト（下）ごとの今の報告を出します。その下に、最後に保存してから変わったファイルを、足した行と消した行の数と一緒に並べます（開くと unified 形式の差分。`:Gaslight` と同じ見方）。窓自身は `viewer` として名乗るので、エージェントの数には入りません
+- **文書**（`/doc`）: Markdown をハブで HTML にして見せます（生の HTML は描かず、`javascript:` などのリンクは外します）。```` ```mermaid ```` のブロックと `.mmd` のファイルは、その場所に図として描きます。中身は kiri のバッファのもので、保存していなくても編集についていきます。文書の中のリンクは、ほかの文書ならこのページ、ほかのファイルなら編集のページで開きます。mermaid.js は、描く図があるときにだけ CDN から（版は固定）読みます。`KIRI_HUB_MERMAID` に手元の `mermaid.min.js` のパスを入れると、そちらを使います。文書の中の画像は、まだ出しません
 - 起動のたびに作る合言葉（token）が URL に入っていて、それがない要求と、Host が `127.0.0.1` / `localhost` でない要求には答えません（ファイルの中身を流すため）。ほかのマシンの人には、その人だけの鍵を渡し、`ssh -L` で見てもらいます（#154。やり方は [hub/README.md](hub/README.md) の「ほかのマシンから見る」）
 
-窓をいくつ開いても、kiri への接続は 1 本で、変わったバッファを読み直して差分を取るのも 1 回です（1 秒に 10 回まで。差分はハブの側で取ります）。見ている間も、エージェントの RPC はほとんど遅くなりません。2026-11-24 に前の窓（`tools/kiri_view.py`）で、画面つきの kiri への `edit` の往復を測ると、中央値で窓なし 124µs、窓あり 150µs でした。増えた分は、変更を知らせる相手がいるときに kiri が `changed` を作る費用で、何もしない購読者 1 つでも同じだけ増えます（145µs）。窓の上の `fog` から、セッション全体を霧の地図にした霧のページ（`/fog`、#173。[hub/README.md](hub/README.md) の「霧のページ」）を開けます。ページの分け方（#172）は、これから作ります。
+窓をいくつ開いても、kiri への接続は 1 本で、変わったバッファを読み直して差分を取るのも 1 回です（1 秒に 10 回まで。差分はハブの側で取ります）。見ている間も、エージェントの RPC はほとんど遅くなりません。2026-11-24 に前の窓（`tools/kiri_view.py`）で、画面つきの kiri への `edit` の往復を測ると、中央値で窓なし 124µs、窓あり 150µs でした。増えた分は、変更を知らせる相手がいるときに kiri が `changed` を作る費用で、何もしない購読者 1 つでも同じだけ増えます（145µs）。上の `fog` から、セッション全体を霧の地図にした霧のページ（`/fog`、#173。[hub/README.md](hub/README.md) の「霧のページ」）を開けます。
 
 **ブラウザから編集する**（#146、#159）: Vim を使わない人も、窓から開く編集のページ（`/edit`）で、よく知られたキーとマウスで同じバッファに手を入れられます。編集の部品は CodeMirror 6 で、初めて使う前に `cd hub && mix setup`（Node.js が要ります。CodeMirror を npm から取ってきて 1 つのファイルにまとめます）を打ちます。
 
@@ -442,6 +440,22 @@ python3 tools/kiri_chat.py join 雑談 --name ミオ --persona "聞き上手"   
 - ブラウザでは、ハブ（[hub/](hub/README.md)）の `/chat` で、吹き出しと「入力中」の表示で見られ、下の欄から話しかけられます（#165）
 - 止まるのは、`--budget`（1 人あたりのドル、既定は 0.5）、`--max-messages`、去ると答えたとき、`/close` だけの段落、kiri が終わったとき。部屋のファイルは残り、同じ部屋に入り直すと続きから話します
 - 配役のファイルは `## 名前` の節ごとに 1 人で、`model: sonnet` の行でその人のモデルを変えます。例は [tools/chat/](tools/chat/)
+
+#### 人狼
+
+[tools/kiri_wolf.py](tools/kiri_wolf.py) は、同じ部屋の仕組みの上で AI どうしが人狼をするゲームです（#164）。ゲームを進めるゲームマスター（GM）はこのプログラムで、LLM ではありません。役職を配り（人狼・占い師・村人）、夜（人狼が襲う相手と占い師が占う相手を選ぶ）→ 朝（犠牲者）→ 昼の話し合い → 投票 → 処刑を、どちらかが勝つまで繰り返します。
+
+```sh
+python3 tools/kiri_wolf.py 村 --cast tools/chat/wolf.md                 # AI の 5 人で
+python3 tools/kiri_wolf.py 村 --cast tools/chat/wolf.md --human ヒト    # 人も 1 人のプレイヤーとして
+```
+
+- 部屋は `.kiri/chat/<ゲーム>/` の下に、昼の部屋（`day.md`）、人狼の部屋（`wolves.md`）、GM の記録（`gm.md`。役職と夜の行動をすべて書く、見物する人のためのもの）、人のプレイヤーの部屋（`<名前>.md`）があります
+- **秘密はプログラムが守ります**: 各プレイヤーの `claude -p` に渡すのは、本人の役職、昼の部屋、本人が知ってよいこと（人狼なら仲間と人狼の部屋、占い師なら自分の占いの結果）だけで、道具は渡しません
+- 昼の話し合いは `chat` の参加者と同じ（話したいときに、人らしい間で）で、`--talk` の数の発言（既定は生きている人数の 2 倍）か `--day-seconds` で終わります。夜の行動と投票は、決まった形の答えで聞きます
+- 人が加わるときは、昼の部屋で話し、投票は昼の部屋に `/vote 名前` の段落で、夜の行動は自分の部屋に `/kill 名前`（人狼）や `/see 名前`（占い師）で書きます。占いの結果も自分の部屋に届きます
+- ブラウザでは、ハブの `/game?name=<ゲーム>`（`/chat` の一覧からも行けます）で、部屋を横に並べ、プレイヤーの役職・生死・入力中と一緒に見られます（見物する人のためのページで、秘密もすべて出ます）
+- ゲーム全体で `--budget`（ドル、既定は 3）を使い切ると止まります
 
 ### 端末で様子を見る（kiri --status）
 
@@ -522,7 +536,7 @@ kiri は独自に書いた実装で、Vim / Neovim のソースコード、ヘ�
 | unicode-width | MIT OR Apache-2.0 |
 | serde_json | MIT OR Apache-2.0 |
 
-ハブ（[hub/](hub/README.md)、作っている途中。kiri のバイナリには入らない別のプログラム）が使う Hex のパッケージは、間接的なものも含めて 19 個で、MIT か Apache-2.0 です（2026-11-27 に確かめた。そのうち lazy_html と、それが使う fine、elixir_make、cc_precompiler の 4 つはテストのときだけ）。直接使っているのは次の 5 つです。
+ハブ（[hub/](hub/README.md)、作っている途中。kiri のバイナリには入らない別のプログラム）が使う Hex のパッケージは、間接的なものも含めて 24 個で、MIT か Apache-2.0 です（2026-11-27 に確かめた。そのうち lazy_html と、それが使う fine、elixir_make、cc_precompiler の 4 つはテストのときだけ）。直接使っているのは次の 6 つです。
 
 | パッケージ | ライセンス |
 |---|---|
@@ -530,6 +544,7 @@ kiri は独自に書いた実装で、Vim / Neovim のソースコード、ヘ�
 | phoenix_live_view | MIT |
 | jason | Apache-2.0 |
 | bandit | MIT |
+| mdex（文書のページ。Markdown を HTML にする。そのネイティブの部分 mdex_native は MIT、それを取ってくる rustler_precompiled と nimble_options、nimble_parsec は Apache-2.0） | MIT |
 | lazy_html（テストだけ） | Apache-2.0 |
 
 ブラウザの編集の部品（`hub/assets/`、#159）が使う npm のパッケージは、まとめるための esbuild も含めて 16 個（esbuild のプラットフォームごとのバイナリは、手元の 1 つを数えた）で、どれも MIT です（2026-11-27 に確かめた）。直接使っているのは、@codemirror/state、@codemirror/view、@codemirror/commands、@codemirror/search、@codemirror/collab と esbuild です。

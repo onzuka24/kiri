@@ -721,7 +721,10 @@ impl Editor {
                 self.save_view();
                 let w = &self.wins[self.win_idx(self.win)];
                 let (jumps, alt) = (w.jumps.clone(), w.alt);
-                self.wins.push(Window { id, buf: bi, view: View::of(&self.bufs[bi]), jumps, alt, opt: self.set.win.clone(), scb_pos: 0, folds: Default::default() });
+                // Its height stays when the other windows are made equal, as Vim's
+                // quickfix window ('winfixheight', #175).
+                let opt = crate::window::WinOpts { winfixheight: true, ..self.set.win.clone() };
+                self.wins.push(Window { id, buf: bi, view: View::of(&self.bufs[bi]), jumps, alt, opt, scb_pos: 0, folds: Default::default() });
                 self.prev_win = Some(self.win);
                 self.win = id;
                 self.load_view();

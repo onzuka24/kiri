@@ -1,7 +1,11 @@
 //! The input source (#57): Japanese and other input methods are turned
 //! off when Insert mode or the command line is left, so that the keys typed
-//! in Normal mode are commands rather than text to convert ('imeauto'), and
-//! the one used in Insert mode can come back ('imerestore').
+//! in Normal mode are commands rather than text to convert, and when Insert
+//! mode is entered, so that it always starts in the alphanumeric source
+//! ('imeauto'). Bringing back the source last used in Insert mode
+//! ('imerestore') was taken out (2026-11-27): one source was kept for all
+//! the buffers, so going into Insert mode in another file came back in
+//! Japanese, which the person found confusing.
 //!
 //! Only the screen's loop (`main.rs`) calls this, never `--embed` or
 //! `--headless`. Nothing is done before one of the options is used: the
@@ -26,8 +30,6 @@ fn commands(m: Mode) -> bool {
 /// What the screen's loop keeps between keys.
 #[derive(Default)]
 pub struct Ime {
-    /// The source last used in Insert mode ('imerestore').
-    saved: Option<String>,
     /// The thread that runs 'imecmd', once it has run.
     cmd: Option<Sender<String>>,
 }
@@ -35,20 +37,14 @@ pub struct Ime {
 impl Ime {
     /// The mode went from `before` to `after` (by a key, or by an agent).
     pub fn mode_changed(&mut self, set: &Settings, before: Mode, after: Mode) {
-        if before == after {
+        if before == after || !set.imeauto {
             return;
         }
-        if typing(before) && !typing(after) && set.imerestore {
-            self.saved = source::current();
-        }
-        if commands(after) && !commands(before) {
-            if set.imeauto {
-                self.switch(set, &set.imeabc);
-            }
-        } else if typing(after) && !typing(before) && set.imerestore {
-            if let Some(id) = self.saved.clone() {
-                self.switch(set, &id);
-            }
+        // Into Normal or Visual mode, and into Insert or Replace mode: the
+        // alphanumeric source. Not into the command line (a search may be
+        // typed in Japanese).
+        if (commands(after) && !commands(before)) || (typing(after) && !typing(before)) {
+            self.switch(set, &set.imeabc);
         }
     }
 
@@ -301,7 +297,7 @@ mod tests {
         ime.refresh(&set, Mode::Normal);
         assert!(ime.cmd.is_none());
         set.imeauto = true;
-        ime.mode_changed(&set, Mode::Normal, Mode::Insert);
+        // Between Insert and Replace, and into the command line: nothing.
         ime.mode_changed(&set, Mode::Insert, Mode::Replace);
         ime.mode_changed(&set, Mode::Normal, Mode::Command);
         assert!(ime.cmd.is_none());
@@ -312,11 +308,12 @@ mod tests {
         ime.refresh(&set, Mode::Insert);
         ime.refresh(&set, Mode::Normal);
         assert_eq!(lines(3).lines().count(), 3);
-        // 'imerestore' goes back to the saved source.
-        set.imerestore = true;
-        ime.saved = Some("com.example.kana".into());
+        // Into Insert mode (from Normal mode or the command line): the
+        // alphanumeric source too, whatever was used there before.
         ime.mode_changed(&set, Mode::Normal, Mode::Insert);
-        assert_eq!(lines(4).lines().last(), Some("com.example.kana"));
+        assert_eq!(lines(4).lines().last(), Some("com.apple.keylayout.ABC"));
+        ime.mode_changed(&set, Mode::Command, Mode::Replace);
+        assert_eq!(lines(5).lines().count(), 5);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -326,8 +323,8 @@ mod tests {
     fn options_and_full_width() {
         let mut e = crate::editor::Editor::new();
         e.bufs[0] = crate::buffer::Buffer::from_text("a\nb");
-        e.run_ex("set imeauto imerestore imeabc=com.apple.keylayout.US imecmd=macism\\ %s");
-        assert!(e.set.imeauto && e.set.imerestore);
+        e.run_ex("set imeauto imeabc=com.apple.keylayout.US imecmd=macism\\ %s");
+        assert!(e.set.imeauto);
         assert_eq!((e.set.imeabc.as_str(), e.set.imecmd.as_str()), ("com.apple.keylayout.US", "macism %s"));
         e.feed_str("ｊ");
         assert_eq!(e.buf().cursor.line, 0);

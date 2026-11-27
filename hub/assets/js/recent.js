@@ -1,6 +1,6 @@
 // The lines someone else changed lately (#160): kiri's updates (an agent,
 // the person at kiri's screen) and other pages', lit and fading over FADE,
-// as on the window's fog map. What this page types is not lit.
+// as on the fog page's panels (#173). What this page types is not lit.
 import { RangeSetBuilder, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin } from "@codemirror/view";
 import { remote } from "./fog.js";

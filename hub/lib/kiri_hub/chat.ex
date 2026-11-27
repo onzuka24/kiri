@@ -34,6 +34,56 @@ defmodule KiriHub.Chat do
 
   def path(_cwd, _name), do: nil
 
+  @doc """
+  The werewolf games in `cwd` (#164, `tools/kiri_wolf.py`): the directories
+  of `dir/1` with a `game.json`, as `%{name, mtime}`, the newest first.
+  """
+  def games(cwd) do
+    for p <- Path.wildcard(Path.join(dir(cwd), "*/game.json")),
+        {:ok, %File.Stat{mtime: t}} <- [File.stat(p, time: :posix)] do
+      %{name: p |> Path.dirname() |> Path.basename(), mtime: t}
+    end
+    |> Enum.sort_by(&{-&1.mtime, &1.name})
+  end
+
+  @doc "The directory of game `name` in `cwd`, or nil for a name that cannot be a game's."
+  def game_dir(cwd, name) do
+    case path(cwd, name) do
+      nil -> nil
+      p -> String.replace_suffix(p, ".md", "")
+    end
+  end
+
+  @doc "A game's `game.json`, or nil while there is none (or it cannot be read)."
+  def game(dir) do
+    with {:ok, text} <- File.read(Path.join(dir, "game.json")),
+         {:ok, %{} = g} <- Jason.decode(text) do
+      g
+    else
+      _ -> nil
+    end
+  end
+
+  @doc "The version in kiri's state `st` of the buffer of file `abs`, nil when it is not open there."
+  def version(st, abs, cwd) do
+    Enum.find_value(st["buffers"] || [], fn
+      %{"path" => p, "version" => v} when is_binary(p) -> if same_file?(Path.expand(p, cwd), abs), do: v
+      _ -> nil
+    end)
+  end
+
+  @doc "The same path, or the same file by another (macOS's /var is /private/var)."
+  def same_file?(a, a), do: true
+
+  def same_file?(a, b) do
+    with {:ok, %File.Stat{major_device: d, inode: i}} <- File.stat(a),
+         {:ok, %File.Stat{major_device: ^d, inode: ^i}} <- File.stat(b) do
+      true
+    else
+      _ -> false
+    end
+  end
+
   @doc "The rooms in `cwd` as `%{name, mtime}`, the one changed last first."
   def rooms(cwd) do
     for p <- Path.wildcard(Path.join(dir(cwd), "*.md")),
