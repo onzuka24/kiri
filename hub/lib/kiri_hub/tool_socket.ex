@@ -147,7 +147,9 @@ defmodule KiriHub.ToolSocket.Client do
   end
 
   defp handle("sessions", _params, s) do
-    sessions = Registry.select(KiriHub.Kiri.Registry, [{{:"$1", :_, :_}, [], [:"$1"]}])
+    # The sessions are the keys that are sockets' paths; the registry also
+    # holds the views' `{:view, socket}` and the docs' `{:doc, socket, path}`.
+    sessions = Registry.select(KiriHub.Kiri.Registry, [{{:"$1", :_, :_}, [{:is_binary, :"$1"}], [:"$1"]}])
     {%{result: %{sessions: sessions, current: Watcher.current(s.watcher)}}, s}
   end
 

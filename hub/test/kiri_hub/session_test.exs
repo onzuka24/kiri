@@ -102,6 +102,8 @@ defmodule KiriHub.Kiri.SessionTest do
     assert {:ok, %{"deepfog" => false}} = Raw.call(t, "fog")
     assert {:error, %{"code" => 403}} = Raw.call(t, "ex", %{cmd: "!touch x"})
     assert {:error, %{"code" => 403}} = Raw.call(t, "fog", %{enter: true})
+    # A view's or a doc's key in the registry is not a session.
+    {:ok, _} = Registry.register(KiriHub.Kiri.Registry, {:doc, "x.sock", "/x"}, nil)
     assert {:ok, %{"sessions" => [_], "current" => current}} = Raw.call(t, "sessions")
     assert is_binary(current)
     refute File.exists?(Path.join(dir, "x"))
