@@ -377,7 +377,7 @@ class Member:
 
     def run(self):
         self.closes = Room(self.look_text(), self.args.human).closes
-        self.say(f"joined {self.path}" + (f" ({self.model})" if self.model else ""))
+        self.say(f"joined {self.path} in the kiri at {self.args.socket}" + (f" ({self.model})" if self.model else ""))
         try:
             while True:
                 room = self.look()[0]
@@ -406,6 +406,7 @@ def join(args):
     sock = args.socket or find_session(os.getcwd())
     if not sock:
         sys.exit("no `kiri --listen` session works in this directory: start one, or give --socket")
+    args.socket = sock
     for s in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, lambda *_: sys.exit(0))
     try:
@@ -454,6 +455,9 @@ def room(args, common_parser):
         v = getattr(args, a.dest, None)
         if a.option_strings and a.dest != "socket" and v != a.default:
             opts += [a.option_strings[0], str(v)]
+    where = args.room if "/" in args.room or args.room.endswith(".md") else f".kiri/chat/{args.room}.md"
+    print(f"[room] the members join the kiri at {sock}: open the room in that kiri (:e {where}); "
+          "another kiri sees their messages only after a reload", flush=True)
     kids = [subprocess.Popen([sys.executable, os.path.abspath(__file__), "join", args.room, "--name", n,
                               "--persona", args.cast, "--socket", sock, *opts]) for n, _, _ in cast]
 
