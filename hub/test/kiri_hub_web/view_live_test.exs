@@ -12,7 +12,6 @@ defmodule KiriHubWeb.ViewLiveTest do
   setup do
     dir = tmp_dir!()
     File.write!(Path.join(dir, "a.txt"), "alpha\nbeta\n")
-    File.write!(Path.join(dir, "d.md"), "# d\n\n```mermaid\ngraph TD\n  A-->B\n```\n")
     kiri = start_kiri(dir)
     start_supervised!({Watcher, cwd: dir, state_dir: Path.join(dir, "state/kiri"), every: 100})
     wait_until(fn -> Watcher.current() != nil end, 3_000)

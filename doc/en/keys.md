@@ -729,7 +729,7 @@ Move the window to a new tab page.
 
 ### `<C-w>=`
 
-Make all windows the same size.
+Make all windows the same size. A window with 'winfixheight' or 'winfixwidth' (the input line of `:Ghostty`, the quickfix window) keeps its height or width.
 
 ### `<C-w>+` `<C-w>-`
 
