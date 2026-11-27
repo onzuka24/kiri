@@ -410,8 +410,10 @@ defmodule KiriHubWeb.EditLive do
   end
 
   defp status(:connecting), do: "connecting…"
+
   defp status(:refused),
     do: "the URL needs the token the hub printed when it started, or a key it gave you (one taken back no longer opens)"
+
   defp status(:none), do: "no kiri session (kiri --listen, or :Listen in kiri)"
   defp status(:outside), do: "only the files under kiri's directory can be edited here"
   defp status(:gone), do: "the kiri session has ended: reload the page"

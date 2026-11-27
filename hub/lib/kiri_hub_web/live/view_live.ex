@@ -368,8 +368,10 @@ defmodule KiriHubWeb.ViewLive do
   defp at(_), do: ""
 
   defp status(:connecting), do: "connecting…"
+
   defp status(:refused),
     do: "the URL needs the token the hub printed when it started, or a key it gave you (one taken back no longer opens)"
+
   defp status(:none), do: "no kiri session: waiting for one (kiri --listen, or :Listen)"
   defp status(:gone), do: "the kiri session has ended: waiting for the next one"
   defp status(:live), do: ""
