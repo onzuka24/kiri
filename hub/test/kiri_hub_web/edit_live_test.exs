@@ -204,6 +204,25 @@ defmodule KiriHubWeb.EditLiveTest do
     refute on?(alice, "fog")
   end
 
+  test "opens at a line from the window, and says who else is at the file (#160)", %{alice: alice} do
+    {view, html} = open([path: "a.txt", line: "2"], "erin")
+    assert html =~ ~s(data-line="2")
+    {_, html} = open(path: "a.txt", line: "x")
+    refute html =~ "data-line"
+
+    # alice reads the file: she is here; the page's own connection is not listed.
+    {:ok, _} = Raw.call(alice, "get_text", %{path: "a.txt"})
+    wait_until(fn -> render(view) =~ ~r{id="here".*alice}s end, 3_000)
+    render_hook(view, "doc", %{})
+    push(view, 0, [5, [0, "!"], 5])
+    wait_until(fn -> Enum.any?(agents(alice), &(&1["name"] == "erin" and &1["file"])) end, 3_000)
+    refute render(view) =~ ~r{id="here".*erin}s
+
+    # At another file: gone from here.
+    {:ok, _} = Raw.call(alice, "get_text", %{path: "sub/b.txt"})
+    wait_until(fn -> not (render(view) =~ ~s(id="here")) end, 3_000)
+  end
+
   test "only the files under kiri's directory" do
     {view, _} = open(path: "../elsewhere.txt")
     assert render(view) =~ "only the files under kiri"

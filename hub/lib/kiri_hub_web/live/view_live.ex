@@ -125,22 +125,49 @@ defmodule KiriHubWeb.ViewLive do
   defp edit_url(token, nil), do: "/edit?" <> URI.encode_query(t: token)
   defp edit_url(token, path), do: "/edit?" <> URI.encode_query(t: token, path: path)
 
+  # At a line (from 1, #160): a line of a diff opens the editor there.
+  defp edit_url(token, path, line), do: "/edit?" <> URI.encode_query(t: token, path: path, line: line)
+
   defp key(name), do: Base.url_encode64(:crypto.hash(:sha256, name), padding: false) |> binary_part(0, 16)
 
   defp diff_lines(""), do: []
 
+  # Each line of a unified diff: its class, its text, and the line of the
+  # file now it stands at (#160: a hunk's first line, an added or kept line
+  # itself, a removed line where it was), or nil for the file headers.
   defp diff_lines(diff) do
-    for line <- String.split(diff, "\n") do
-      class =
+    {lines, _} =
+      Enum.map_reduce(String.split(diff, "\n"), nil, fn line, at ->
         cond do
-          String.starts_with?(line, "@@") -> "hunk"
-          String.starts_with?(line, "+++") or String.starts_with?(line, "---") -> nil
-          String.starts_with?(line, "+") -> "add"
-          String.starts_with?(line, "-") -> "del"
-          true -> nil
-        end
+          String.starts_with?(line, "@@") ->
+            start = hunk_start(line)
+            {{"hunk", line, start}, start}
 
-      {class, line <> "\n"}
+          String.starts_with?(line, "+++") or String.starts_with?(line, "---") ->
+            {{nil, line, nil}, at}
+
+          at == nil ->
+            {{nil, line, nil}, at}
+
+          String.starts_with?(line, "+") ->
+            {{"add", line, at}, at + 1}
+
+          String.starts_with?(line, "-") ->
+            {{"del", line, at}, at}
+
+          true ->
+            {{nil, line, at}, at + 1}
+        end
+      end)
+
+    for {class, line, at} <- lines, do: {class, line <> "\n", at}
+  end
+
+  # `@@ -a,b +c,d @@`: c (an empty side's c is the line before, so at least 1).
+  defp hunk_start(line) do
+    case Regex.run(~r/^@@ -\d+(?:,\d+)? \+(\d+)/, line) do
+      [_, c] -> max(String.to_integer(c), 1)
+      _ -> nil
     end
   end
 
@@ -151,11 +178,15 @@ defmodule KiriHubWeb.ViewLive do
       <b>kiri hub</b> <span id="cwd">{@cwd}</span>
       · <a href={edit_url(@token, nil)}>edit</a>
       · deep fog <span id="fogbadge" class={@fog["deepfog"] && "on"}>{if @fog["deepfog"], do: "on", else: "off"}</span>
-      <span id="fogfiles">{fog_files(@fog)}</span>
+      <span id="fogfiles">
+        <span :for={f <- fog_files(@fog)}>
+          <a href={edit_url(@token, f["path"])}>{f["path"]}</a> +{f["added"]} −{f["removed"]}
+        </span>
+      </span>
       <div id="agents">
         <span>{agents_head(@agents)}</span>
         <span :for={a <- Enum.filter(@agents, &(&1["role"] == "agent"))}>
-          {who(a)}{if a["fog"], do: " [fog]"}{if a["file"], do: " " <> a["file"]}<span
+          {who(a)}{if a["fog"], do: " [fog]"} <a :if={a["file"]} href={edit_url(@token, a["file"])}>{a["file"]}</a><span
             :if={a["idle_s"]}
             class="idle"
           > {idle(a, @agents_at, @now)}s</span><span :if={a["state"] == "working"} class="idle"> at work</span><span :if={
@@ -201,7 +232,11 @@ defmodule KiriHubWeb.ViewLive do
         phx-mounted={JS.ignore_attributes(["open"])}
       >
         <summary>{f.path} <a href={edit_url(@token, f.path)}>edit</a></summary>
-        <pre><span :for={{class, line} <- f.diff_lines} class={class}>{line}</span></pre>
+        <pre><%= for {class, line, at} <- f.diff_lines do %><a
+          :if={at}
+          class={class}
+          href={edit_url(@token, f.path, at)}
+        >{line}</a><span :if={!at} class={class}>{line}</span><% end %></pre>
       </details>
     </div>
     <h2 :if={@diagrams != []}>diagrams</h2>
@@ -221,10 +256,9 @@ defmodule KiriHubWeb.ViewLive do
     """
   end
 
-  defp fog_files(%{"deepfog" => true, "files" => files}),
-    do: Enum.map_join(files, "  ", &"#{&1["path"]} +#{&1["added"]} −#{&1["removed"]}")
-
-  defp fog_files(_), do: ""
+  # The files changed in the deep fog, each a link to the editor (#160).
+  defp fog_files(%{"deepfog" => true, "files" => files}), do: Enum.filter(files, &is_binary(&1["path"]))
+  defp fog_files(_), do: []
 
   defp agents_head(agents) do
     case Enum.count(agents, &(&1["role"] == "agent")) do

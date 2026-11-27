@@ -19,6 +19,7 @@ import { defaultKeymap, indentWithTab } from "@codemirror/commands";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
 import { collab, getSyncedVersion, receiveUpdates, sendableUpdates } from "@codemirror/collab";
 import { fogExtension, loadFogs, remote, saveFogs, setFogs, setMarks } from "./fog.js";
+import { recentExtension } from "./recent.js";
 
 const QUIET = 500;    // ms of no typing before what was typed is sent
 const RETRY = 1000;   // ms before sending again what kiri refused
@@ -105,6 +106,7 @@ const Editor = {
           collab({ startVersion: r.version }),
           this.mode.of(editable(writable)),
           fogExtension,
+          recentExtension,
           EditorView.updateListener.of((u) => { if (u.docChanged && this.unsent()) this.schedule(); }),
           theme,
         ],
@@ -112,6 +114,12 @@ const Editor = {
     });
     this.view.dispatch({ effects: [setFogs.of(this.fogs), setMarks.of(r.fog_lines || [])] });
     this.say(writable ? "" : "read only");
+    // Opened from a line of a diff (#160): the cursor there, in the middle.
+    const at = parseInt(this.el.dataset.line || "", 10);
+    if (at >= 1) {
+      const pos = this.view.state.doc.line(Math.min(at, this.view.state.doc.lines)).from;
+      this.view.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: "center" }) });
+    }
     this.view.focus();
   },
 

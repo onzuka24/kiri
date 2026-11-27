@@ -43,7 +43,14 @@ defmodule KiriHubWeb.EditLive do
         sock: nil,
         cwd: "",
         path: params["path"],
+        # The line to open at (from 1, #160: a line of a diff in the window).
+        line: line(params["line"]),
         abs: nil,
+        # Who is in kiri now, those of them at this file (#160), and this
+        # page's own name there when it writes.
+        agents: [],
+        here: [],
+        me: nil,
         files: [],
         filter: "",
         modified: false,
@@ -80,6 +87,15 @@ defmodule KiriHubWeb.EditLive do
 
   defp watcher, do: Application.get_env(:kiri_hub, :watcher, Watcher)
 
+  defp line(text) when is_binary(text) do
+    case Integer.parse(text) do
+      {n, ""} when n >= 1 -> n
+      _ -> nil
+    end
+  end
+
+  defp line(_), do: nil
+
   defp open(socket, nil), do: assign(socket, state: :none)
 
   defp open(socket, sock) do
@@ -88,7 +104,16 @@ defmodule KiriHubWeb.EditLive do
         Phoenix.PubSub.subscribe(KiriHub.PubSub, Session.topic(sock))
         snap = Session.snapshot(session)
         cwd = snap.state["cwd"] || ""
-        socket = assign(socket, sock: sock, session: session, cwd: cwd, fog: snap.fog["deepfog"] || false, state: :live)
+
+        socket =
+          assign(socket,
+            sock: sock,
+            session: session,
+            cwd: cwd,
+            fog: snap.fog["deepfog"] || false,
+            agents: snap.agents || [],
+            state: :live
+          )
 
         socket =
           case Session.call(session, "toggles") do
@@ -113,8 +138,9 @@ defmodule KiriHubWeb.EditLive do
 
     if inside?(abs, cwd) do
       Phoenix.PubSub.subscribe(KiriHub.PubSub, Doc.topic(sock, abs))
-      resident = if may_write?(socket), do: resident(sock, name(socket))
-      assign(socket, abs: abs, writable: resident != nil, resident: resident)
+      me = if may_write?(socket), do: name(socket)
+      resident = if me, do: resident(sock, me)
+      socket |> assign(abs: abs, writable: resident != nil, resident: resident, me: resident && me) |> here()
     else
       assign(socket, state: :outside)
     end
@@ -254,6 +280,7 @@ defmodule KiriHubWeb.EditLive do
   def handle_info({:doc, _, _}, socket), do: {:noreply, socket}
   def handle_info({:kiri, _, {:fog, fog}}, socket), do: {:noreply, assign(socket, fog: fog["deepfog"] || false)}
   def handle_info({:kiri, _, {:toggled, params}}, socket), do: {:noreply, switches(socket, params["toggles"])}
+  def handle_info({:kiri, _, {:agents, agents}}, socket), do: {:noreply, socket |> assign(agents: agents) |> here()}
 
   def handle_info({:kiri, _, :gone}, socket),
     do: {:noreply, socket |> assign(state: :gone) |> push_event("gone", %{why: status(:gone)})}
@@ -293,6 +320,12 @@ defmodule KiriHubWeb.EditLive do
         <span :if={@state == :live and not @writable} class="idle">read only</span>
       </span>
       <span :if={@fog} id="fogbadge" class="on">deep fog: your edits go into it</span>
+      <span :if={@here != []} id="here">
+        · here:
+        <span :for={a <- @here}>
+          {a.name}<span :if={a.state} class={if a.state == "working", do: "idle", else: "waiting"}> {a.state}</span>
+        </span>
+      </span>
       <div :if={@state == :live and @path != nil} id="switches">
         kiri:
         <button
@@ -314,7 +347,7 @@ defmodule KiriHubWeb.EditLive do
       <span :if={not local?(@invite)} class="name">{@invite.name}</span>
       <div id="status">{status(@state)}</div>
     </header>
-    <div :if={@abs} id="editor" phx-hook="Editor" phx-update="ignore" data-path={@path}></div>
+    <div :if={@abs} id="editor" phx-hook="Editor" phx-update="ignore" data-path={@path} data-line={@line}></div>
     <div :if={@state == :live and @path == nil} id="files">
       <form id="filter" phx-change="filter" phx-submit="filter">
         <input name="q" value={@filter} placeholder="filter" autocomplete="off" phx-debounce="100" />
@@ -327,6 +360,39 @@ defmodule KiriHubWeb.EditLive do
     </div>
     """
   end
+
+  # The agents and people whose last file is this one (#160): not viewers
+  # nor ghosts, and not this page's own connection.
+  defp here(%{assigns: %{abs: abs, agents: agents, cwd: cwd, me: me}} = socket) when is_binary(abs) do
+    here =
+      for a <- agents,
+          a["role"] in ["agent", "resident"],
+          not (a["role"] == "resident" and a["name"] == me),
+          is_binary(a["file"]) and same_file?(Path.expand(a["file"], cwd), abs) do
+        %{name: a["name"] || a["agent"] || "##{a["connection"]}", state: shown_state(a["state"])}
+      end
+
+    assign(socket, here: here)
+  end
+
+  defp here(socket), do: socket
+
+  # The same path, or the same file by another (macOS's /var is /private/var).
+  defp same_file?(a, a), do: true
+
+  defp same_file?(a, b) do
+    with {:ok, %File.Stat{major_device: d, inode: i}} <- File.stat(a),
+         {:ok, %File.Stat{major_device: ^d, inode: ^i}} <- File.stat(b) do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  defp shown_state("working"), do: "at work"
+  defp shown_state("permission"), do: "allow?"
+  defp shown_state("reply"), do: "your turn"
+  defp shown_state(_), do: nil
 
   # The person at this machine (before the page connects, the URL's key).
   defp local?(nil), do: true

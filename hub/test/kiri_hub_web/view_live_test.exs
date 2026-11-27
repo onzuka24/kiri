@@ -49,6 +49,10 @@ defmodule KiriHubWeb.ViewLiveTest do
     shows(view, "+ALPHA")
     html = render(view)
     assert html =~ "-alpha"
+    # Each line of the diff opens the editor at its line (#160); so does the agent's file.
+    assert html =~ ~r{<a class="add" href="/edit\?t=[^"]*&amp;path=a.txt&amp;line=1">\+ALPHA}
+    assert html =~ ~r{<a class="hunk" href="/edit\?t=[^"]*&amp;line=1">@@}
+    assert html =~ ~r{<a href="/edit\?t=[^"]*&amp;path=a.txt">a.txt</a>}
     # The changed line is lit (its time is in the map's data).
     assert [_, heat] = Regex.run(~r/data-heat="([^"]*)"/, html)
     assert heat =~ ~r/\[\[0,\d+\]\]/
@@ -60,7 +64,7 @@ defmodule KiriHubWeb.ViewLiveTest do
     {:ok, _} = Raw.call(alice, "fog", %{enter: true})
     shows(view, ~s(id="fogbadge" class="on"))
     edit(alice, "a.txt", 1, 0, 4, "BETA")
-    shows(view, "a.txt +1 −1")
+    wait_until(fn -> render(view) =~ ~r{path=a.txt">a.txt</a> \+1 −1} end, 5_000)
     {:ok, _} = Raw.call(alice, "fog", %{clear: true})
     shows(view, ">off</span>")
   end
