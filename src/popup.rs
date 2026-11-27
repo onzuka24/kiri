@@ -5,7 +5,7 @@
 //! taking an item does. Nothing of this costs anything while no popup is
 //! open.
 
-use crate::editor::Editor;
+use crate::editor::{Editor, Want};
 use crate::key::Key;
 
 /// Who opened the popup, and so what `<CR>` on an item does.
@@ -184,6 +184,13 @@ impl Editor {
                 let Some(p) = self.popup.take() else { return };
                 let Some(i) = p.chosen() else { return };
                 self.popup_take(p, i);
+                // What was chosen may show another buffer in the window, or
+                // move the cursor: the end of a command, as `exec_key` does
+                // (#184: `:Buffers` showed a buffer at the cursor and `top`
+                // it had in a wider window, the cursor wrapped out of view).
+                // The column to keep is the buffer's own.
+                self.want = Want::Keep;
+                self.finish_key();
             }
             Key::Ctrl('n') | Key::Down | Key::Tab => {
                 if p.sel + 1 < p.shown.len() {

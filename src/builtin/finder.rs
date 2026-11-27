@@ -312,4 +312,25 @@ mod tests {
         e.feed_str("<Esc>");
         fs::remove_dir_all(&root).unwrap();
     }
+
+    /// The buffer chosen is scrolled to its cursor (#184). It comes with
+    /// the cursor and `top` it had in a window of the whole width, where its
+    /// lines did not wrap; in a third of the width each takes 3 rows, and
+    /// nothing scrolled after `<CR>` in the popup.
+    #[test]
+    fn chosen_buffer_scrolls() {
+        let mut e = Editor::new();
+        e.bufs[0] = crate::buffer::Buffer::from_text(&(0..8).map(|i| format!("{i} {}", "x".repeat(30))).collect::<Vec<_>>().join("\n"));
+        e.resize(40, 12);
+        e.feed_str("G");
+        assert_eq!((e.buf().cursor.line, e.buf().top), (7, 0));
+        e.feed_str(":enew<CR>:vs<CR>:vs<CR>");
+        e.find_buffers();
+        e.feed_str("<CR>");
+        assert_eq!((e.cur, e.buf().cursor.line), (0, 7));
+        // The lines from `top` to the cursor's fit in the window.
+        let w = e.width;
+        let rows: usize = (e.buf().top..=7).map(|l| crate::wrap::rows(e.buf(), l, w, 8)).sum();
+        assert!(rows <= e.text_height, "top {}: {rows} rows in a window of {}x{}", e.buf().top, w, e.text_height);
+    }
 }

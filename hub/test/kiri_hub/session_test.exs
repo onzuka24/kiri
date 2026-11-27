@@ -76,6 +76,23 @@ defmodule KiriHub.Kiri.SessionTest do
     assert Finder.real(sock2) == Finder.real(k2.socket)
   end
 
+  test "a hub of one kiri's ends when that kiri ends (#182)", %{dir: dir, kiri: k} do
+    me = self()
+    stop = fn -> send(me, :hub_stopped) end
+    opts = [name: :watcher_once, cwd: dir, state_dir: Path.join(dir, "state/kiri"), every: 100, once: true, stop: stop]
+    start_supervised!({Watcher, opts})
+    wait_until(fn -> Watcher.current(:watcher_once) != nil end, 3_000)
+    refute_received :hub_stopped
+    stop_kiri(k)
+    assert_receive :hub_stopped, 3_000
+
+    # Its kiri gone before it was found: nothing to wait for.
+    gone = Path.join(dir, "gone.sock")
+    opts = [name: :watcher_gone, cwd: Path.join(dir, "none"), state_dir: Path.join(dir, "none"), socket: gone]
+    start_supervised!(Supervisor.child_spec({Watcher, opts ++ [every: 100, once: true, stop: stop]}, id: :gone))
+    assert_receive :hub_stopped, 3_000
+  end
+
   test "the door for tools: subscribe, read, refuse the rest; one connection to kiri", %{dir: dir, kiri: k} do
     start_supervised!({Watcher, name: :watcher_tools, cwd: dir, state_dir: Path.join(dir, "state/kiri"), every: 100})
     path = Path.join(dir, "hub.sock")

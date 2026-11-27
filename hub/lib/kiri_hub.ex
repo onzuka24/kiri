@@ -49,8 +49,26 @@ defmodule KiriHub do
     end)
   end
 
-  @doc "The port the hub listens on (127.0.0.1 only)."
-  def port, do: KiriHubWeb.Endpoint.config(:http)[:port]
+  @doc """
+  The port the hub listens on (127.0.0.1 only): the one it was given, or,
+  given 0 (`KIRI_HUB_PORT=0`, a hub of one kiri's, #182), the one the system
+  chose.
+  """
+  def port do
+    case KiriHubWeb.Endpoint.config(:http)[:port] do
+      0 -> bound_port()
+      port -> port
+    end
+  end
+
+  defp bound_port do
+    case KiriHubWeb.Endpoint.server_info(:http) do
+      {:ok, {_ip, port}} -> port
+      _ -> 0
+    end
+  catch
+    :exit, _ -> 0
+  end
 
   @doc "mermaid.js on the CDN, at a pinned version (as `tools/kiri_view.py` had it)."
   def mermaid_cdn, do: @mermaid_cdn

@@ -15,8 +15,10 @@ config :kiri_hub,
 # Which kiri to follow: KIRI_SOCKET (a kiri gives it to what it starts, #108)
 # when a kiri answers there, else the session working in KIRI_HUB_DIR (the
 # hub's working directory if not given) or in a directory above it. The
-# tools' socket: KIRI_HUB_SOCKET, else $TMPDIR/kiri/hub.sock.
+# tools' socket: KIRI_HUB_SOCKET, else $TMPDIR/kiri/hub.sock. KIRI_HUB_ONCE=1
+# (hub/bin/kiri-hub, #182): the hub ends when the kiri it follows ends.
 config :kiri_hub, :kiri,
   cwd: System.get_env("KIRI_HUB_DIR"),
   socket: System.get_env("KIRI_SOCKET"),
-  tool_socket: System.get_env("KIRI_HUB_SOCKET")
+  tool_socket: System.get_env("KIRI_HUB_SOCKET"),
+  once: System.get_env("KIRI_HUB_ONCE") == "1"

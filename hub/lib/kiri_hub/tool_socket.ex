@@ -11,6 +11,9 @@ defmodule KiriHub.ToolSocket do
     notifications `changed` (kiri's state), `saved` (`path`), `fog`,
     `agents_changed` (`agents`), `toggled` and `gone`, each with `socket`
   - `sessions`: the sessions the hub follows, and the current one
+  - `url`: the window's URL with the key of the person at this machine,
+    the port, and the session followed now: how `hub/bin/kiri-hub` opens
+    the window of a hub already running (#182; the key is written nowhere)
   - `invite` (`name`, `write`: false by default), `invites`, `revoke`
     (`name`): the keys of the people who may open the pages from another
     machine (#154, `KiriHub.Invites`). Only this machine's user reaches
@@ -169,6 +172,10 @@ defmodule KiriHub.ToolSocket.Client do
       {:error, m} ->
         {%{error: %{code: 400, message: m}}, s}
     end
+  end
+
+  defp handle("url", _params, s) do
+    {%{result: %{url: KiriHub.url(), port: KiriHub.port(), socket: Watcher.current(s.watcher)}}, s}
   end
 
   defp handle("invites", _params, s), do: {%{result: %{invites: KiriHub.Invites.list()}}, s}

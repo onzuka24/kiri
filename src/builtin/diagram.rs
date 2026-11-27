@@ -15,7 +15,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -68,6 +68,9 @@ pub struct Diagrams {
     /// that changes; `Diagrams::text_gen`).
     texter: RefCell<Option<Sender<TextJob>>>,
     pending: RefCell<HashSet<u64>>,
+    /// The keys the thread's program failed on (it writes no cache file):
+    /// not sent again, like `texts`' None.
+    failed: Arc<Mutex<HashSet<u64>>>,
     done: Arc<AtomicU64>,
     seen: Cell<u64>,
     /// The images drawn in this session (the preview is made again when
@@ -411,9 +414,6 @@ impl Editor {
         self.info(if prg == "mmdc" { format!("mmdc is not installed: {GET_MMDC} (or set 'diagramprg')") } else { format!("'diagramprg': {prg} is not installed") });
     }
 
-    /// The lines of `src` drawn as text by 'diagramtext', for the Markdown
-    /// preview: None when it is not set or fails (the preview then shows
-    /// the source). Kept in the cache directory and for the session.
     /// Send a text drawing to the thread, unless it is there already.
     fn diagram_text_later(&self, k: u64, prg: &str, src: &str, file: PathBuf) {
         let d = &self.diagrams;
@@ -428,15 +428,19 @@ impl Editor {
         let mut tx = d.texter.borrow_mut();
         let tx = tx.get_or_insert_with(|| {
             let (tx, rx) = mpsc::channel::<TextJob>();
-            let (done, wake) = (d.done.clone(), self.waker.clone());
+            let (done, failed, wake) = (d.done.clone(), d.failed.clone(), self.waker.clone());
             std::thread::spawn(move || {
                 while let Ok(mut job) = rx.recv() {
                     // Only the newest of what waits: typing makes many.
                     for j in rx.try_iter() {
                         job = j;
                     }
-                    let (_, prg, src, file) = job;
-                    draw_text(&prg, &src, &file);
+                    let (k, prg, src, file) = job;
+                    if draw_text(&prg, &src, &file).is_none() {
+                        if let Ok(mut f) = failed.lock() {
+                            f.insert(k);
+                        }
+                    }
                     done.fetch_add(1, Ordering::Relaxed);
                     if let Some(w) = &wake {
                         w();
@@ -448,6 +452,9 @@ impl Editor {
         let _ = tx.send((k, prg.to_string(), src.to_string(), file));
     }
 
+    /// The lines of `src` drawn as text by 'diagramtext', for the Markdown
+    /// preview: None when it is not set or fails (the preview then shows
+    /// the source). Kept in the cache directory and for the session.
     pub fn diagram_text(&self, src: &str) -> Option<Vec<String>> {
         let prg = &self.set.diagramtext;
         if prg.trim().is_empty() {
@@ -464,9 +471,13 @@ impl Editor {
             // With a screen, never make the typing wait for the program
             // (the preview is made again on each key): draw on the thread
             // and show the source until it is done.
+            // A failure the thread had is kept as None below.
             Err(_) if self.waker.is_some() => {
-                self.diagram_text_later(k, prg, src, file);
-                return None;
+                if !self.diagrams.failed.lock().is_ok_and(|f| f.contains(&k)) {
+                    self.diagram_text_later(k, prg, src, file);
+                    return None;
+                }
+                None
             }
             Err(_) => draw_text(prg, src, &file),
         };
@@ -737,6 +748,32 @@ mod tests {
         }
         assert_eq!((e.diagrams.text_gen(), woken.load(Ordering::Relaxed)), (1, 1));
         assert_eq!(e.diagram_text("graph TD\n"), Some(vec!["GRAPH TD".to_string()]));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A program that fails on the thread runs once: asking again (the
+    /// preview is made again when it finishes) does not send it again.
+    #[test]
+    fn text_later_fails_once() {
+        let dir = tmp("later-fails");
+        let mut e = ed(&dir);
+        e.waker = Some(Arc::new(|| {}));
+        let runs = dir.join("runs");
+        e.set.diagramtext = format!("echo x >> {}; exit 1", quote(&runs));
+        let wait = |e: &Editor, n: u64| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while e.diagrams.text_gen() < n && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        assert_eq!(e.diagram_text("graph TD\n"), None);
+        wait(&e, 1);
+        for _ in 0..3 {
+            assert_eq!(e.diagram_text("graph TD\n"), None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(e.diagrams.text_gen(), 1);
+        assert_eq!(fs::read_to_string(&runs).unwrap(), "x\n");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

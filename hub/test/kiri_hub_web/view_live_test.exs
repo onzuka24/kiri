@@ -87,9 +87,10 @@ defmodule KiriHubWeb.ViewLiveTest do
     {:ok, _} = Raw.call(ghost, "hello", %{name: "g", role: "ghost"})
     item = %{path: "a.txt", line: 2, col: 1, severity: "warning", text: "beta <b>is</b> stale"}
     {:ok, _} = Raw.call(ghost, "report", %{items: [item]})
-    shows(view, "ghost g:")
+    # The ghost's line comes with its `hello` ("nothing found"), the report after.
+    shows(view, "1 found")
     html = render(view)
-    assert html =~ "1 found"
+    assert html =~ "ghost g:"
     # The text goes in as text.
     assert html =~ "a.txt:2:1 warning: beta &lt;b&gt;is&lt;/b&gt; stale"
   end
