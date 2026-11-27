@@ -31,6 +31,9 @@ pub mod git;
 pub mod grid;
 #[cfg(feature = "help")]
 pub mod help;
+// The Ghostty splits hidden in other tab pages (#119), not in the default build.
+#[cfg(feature = "tabzoom")]
+pub mod tabzoom;
 pub mod highlight;
 #[cfg(feature = "image")]
 pub mod image;

@@ -48,6 +48,12 @@ jobs:
         run: |
           cargo clippy --features lsp --all-targets -- -D warnings
           cargo test --features lsp
+      # The Ghostty splits hidden in other tab pages (#119): outside the
+      # default build since 2026-11-27.
+      - name: With the feature tabzoom
+        run: |
+          cargo clippy --features tabzoom --all-targets -- -D warnings
+          cargo test --features tabzoom
 
   # The proofs for the Kani model checker (#156), `#[cfg(kani)]` in src/.
   # Kani brings its own Rust (a nightly), so mise.toml is not read here.

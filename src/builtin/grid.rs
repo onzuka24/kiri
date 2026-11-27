@@ -407,7 +407,8 @@ pub enum Step {
     Start,
     Focus,
     Close,
-    /// kiri's terminal zoomed or back (#119, `ghostty::zoom_script`).
+    /// kiri's terminal zoomed or back (#119, `tabzoom::zoom_script`).
+    #[cfg(feature = "tabzoom")]
     Zoom,
 }
 
@@ -450,7 +451,8 @@ pub fn open(ed: &mut Editor, agents: bool) -> Result<(), String> {
         let Some(i) = t.last.or_else(|| t.layout.cells.iter().position(Cell::has_input)) else { return Ok(()) };
         let Some(id) = t.ids.get(i).and_then(|x| x.1.clone()) else { return Err("the Ghostty grid is still being made".into()) };
         // From another tab page: the grid is this one's now, shown (#119).
-        ghostty::own(ed);
+        #[cfg(feature = "tabzoom")]
+        crate::builtin::tabzoom::own(ed);
         ghostty::submit(ed, Job::Grid(focus_script(&id), Step::Focus));
         return Ok(());
     }
@@ -468,7 +470,8 @@ pub fn open(ed: &mut Editor, agents: bool) -> Result<(), String> {
     // The input lines are made small by their own kiris (`fit_input`).
     let script = open_script(&tty, &layout, 0, &sock);
     let opened = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    ghostty::own(ed);
+    #[cfg(feature = "tabzoom")]
+    crate::builtin::tabzoom::own(ed);
     ed.ghostty.grid.table = Some(Table { layout, ids: Vec::new(), agents, last: None, opened });
     ghostty::submit(ed, Job::Grid(script, Step::Open));
     Ok(())
@@ -478,7 +481,8 @@ pub fn open(ed: &mut Editor, agents: bool) -> Result<(), String> {
 pub fn close(ed: &mut Editor) -> Result<(), String> {
     let script = closing(ed).ok_or("no Ghostty grid is open")?;
     // Shown again before they close (#119).
-    ghostty::unzoom(ed);
+    #[cfg(feature = "tabzoom")]
+    crate::builtin::tabzoom::unzoom(ed);
     ghostty::submit(ed, Job::Grid(script, Step::Close));
     Ok(())
 }
@@ -523,7 +527,9 @@ pub fn done(ed: &mut Editor, step: Step, res: Result<String, String>) {
             ed.msg = Some((ghostty::failure(&e), true));
         }
         (Step::Focus, Err(e)) if e.contains(ghostty::GONE) => ed.msg = Some(("that cell of the Ghostty grid is closed".into(), true)),
-        (Step::Start | Step::Focus | Step::Zoom, Err(e)) => ed.msg = Some((ghostty::failure(&e), true)),
+        (Step::Start | Step::Focus, Err(e)) => ed.msg = Some((ghostty::failure(&e), true)),
+        #[cfg(feature = "tabzoom")]
+        (Step::Zoom, Err(e)) => ed.msg = Some((ghostty::failure(&e), true)),
         _ => {}
     }
 }
@@ -534,6 +540,7 @@ pub fn done(ed: &mut Editor, step: Step, res: Result<String, String>) {
 fn go(ed: &mut Editor, from: usize, dir: char, fx: f64, fy: f64) -> Result<Option<String>, String> {
     let Some(t) = &mut ed.ghostty.grid.table else { return Err("no Ghostty grid is open".into()) };
     // In another tab page the cells are hidden (#119): not to them.
+    #[cfg(feature = "tabzoom")]
     if ed.ghostty.zoom.on {
         return Ok(None);
     }
@@ -932,11 +939,12 @@ mod tests {
     /// The grid belongs to its tab page (#119): in another, kiri's terminal
     /// is zoomed and `<C-w>k` at the edge goes to no hidden cell; a cell's
     /// `:tabnew` zooms too; closing the grid shows it again first.
+    #[cfg(feature = "tabzoom")]
     #[test]
     fn other_tab_pages() {
         let dir = tmp("tabs");
         let mut e = editor(&dir);
-        let zoom = ghostty::zoom_script("/dev/ttys999");
+        let zoom = crate::builtin::tabzoom::zoom_script("/dev/ttys999");
         let zooms = |d: &Path| sent(d).matches("toggle_split_zoom").count();
         e.socket = Some("/tmp/k.sock".into());
         e.run_ex("nmap <Space>c <Plug>(kiri-grid-claude)");

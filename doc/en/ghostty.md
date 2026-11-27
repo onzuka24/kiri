@@ -90,6 +90,8 @@ Scrolls the split to the top, to the bottom (`gg` `G` in the input line).
 
 ## Tab pages
 
+In the default build, the Ghostty split and the grid's cells stay as they are in every tab page. Only in a build with `cargo build --release --features tabzoom` they work as follows.
+
 The Ghostty split and the grid's cells belong to the tab page they were opened in. In any other tab page (`:tabnew`, `gt`, `gT`, ...) kiri's terminal is zoomed to the whole Ghostty window and the splits are hidden (Ghostty's `toggle_split_zoom`); back in theirs, they are shown again as they were. The programs in them go on running while hidden. So a new tab page has the whole screen for editing, and `gt` / `gT` go between it and the place where you talk to the agents. This happens when a key or an Ex command is done, not for going there and back inside `:normal`.
 
 - While they are hidden, `<C-w>h` `<C-w>j` `<C-w>k` `<C-w>l` at the edge of the windows do not go to the cells
