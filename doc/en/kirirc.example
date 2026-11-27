@@ -120,8 +120,8 @@ nmap <leader>c <Plug>(kiri-ghostty-interrupt)
 nmap <leader>p <Plug>(kiri-ghostty-passthrough)
 " Start Claude Code in a split (it gets kiri's socket, so the plugin uses this kiri)
 nnoremap <leader>a <Cmd>Claude<CR>
-" Lay out the cells of 'ghosttygrid' (Claude Code / shells), and close them
-nmap <leader>fc <Plug>(kiri-grid-claude)
+" Lay out the cells of 'ghosttygrid' (the agents of 'gridagents' / shells), and close them
+nmap <leader>fc <Plug>(kiri-grid-agents)
 nmap <leader>ft <Plug>(kiri-grid-shell)
 nnoremap <leader>fq <Cmd>GhosttyGridClose<CR>
 
@@ -151,6 +151,8 @@ silent! set imeauto imerestore
 " silent! set diagramtext=mermaid-ascii
 " The cells laid out in Ghostty (c: agent, k: this kiri, s: status, g: ghost)
 " silent! set ghosttygrid=cc/kk
+" What the agents' cells start (in turn, the last again for the rest)
+" silent! set gridagents=claude,agy
 " Write Claude Code's conversations as Markdown into .kiri/claude/ of the working directory
 " silent! set claudelog
 " Use the language servers (--features lsp; by default only rust-analyzer for Rust)

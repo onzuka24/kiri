@@ -1360,7 +1360,7 @@ mod tests {
         assert_eq!(r["log"]["grid"], Value::Null, "no grid open");
         #[cfg(feature = "ghostty")]
         {
-            ed.ghostty.grid.table = Some(crate::builtin::grid::Table { layout: crate::builtin::grid::parse("kc").unwrap(), ids: Vec::new(), claude: true, last: None, opened: 1764051000 });
+            ed.ghostty.grid.table = Some(crate::builtin::grid::Table { layout: crate::builtin::grid::parse("kc").unwrap(), ids: Vec::new(), agents: vec!["claude".into()], last: None, opened: 1764051000 });
             assert_eq!(state(&mut hub, &mut ed, json!({}))["log"]["grid"], 1764051000);
             assert_eq!(state(&mut hub, &mut ed, json!({"cell": null}))["log"]["grid"], Value::Null, "not in a cell");
         }

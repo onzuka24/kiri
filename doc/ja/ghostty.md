@@ -14,9 +14,9 @@ xmap <leader>r <Plug>(kiri-ghostty-run)
 
 kiri の端末の上に Ghostty の分割を開き（中ではシェルが動く）、kiri の一番上に入力欄を開く。開いていれば入力欄へ移る。入力欄の窓を閉じると（`:q`、`<C-w>c`、`:only` など）、分割も閉じる。中でプログラムが動いていても確かめずに閉じる。kiri を終えたときも閉じる。`:GhosttyRun` だけで開いた分割（入力欄なし）は、kiri を終えるまで残る。
 
-## `:Claude`
+## `:Agent` `:Claude`
 
-新しい分割を開き、そのシェルで `claude` を起動して、入力欄へ移る。kiri がまだ聞いていなければ先に聞き始め（`:Listen`）、分割にソケットを `KIRI_SOCKET` で渡すので、Claude Code の kiri のプラグインはこのセッションを使う（[ai.md](ai.md)）。
+`:Agent {コマンド}` は、新しい分割を開き、そのシェルで AI のエージェント `{コマンド}` を起動して（`:Agent agy`）、入力欄へ移る。コマンドを省くと `'gridagents'` の最初のもの。エージェントには、その種類（プログラムのファイル名。`agy`、`claude`）を `KIRI_AGENT` で渡す。`:Claude` は `:Agent claude` と同じで、`:ClaudeCode` が動いている間は、Claude Code にそのポートも渡す（[ide.md](ide.md)）。kiri がまだ聞いていなければ先に聞き始め（`:Listen`）、分割にソケットを `KIRI_SOCKET` で渡すので、エージェントの kiri の道具はこのセッションを使う（[ai.md](ai.md)）。
 
 ## `:GhosttyRun` `<Plug>(kiri-ghostty-run)`
 
@@ -93,27 +93,31 @@ Ghostty は、出力が来てもスクロールした位置のままにし、キ
 Ghostty の分割と並べたマスは、それを開いたタブページのもの。ほかのタブページ（`:tabnew`、`gt`、`gT` など）にいる間は、kiri の端末を Ghostty の窓いっぱいに広げて分割を隠し（Ghostty の `toggle_split_zoom`）、戻ると元の並びに戻す。隠れている間も、分割の中のプログラムは動き続ける。そのため、新しいタブページは画面全体で編集に使え、`gt` / `gT` でエージェントと話す作業場と行き来できる。切り替えるのはキーや Ex コマンドが終わったときだけで、`:normal` の途中の行き来では切り替えない。
 
 - 隠れている間、`<C-w>h` `<C-w>j` `<C-w>k` `<C-w>l` は窓の端でマスへ移らない
-- ほかのタブページで `:Ghostty`、`:Claude`、`<Plug>(kiri-grid-claude)` を使うと、分割はそのタブページのものになり、隠れていれば見せる
+- ほかのタブページで `:Ghostty`、`:Agent`、`:Claude`、`<Plug>(kiri-grid-agents)` を使うと、分割はそのタブページのものになり、隠れていれば見せる
 - 持ち主のタブページを閉じると、そのときのタブページが持ち主になる（入力欄の窓がなくなれば、分割は今までどおり閉じる）
 - 分割を閉じるとき（入力欄の窓を閉じる、`:GhosttyGridClose`、kiri を終える）は、先に元の並びに戻す
 - Ghostty のキーで自分で広げたり戻したりしていると、kiri の思う状態と逆になる。kiri は送った後に自分の端末の大きさを見て、逆に変わったらもう 1 回送る
 
 ## マスを並べる
 
-キー 1 つで、Ghostty の窓をマスに分けて並べる（`'ghosttygrid'`）。上の段に Claude Code（かシェル）が並び、それぞれのすぐ下に専用の入力欄があり、下の段に kiri の編集領域、管理用のマス、ゴーストのマスがある。入力欄はそれぞれが小さな kiri で、フォーカスは kiri にだけ移り、プログラムの分割には移らない。kiri がまだ聞いていなければ、先に聞き始める（`:Listen`。マスの kiri がそこにつなぐ）。kirirc では次のように書く。
+キー 1 つで、Ghostty の窓をマスに分けて並べる（`'ghosttygrid'`）。上の段に AI のエージェント（`'gridagents'`。設定しなければ Claude Code）かシェルが並び、それぞれのすぐ下に専用の入力欄があり、下の段に kiri の編集領域、管理用のマス、ゴーストのマスがある。入力欄はそれぞれが小さな kiri で、フォーカスは kiri にだけ移り、プログラムの分割には移らない。kiri がまだ聞いていなければ、先に聞き始める（`:Listen`。マスの kiri がそこにつなぐ）。kirirc では次のように書く。
 
 ```vim
-nmap <leader>fc <Plug>(kiri-grid-claude)
+nmap <leader>fc <Plug>(kiri-grid-agents)
 nmap <leader>ft <Plug>(kiri-grid-shell)
 ```
 
 ### `'ghosttygrid'`
 
-文字列、全体、`cccc/kksg`。kiri だけのオプション。マスを段ごとに並べ、段は `/` で区切る。`c` はエージェント（Claude Code かシェル）で、読む順に 1、2、… と番号が付く。`k` はこの kiri の端末（必ず要る）、`s` は管理用のマス（`kiri --status`）、`g` はゴースト（読むだけの Claude Code。`kiri:kiri-ghost`）。`k`、`s`、`g` は、1 つの長方形になるなら何文字にわたってもよく、`s` と `g` はそれぞれ 1 つまで。Ghostty は分割を半分に分けてマスを作るので、どの切れ目も、ある部分をマスを横切らずに半分に分けるものでなければならない。`cccc/kksg` や `cc/kk` は作れるが、`ccc/kkk` は作れず、設定したときにエラーになる。既定は、上の段にエージェントが 4 つ、下の段の左半分が kiri、その右に管理用のマスとゴーストのマス。
+文字列、全体、`cccc/kksg`。kiri だけのオプション。マスを段ごとに並べ、段は `/` で区切る。`c` はエージェント（`'gridagents'` かシェル）で、読む順に 1、2、… と番号が付く。`k` はこの kiri の端末（必ず要る）、`s` は管理用のマス（`kiri --status`）、`g` はゴースト（読むだけの Claude Code。`kiri:kiri-ghost`）。`k`、`s`、`g` は、1 つの長方形になるなら何文字にわたってもよく、`s` と `g` はそれぞれ 1 つまで。Ghostty は分割を半分に分けてマスを作るので、どの切れ目も、ある部分をマスを横切らずに半分に分けるものでなければならない。`cccc/kksg` や `cc/kk` は作れるが、`ccc/kkk` は作れず、設定したときにエラーになる。既定は、上の段にエージェントが 4 つ、下の段の左半分が kiri、その右に管理用のマスとゴーストのマス。
 
-### `<Plug>(kiri-grid-claude)` `<Plug>(kiri-grid-shell)`
+### `'gridagents'`
 
-kiri の Ghostty の窓に、すべてのマスを一度に作る。kiri の端末は `k` の位置になり、フォーカスは kiri に残る。エージェントのマスとゴーストのマスは、プログラムの分割と、その下の入力欄の小さな分割（5 行ほど）の組。Claude Code は `KIRI_CELL={番号} claude` で起動し、フックとプラグインがどのマスかを kiri に伝える。ゴーストのマスでは、Claude Code を kiri のプラグインのゴーストとして起動する（`KIRI_CELL=G KIRI_ROLE=ghost claude --agent kiri:kiri-ghost`。kiri は書き込みを断る）。プラグインがあればどのプロジェクトでも動く。ゴーストは何も頼まれていない間は何もしないので、入力欄から見てほしいことを頼む。見つけたものは管理用のマスに出る。`<Plug>(kiri-grid-shell)` では、エージェントとゴーストのマスはシェルのまま。並んでいれば、最後にいた入力欄へ移る。既定のキーはない。
+文字列、全体、`claude`。kiri だけのオプション。エージェントのマス（`c`）で起動するコマンドを `,` で区切って並べる。1 つ目をマス 1 で、2 つ目をマス 2 で、と順に使い、足りなければ最後のものを繰り返す。1 つのコマンドはシェルに打つ行で、引数も書ける（`,` は書けない）。`set gridagents=claude,agy` なら、マス 1 が Claude Code、ほかが Antigravity。ゴーストのマスはどれでも Claude Code。空のコマンドは、設定したときにエラーになる。1 つ目は、コマンドを省いた `:Agent` でも使う。
+
+### `<Plug>(kiri-grid-agents)` `<Plug>(kiri-grid-shell)` `<Plug>(kiri-grid-claude)`
+
+kiri の Ghostty の窓に、すべてのマスを一度に作る。kiri の端末は `k` の位置になり、フォーカスは kiri に残る。エージェントのマスとゴーストのマスは、プログラムの分割と、その下の入力欄の小さな分割（5 行ほど）の組。エージェントは `KIRI_CELL={番号} KIRI_AGENT={種類} {コマンド}`（`KIRI_CELL=1 KIRI_AGENT=claude claude`）で起動し、フックと kiri の道具がどのマスかを kiri に伝える。`<Plug>(kiri-grid-claude)` は `<Plug>(kiri-grid-agents)` の前の名前で、同じことをする。ゴーストのマスでは、Claude Code を kiri のプラグインのゴーストとして起動する（`KIRI_CELL=G KIRI_ROLE=ghost claude --agent kiri:kiri-ghost`。kiri は書き込みを断る）。プラグインがあればどのプロジェクトでも動く。ゴーストは何も頼まれていない間は何もしないので、入力欄から見てほしいことを頼む。見つけたものは管理用のマスに出る。`<Plug>(kiri-grid-shell)` では、エージェントとゴーストのマスはシェルのまま。並んでいれば、最後にいた入力欄へ移る。既定のキーはない。
 
 ### `:GhosttyGridClose`
 
@@ -129,7 +133,7 @@ kiri の窓の端で `<C-w>h` `<C-w>j` `<C-w>k` `<C-w>l`（とそれに割り当
 
 ### `rpc-grid`
 
-RPC の `grid` は並べたマスを返す: `{"open": true, "claude": …, "cells": [{"cell": "1", "kind": "agent", "split": id, "input": id}, …]}`（`kind` は `agent`、`kiri`、`status`、`ghost`。id は Ghostty のもの）。並べていなければ `{"open": false, "cells": []}`。`move`（`h` `j` `k` `l`）、`from`（マスの分割の id）、`x` `y`（カーソルの位置を端末の幅と高さに対する割合で）を付けると、Ghostty のフォーカスを隣のマスへ移し、`{"to": "2"}` を返す（端なら `{"to": null}`）。`ex`（Ex コマンド）と `from` を付けると、そのコマンドをこの kiri で実行し、Ghostty のフォーカスをこの kiri の端末へ移し、そのマスの入力欄を `<Plug>(kiri-grid-claude)` で戻る先にして、`{}` を返す（コマンドが失敗すればエラー）。
+RPC の `grid` は並べたマスを返す: `{"open": true, "agents": ["claude", …], "cells": [{"cell": "1", "kind": "agent", "split": id, "input": id}, …]}`（`agents` はエージェントのマスのコマンドで、シェルなら `[]`。`kind` は `agent`、`kiri`、`status`、`ghost`。id は Ghostty のもの）。並べていなければ `{"open": false, "cells": []}`。`move`（`h` `j` `k` `l`）、`from`（マスの分割の id）、`x` `y`（カーソルの位置を端末の幅と高さに対する割合で）を付けると、Ghostty のフォーカスを隣のマスへ移し、`{"to": "2"}` を返す（端なら `{"to": null}`）。`ex`（Ex コマンド）と `from` を付けると、そのコマンドをこの kiri で実行し、Ghostty のフォーカスをこの kiri の端末へ移し、そのマスの入力欄を `<Plug>(kiri-grid-agents)` で戻る先にして、`{}` を返す（コマンドが失敗すればエラー）。
 
 ## 管理用のマス
 

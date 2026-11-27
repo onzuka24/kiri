@@ -14,9 +14,9 @@ xmap <leader>r <Plug>(kiri-ghostty-run)
 
 Opens a Ghostty split above kiri's terminal (your shell runs in it) and kiri's input line across the top of kiri. When they are open, goes to the input line. Closing the input line's window (`:q`, `<C-w>c`, `:only`, ...) closes the split too, without asking even if a program runs in it; so does quitting kiri. A split opened by `:GhosttyRun` alone (no input line) stays until kiri quits.
 
-## `:Claude`
+## `:Agent` `:Claude`
 
-Opens a new split, starts `claude` in its shell, and goes to the input line. kiri listens first if it does not yet (`:Listen`); the split gets its socket in `KIRI_SOCKET`, and Claude Code's kiri plugin uses this session ([ai.md](ai.md)).
+`:Agent {command}` opens a new split, starts the AI agent `{command}` in its shell (`:Agent agy`), and goes to the input line. Without a command, the first of `'gridagents'`. The agent is told its kind in `KIRI_AGENT`: the file name of its program (`agy`, `claude`). `:Claude` is `:Agent claude`; while `:ClaudeCode` runs, Claude Code also gets its port ([ide.md](ide.md)). kiri listens first if it does not yet (`:Listen`); the split gets its socket in `KIRI_SOCKET`, and the agent's kiri tools use this session ([ai.md](ai.md)).
 
 ## `:GhosttyRun` `<Plug>(kiri-ghostty-run)`
 
@@ -93,27 +93,31 @@ Scrolls the split to the top, to the bottom (`gg` `G` in the input line).
 The Ghostty split and the grid's cells belong to the tab page they were opened in. In any other tab page (`:tabnew`, `gt`, `gT`, ...) kiri's terminal is zoomed to the whole Ghostty window and the splits are hidden (Ghostty's `toggle_split_zoom`); back in theirs, they are shown again as they were. The programs in them go on running while hidden. So a new tab page has the whole screen for editing, and `gt` / `gT` go between it and the place where you talk to the agents. This happens when a key or an Ex command is done, not for going there and back inside `:normal`.
 
 - While they are hidden, `<C-w>h` `<C-w>j` `<C-w>k` `<C-w>l` at the edge of the windows do not go to the cells
-- `:Ghostty`, `:Claude` or `<Plug>(kiri-grid-claude)` in another tab page make the splits that tab page's, shown
+- `:Ghostty`, `:Agent`, `:Claude` or `<Plug>(kiri-grid-agents)` in another tab page make the splits that tab page's, shown
 - When the tab page that owns them closes, the tab page you are in owns them (when the input line's window is gone, the split closes as ever)
 - Before they close (the input line's window closed, `:GhosttyGridClose`, quitting kiri), they are shown again
 - If you zoom or unzoom with Ghostty's own key, it is the other way from what kiri thinks: after each toggle kiri looks at the size its terminal gets, and when it went the other way, toggles once more
 
 ## The grid of cells
 
-One key lays a Ghostty window out in cells (`'ghosttygrid'`): Claude Code (or shells) across the top, each with its own input line under it, kiri's editing area, the status cell and the ghost's cell. The input lines are small kiris of their own; the focus only goes to kiris, never to a program. kiri listens first if it does not yet (`:Listen`): the cells' kiris talk to it. In the kirirc:
+One key lays a Ghostty window out in cells (`'ghosttygrid'`): AI agents (`'gridagents'`, Claude Code if not set) or shells across the top, each with its own input line under it, kiri's editing area, the status cell and the ghost's cell. The input lines are small kiris of their own; the focus only goes to kiris, never to a program. kiri listens first if it does not yet (`:Listen`): the cells' kiris talk to it. In the kirirc:
 
 ```vim
-nmap <leader>fc <Plug>(kiri-grid-claude)
+nmap <leader>fc <Plug>(kiri-grid-agents)
 nmap <leader>ft <Plug>(kiri-grid-shell)
 ```
 
 ### `'ghosttygrid'`
 
-String, global, `cccc/kksg`. kiri only. The cells, row by row, the rows split by `/`: `c` an agent (Claude Code, or a shell), numbered 1, 2, ... in reading order; `k` this kiri's terminal (required); `s` the status cell (`kiri --status`); `g` the ghost (a read-only Claude Code, `kiri:kiri-ghost`). `k`, `s` and `g` may span several letters that make one rectangle; `s` and `g` at most once. Ghostty makes cells by halving a split, so every cut must halve a part of the grid through no cell: `cccc/kksg` and `cc/kk` can be made, `ccc/kkk` cannot, and is refused when set. The default: four agents above; below, kiri on the left half, then the status cell and the ghost's.
+String, global, `cccc/kksg`. kiri only. The cells, row by row, the rows split by `/`: `c` an agent (`'gridagents'`, or a shell), numbered 1, 2, ... in reading order; `k` this kiri's terminal (required); `s` the status cell (`kiri --status`); `g` the ghost (a read-only Claude Code, `kiri:kiri-ghost`). `k`, `s` and `g` may span several letters that make one rectangle; `s` and `g` at most once. Ghostty makes cells by halving a split, so every cut must halve a part of the grid through no cell: `cccc/kksg` and `cc/kk` can be made, `ccc/kkk` cannot, and is refused when set. The default: four agents above; below, kiri on the left half, then the status cell and the ghost's.
 
-### `<Plug>(kiri-grid-claude)` `<Plug>(kiri-grid-shell)`
+### `'gridagents'`
 
-Makes every cell at once in kiri's Ghostty window, kiri's terminal where `k` is; the focus stays in kiri. Each agent's cell and the ghost's are a split for the program and, under it, a small split (about 5 rows) for its input line. Claude Code starts as `KIRI_CELL={n} claude`, so that its hooks and the plugin tell kiri which cell it is in. In the ghost's cell, Claude Code starts as the kiri plugin's ghost (`KIRI_CELL=G KIRI_ROLE=ghost claude --agent kiri:kiri-ghost`; kiri refuses its writes), which works in any project that has the plugin. The ghost does nothing until asked: tell it what to look at in its input line. What it finds shows in the status cell. `<Plug>(kiri-grid-shell)` leaves shells in the agents' and the ghost's cells. When the grid is open, goes to the input line you were in last. No default keys.
+String, global, `claude`. kiri only. The commands of the agents' cells (`c`), split by `,`: the first in cell 1, the second in cell 2, and so on, the last again in the cells after it. Each is a line for the shell, arguments too (no `,`). `set gridagents=claude,agy` puts Claude Code in cell 1 and Antigravity in the others. The ghost's cell is Claude Code's in any case. An empty command is refused when set. The first is also `:Agent`'s without a command.
+
+### `<Plug>(kiri-grid-agents)` `<Plug>(kiri-grid-shell)` `<Plug>(kiri-grid-claude)`
+
+Makes every cell at once in kiri's Ghostty window, kiri's terminal where `k` is; the focus stays in kiri. Each agent's cell and the ghost's are a split for the program and, under it, a small split (about 5 rows) for its input line. An agent starts as `KIRI_CELL={n} KIRI_AGENT={kind} {command}` (`KIRI_CELL=1 KIRI_AGENT=claude claude`), so that its hooks and its kiri tools tell kiri which cell it is in. `<Plug>(kiri-grid-claude)` is the old name of `<Plug>(kiri-grid-agents)`, and does the same. In the ghost's cell, Claude Code starts as the kiri plugin's ghost (`KIRI_CELL=G KIRI_ROLE=ghost claude --agent kiri:kiri-ghost`; kiri refuses its writes), which works in any project that has the plugin. The ghost does nothing until asked: tell it what to look at in its input line. What it finds shows in the status cell. `<Plug>(kiri-grid-shell)` leaves shells in the agents' and the ghost's cells. When the grid is open, goes to the input line you were in last. No default keys.
 
 ### `:GhosttyGridClose`
 
@@ -129,7 +133,7 @@ Closes every cell of the grid (kiri's terminal stays). Quitting kiri closes them
 
 ### `rpc-grid`
 
-The RPC `grid` gives the grid: `{"open": true, "claude": …, "cells": [{"cell": "1", "kind": "agent", "split": id, "input": id}, …]}` (`kind` is `agent`, `kiri`, `status` or `ghost`; the ids are Ghostty's), or `{"open": false, "cells": []}`. With `move` (`h` `j` `k` `l`), `from` (the id of a cell's split) and `x` `y` (where the cursor is, as parts of the terminal's width and height), it gives Ghostty's focus to the next cell and answers `{"to": "2"}`, or `{"to": null}` at the edge. With `ex` (an Ex command) and `from`, it runs the command in this kiri, gives Ghostty's focus to this kiri's terminal, makes that cell's input line the one `<Plug>(kiri-grid-claude)` goes back to, and answers `{}` (an error if the command fails).
+The RPC `grid` gives the grid: `{"open": true, "agents": ["claude", …], "cells": [{"cell": "1", "kind": "agent", "split": id, "input": id}, …]}` (`agents` the commands of the agents' cells, `[]` for shells; `kind` is `agent`, `kiri`, `status` or `ghost`; the ids are Ghostty's), or `{"open": false, "cells": []}`. With `move` (`h` `j` `k` `l`), `from` (the id of a cell's split) and `x` `y` (where the cursor is, as parts of the terminal's width and height), it gives Ghostty's focus to the next cell and answers `{"to": "2"}`, or `{"to": null}` at the edge. With `ex` (an Ex command) and `from`, it runs the command in this kiri, gives Ghostty's focus to this kiri's terminal, makes that cell's input line the one `<Plug>(kiri-grid-agents)` goes back to, and answers `{}` (an error if the command fails).
 
 ## The status cell
 
