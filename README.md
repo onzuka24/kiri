@@ -77,7 +77,7 @@ Claude Code のプラグイン（下の「Claude Code のプラグインを入�
 
 ### Cargo の feature
 
-組み込みの機能の多くは Cargo の feature で、既定のビルドにはすべて入っています（`explorer` `git` `diff` `quickfix` `gaslight` `brainfog` `fogofwar` `ime` `diagram` `preview` `image` `ghostty` `help` `toggles`。中身は [Cargo.toml](Cargo.toml)）。`cargo install --path . --locked --no-default-features` で全部を外した一番小さい kiri になり、`--no-default-features --features git,quickfix` のように要るものだけを入れられます。外した機能のコマンドは、Vim にもあるもの（`:make` など）は Vim と同じ `E319` で、kiri だけのもの（`:Git` など）はどの feature がないかを言って失敗します。オプションは `:set` で受け付けて何もしないので、同じ kirirc をどのビルドでも使えます。
+組み込みの機能の多くは Cargo の feature で、既定のビルドにはすべて入っています（`explorer` `git` `diff` `quickfix` `gaslight` `brainfog` `fogofwar` `ime` `diagram` `preview` `image` `ghostty` `help` `toggles` `hub`。中身は [Cargo.toml](Cargo.toml)）。`cargo install --path . --locked --no-default-features` で全部を外した一番小さい kiri になり、`--no-default-features --features git,quickfix` のように要るものだけを入れられます。外した機能のコマンドは、Vim にもあるもの（`:make` など）は Vim と同じ `E319` で、kiri だけのもの（`:Git` など）はどの feature がないかを言って失敗します。オプションは `:set` で受け付けて何もしないので、同じ kirirc をどのビルドでも使えます。
 
 Claude Code の IDE 連携（`claude`。下の「できること」）は、既定のビルドに入っていません。使うときは `cargo install --path . --locked --features claude` で入れます。入れても、`:ClaudeCode` を打つまではスレッドもソケットも作りません。
 
@@ -389,7 +389,7 @@ python3 plugin/kiri_fog_pr.py sync                     # マージの後、作�
 cd hub && mix deps.get && mix phx.server
 ```
 
-kiri の中からは、kiri と一緒に入る `kiri-hub`（#182）で起動できます。`:GhosttyRun kiri-hub` などで呼ぶと、その kiri のハブを起動して（動いていればそのまま）ブラウザで窓を開き、kiri が終わるとハブも終わります。ハブは、`kiri-hub` をビルドしたリポジトリの `hub/` を使います（[hub/README.md](hub/README.md) の「kiri の中から起動する」）。
+kiri の中からは `:Hub`（#182）で起動できます。その kiri のハブを起動して（動いていればそのまま）ブラウザで窓を開き、kiri が終わるとハブも終わります。Ghostty ではハブのログを下の分割に出し、ほかの端末では裏で起動して窓の URL をメッセージに出します。走らせるのは、kiri と一緒に入る `kiri-hub`（`'hubprg'` で変えられます）です。ハブは、`kiri-hub` をビルドしたリポジトリの `hub/` を使います（[hub/README.md](hub/README.md) の「kiri の中から起動する」）。
 
 `hub/` かその上（`KIRI_HUB_DIR` があればそこ）で動いているセッションにつなぎます（kiri の中から起動したときは、その kiri）。起動すると窓の URL を 1 行出すので、それを開きます。どのページにも、上に同じ並びのリンク（now、fog、docs、files、chat）があります（#172）。
 

@@ -36,7 +36,7 @@ pub const COMMANDS: &[&str] = &[
     "omapc[lear]", "im[ap]", "ino[remap]", "iu[nmap]", "imapc[lear]", "cm[ap]", "cno[remap]", "cu[nmap]", "cmapc[lear]",
     // kiri's own.
     "Agent", "BrainFog", "Buffers", "Claude", "ClaudeCode", "ClaudeCodeAdd", "ClaudeCodeDiffAccept", "ClaudeCodeDiffDeny", "ClaudeCodeSend", "Diagram", "Ex[plore]", "Files", "Fog", "FogOfWar", "G", "Gaslight", "Gdiffsplit", "Ghostty",
-    "GhosttyGridClose", "GhosttyLog", "GhosttyRun", "Git", "Gread",
+    "GhosttyGridClose", "GhosttyLog", "GhosttyRun", "Git", "Gread", "Hub",
     "Gvdiffsplit", "Gwrite", "Lex[plore]", "Listen", "Preview", "Toggles",
 ];
 
@@ -375,6 +375,10 @@ impl Editor {
         #[cfg(feature = "diagram")]
         if name == "Diagram" {
             return self.diagram();
+        }
+        #[cfg(feature = "hub")]
+        if let Some(res) = crate::builtin::hub::ex(self, &name, &arg) {
+            return res;
         }
         #[cfg(feature = "git")]
         if let Some(res) = crate::builtin::git::ex(self, &name, &arg) {

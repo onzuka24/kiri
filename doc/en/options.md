@@ -315,6 +315,10 @@ String, global, `mmdc -i %i -o %o`. kiri only. The command `:Diagram` draws a Me
 
 String, global, empty. kiri only. A command that draws a Mermaid diagram as text (`mermaid-ascii`), for the Markdown preview. [builtins.md](builtins.md)
 
+### `'hubprg'`
+
+String, global, `kiri-hub`. kiri only. The program `:Hub` runs to start the hub and open its window (given `--background` outside Ghostty). [ex.md](ex.md)
+
 ### `'imageprotocol'`
 
 String, global, `auto`. kiri only. Whether to draw pictures in the terminal: `kitty` (the Kitty graphics protocol), `none`, or `auto` (only when the environment says Ghostty or Kitty). [ghostty.md](ghostty.md)
