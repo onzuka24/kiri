@@ -106,3 +106,5 @@ jobs:
         run: python3 tools/kiri_fog_pr_test.py target/release/kiri
       - name: The chat room (tools/kiri_chat.py)
         run: python3 tools/kiri_chat_test.py target/release/kiri
+      - name: Werewolf in the chat rooms (tools/kiri_wolf.py)
+        run: python3 tools/kiri_wolf_test.py target/release/kiri

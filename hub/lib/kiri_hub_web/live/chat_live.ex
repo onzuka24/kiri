@@ -45,6 +45,7 @@ defmodule KiriHubWeb.ChatLive do
         topic: "",
         items: [],
         rooms: [],
+        games: [],
         agents: [],
         members: [],
         me: nil,
@@ -83,7 +84,7 @@ defmodule KiriHubWeb.ChatLive do
         socket = assign(socket, sock: sock, session: session, cwd: cwd, agents: snap.agents || [], state: :live)
 
         case socket.assigns.room do
-          nil -> assign(socket, rooms: Chat.rooms(cwd))
+          nil -> assign(socket, rooms: Chat.rooms(cwd), games: Chat.games(cwd))
           room -> enter(socket, room, snap.state)
         end
 
@@ -145,13 +146,7 @@ defmodule KiriHubWeb.ChatLive do
     end
   end
 
-  # The room's version in kiri's state, nil when it is not open there.
-  defp version(st, abs, cwd) do
-    Enum.find_value(st["buffers"] || [], fn
-      %{"path" => p, "version" => v} when is_binary(p) -> if same_file?(Path.expand(p, cwd), abs), do: v
-      _ -> nil
-    end)
-  end
+  defp version(st, abs, cwd), do: Chat.version(st, abs, cwd)
 
   # Who is in the room: the agents and people whose last file is it, but
   # this page's own connection.
@@ -173,17 +168,7 @@ defmodule KiriHubWeb.ChatLive do
 
   defp members(socket), do: socket
 
-  # The same path, or the same file by another (macOS's /var is /private/var).
-  defp same_file?(a, a), do: true
-
-  defp same_file?(a, b) do
-    with {:ok, %File.Stat{major_device: d, inode: i}} <- File.stat(a),
-         {:ok, %File.Stat{major_device: ^d, inode: ^i}} <- File.stat(b) do
-      true
-    else
-      _ -> false
-    end
-  end
+  defp same_file?(a, b), do: Chat.same_file?(a, b)
 
   @impl true
   def handle_event("say", %{"text" => text}, socket) do
@@ -271,22 +256,8 @@ defmodule KiriHubWeb.ChatLive do
       <div id="status">{status(@state)}</div>
     </header>
     <main :if={@abs} id="chat">
-      <div id="log">
-        <div>
-          <div :if={@topic != ""} id="topic">{@topic}</div>
-          <%= for {it, i} <- Enum.with_index(@items) do %>
-            <div :if={it.kind == :close} id={"m#{i}"} class="closed">closed</div>
-            <div
-              :if={it.kind == :message}
-              id={"m#{i}"}
-              class={["msg", "c#{colour(it.name)}", it.human && "human", it.name == @me && "mine"]}
-            >
-              <div class="who">{it.name} <span :if={it.time} class="time">{it.time}</span></div>
-              <div class="text">{it.text}</div>
-            </div>
-          <% end %>
-          <div :if={@items == [] and @topic == ""} class="none">nothing said yet</div>
-        </div>
+      <div id="log" class="log">
+        <.bubbles id="m" topic={@topic} items={@items} me={@me} />
       </div>
       <div id="typing">
         <span :for={m <- Enum.filter(@members, & &1.typing)} class={"c#{colour(m.name)}"}>{m.name} is typing…</span>
@@ -306,7 +277,12 @@ defmodule KiriHubWeb.ChatLive do
       <ul :if={@rooms != []}>
         <li :for={r <- @rooms}><a href={"/chat?" <> URI.encode_query(t: @token, room: r.name)}>{r.name}</a></li>
       </ul>
-      <p :if={@rooms == []} class="none">
+      <ul :if={@games != []} id="games">
+        <li :for={g <- @games}>
+          <a href={"/game?" <> URI.encode_query(t: @token, name: g.name)}>{g.name}</a> <span class="idle">werewolf</span>
+        </li>
+      </ul>
+      <p :if={@rooms == [] and @games == []} class="none">
         no rooms in {Path.join(@cwd, ".kiri/chat")}: start one with
         <code>python3 tools/kiri_chat.py room &lt;room&gt; --cast tools/chat/cast.md</code>
       </p>
@@ -314,8 +290,39 @@ defmodule KiriHubWeb.ChatLive do
     """
   end
 
-  # A name's colour, the same on every page.
-  defp colour(name), do: :erlang.phash2(name, 8)
+  @doc """
+  A room's topic and messages as bubbles (also the game's page, #164): each
+  name its colour, the GM's notices (`GM`) in the middle, `me`'s on the
+  right. `id` starts the ids of the messages.
+  """
+  def bubbles(assigns) do
+    ~H"""
+    <div>
+      <div :if={@topic != ""} class="topic">{@topic}</div>
+      <%= for {it, i} <- Enum.with_index(@items) do %>
+        <div :if={it.kind == :close} id={"#{@id}#{i}"} class="closed">closed</div>
+        <div
+          :if={it.kind == :message}
+          id={"#{@id}#{i}"}
+          class={[
+            "msg",
+            "c#{colour(it.name)}",
+            it.human && "human",
+            it.name == @me && "mine",
+            it.name == "GM" && not it.human && "gm"
+          ]}
+        >
+          <div class="who">{it.name} <span :if={it.time} class="time">{it.time}</span></div>
+          <div class="text">{it.text}</div>
+        </div>
+      <% end %>
+      <div :if={@items == [] and @topic == ""} class="none">nothing said yet</div>
+    </div>
+    """
+  end
+
+  @doc "A name's colour, the same on every page (the classes `c0`…`c7` of chat.css)."
+  def colour(name), do: :erlang.phash2(name, 8)
 
   # The person at this machine (before the page connects, the URL's key).
   defp local?(nil), do: true

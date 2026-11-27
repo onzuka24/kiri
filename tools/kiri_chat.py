@@ -215,26 +215,56 @@ def room_path(room, cwd):
     return os.path.join(cwd, ".kiri", "chat", room + ".md")
 
 
-class Member:
-    def __init__(self, sess, args, name, persona, model, path):
-        self.sess, self.args, self.name, self.model, self.path = sess, args, name, model, path
+def claude_json(cmd, system, prompt, schema, model, left, home, timeout):
+    """One answer of Claude Code (`cmd`, as `claude -p`) in the shape of
+    `schema`, as (the answer, what it cost, why there is none). It is run
+    with no tools, no MCP servers, no KIRI_SOCKET, in the directory `home`
+    (an empty one): it knows the system prompt and the prompt, and nothing
+    else."""
+    argv = shlex.split(cmd) + [
+        "-p", "--output-format", "json", "--json-schema", json.dumps(schema, ensure_ascii=False), "--tools", "",
+        "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands", "--system-prompt", system,
+        "--max-budget-usd", f"{left:.2f}"]
+    if model:
+        argv += ["--model", model]
+    # As no session's: the kiri plugin's hooks find no kiri from an empty
+    # directory, so this Claude is not one more agent in kiri.
+    env = {k: v for k, v in os.environ.items() if k not in ("KIRI_SOCKET", "KIRI_CELL", "KIRI_ROLE", "KIRI_AGENT")}
+    try:
+        r = subprocess.run(argv, input=prompt, cwd=home, env=env, capture_output=True, text=True,
+                           errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, 0.0, f"no answer in {timeout:g}s"
+    except OSError as e:
+        raise Stop(f"cannot run {cmd}: {e}")
+    try:
+        out = json.loads(r.stdout)
+        if not isinstance(out, dict):
+            raise ValueError("not an object")
+    except ValueError:
+        last = next((x.strip() for x in reversed((r.stderr or r.stdout).splitlines()) if x.strip()), "")
+        return None, 0.0, f"{cmd} failed (exit {r.returncode})" + (f": {last}" if last else "")
+    cost = float(out.get("total_cost_usd") or 0)
+    got = out.get("structured_output")
+    if out.get("is_error") or not isinstance(got, dict):
+        return None, cost, f"{cmd} gave no answer ({out.get('subtype') or 'no result'})"
+    return got, cost, None
+
+
+class RoomFile:
+    """One room in kiri, through a connection `sess`: read as the members
+    read it, and a message put in as they put theirs."""
+
+    def __init__(self, sess, path, human):
+        self.sess, self.path, self.human = sess, path, human
         self.real = os.path.realpath(path)
-        self.system = SYSTEM.format(name=name, persona=persona or "（とくになし）")
-        self.poll = max(0.05, args.poll * args.pace)
-        self.spent, self.said = 0.0, 0
-        self.heard = None       # what the others had said when it last thought
         self.cache = (None, [])  # the room's version and lines
-        self.closes = 0
-        self.home = tempfile.mkdtemp(prefix="kiri-chat-")
-
-    def say(self, *args):
-        say(self.name, *args)
-
-    def hello(self, typing=False):
-        self.sess.call("hello", name=self.name + (TYPING_MARK if typing else ""), role="agent")
 
     def same(self, cwd, path):
         return os.path.realpath(os.path.join(cwd, path)) == self.real
+
+    def lines(self):
+        return self.sess.call("get_text", path=self.path)["text"].split("\n")
 
     def look(self):
         """The room now, as (Room without the draft, lines, version, draft)."""
@@ -248,7 +278,65 @@ class Member:
         draft = None
         if st.get("mode") in TYPING and st.get("path") and self.same(cwd, st["path"]):
             draft = drafting(lines, st["cursor"]["line"])
-        room = Room(lines, self.args.human, draft)
+        return Room(lines, self.human, draft), lines, ver, draft
+
+    def post(self, message, look=None):
+        """Puts `message` in, above the person's draft or at the end, and
+        saves the room; False when the room kept changing. `look` is how to
+        read the room (`look()` by default)."""
+        for _ in range(50):
+            _, lines, ver, draft = (look or self.look)()
+            line, col, ins = place(lines, draft, message)
+            at = {"line": line, "col": col}
+            try:
+                self.sess.call("edit", path=self.path, start=at, end=at, text=ins, expect="", if_version=ver)
+            except RuntimeError as e:
+                if "conflict" not in str(e):
+                    raise
+                time.sleep(0.02)   # the person typed meanwhile
+                continue
+            self.sess.call("save", path=self.path)
+            return True
+        return False
+
+    def create(self, head):
+        """A new room (or an empty one, as the person may open it first):
+        `head`, written through kiri so that two writers (and the buffer)
+        do not race; `if_version` lets one of them do it."""
+        got = self.sess.call("get_text", path=self.path)
+        if got["text"].strip():
+            return
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        end = {"line": got["text"].count("\n"), "col": len(got["text"].split("\n")[-1])}
+        try:
+            self.sess.call("edit", path=self.path, start={"line": 0, "col": 0}, end=end, text=head,
+                           if_version=got["version"])
+            self.sess.call("save", path=self.path)
+        except RuntimeError as e:
+            if "conflict" not in str(e):
+                raise
+
+
+class Member:
+    def __init__(self, sess, args, name, persona, model, path, system=None):
+        self.sess, self.args, self.name, self.model, self.path = sess, args, name, model, path
+        self.file = RoomFile(sess, path, args.human)
+        self.system = system or SYSTEM.format(name=name, persona=persona or "（とくになし）")
+        self.poll = max(0.05, args.poll * args.pace)
+        self.spent, self.said = 0.0, 0
+        self.heard = None       # what the others had said when it last thought
+        self.closes = 0
+        self.home = tempfile.mkdtemp(prefix="kiri-chat-")
+
+    def say(self, *args):
+        say(self.name, *args)
+
+    def hello(self, typing=False):
+        self.sess.call("hello", name=self.name + (TYPING_MARK if typing else ""), role="agent")
+
+    def look(self):
+        """The room now, as (Room without the draft, lines, version, draft)."""
+        room, lines, ver, draft = self.file.look()
         if room.closes > self.closes:
             raise Stop("the room is closed")
         return room, lines, ver, draft
@@ -276,40 +364,25 @@ class Member:
             out += "\n省いた中のあなたの発言:\n" + "\n".join(line(self.name, t) for t in mine) + "\n"
         return out
 
+    def left(self):
+        """Dollars it may still spend."""
+        return self.args.budget - self.spent
+
+    def spend(self, cost):
+        self.spent += cost
+
     def ask(self, prompt):
         """Claude's answer as {action, text}."""
-        left = self.args.budget - self.spent
+        left = self.left()
         if left < 0.005:
             raise Stop(f"the budget (${self.args.budget:.2f}) is spent")
-        cmd = shlex.split(self.args.cmd) + [
-            "-p", "--output-format", "json", "--json-schema", json.dumps(SCHEMA), "--tools", "", "--strict-mcp-config",
-            "--no-session-persistence", "--disable-slash-commands", "--system-prompt", self.system,
-            "--max-budget-usd", f"{left:.2f}"]
-        if self.model:
-            cmd += ["--model", self.model]
-        # As no session's: the kiri plugin's hooks find no kiri from an empty
-        # directory, so this Claude is not one more agent in kiri.
-        env = {k: v for k, v in os.environ.items() if k not in ("KIRI_SOCKET", "KIRI_CELL", "KIRI_ROLE", "KIRI_AGENT")}
-        try:
-            r = subprocess.run(cmd, input=prompt, cwd=self.home, env=env, capture_output=True, text=True,
-                               errors="replace", timeout=self.args.timeout)
-        except subprocess.TimeoutExpired:
-            self.say(f"no answer in {self.args.timeout:g}s: passes")
-            return {"action": "pass", "text": ""}
-        except OSError as e:
-            raise Stop(f"cannot run {self.args.cmd}: {e}")
-        try:
-            out = json.loads(r.stdout)
-            if not isinstance(out, dict):
-                raise ValueError("not an object")
-        except ValueError:
-            last = next((x.strip() for x in reversed((r.stderr or r.stdout).splitlines()) if x.strip()), "")
-            self.say(f"{self.args.cmd} failed (exit {r.returncode})" + (f": {last}" if last else ""))
-            return {"action": "pass", "text": ""}
-        self.spent += float(out.get("total_cost_usd") or 0)
-        got = out.get("structured_output")
-        if out.get("is_error") or not isinstance(got, dict) or got.get("action") not in ("speak", "pass", "leave"):
-            self.say(f"{self.args.cmd} gave no answer ({out.get('subtype') or 'no result'})")
+        got, cost, why = claude_json(self.args.cmd, self.system, prompt, SCHEMA, self.model, left, self.home,
+                                     self.args.timeout)
+        self.spend(cost)
+        if why is None and got.get("action") not in ("speak", "pass", "leave"):
+            why = f"{self.args.cmd} gave no action"
+        if why:
+            self.say(f"{why}: passes")
             return {"action": "pass", "text": ""}
         text = clean(str(got.get("text") or ""), self.name)
         if got["action"] == "speak" and not text:
@@ -320,23 +393,11 @@ class Member:
         return len(text) / self.args.cps * random.uniform(0.8, 1.2) * self.args.pace
 
     def write(self, text):
-        message = f"### {self.name} {time.strftime('%H:%M')}\n{text}"
-        for _ in range(50):
-            _, lines, ver, draft = self.look()
-            line, col, ins = place(lines, draft, message)
-            at = {"line": line, "col": col}
-            try:
-                self.sess.call("edit", path=self.path, start=at, end=at, text=ins, expect="", if_version=ver)
-            except RuntimeError as e:
-                if "conflict" not in str(e):
-                    raise
-                time.sleep(0.02)   # the person typed meanwhile
-                continue
-            self.sess.call("save", path=self.path)
+        if self.file.post(f"### {self.name} {time.strftime('%H:%M')}\n{text}", self.look):
             self.said += 1
             self.say(f"said ({len(text)} chars, ${self.spent:.3f} spent)")
-            return
-        self.say("could not write: the room kept changing")
+        else:
+            self.say("could not write: the room kept changing")
 
     def speak(self, text, heard):
         """Type `text` out like a person, thinking again when others speak."""
@@ -376,7 +437,7 @@ class Member:
             raise Stop(f"it said {self.said} message{'' if self.said == 1 else 's'} (--max-messages)")
 
     def run(self):
-        self.closes = Room(self.look_text(), self.args.human).closes
+        self.closes = Room(self.file.lines(), self.args.human).closes
         self.say(f"joined {self.path} in the kiri at {self.args.socket}" + (f" ({self.model})" if self.model else ""))
         try:
             while True:
@@ -396,9 +457,6 @@ class Member:
         finally:
             shutil.rmtree(self.home, ignore_errors=True)
 
-    def look_text(self):
-        return self.sess.call("get_text", path=self.path)["text"].split("\n")
-
 
 def join(args):
     name, persona, model = persona_of(args.persona, args.name)
@@ -417,21 +475,8 @@ def join(args):
         sys.exit(f"cannot reach kiri at {sock}: {str(e) or 'it closed the connection'}")
     path = room_path(args.room, cwd)
     try:
-        # A new room (or an empty one, as the person may open it first): its
-        # name and topic, written through kiri so that two members (and the
-        # buffer) do not race; `if_version` lets one of them do it.
-        got = sess.call("get_text", path=path)
-        if not got["text"].strip():
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            title = os.path.splitext(os.path.basename(path))[0]
-            head = f"# {title}" + (f"\n\n{args.topic.strip()}" if args.topic else "")
-            end = {"line": got["text"].count("\n"), "col": len(got["text"].split("\n")[-1])}
-            try:
-                sess.call("edit", path=path, start={"line": 0, "col": 0}, end=end, text=head, if_version=got["version"])
-                sess.call("save", path=path)
-            except RuntimeError as e:
-                if "conflict" not in str(e):
-                    raise
+        title = os.path.splitext(os.path.basename(path))[0]
+        RoomFile(sess, path, args.human).create(f"# {title}" + (f"\n\n{args.topic.strip()}" if args.topic else ""))
         Member(sess, args, name, persona, model or None, path).run()
     except Stop as e:
         say(name, f"leaves: {e}")

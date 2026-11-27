@@ -1,8 +1,8 @@
 /* The chat room's page (#165). */
 #chat { display: flex; flex-direction: column; height: calc(100vh - 44px); max-width: 860px; margin: 0 auto; }
 /* Kept at its bottom as it grows: the newest message stays in sight. */
-#log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column-reverse; padding: 8px 12px; }
-#topic { margin: 8px auto 14px; padding: 6px 12px; max-width: 80%; color: #e6e9ef; background: #2c313a; border-radius: 6px; text-align: center; white-space: pre-wrap; }
+.log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column-reverse; padding: 8px 12px; }
+.topic { margin: 8px auto 14px; padding: 6px 12px; max-width: 80%; color: #e6e9ef; background: #2c313a; border-radius: 6px; text-align: center; white-space: pre-wrap; }
 .msg { margin: 6px 0; max-width: 78%; }
 .msg .who { font-size: 12px; font-weight: bold; }
 .msg .time { font-weight: normal; color: #6b7280; margin-left: 4px; }
@@ -12,6 +12,9 @@
 .msg.mine { margin-left: auto; }
 .msg.mine .who { text-align: right; }
 .msg.mine .text { border-left: 1px solid #2c313a; border-right: 3px solid var(--c); background: #26303b; }
+.msg.gm { --c: #8a93a6; max-width: 92%; margin: 8px auto; }
+.msg.gm .who { text-align: center; color: #8a93a6; }
+.msg.gm .text { border-left: 0; border-top: 2px solid var(--c); background: #1a1e24; color: #c8ccd4; }
 .closed { margin: 12px 0; text-align: center; color: #6b7280; border-top: 1px dashed #3a4250; padding-top: 4px; }
 #members .member { margin-left: 8px; padding: 0 6px; border-radius: 3px; background: #2c313a; }
 #members .member.typing::after { content: " …"; animation: kiri-typing 1s steps(2) infinite; }
@@ -26,6 +29,18 @@
 #rooms { padding: 8px 12px; }
 #rooms ul { list-style: none; padding: 0; }
 #rooms li { padding: 2px 0; }
+/* A werewolf game (#164): its rooms side by side, the day room the widest. */
+#players { margin-top: 4px; }
+#players .player { display: inline-block; margin: 2px 8px 0 0; padding: 0 6px; border-radius: 3px; background: #2c313a; }
+#players .player .role { color: #9aa3b2; font-size: 11px; }
+#players .player.dead { text-decoration: line-through; opacity: .45; }
+#players .player.typing::after { content: " …"; animation: kiri-typing 1s steps(2) infinite; }
+#game-rooms { display: flex; gap: 8px; height: calc(100vh - 76px); padding: 0 8px 8px; box-sizing: border-box; }
+#game-rooms .room { flex: 1; min-width: 0; display: flex; flex-direction: column; background: #181b21; border: 1px solid #2c313a; border-radius: 6px; }
+#game-rooms .room-day { flex: 2; }
+#game-rooms h2 { margin: 6px 12px 0; }
+#game-rooms .msg { max-width: 92%; }
+@media (max-width: 700px) { #game-rooms { flex-direction: column; height: auto; } #game-rooms .room { height: 60vh; } }
 /* A colour a name (the same as on every page). */
 .c0 { --c: #e5c07b; } .c1 { --c: #6cb6d9; } .c2 { --c: #7fc47f; } .c3 { --c: #e07b7b; }
 .c4 { --c: #c39ae0; } .c5 { --c: #5fd7c7; } .c6 { --c: #e0a06c; } .c7 { --c: #a0b4e0; }
