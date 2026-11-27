@@ -18,6 +18,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request stops the run of the one before. Runs on
+# main and of a release are never stopped.
+concurrency:
+  group: tla-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
     runs-on: ubuntu-24.04
