@@ -96,11 +96,11 @@ kiri が起動するもの（`:!`、`:make`、Ghostty の分割）には、ソ�
 
 ### `rpc-hello` `rpc-agents`
 
-`hello` で、誰がつないでいるかをセッションに伝えます（`name`、`role` は `agent` か、見るだけの窓なら `viewer`、ゴーストなら `ghost`、kiri の画面の外（ハブのブラウザの編集画面など）で編集する人なら `resident`。`resident` は書けますが、エージェントの数に入りません）。`agents` は今の接続の一覧です。名前、役割（`role`）、最後の要求からの秒数、最後に触ったファイルを返し、ゴーストの行には今の報告（`report`）が付きます。誰が何を変えたかは記録しません。
+`hello` で、誰がつないでいるかをセッションに伝えます（`name`、`role` は `agent` か、見るだけの窓なら `viewer`、ゴーストなら `ghost`、kiri の画面の外（ハブのブラウザの編集画面など）で編集する人なら `resident`。`resident` は書けますが、エージェントの数に入りません）。ブリッジは、自分を動かしている AI のエージェントも伝えます。`agent_pid`（そのプロセスの pid）と `agent`（種類。プログラムの名前で `claude`、`agy`、`codex`）です。前のブリッジが送っていた `claude_pid` は、Claude Code の `agent_pid` として受けます。`agents` は今の接続の一覧です。名前、役割（`role`）、最後の要求からの秒数、最後に触ったファイル、`agent_pid` と `agent` を返し、ゴーストの行には今の報告（`report`）が付きます。誰が何を変えたかは記録しません。
 
 ### `rpc-agent_state`
 
-kiri のプラグインのフックが、Claude Code のセッションの今の状態を伝えます。`{"claude_pid": 123, "state": "working", "session_id": "…", "cwd": "…", "cell": "…"}`。`state` は `working`（作業中）、`permission`（人の許可を待っている）、`reply`（人の次の指示を待っている）、`ended`（忘れる）のどれかです。状態は前のものと置き換わり、履歴は持ちません。`claude` のプロセスがいなくなったセッションも忘れます。`hello` で同じ `claude_pid` を送ったブリッジは、`agents` の自分の行にその状態が付きます（`state`、変わってからの秒数 `state_s`、`session_id`、`cwd`、`cell`）。ブリッジがまだつないでいないセッションは、`"connection": null` の行になります。人を待っているセッションの数は、ステータス行のエージェントの数の横に `!2` のように出ます（`'showagents'`、強調グループ `KiriAgentsWaiting`）。`--embed` では何もしません。答えは `{"log": …}` で、`'claudelog'` がオフなら null、オンなら会話を書き出す先（`dir`）と、`cell` のあるセッションには kiri が並べたマスの日時（`grid`、エポックからの秒。並べていなければ null）です。`log` にフックが書いたファイルのパスを付けると、そのファイルを開いていて変更がなければ読み直します（Undo の 1 手順。最後の行にあったカーソルは最後の行へ）。
+kiri のプラグインのフックが、AI のエージェント（Claude Code、Antigravity など）のセッションの今の状態を伝えます。`{"agent_pid": 123, "agent": "claude", "state": "working", "session_id": "…", "cwd": "…", "cell": "…"}`（`agent_pid` の代わりの `claude_pid` は、前のフックが送っていた Claude Code のものとして受けます）。`state` は `working`（作業中）、`permission`（人の許可を待っている）、`reply`（人の次の指示を待っている）、`ended`（忘れる）のどれかです。状態は前のものと置き換わり、履歴は持ちません。エージェントのプロセスがいなくなったセッションも忘れます。`hello` で同じ `agent_pid` を送ったブリッジは、`agents` の自分の行にその状態が付きます（`state`、変わってからの秒数 `state_s`、`session_id`、`cwd`、`cell`）。ブリッジがまだつないでいないセッションは、`"connection": null` の行になります。人を待っているセッションの数は、ステータス行のエージェントの数の横に `!2` のように出ます（`'showagents'`、強調グループ `KiriAgentsWaiting`）。`--embed` では何もしません。答えは `{"log": …}` で、`'claudelog'` がオフなら null、オンなら会話を書き出す先（`dir`）と、`cell` のあるセッションには kiri が並べたマスの日時（`grid`、エポックからの秒。並べていなければ null）です。`log` にフックが書いたファイルのパスを付けると、そのファイルを開いていて変更がなければ読み直します（Undo の 1 手順。最後の行にあったカーソルは最後の行へ）。
 
 ### `rpc-report`
 

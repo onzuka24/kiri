@@ -142,16 +142,16 @@ def main():
     if name == "SessionStart":
         guided = False   # a new conversation: whatever was said is gone
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from kiri_mcp import claude_pid, connect_unix, find_session
+    from kiri_mcp import agent_pid, connect_unix, find_session
     sock = find_session(event.get("cwd") or os.getcwd())
     if sock and not guided and name in ("SessionStart", "UserPromptSubmit"):
         print(GUIDE.format(os.path.abspath(sock)))
         guided = True
     keep()
-    pid = sock and claude_pid()
+    pid, kind = agent_pid() if sock else (None, None)
     if not pid:
         return
-    params = {"claude_pid": pid, "session_id": event.get("session_id"), "state": state,
+    params = {"agent_pid": pid, "agent": kind, "session_id": event.get("session_id"), "state": state,
               "cwd": event.get("cwd"), "cell": os.environ.get("KIRI_CELL")}
     try:
         s = connect_unix(sock)

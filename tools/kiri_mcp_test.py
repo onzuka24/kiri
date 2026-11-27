@@ -23,8 +23,8 @@ def version(text):
 
 class Client:
     """An MCP client over the stdio of one bridge process."""
-    def __init__(self, *args, cmd=None, env=None):
-        self.p = subprocess.Popen(cmd or [sys.executable, BRIDGE, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env)
+    def __init__(self, *args, cmd=None, env=None, cwd=None):
+        self.p = subprocess.Popen(cmd or [sys.executable, BRIDGE, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=env, cwd=cwd)
         self.n = 0
     def send(self, method, params=None, notify=False):
         msg = {"jsonrpc": "2.0", "method": method, "params": params or {}}
@@ -60,6 +60,27 @@ check("said only once", lazy.tool("kiri_agents")[0], "only you: this editor is p
 check("the buffers say private", lazy.tool("kiri_list_buffers")[0].splitlines()[-1].startswith("session: private to you"), True)
 check("now there is one", bool(subprocess.run(["pgrep", "-P", str(lazy.p.pid)], capture_output=True, text=True).stdout), True)
 lazy.close()
+
+# ---- 0b. the client's roots say where the agent works (#167) --------------
+# Antigravity starts a plugin's MCP server in the plugin's directory: the
+# bridge asks the client for its roots once initialized, and works there.
+os.makedirs("proj"); os.makedirs("plug")
+open("proj/r.txt", "w").write("in the project\n")
+rooted = Client("--kiri", KIRI, cwd=os.path.join(work, "plug"))
+rooted.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {"roots": {"listChanged": True}}, "clientInfo": {"name": "test", "version": "0"}})
+rooted.send("notifications/initialized", notify=True)
+asked = json.loads(rooted.p.stdout.readline())
+check("initialized: the bridge asks for the roots", (asked["method"], "id" in asked), ("roots/list", True))
+rooted.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": asked["id"], "result": {"roots": [{"uri": "file://" + os.path.join(work, "proj")}]}}) + "\n")
+rooted.p.stdin.flush()
+text, err = rooted.tool("kiri_read", path="r.txt")
+check("a relative path is the root's", (err, "in the project" in text, f"No shared kiri session for {os.path.join(work, 'proj')}" in text), (False, True, True))
+rooted.close()
+unasked = Client("--kiri", KIRI)
+unasked.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
+unasked.send("notifications/initialized", notify=True)
+check("no roots offered: nothing asked", unasked.send("ping"), {"jsonrpc": "2.0", "id": 2, "result": {}})
+unasked.close()
 
 # ---- 1. the protocol, and every tool, with a private editor -------------
 c = Client("--embed", KIRI)
@@ -602,7 +623,7 @@ def hook(name, **kw):
         said.append(claude.stdout.readline().strip())
     return "\n".join(said)
 def mine():
-    return [(a["state"], a["session_id"], a["cell"], a["connection"]) for a in ask("agents")["agents"] if a.get("claude_pid") == claude.pid]
+    return [(a["state"], a["session_id"], a["cell"], a["connection"]) for a in ask("agents")["agents"] if a.get("agent_pid") == claude.pid]
 check("SessionStart: waiting for a prompt, before any bridge; told to use kiri", (hook("SessionStart", source="startup"), mine()),
       (GUIDED + "\nexit 0", [("reply", "s-1", "c2", None)]))
 # A session started before kiri (s-0 above): told at its next prompt, once.
@@ -636,7 +657,8 @@ br = Client(cmd=FAKE + ["bridge", "--socket", "h.sock", "--name", "b1"], env=env
 br.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
 br.tool("kiri_list_buffers")
 row = [a for a in ask("agents")["agents"] if a["name"] == "b1"]
-check("the bridge says which claude runs it", [(a["claude_pid"], a["cell"]) for a in row], [(br.p.pid, "c2")])
+check("the bridge says which claude runs it", [(a["agent_pid"], a["agent"], a["cell"]) for a in row], [(br.p.pid, "claude", "c2")])
+# A hook of before #167 says `claude_pid`: the same.
 ask("agent_state", claude_pid=br.p.pid, session_id="s-2", state="permission", cwd=work)
 rows = br.tool("kiri_agents")[0].splitlines()
 check("kiri_agents: the states", (rows[0], sorted(r.split("\t")[0::3] for r in rows[1:])),
@@ -652,14 +674,14 @@ first = other.tool("kiri_replace", path="h.py", old_text="x = 1", new_text="x = 
 again = other.tool("kiri_insert", path="h.py", line=2, text="y = 1")[0]
 check("an edit in someone's fog is told once", ("(A deep fog is on in this editor" in first, "Do not commit them or open a pull request" in first, "deep fog" in again), (True, True, False))
 check("and that the fog has no pull request yet", ("This fog has no draft pull request yet" in first, "kiri_fog_pr.py start`" in first), (True, True))
-ask("agent_state", claude_pid=claude.pid, session_id="s-1", state="working", cwd=work, cell="c2")
+ask("agent_state", agent_pid=claude.pid, agent="claude", session_id="s-1", state="working", cwd=work, cell="c2")
 text, err = lead.tool("kiri_fog", action="clear")
 check("clear is refused while another session is at work", (err, text.startswith("Nothing was cleared: (Claude Code c2) still at work"), lead.tool("kiri_fog")[0].startswith("deep fog is on")), (True, True, True))
-ask("agent_state", claude_pid=claude.pid, session_id="s-1", state="reply", cwd=work, cell="c2")
+ask("agent_state", agent_pid=claude.pid, agent="claude", session_id="s-1", state="reply", cwd=work, cell="c2")
 text, err = lead.tool("kiri_fog", action="clear")
 check("cleared once it waits for the person", (err, "+x = 2" in text), (False, True))
 lead.tool("kiri_fog", action="enter")
-ask("agent_state", claude_pid=claude.pid, session_id="s-1", state="working", cwd=work, cell="c2")
+ask("agent_state", agent_pid=claude.pid, agent="claude", session_id="s-1", state="working", cwd=work, cell="c2")
 check("or with force", lead.tool("kiri_fog", action="clear", force=True)[0].startswith("deep fog cleared"), True)
 check("no fog: nothing said", "deep fog" in other.tool("kiri_insert", path="h.py", line=1, text="w = 0")[0], False)
 check("a new fog: told again", "(A deep fog is on" in (lead.tool("kiri_fog", action="enter"), other.tool("kiri_insert", path="h.py", line=1, text="z = 0"))[1][0], True)
@@ -728,7 +750,7 @@ print(f"hook, median of 10: a state sent {sent:.0f} ms; PostToolUse while at wor
 # A `claude` that goes without SessionEnd: forgotten when `agents` is asked.
 check("at work before it goes", [r[0] for r in mine()], ["working"])
 claude.stdin.close(); claude.wait(timeout=5)
-check("gone with its process", [a for a in ask("agents")["agents"] if a.get("claude_pid") == claude.pid], [])
+check("gone with its process", [a for a in ask("agents")["agents"] if a.get("agent_pid") == claude.pid], [])
 os.write(fd, b":qa!\r")
 for _ in range(50):
     if os.waitpid(pid, os.WNOHANG)[0]: break

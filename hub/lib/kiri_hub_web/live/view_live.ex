@@ -230,7 +230,7 @@ defmodule KiriHubWeb.ViewLive do
 
   # A Claude Code session whose bridge has not connected has no connection (#104).
   defp who(%{"name" => name}) when is_binary(name), do: name
-  defp who(%{"connection" => nil} = a), do: "Claude #{a["cell"] || a["claude_pid"]}"
+  defp who(%{"connection" => nil} = a), do: "#{a["agent"] || "claude"} #{a["cell"] || a["agent_pid"]}"
   defp who(a), do: "##{a["connection"]}"
 
   defp idle(a, at, now), do: round(a["idle_s"] + (now - at) / 1000)

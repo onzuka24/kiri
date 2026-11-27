@@ -1246,7 +1246,8 @@ fn status_cell() {
     use serde_json::json;
     let st = Status {
         agents: vec![
-            json!({"connection": 3, "name": "worker-2", "role": "agent", "cell": 2, "state": "working", "file": "/w/src/ex.rs", "idle_s": 3.2}),
+            // Not Claude Code: its kind after its name (#167).
+            json!({"connection": 3, "name": "work-2", "agent": "agy", "role": "agent", "cell": 2, "state": "working", "file": "/w/src/ex.rs", "idle_s": 3.2}),
             json!({"connection": 2, "name": "worker-1", "role": "agent", "cell": "1", "state": "permission", "file": "/w/src/editor.rs", "idle_s": 12.0}),
             json!({"connection": 5, "name": "kiri status", "role": "viewer", "idle_s": 0.0}),
             json!({"connection": 6, "name": "check", "role": "ghost", "idle_s": 1.0, "report": [
@@ -1256,7 +1257,7 @@ fn status_cell() {
             json!({"connection": 7, "role": "agent", "file": "/elsewhere/a/very/long/path/notes.md", "idle_s": 75.0}),
             json!({"connection": 8, "name": "hana", "role": "resident", "file": "/w/README.md", "idle_s": 2.0}),
             // A session the hooks told of, whose bridge has not connected.
-            json!({"connection": null, "name": null, "role": "agent", "claude_pid": 4242, "cell": null, "state": "reply", "state_s": 30.0, "idle_s": null, "file": null}),
+            json!({"connection": null, "name": null, "role": "agent", "agent_pid": 4242, "agent": "claude", "cell": null, "state": "reply", "state_s": 30.0, "idle_s": null, "file": null}),
         ],
         fog: json!({"deepfog": true, "members": 2, "files": [{"path": "/w/src/ex.rs", "added": 12, "removed": 3}]}),
         cwd: Some("/w".into()),
@@ -1268,7 +1269,7 @@ fn status_cell() {
         [
             "agents 4  !2  [fog 2]",
             " 1 worker-1    permission src/editor.rs  12s",
-            " 2 worker-2    working    src/ex.rs       3s",
+            " 2 work-2 agy  working    src/ex.rs       3s",
             " - check       ghost                      1s",
             " - #7          -          …ath/notes.md   1m",
             " - hana        resident   README.md       2s",

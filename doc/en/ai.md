@@ -160,19 +160,24 @@ after each change.
 `hello` tells the session who is connected (`name`, `role`: `agent`,
 `viewer` for a window that only looks, `ghost`, or `resident` for a
 person editing on a screen other than kiri's, such as the hub's editor in a
-browser: it writes as an agent does and is not counted as one). `agents` lists the
-connections now: name, `role`, seconds since its last request, the file it
-was last at; a ghost's row also has its report now (`report`). kiri keeps no
-record of who changed what.
+browser: it writes as an agent does and is not counted as one). A bridge also
+says which AI agent runs it: `agent_pid` (the pid of its process) and `agent`
+(its kind, the name of its program: `claude`, `agy`, `codex`); `claude_pid`,
+which bridges sent before, is taken as Claude Code's `agent_pid`. `agents`
+lists the connections now: name, `role`, seconds since its last request, the
+file it was last at, `agent_pid` and `agent`; a ghost's row also has its
+report now (`report`). kiri keeps no record of who changed what.
 
 ### `rpc-agent_state`
 
-What a Claude Code session is doing now, from the kiri plugin's hooks:
-`{"claude_pid": 123, "state": "working", "session_id": "…", "cwd": "…", "cell": "…"}`.
+What an AI agent's session (Claude Code, Antigravity, ...) is doing now, from
+the hooks of the kiri plugin:
+`{"agent_pid": 123, "agent": "claude", "state": "working", "session_id": "…", "cwd": "…", "cell": "…"}`
+(`claude_pid` in place of `agent_pid` is Claude Code's, as hooks sent it before).
 `state` is `working`, `permission` (waiting for the person to allow a tool),
 `reply` (waiting for the person's next prompt), or `ended` (forget it). Each
 state replaces the one before; kiri keeps no history, and forgets a session
-whose `claude` process is gone. A bridge that sends the same `claude_pid` in
+whose agent's process is gone. A bridge that sends the same `agent_pid` in
 `hello` gets that state on its row of `agents` (`state`, `state_s` seconds
 since it changed, `session_id`, `cwd`, `cell`); a session whose bridge has not
 connected yet is a row with `"connection": null`. The status line shows the

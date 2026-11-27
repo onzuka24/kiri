@@ -42,7 +42,7 @@ pub struct Status {
     pub cwd: Option<String>,
 }
 
-/// A state of #104 (`server::CLAUDE_STATES`) that waits for the person:
+/// A state of #104 (`server::AGENT_STATES`) that waits for the person:
 /// to allow a tool, or for the next prompt. The status line's `!N` counts
 /// the same ones.
 pub fn waits(state: &str) -> bool {
@@ -200,14 +200,20 @@ fn cell(a: &Value) -> Option<String> {
     }
 }
 
-/// The name it said; else its connection, or the `claude` process of a
-/// session whose bridge has not connected yet.
+/// The name it said; else its connection, or the kind and process of a
+/// session whose bridge has not connected yet (`claude 4242`). An agent
+/// that is not Claude Code says its kind after its name (#167).
 fn name(a: &Value) -> String {
-    match (a["name"].as_str(), a["connection"].as_u64(), a["claude_pid"].as_u64()) {
+    let kind = a["agent"].as_str();
+    let named = match (a["name"].as_str(), a["connection"].as_u64(), a["agent_pid"].as_u64()) {
         (Some(n), _, _) => n.to_string(),
         (None, Some(c), _) => format!("#{c}"),
-        (None, None, Some(p)) => format!("claude {p}"),
-        (None, None, None) => "claude".into(),
+        (None, None, Some(p)) => return format!("{} {p}", kind.unwrap_or("agent")),
+        (None, None, None) => return kind.unwrap_or("agent").into(),
+    };
+    match kind {
+        Some(k) if k != "claude" => format!("{named} {k}"),
+        _ => named,
     }
 }
 

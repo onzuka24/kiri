@@ -451,7 +451,7 @@ function showAgents() {
   box.append(el("span", null, list.length ? `${list.length} agent${list.length > 1 ? "s" : ""}:` : "no agents"));
   for (const a of list) {
     // A Claude Code session whose bridge has not connected has no connection (#104).
-    const who = a.name || (a.connection == null ? `Claude ${a.cell || a.claude_pid}` : `#${a.connection}`);
+    const who = a.name || (a.connection == null ? `${a.agent || "claude"} ${a.cell || a.agent_pid}` : `#${a.connection}`);
     const s = el("span", null, who + (a.fog ? " [fog]" : "") + (a.file ? " " + a.file : ""));
     if (a.idle_s != null) s.append(el("span", "idle", ` ${Math.round(a.idle_s + Date.now() / 1000 - agentsAt)}s`));
     // What its hooks said: waiting for the person stands out.
