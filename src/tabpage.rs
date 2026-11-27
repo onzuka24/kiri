@@ -157,7 +157,7 @@ impl Editor {
         let w = self.wins.remove(i);
         let order = self.layout.ids();
         let pos = order.iter().position(|&x| x == id).unwrap_or(0);
-        self.layout.remove(id);
+        self.layout.remove(id, &crate::window::fixed_sizes(&self.wins));
         // Focus in the tab page left behind: as when a window is closed.
         let fallback = if pos > 0 { order[pos - 1] } else { order[1] };
         self.win = self.prev_win.take().filter(|p| self.wins.iter().any(|w| w.id == *p)).unwrap_or(fallback);

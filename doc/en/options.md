@@ -177,6 +177,14 @@ On/off, per window, off. Scrolls together with the other 'scrollbind' windows of
 
 On/off, per window, off. Moves the cursor to the same line in the other 'cursorbind' windows of the tab page.
 
+### `'winfixheight'` `'wfh'`
+
+On/off, per window, off. The window keeps its height when the windows are made equal: after a split, after a window is closed, and with `CTRL-W =`. The input line of `:Ghostty` and the quickfix window have it. Closing a window evens out the windows only in the direction it was in (closing one beside the others leaves the heights as they are).
+
+### `'winfixwidth'` `'wfw'`
+
+On/off, per window, off. As 'winfixheight', for the width.
+
 ### `'diff'`
 
 On/off, per window, off. Diff mode; `:diffthis` sets it. [builtins.md](builtins.md)

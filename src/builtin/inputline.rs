@@ -11,7 +11,7 @@
 use crate::buffer::Pos;
 use crate::editor::{Editor, Mode};
 use crate::key::Key;
-use crate::window::{View, Window};
+use crate::window::{View, WinOpts, Window};
 
 /// Who gets what is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,7 +120,9 @@ pub fn open(ed: &mut Editor, owner: Owner) -> Result<(), String> {
     ed.save_view();
     let w = &ed.wins[ed.win_idx(ed.win)];
     let (jumps, alt) = (w.jumps.clone(), w.alt);
-    ed.wins.push(Window { id, buf: bi, view: View::of(&ed.bufs[bi]), jumps, alt, opt: ed.set.win.clone(), scb_pos: 0, folds: Default::default() });
+    // Its height stays when the other windows are made equal (#175).
+    let opt = WinOpts { winfixheight: true, ..ed.set.win.clone() };
+    ed.wins.push(Window { id, buf: bi, view: View::of(&ed.bufs[bi]), jumps, alt, opt, scb_pos: 0, folds: Default::default() });
     ed.prev_win = Some(ed.win);
     ed.win = id;
     ed.load_view();
