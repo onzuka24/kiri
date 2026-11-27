@@ -4,7 +4,8 @@ defmodule KiriHubWeb.Layouts do
   (`KiriHubWeb.Guard`); mermaid.js is loaded by window.js only when there
   is a diagram to draw. The editor (#159, `editor.js`, built from
   `assets/`) is loaded only on the editor's page, before window.js, which
-  takes its hook.
+  takes its hook. The chat room's page (#165) has `chat.js` and
+  `chat.css` the same way.
   """
 
   use KiriHubWeb, :html
@@ -19,11 +20,14 @@ defmodule KiriHubWeb.Layouts do
         <meta name="csrf-token" content={get_csrf_token()} />
         <title>kiri hub</title>
         <link rel="stylesheet" href="/assets/window.css" />
+        <link :if={assigns[:chat]} rel="stylesheet" href="/assets/chat.css" />
         <script nonce={@nonce} src="/assets/phoenix.min.js">
         </script>
         <script nonce={@nonce} src="/assets/phoenix_live_view.min.js">
         </script>
         <script :if={assigns[:editor]} nonce={@nonce} src="/assets/editor.js" defer>
+        </script>
+        <script :if={assigns[:chat]} nonce={@nonce} src="/assets/chat.js" defer>
         </script>
         <script nonce={@nonce} src="/assets/window.js" defer>
         </script>

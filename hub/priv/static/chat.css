@@ -1,0 +1,32 @@
+/* The chat room's page (#165). */
+#chat { display: flex; flex-direction: column; height: calc(100vh - 44px); max-width: 860px; margin: 0 auto; }
+/* Kept at its bottom as it grows: the newest message stays in sight. */
+#log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column-reverse; padding: 8px 12px; }
+#topic { margin: 8px auto 14px; padding: 6px 12px; max-width: 80%; color: #e6e9ef; background: #2c313a; border-radius: 6px; text-align: center; white-space: pre-wrap; }
+.msg { margin: 6px 0; max-width: 78%; }
+.msg .who { font-size: 12px; font-weight: bold; }
+.msg .time { font-weight: normal; color: #6b7280; margin-left: 4px; }
+.msg .text { margin-top: 2px; padding: 6px 10px; background: #1d2128; border: 1px solid #2c313a; border-left: 3px solid var(--c); border-radius: 6px; color: #d7dbe2; white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.5 -apple-system, "Hiragino Sans", sans-serif; }
+.msg.human { --c: #9aa3b2; color: var(--c); }
+.msg.human .text { background: #232a33; }
+.msg.mine { margin-left: auto; }
+.msg.mine .who { text-align: right; }
+.msg.mine .text { border-left: 1px solid #2c313a; border-right: 3px solid var(--c); background: #26303b; }
+.closed { margin: 12px 0; text-align: center; color: #6b7280; border-top: 1px dashed #3a4250; padding-top: 4px; }
+#members .member { margin-left: 8px; padding: 0 6px; border-radius: 3px; background: #2c313a; }
+#members .member.typing::after { content: " …"; animation: kiri-typing 1s steps(2) infinite; }
+#typing { min-height: 1.4em; padding: 0 12px; color: #9aa3b2; }
+#typing span { margin-right: 12px; animation: kiri-typing 1.2s ease-in-out infinite; }
+@keyframes kiri-typing { 50% { opacity: .35; } }
+#say { display: flex; gap: 6px; padding: 8px 12px 12px; align-items: center; }
+#say input { flex: 1; font: 14px/1.5 -apple-system, "Hiragino Sans", sans-serif; color: #e6e9ef; background: #1d2128; border: 1px solid #3a4250; border-radius: 6px; padding: 6px 10px; }
+#say input:disabled { opacity: .5; }
+#say button { font: inherit; color: #15181d; background: #8a93a6; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+#say button:disabled { opacity: .4; cursor: default; }
+#rooms { padding: 8px 12px; }
+#rooms ul { list-style: none; padding: 0; }
+#rooms li { padding: 2px 0; }
+/* A colour a name (the same as on every page). */
+.c0 { --c: #e5c07b; } .c1 { --c: #6cb6d9; } .c2 { --c: #7fc47f; } .c3 { --c: #e07b7b; }
+.c4 { --c: #c39ae0; } .c5 { --c: #5fd7c7; } .c6 { --c: #e0a06c; } .c7 { --c: #a0b4e0; }
+.c0, .c1, .c2, .c3, .c4, .c5, .c6, .c7 { color: var(--c); }
