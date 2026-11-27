@@ -22,7 +22,7 @@ kiri には `viewer` として 1 本だけつなぐので、エージェント�
 
 ### kiri の中から起動する（#182）
 
-`bin/kiri-hub` が、ハブを起動して（もう動いていればそのまま）ブラウザで窓を開きます。URL を写す必要はありません。PATH に置くと（`ln -s "$PWD/bin/kiri-hub" ~/.local/bin/`）、kiri から次のように呼べます。
+`kiri-hub` が、ハブを起動して（もう動いていればそのまま）ブラウザで窓を開きます。URL を写す必要はありません。`kiri-hub` は kiri と一緒に `cargo install --path . --locked` で入り（Rust の小さなバイナリ。`src/bin/kiri-hub.rs`）、ビルドしたリポジトリのこの `hub/` を使います（`KIRI_HUB_HOME` で変えられます。リポジトリを動かしたら、入れ直すかこれを設定します）。kiri からは次のように呼びます。
 
 ```vim
 " Ghostty: ハブのログを分割に出す。kiri を終えると分割ごと止まる
@@ -35,7 +35,7 @@ nnoremap <leader>H :!kiri-hub --background<CR>
 - kiri の外から起動すると、`mix phx.server` と同じハブ（`$TMPDIR/kiri/hub.sock`、ポート 4000）です
 - 窓の URL（このマシンの人の鍵付き）は、動いているハブにツールの口の `url` で聞きます（鍵はファイルに書きません）
 - 開くのは macOS で `open`、ほかで `xdg-open`（`KIRI_HUB_OPENER` で変えられます）。`--no-open` と ssh の先では URL を出すだけです
-- Elixir がないときと、`mix setup` をまだしていないときは、そう言って終わります
+- Elixir がないとき、ハブが見つからないとき、`mix setup` をまだしていないときは、そう言って終わります
 
 ## ブラウザの窓
 
@@ -101,7 +101,7 @@ nnoremap <leader>H :!kiri-hub --background<CR>
 
 - `subscribe`: 今の様子（`state` `agents` `fog`）を答え、その後に知らせを送ります。`changed`（kiri の状態）、`saved`（`path`。kiri は保存を知らせないので、ハブが見つけます）、`fog`、`agents_changed`、`toggled`、`gone`（kiri が終わった）。どの知らせにも `socket` が付きます
 - `sessions`: ハブが追っているセッション
-- `url`: このマシンの人の鍵付きの窓の URL、ポート、追っているセッション（`bin/kiri-hub` が、動いているハブの窓を開くのに使う。#182）
+- `url`: このマシンの人の鍵付きの窓の URL、ポート、追っているセッション（`kiri-hub` が、動いているハブの窓を開くのに使う。#182）
 - 読むだけの要求（`state` `get_lines` `get_text` `search` `registers` `help` `agents` `toggles`、フラグのない `fog`、言語サーバーの `lsp_*`）は kiri に渡して答えを返します。それ以外（`ex` `keys` や編集）は 403 で断ります。kiri のソケットに届けば、`:!` で何でも走らせられるためです
 
 ```python
@@ -122,7 +122,7 @@ cd hub
 mix test
 ```
 
-`bin/kiri-hub` のテストは `python3 bin/kiri_hub_test.py`（1 秒ほど。偽の `mix` で動かすので Elixir は要りません）です。
+`kiri-hub` のテストは、リポジトリ直下で `python3 tools/kiri_hub_test.py target/release/kiri-hub`（1 秒ほど。偽の `mix` で動かすので Elixir は要りません）です。
 
 テストは `target/release/kiri`（`KIRI_BIN` で変えられる）を、Python の `pty.spawn` で作った端末の中で起動します。kiri がなければ、そのテストを飛ばします（CI では失敗にします）。窓のテストは LiveView のテストで、ページの HTML までを確かめます。キャンバスの絵と図は、ブラウザで見て確かめます。
 

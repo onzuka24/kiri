@@ -1,0 +1,215 @@
+//! kiri-hub: open the hub's window, starting the hub if it is not running
+//! (#182). It is installed with kiri (`cargo install --path .`); the hub
+//! itself, an Elixir project, stays in the checkout it was built from: its
+//! `hub/`, or `KIRI_HUB_HOME`.
+//!
+//! Under a kiri (KIRI_SOCKET, which kiri gives to what it starts: `:GhosttyRun
+//! kiri-hub`, `:!kiri-hub --background`), the hub is that kiri's own: its
+//! tools' socket is `$TMPDIR/kiri/hub-<hash of the kiri's socket>.sock`, its
+//! port one the system chooses (`KIRI_HUB_PORT=0`), and it ends when that kiri
+//! ends (`KIRI_HUB_ONCE`). Two kiri, two hubs, until a hub can follow several
+//! (#153). Without KIRI_SOCKET, the hub of the default socket and port
+//! (`$TMPDIR/kiri/hub.sock`, 4000), as `mix phx.server` in `hub/` starts it.
+//!
+//! When that hub answers on its socket, its window opens at once: the URL,
+//! with the key of the person at this machine, comes from the socket's `url`
+//! (the key is written in no file). Else the hub starts, in the foreground
+//! (its log in this terminal: in a Ghostty split, which closes with kiri) or
+//! with `--background` (in a session of its own, its log next to its socket),
+//! and the window opens once it answers: with `open` (macOS) or `xdg-open`, or
+//! `KIRI_HUB_OPENER`; not with `--no-open`, nor over ssh (the URL is printed).
+//!
+//! Only std and serde_json (a dependency of kiri's already): nothing of kiri
+//! itself, whose binary does not change.
+
+use std::fs::File;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitCode, Stdio};
+use std::time::{Duration, Instant};
+
+const USAGE: &str = "usage: kiri-hub [--background] [--no-open]\n\
+Open the kiri hub's window, starting the hub if it is not running.\n  \
+--background  start the hub in a session of its own, its log in a file\n  \
+--no-open     print the URL only";
+
+/// The first start compiles the hub.
+const WAIT: Duration = Duration::from_secs(300);
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+/// Where the hub is: `KIRI_HUB_HOME`, else `hub/` of the checkout this was
+/// built from.
+fn hub_home() -> PathBuf {
+    env("KIRI_HUB_HOME").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("hub"), PathBuf::from)
+}
+
+/// FNV-1a, 64 bits.
+fn fnv(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// The hub's tools' socket, and whether the hub is one kiri's.
+fn tool_socket() -> (PathBuf, bool) {
+    let kiri = env("KIRI_SOCKET");
+    if let Some(given) = env("KIRI_HUB_SOCKET") {
+        return (PathBuf::from(given), kiri.is_some());
+    }
+    let dir = Path::new(&env("TMPDIR").unwrap_or_else(|| "/tmp".into())).join("kiri");
+    match kiri {
+        Some(k) => {
+            let real = std::fs::canonicalize(&k).unwrap_or_else(|_| PathBuf::from(&k));
+            (dir.join(format!("hub-{:016x}.sock", fnv(&real.to_string_lossy()))), true)
+        }
+        None => (dir.join("hub.sock"), false),
+    }
+}
+
+/// The window's URL from the hub on `path`, or None when none answers.
+fn ask_url(path: &Path) -> Option<String> {
+    let mut s = UnixStream::connect(path).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+    s.write_all(b"{\"id\": 1, \"method\": \"url\"}\n").ok()?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&line).ok()?;
+    v["result"]["url"].as_str().map(String::from)
+}
+
+fn show(url: &str, opening: bool) {
+    println!("kiri hub: the window is at {url}");
+    if !opening {
+        return;
+    }
+    let opener = env("KIRI_HUB_OPENER").unwrap_or_else(|| if cfg!(target_os = "macos") { "open" } else { "xdg-open" }.into());
+    let mut words = opener.split_whitespace();
+    let Some(prg) = words.next() else { return };
+    if let Err(e) = Command::new(prg).args(words).arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status() {
+        eprintln!("kiri-hub: {opener}: {e}");
+    }
+}
+
+/// Wait for the hub on `path` to answer while `hub` runs: its URL, or None.
+fn wait_url(path: &Path, hub: &mut Child) -> Option<String> {
+    let start = Instant::now();
+    while start.elapsed() < WAIT {
+        if !matches!(hub.try_wait(), Ok(None)) {
+            return None;
+        }
+        if let Some(url) = ask_url(path) {
+            return Some(url);
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    None
+}
+
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+}
+
+extern "C" {
+    fn setsid() -> i32;
+}
+
+fn main() -> ExitCode {
+    let (mut background, mut opening) = (false, env("SSH_CONNECTION").is_none());
+    for a in std::env::args().skip(1) {
+        match a.as_str() {
+            "--background" => background = true,
+            "--no-open" => opening = false,
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return ExitCode::SUCCESS;
+            }
+            _ => {
+                eprintln!("kiri-hub: unknown argument {a}\n{USAGE}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let (path, own) = tool_socket();
+    if let Some(url) = ask_url(&path) {
+        show(&url, opening);
+        return ExitCode::SUCCESS;
+    }
+
+    let hub = hub_home();
+    let fail = |m: String| {
+        eprintln!("kiri-hub: {m}");
+        ExitCode::FAILURE
+    };
+    if !hub.join("mix.exs").is_file() {
+        return fail(format!("the hub is not at {}: set KIRI_HUB_HOME to the hub/ of a kiri checkout", hub.display()));
+    }
+    if !on_path("mix") {
+        return fail("mix (Elixir) is not found: install Erlang and Elixir (mise.toml in the kiri repository names the versions)".into());
+    }
+    if !hub.join("deps").is_dir() {
+        return fail(format!("the hub's dependencies are not fetched yet: run `mix setup` in {}", hub.display()));
+    }
+
+    let mut cmd = Command::new("mix");
+    cmd.arg("phx.server").current_dir(&hub).env("KIRI_HUB_SOCKET", &path);
+    if env("KIRI_HUB_DIR").is_none() {
+        if let Ok(cwd) = std::env::current_dir() {
+            cmd.env("KIRI_HUB_DIR", cwd);
+        }
+    }
+    if own {
+        if env("KIRI_HUB_PORT").is_none() {
+            cmd.env("KIRI_HUB_PORT", "0");
+        }
+        cmd.env("KIRI_HUB_ONCE", "1");
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
+    }
+
+    if background {
+        let log = path.with_extension("log");
+        let out = match File::create(&log).and_then(|f| Ok((f.try_clone()?, f))) {
+            Ok(o) => o,
+            Err(e) => return fail(format!("{}: {e}", log.display())),
+        };
+        cmd.stdin(Stdio::null()).stdout(out.0).stderr(out.1);
+        // A session of its own: closing the terminal does not end it.
+        // SAFETY: setsid is async-signal-safe, as pre_exec needs.
+        unsafe {
+            cmd.pre_exec(|| {
+                setsid();
+                Ok(())
+            });
+        }
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => return fail(format!("mix: {e}")),
+        };
+        return match wait_url(&path, &mut child) {
+            Some(url) => {
+                show(&url, opening);
+                ExitCode::SUCCESS
+            }
+            None => fail(format!("the hub did not start; its log is {}", log.display())),
+        };
+    }
+
+    // In the foreground the hub's log goes to this terminal; the window
+    // opens once it answers, and this waits for the hub to end.
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return fail(format!("mix: {e}")),
+    };
+    if let Some(url) = wait_url(&path, &mut child) {
+        show(&url, opening);
+    }
+    match child.wait() {
+        Ok(s) => ExitCode::from(s.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1)),
+        Err(e) => fail(format!("mix: {e}")),
+    }
+}

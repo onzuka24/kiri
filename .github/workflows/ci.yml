@@ -114,3 +114,5 @@ jobs:
         run: python3 tools/kiri_chat_test.py target/release/kiri
       - name: Werewolf in the chat rooms (tools/kiri_wolf.py)
         run: python3 tools/kiri_wolf_test.py target/release/kiri
+      - name: Starting the hub (src/bin/kiri-hub.rs, with a fake mix)
+        run: python3 tools/kiri_hub_test.py target/release/kiri-hub

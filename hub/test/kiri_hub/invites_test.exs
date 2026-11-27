@@ -64,7 +64,7 @@ defmodule KiriHub.InvitesTest do
     assert {:ok, _} = Raw.call(t, "revoke", %{name: "hana"})
     assert Invites.find(key) == nil
 
-    # The window of this machine's person, for hub/bin/kiri-hub (#182).
+    # The window of this machine's person, for kiri-hub (#182).
     assert {:ok, %{"url" => url, "port" => ^port, "socket" => nil}} = Raw.call(t, "url")
     assert url == KiriHub.url()
   end

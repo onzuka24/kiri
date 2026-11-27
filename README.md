@@ -13,7 +13,7 @@ kiri は Vim / Neovim とは関係のない、独自に書いた実装です。V
 
 ## インストール
 
-kiri はソースから `cargo install` でビルドして入れます。入るのはバイナリ 1 つで、実行に要るファイルはそれだけです。手順は macOS で確かめています。
+kiri はソースから `cargo install` でビルドして入れます。kiri はバイナリ 1 つで、実行に要るファイルはそれだけです（一緒に、ハブを起動する小さな `kiri-hub` も入ります。下の「ブラウザの窓」）。手順は macOS で確かめています。
 
 ### Rust を入れる
 
@@ -24,7 +24,7 @@ kiri はソースから `cargo install` でビルドして入れます。入る�
 ```sh
 git clone <このリポジトリの URL> ~/src/kiri    # 置き場所はどこでもよい
 cd ~/src/kiri
-cargo install --path . --locked                # ~/.cargo/bin/kiri（約 4MB）
+cargo install --path . --locked                # ~/.cargo/bin/kiri（約 4MB）と kiri-hub
 ```
 
 - `--locked` を付けます。付けないと `cargo install` は `Cargo.lock` を使わず、依存をその時点の新しい版で選び直すので、確かめた版と違うものでビルドされることがあります
@@ -389,7 +389,7 @@ python3 plugin/kiri_fog_pr.py sync                     # マージの後、作�
 cd hub && mix deps.get && mix phx.server
 ```
 
-kiri の中からは `hub/bin/kiri-hub`（#182）で起動できます。`:GhosttyRun kiri-hub` などで呼ぶと、その kiri のハブを起動して（動いていればそのまま）ブラウザで窓を開き、kiri が終わるとハブも終わります（[hub/README.md](hub/README.md) の「kiri の中から起動する」）。
+kiri の中からは、kiri と一緒に入る `kiri-hub`（#182）で起動できます。`:GhosttyRun kiri-hub` などで呼ぶと、その kiri のハブを起動して（動いていればそのまま）ブラウザで窓を開き、kiri が終わるとハブも終わります。ハブは、`kiri-hub` をビルドしたリポジトリの `hub/` を使います（[hub/README.md](hub/README.md) の「kiri の中から起動する」）。
 
 `hub/` かその上（`KIRI_HUB_DIR` があればそこ）で動いているセッションにつなぎます（kiri の中から起動したときは、その kiri）。起動すると窓の URL を 1 行出すので、それを開きます。どのページにも、上に同じ並びのリンク（now、fog、docs、files、chat）があります（#172）。
 

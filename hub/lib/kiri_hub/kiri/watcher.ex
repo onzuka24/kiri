@@ -9,7 +9,7 @@ defmodule KiriHub.Kiri.Watcher do
   Options: `:cwd` (default: the hub's working directory), `:socket`
   (`KIRI_SOCKET`, tried first), `:state_dir` (kiri's, for the tests),
   `:every` (milliseconds between two looks), `:name`, `:once` (a hub of one
-  kiri's, started by `hub/bin/kiri-hub`, #182: when that kiri ends, or its
+  kiri's, started by `kiri-hub`, #182: when that kiri ends, or its
   `:socket` is gone before it was found, the hub ends with it, by calling
   `:stop`, instead of following another one).
   """
