@@ -266,7 +266,7 @@ TOOLS = [
             "changes was made on top of someone else's change that is not committed yet (you edited a line they had added or changed), "
             "nothing is committed and the answer says where: call again with `wait_seconds` to wait for their commit. Do not use `git` yourself for "
             "this: `git commit` would take everyone's changes, and a commit you build by hand from the working tree cannot tell yours "
-            "from theirs. On an editor shared with others, every agent's commits go on one branch of the remote that kiri keeps "
+            "from theirs. To delete whole files, give them in `remove`: they go from git and from the disk in the same commit. On an editor shared with others, every agent's commits go on one branch of the remote that kiri keeps "
             "for them (made on the default branch when there is none open), which is pushed, with one draft pull request for it "
             "that each commit adds its part to; the local HEAD, index and checkout stay as they are. On an editor of your own "
             "(--embed): on the local HEAD."
@@ -278,6 +278,7 @@ TOOLS = [
                 "body": {"type": "string", "description": "On a shared editor: your part of the pull request's description (what the diff does not say; `Closes #N` for an issue it settles). Default: the message's body."},
                 "paths": {"type": "array", "items": {"type": "string"}, "description": "Commit only your changes to these files. Default: all files you changed."},
                 "wait_seconds": {"type": "number", "description": "If your changes sit on someone else's uncommitted change, wait up to this long for their commit instead of refusing at once. Default: 0."},
+                "remove": {"type": "array", "items": {"type": "string"}, "description": "Files to delete in this commit, from git and from the disk (the only way to delete a file with these tools). Each must be as HEAD has it, on disk and in the editor: a file someone has changed is not removed, and nothing is committed."},
             },
             "required": ["message"],
             "additionalProperties": False,
@@ -1013,7 +1014,20 @@ class Bridge:
             raise ToolError("the commit message is empty")
         only = {os.path.abspath(os.path.join(here(), os.path.expanduser(p))) for p in args.get("paths") or []}
         mine = {p: h for p, h in self.mine.items() if h and (not only or p in only)}
-        if not mine:
+        # Files deleted in this commit: only as HEAD has them (checked again
+        # in _commit, on the HEAD it commits on), never a file being edited.
+        gone = []
+        for p in args.get("remove") or []:
+            a = os.path.abspath(os.path.join(here(), os.path.expanduser(p)))
+            if a not in gone:
+                gone.append(a)
+            mine.pop(a, None)
+        if gone:
+            st = self.kiri.call("state")
+            for b in st.get("buffers") or []:
+                if b.get("path") and b.get("modified") and os.path.abspath(os.path.join(st.get("cwd") or here(), b["path"])) in gone:
+                    raise ToolError(f"Nothing was committed: {b['path']} has unsaved changes in the editor, so it is not removed")
+        if not mine and not gone:
             raise ToolError("nothing to commit: you have made no changes with these tools since your last commit")
         # Changes of mine that are no longer in the editor, because the user
         # (or someone) undid them, are not committed.
@@ -1031,18 +1045,20 @@ class Bridge:
             if not kept:
                 del mine[p]
         note = f" Not committed, because they were undone in the editor: your changes at {', '.join(undone)}." if undone else ""
-        if not mine:
+        if not mine and not gone:
             raise ToolError("nothing to commit: your changes were undone in the editor" + (f" ({', '.join(undone)})" if undone else ""))
-        top = subprocess.run(["git", "-C", os.path.dirname(next(iter(mine))), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+        first = next(iter(mine), None) or gone[0]
+        top = subprocess.run(["git", "-C", os.path.dirname(first), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
         if top.returncode:
-            raise ToolError(f"{next(iter(mine))} is not in a git repository")
+            raise ToolError(f"{first} is not in a git repository")
         root = os.path.realpath(top.stdout.strip())
         rels = {}
-        for p in mine:
+        for p in [*mine, *gone]:
             rel = os.path.relpath(os.path.realpath(p), root)
             if rel.startswith(".."):
                 raise ToolError(f"{p} is outside the repository {root}: commit it separately with `paths`")
             rels[p] = rel
+        gone = {p: rels[p] for p in gone}
         # On a shared editor (#141, #145): onto the branch checked out (on
         # the remote's default branch, a new one made there), pushed, with
         # its draft pull request; under a lock, so that the agents' commits
@@ -1050,13 +1066,15 @@ class Bridge:
         shared = (not self.commit_head and self.shared()
                   and self._git(root, "remote", "get-url", "origin", check=False).returncode == 0)   # a repository with no remote: HEAD
         if not shared:
-            return self._commit(root, mine, rels, args, message, note, None)
+            return self._commit(root, mine, rels, args, message, note, None, gone)
         with self._pr_lock(root) as d:
-            return self._commit(root, mine, rels, args, message, note, self._shared_target(root, d))
+            return self._commit(root, mine, rels, args, message, note, self._shared_target(root, d), gone)
 
-    def _commit(self, root, mine, rels, args, message, note, target):
+    def _commit(self, root, mine, rels, args, message, note, target, gone=None):
         """kiri_commit's commit, on HEAD; pushed, with its part in the draft
-        pull request, when there is a `target` (a shared editor)."""
+        pull request, when there is a `target` (a shared editor). `gone`: the
+        files it deletes (path: path in the repository)."""
+        gone = gone or {}
         # A change of mine that sits on someone else's uncommitted change has
         # to wait for their commit: keep trying for `wait_seconds`.
         deadline = time.time() + float(args.get("wait_seconds") or 0)
@@ -1094,6 +1112,20 @@ class Bridge:
                     mode = self._git(root, "ls-tree", head, "--", rel).stdout.decode().split()[0]
                 eol = "\r\n" if crlf else "\n"
                 files[rel] = (mode, (eol.join(lines) + (eol if lines and (not existed or base.endswith("\n") or base == "") else "")).encode())
+            removed = []
+            for p, rel in gone.items():
+                if problems:
+                    break
+                ls = self._git(root, "ls-tree", head, "--", rel).stdout.decode().split()
+                if not ls:
+                    continue   # not in HEAD: removed already, or never committed
+                if ls[1] != "blob":
+                    problems.append(f"{rel}: not a file in HEAD")
+                elif os.path.lexists(p) and (os.path.islink(p) or not os.path.isfile(p)
+                                             or self._git(root, "hash-object", "--", rel).stdout.decode().strip() != ls[2]):
+                    problems.append(f"{rel}: the file on disk is not as HEAD has it (someone's uncommitted change), so it is not removed")
+                else:
+                    removed.append(rel)
             if problems:
                 if time.time() < deadline:
                     time.sleep(0.5)
@@ -1114,9 +1146,12 @@ class Bridge:
                 for rel, (mode, content) in files.items():
                     blobs[rel] = self._git(root, "hash-object", "-w", "--stdin", data=content).stdout.decode().strip()
                     self._git(root, "update-index", "--add", "--cacheinfo", f"{mode},{blobs[rel]},{rel}", env=env)
+                for rel in removed:
+                    self._git(root, "update-index", "--force-remove", "--", rel, env=env)
                 tree = self._git(root, "write-tree", env=env).stdout.decode().strip()
             if tree == self._git(root, "rev-parse", f"{head}^{{tree}}").stdout.decode().strip():
                 self._forget(mine)
+                self._forget(gone)
                 return f"nothing to commit: your changes are in {target['branch'] if target else 'HEAD'} already"
             commit = self._git(root, "commit-tree", tree, "-p", head, "-m", message).stdout.decode().strip()
             if target:
@@ -1140,7 +1175,18 @@ class Bridge:
                     if self._git(root, "update-index", "--add", "--cacheinfo", f"{mode},{blobs[rel]},{rel}", check=False).returncode == 0:
                         break
                     time.sleep(0.05)
+            for rel in removed:   # off the real index and the disk (best effort too)
+                for _ in range(20):
+                    if self._git(root, "update-index", "--force-remove", "--", rel, check=False).returncode == 0:
+                        break
+                    time.sleep(0.05)
+                try:
+                    os.remove(os.path.join(root, rel))
+                except FileNotFoundError:
+                    pass
+            what = ", ".join([*sorted(files), *(f"{rel} (removed)" for rel in removed)])
             self._forget(mine)
+            self._forget(gone)
             for p in mine:
                 try:
                     self.kiri.call("save", path=p)
@@ -1152,8 +1198,8 @@ class Bridge:
                 pr = self._draft_pr_locked(root, target, message, args.get("body"))
                 synced = f" (First: {target['synced']}.)" if target.get("synced") else ""
                 return (f"committed {commit[:9]} ({message.splitlines()[0]}) on {target['branch']} and pushed it; HEAD is on it: your "
-                        f"changes to {', '.join(sorted(files))}. {pr} Changes by others stay uncommitted.{synced}{note}")
-            return f"committed {commit[:9]} ({message.splitlines()[0]}): your changes to {', '.join(sorted(files))}. Changes by others stay uncommitted.{note}"
+                        f"changes to {what}. {pr} Changes by others stay uncommitted.{synced}{note}")
+            return f"committed {commit[:9]} ({message.splitlines()[0]}): your changes to {what}. Changes by others stay uncommitted.{note}"
 
     def _forget(self, mine):
         for p in mine:

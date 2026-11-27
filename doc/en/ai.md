@@ -299,6 +299,11 @@ Commit to git only the changes this agent made through its bridge. A change
 on top of someone else's uncommitted change is refused (`wait_seconds` waits
 for their commit). Not offered in the deep fog.
 
+To delete whole files, list them in `remove`: they go from git and from
+the disk in the same commit (the only way the kiri tools delete a file).
+Only a file as `HEAD` has it on disk, with no unsaved change in the
+editor, is removed; if someone has changed it, nothing is committed.
+
 On a shared kiri (`--listen`), in a repository with an `origin` remote, the
 commit goes on the `HEAD` of the branch checked out, which is pushed, with
 one draft pull request for it (#141, #145). On the default branch (`main`,

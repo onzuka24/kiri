@@ -417,6 +417,25 @@ check("B commits first", b.tool("kiri_commit", message="B: b", paths=["cases.py"
 check("A commits", a.tool("kiri_commit", message="A: a", paths=["cases.py"])[1], False)
 check("HEAD is in the editor's order", git("show", "HEAD:cases.py"), "CASES = [\n    'x',\n    'a',\n    'b',\n]\n")
 check("nothing left over", git("status", "--porcelain", "--untracked-files=no"), "")
+# Files deleted in a commit (`remove`): only as HEAD has them, on disk and
+# in the editor; nothing is committed otherwise.
+for n in ("old.txt", "busy.txt"):
+    open(n, "w").write(n + "\n")
+git("add", "old.txt", "busy.txt"); git("commit", "-q", "-m", "two files")
+open("busy.txt", "a").write("someone's change\n")
+text, err = a.tool("kiri_commit", message="A: rm", remove=["old.txt", "busy.txt"])
+check("a file changed on disk is not removed", ("not as HEAD has it" in text, err, os.path.exists("old.txt"), git("log", "--format=%s", "-1").strip()),
+      (True, True, True, "two files"))
+b.tool("kiri_replace", path="busy.txt", old_text="busy.txt", new_text="busy")
+check("a file changed in the editor is not removed", "unsaved changes in the editor" in a.tool("kiri_commit", message="x", remove=["busy.txt"])[0], True)
+b.tool("kiri_replace", path="busy.txt", old_text="busy\n", new_text="busy.txt\n", save=True)
+a.tool("kiri_replace", path="cases.py", old_text="'x'", new_text="'y'")
+text, err = a.tool("kiri_commit", message="A: rm", remove=["old.txt"])
+check("removed, with A's change", (err, "cases.py, old.txt (removed)" in text, os.path.exists("old.txt"), git("ls-tree", "--name-only", "HEAD", "--", "old.txt"),
+                                  "'y'" in git("show", "HEAD:cases.py")), (False, True, False, "", True))
+check("the index follows", git("status", "--porcelain", "--untracked-files=no"), " M busy.txt\n")
+check("removing what is gone already: nothing to commit", "nothing to commit" in a.tool("kiri_commit", message="x", remove=["old.txt"])[0], True)
+git("checkout", "--", "busy.txt")
 # An agent changes its own change, and changes it back (#46, second run):
 # what is committed is the net change.
 open("g.py", "w").write("def g():\n    return 1\n\n\ndef h():\n    return 2\n")
