@@ -135,7 +135,7 @@ let mapleader = " "
 nmap <leader>e <Plug>(kiri-explore-here)
 nmap <leader>ff <Plug>(kiri-find-files)
 nmap <leader>fb <Plug>(kiri-find-buffers)
-nmap <leader>fc <Plug>(kiri-grid-claude)
+nmap <leader>fc <Plug>(kiri-grid-agents)
 nmap <leader>ft <Plug>(kiri-grid-shell)
 ```
 
@@ -182,10 +182,10 @@ nmap <leader>ft <Plug>(kiri-grid-shell)
 
 - **Markdown のプレビュー（`:Preview`）**: 今のウィンドウの右に、そのバッファを整えて見せる読むだけのウィンドウを開く（`<Plug>(kiri-preview)`。既定のキーはない）。もう一度打つと（どちらのウィンドウでも）閉じる。見出し（段の数だけ `#` を残し、段ごとの色の太字）、強調・打ち消し・コード、リンク（文字の後に URL を淡く）、入れ子と番号のリスト、引用、横線、言語の色で塗ったコードのブロック、表示の幅で列をそろえた表（全角の文字も）を、端末で描ける形で見せる。画像 `![説明](path)` は「image: path (幅×高さ)」の 1 行になり（PNG / JPEG / GIF のヘッダーから読む）、その行で `<CR>` を打つと `openprg`（kiri だけのオプション。既定は macOS で `open`、ほかで `xdg-open`。`qlmanage -p` や `code` も使える）のアプリで開く。```` ```mermaid ```` のブロックは `diagramtext` があれば図を文字で描き、なければ元をコードとして見せる（`<CR>` で `:Diagram` と同じく画像を開く）。打つたびに作り直し（1 万行の Markdown で 1 回 3ms ほど）、元のウィンドウの先頭の行についてスクロールする。色は `KiriPreviewHeading1`〜`6` `KiriPreviewCode` `KiriPreviewLink` などのグループ
 - **画像**: 画像のファイル（PNG / JPEG / GIF / WebP / BMP。拡張子ではなく先頭のバイトで見分ける。SVG はテキストのまま）を開くと、中身をテキストとして読まず、ファイルの名前、形式、縦横の画素数、大きさを出すバッファになる。このバッファは変えられず、`:w` しても画像のファイルには何も書かない（ほかのファイルへの `:w` はエラー）。`<CR>` で `openprg` のアプリで開く。`gx` は Neovim と同じく、カーソルの下のパスや URL を開く（Markdown ではリンクや `![](path)` の行き先、ディレクトリの一覧では項目、ビジュアルモードでは選んだ文字。キーは `<Plug>(kiri-open-external)` への既定のマッピング）。Ghostty と Kitty では、PNG を端末の中に描く（画像のバッファでは情報の下、Markdown のプレビューでは画像の行の下）。`imageprotocol`（kiri だけのオプション、既定は `auto`）が `auto` なら環境変数で Ghostty / Kitty と分かったときだけ描き、ターミナル.app や VS Code では描かない。`kitty` で必ず描き、`none` で描かない。描くのは Kitty の画像の方式で、ファイルのパスを端末に渡し、画像を文字のマス（Unicode のプレースホルダ）に結びつけるので、スクロールや分割にそのまま乗る。端末に問い合わせて待つことはしない
-- **Ghostty の分割で対話するプログラムを動かす（`:Ghostty`）**: kiri の端末の上に Ghostty の分割を開き（中はシェル）、kiri の一番上に入力欄の窓を開く。入力欄の窓を閉じると分割も閉じる（kiri を終えたときも）。分割は表示だけでフォーカスせず、入力欄で書いたものを `<CR>`（ノーマルモードでも挿入モードでも）で分割へ送って実行する（Ghostty の AppleScript を `osascript` で走らせる。打ちかけの行を `Ctrl-U` で消し、文字を貼り付け、Enter をキーで送る）。入力欄は Vim の操作で編集でき、`<C-p>` / `<C-n>` で送ったものをたどれる。`:GhosttyRun`（`<Plug>(kiri-ghostty-run)`）はどのバッファからでも今の行や選択範囲を送り、`:Claude` は新しい分割で Claude Code を起動し（kiri がまだ聞いていなければ先に聞き始め、プラグインがこのセッションを使う）、`:GhosttyLog` は分割のスクロールバックをファイルのないバッファで開く。Tab 補完、`Ctrl-C`、`top`、パスワードは素通しモード（`<Plug>(kiri-ghostty-passthrough)`。打ったキーをそのまま送る。`<C-\><C-n>` で戻る）で打つ。`Ctrl-C` だけなら `<Plug>(kiri-ghostty-interrupt)`。入力欄のノーマルモードの `<C-u>` `<C-d>` `<C-b>` `<C-f>` `<C-y>` `<C-e>` `gg` `G` は、入力欄ではなく真上の分割をスクロールする（フォーカスは kiri のまま。Claude Code の流れた出力をさかのぼる）。これらは入力欄のバッファのマッピングで、入力欄のファイルタイプ `kiriinput` の自動コマンドで変えられる（例: `autocmd FileType kiriinput nmap <buffer> j <Plug>(kiri-ghostty-scroll-line-down)`）。既定のキーはない（例: `nmap <leader>t <Plug>(kiri-ghostty-open)`、`nmap <leader>r <Plug>(kiri-ghostty-run)`、`xmap <leader>r <Plug>(kiri-ghostty-run)`）。Ghostty でない端末ではメッセージが出るだけ。初回は macOS が Ghostty の操作の許可を尋ねる
-- **Ghostty にマスを並べる（`<Plug>(kiri-grid-claude)`）**: キー 1 つで、Ghostty の窓を `ghosttygrid`（kiri だけのオプション。既定は `cccc/kksg`: 上の段に Claude Code が 4 つ、下の段に kiri の編集領域、管理用のマス、ゴーストのマス）の形に一度に分ける。Claude Code のマスとゴーストのマスは、すぐ下に専用の入力欄を持ち、入力欄はそれぞれが小さな kiri（`kiri --input-for`）なので、Vim の操作と自分のマッピングで指示を書いて、そのマスへ送れる。`Ctrl-W h/j/k/l` で窓の端から隣のマスへ 1 マスずつ移り、フォーカスはいつも kiri（入力欄か編集領域）にあって、プログラムの分割には移らない。`<Plug>(kiri-grid-shell)` は Claude の代わりにシェルを並べる。`:GhosttyGridClose` と kiri を終えたときに、全部を閉じる。kiri がまだ聞いていなければ、先に聞き始める（`:Listen`。マスの kiri がそのソケットにつなぐ）
+- **Ghostty の分割で対話するプログラムを動かす（`:Ghostty`）**: kiri の端末の上に Ghostty の分割を開き（中はシェル）、kiri の一番上に入力欄の窓を開く。入力欄の窓を閉じると分割も閉じる（kiri を終えたときも）。分割は表示だけでフォーカスせず、入力欄で書いたものを `<CR>`（ノーマルモードでも挿入モードでも）で分割へ送って実行する（Ghostty の AppleScript を `osascript` で走らせる。打ちかけの行を `Ctrl-U` で消し、文字を貼り付け、Enter をキーで送る）。入力欄は Vim の操作で編集でき、`<C-p>` / `<C-n>` で送ったものをたどれる。`:GhosttyRun`（`<Plug>(kiri-ghostty-run)`）はどのバッファからでも今の行や選択範囲を送り、`:Claude` は新しい分割で Claude Code を起動し（kiri がまだ聞いていなければ先に聞き始め、プラグインがこのセッションを使う）、`:Agent {コマンド}` はほかの AI のエージェント（`:Agent agy` など）を同じように起動し、`:GhosttyLog` は分割のスクロールバックをファイルのないバッファで開く。Tab 補完、`Ctrl-C`、`top`、パスワードは素通しモード（`<Plug>(kiri-ghostty-passthrough)`。打ったキーをそのまま送る。`<C-\><C-n>` で戻る）で打つ。`Ctrl-C` だけなら `<Plug>(kiri-ghostty-interrupt)`。入力欄のノーマルモードの `<C-u>` `<C-d>` `<C-b>` `<C-f>` `<C-y>` `<C-e>` `gg` `G` は、入力欄ではなく真上の分割をスクロールする（フォーカスは kiri のまま。Claude Code の流れた出力をさかのぼる）。これらは入力欄のバッファのマッピングで、入力欄のファイルタイプ `kiriinput` の自動コマンドで変えられる（例: `autocmd FileType kiriinput nmap <buffer> j <Plug>(kiri-ghostty-scroll-line-down)`）。既定のキーはない（例: `nmap <leader>t <Plug>(kiri-ghostty-open)`、`nmap <leader>r <Plug>(kiri-ghostty-run)`、`xmap <leader>r <Plug>(kiri-ghostty-run)`）。Ghostty でない端末ではメッセージが出るだけ。初回は macOS が Ghostty の操作の許可を尋ねる
+- **Ghostty にマスを並べる（`<Plug>(kiri-grid-agents)`）**: キー 1 つで、Ghostty の窓を `ghosttygrid`（kiri だけのオプション。既定は `cccc/kksg`: 上の段にエージェントが 4 つ、下の段に kiri の編集領域、管理用のマス、ゴーストのマス）の形に一度に分ける。エージェントのマスで起動するものは `gridagents`（kiri だけのオプション。既定は `claude`。`set gridagents=claude,agy` で Claude Code と Antigravity を混ぜて並べる）。エージェントのマスとゴーストのマスは、すぐ下に専用の入力欄を持ち、入力欄はそれぞれが小さな kiri（`kiri --input-for`）なので、Vim の操作と自分のマッピングで指示を書いて、そのマスへ送れる。`Ctrl-W h/j/k/l` で窓の端から隣のマスへ 1 マスずつ移り、フォーカスはいつも kiri（入力欄か編集領域）にあって、プログラムの分割には移らない。`<Plug>(kiri-grid-shell)` はエージェントの代わりにシェルを並べる（前の名前の `<Plug>(kiri-grid-claude)` も `<Plug>(kiri-grid-agents)` と同じに使える）。`:GhosttyGridClose` と kiri を終えたときに、全部を閉じる。kiri がまだ聞いていなければ、先に聞き始める（`:Listen`。マスの kiri がそのソケットにつなぐ）
 - **分割をタブページに結びつける**: Ghostty の分割と並べたマスは、それを開いたタブページのもの。ほかのタブページ（`:tabnew`、`gt`）にいる間は、kiri の端末を Ghostty の窓いっぱいに広げて分割を隠し（中のプログラムは動き続ける）、戻ると元の並びに戻す。エージェントと話す作業場と、画面全体を使う編集の作業場を `gt` / `gT` で行き来できる（`:help :Ghostty` のページの「タブページ」）
-- **Claude の会話をプロジェクトに残す（`claudelog`）**: kirirc に `silent! set claudelog` と書くと（kiri だけのオプション、既定はオフ）、kiri のプラグインのフックが、Claude Code の会話を応答が終わるたびに `.kiri/claude/` へ Markdown で書き出す。並べたマスごとに `<並べた日時>/cell-<マス>.md`、並べていないセッションは `<日付>/session-<id>.md`。元は画面ではなく Claude Code 自身の記録で、人の指示と Claude の文章はそのまま、道具の呼び出しは 1 行。書いたファイルを kiri で開いていれば読み直し、最後の行にいれば `tail -f` のようについていく。git に入れるかは人が決める
+- **Claude の会話をプロジェクトに残す（`claudelog`）**: kirirc に `silent! set claudelog` と書くと（kiri だけのオプション、既定はオフ）、kiri のプラグインのフックが、Claude Code の会話を応答が終わるたびに `.kiri/claude/` へ Markdown で書き出す。並べたマスごとに `<並べた日時>/cell-<マス>.md`、並べていないセッションは `<日付>/session-<id>.md`。元は画面ではなく Claude Code 自身の記録で、人の指示と Claude の文章はそのまま、道具の呼び出しは 1 行。書いたファイルを kiri で開いていれば読み直し、最後の行にいれば `tail -f` のようについていく。Antigravity（`agy`）の会話も、その記録から同じ形で書き出す。git に入れるかは人が決める
 - **Claude Code の IDE 連携（`:ClaudeCode`、feature `claude`）**: claudecode.nvim の代わり。`--features claude` でビルドした kiri だけ。`:ClaudeCode` で `127.0.0.1` の空いているポートに WebSocket のサーバーを立て（WebSocket は自前で書いていて、crate は増えない）、自分だけが読めるロックファイル `~/.claude/ide/{ポート}.lock`（接続のときに確かめる鍵が入る）を書く。別の端末で動かした Claude Code から `/ide` でつなぐ（`:Claude` で起動したものは最初からつながる）。もう一度打つか kiri を終えると止まり、ロックファイルを消す。`:ClaudeCodeAdd {ファイル} [始め [終わり]]`、`:[範囲]ClaudeCodeSend`、`<Plug>(kiri-claude-send)`（ノーマルモードはカーソルの行、ビジュアルモードは選んだ行。既定のキーはない。[サンプル](doc/ja/kirirc.example)では `<leader>e`）で、ファイルや行を Claude に渡す。渡すのは本文ではなく `@src/editor.rs#L512-540` のような参照で、ファイルのないバッファからは渡さず、空行だけなら何も渡さない。Claude は kiri でファイルを開き、今の選択と開いているファイルを読み、保存でき、kiri は選択やカーソルが動くたびに Claude に知らせる。Claude が変更を提案すると、新しいタブページにファイルと提案を左右に並べた差分モードで開く。提案の側を書き換えてもよく、`:ClaudeCodeDiffAccept` で受け入れると Claude がファイルに書き、`:ClaudeCodeDiffDeny` かタブページを閉じると断る。Claude が kiri を道具として使う MCP のブリッジ（下の「[AI のエージェントから使う（MCP）](#ai-のエージェントから使うmcp)」）とは向きが逆で、両方を一緒に使える。詳しくは `:help :ClaudeCode`
 - **言語サーバー（`'lsp'`、feature `lsp`）**: `--features lsp` でビルドした kiri だけ。kirirc に `silent! set lsp` と書くと（kiri だけのオプション、既定はオフ）、`'lspservers'`（既定は `rust:rust-analyzer`）にサーバーのあるファイルタイプのファイルを開いたときに、そのサーバーをプロジェクト（`.git` のあるディレクトリ）ごとに起動する。サーバーは保存していない変更も含めた今の中身を見る。問題はサインの列に `E` `W` `I` `H` で出て、カーソルの行のものはメッセージの行に出る。キーは Neovim 0.12 と同じで、`<C-]>`（ヘルプの外）で定義、`grt` で型の定義、`gri` で実装へ移り（いくつもあれば quickfix）、`grr` で参照を quickfix に入れ、`]d` `[d` `]D` `[D` で診断へ移る。`K` は型と説明をポップアップに出し、`grn` はシンボル（変数、関数、型など）の名前を使っている所すべてで変え（シンボルの名前の変更。開いていないファイルも裏で開いて、ファイルごとに Undo の 1 手順）、`gra` はコードアクションをポップアップから選ばせ、`gO` はファイルのシンボルを絞り込めるポップアップに並べる。画面では答えを待たずに打ち続けられる。`:lsp` で動いているサーバーを見て、`:lsp enable|disable|stop|restart` で切り替える。まだないのは、入力中の補完と整形。詳しくは `:help :lsp`
 
@@ -229,6 +229,7 @@ $ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | k
 | `set_lines` | `start`, `end`, `lines`, `path`?, `expect`?, `if_version`? | 行 `[start, end)` を置き換える（`start == end` で挿入、`lines: []` で削除、`start == line_count` で末尾に追加） |
 | `edit` / `insert` | `start`+`end` / `at`, `text`, `path`?, `expect`?（`edit` だけ）, `if_version`? | 文字の範囲を置き換える / 挿入する |
 | `edits` | `edits`（`{start, end, text, expect?}` の配列）, `path`?, `if_version`? | 複数の `edit` をまとめて行う。位置はどれも適用前のもの。全部が通るか、1 つも通らないかのどちらかで、Undo は 1 手順になる |
+| `undo` / `redo` | `path`?, `if_version`? | そのバッファの Undo を 1 手順戻す / やり直す（`u` / `Ctrl-R` と同じく、誰の変更でも新しいものから）。動いたかを `moved` で返す（戻すものがなくてもエラーにしない） |
 | `keys` | `keys`, `remap`? | Vim の表記でキーを送る（`"ggdd"`, `"ihello<Esc>"`）。kirirc のマッピングは通さず、`kiri --clean` と同じ意味で実行する（組み込みの `Y` や `gc` は効く）。`remap: true` を付けると、利用者のマッピングを通す |
 | `ex` | `cmd` | Ex コマンドを実行する（エラーは RPC のエラーとして返る） |
 | `search` | `pattern`, `limit`?, `path`? | 一致した箇所の一覧 |
@@ -237,7 +238,7 @@ $ printf '%s\n' '{"id":1,"method":"get_lines","params":{"start":0,"end":2}}' | k
 | `set_cursor` / `quit` | | カーソルを動かす / 終了（`force`） |
 | `registers` | | 中身のあるレジスタ（`"` `0`〜`9` `-` `a`〜`z`）の `{text, linewise, blockwise}` |
 | `fog` | `enter`?, `clear`?, `path`?, `join`?, `leave`? | deep fog（下の「深い霧」）。`enter: true` で霧を立て、`clear: true` で晴らす。どちらの場合も、霧が立ってから変わったファイルと、追加・削除した行の数（`files`）を返す。`path` を付けるとそのファイルの差分（unified 形式）、`clear` のときは全ファイルの差分（`diff`）も返す。`join: true` は霧に加わり（霧がなければ立てる）、加わっている数（`members`）を返す。`leave: true` は霧から抜け、まだ残りがいれば `last: false`、最後なら `last: true` と `clear` と同じ答えを返す（下の「対等なセッション」） |
-| `hello` | `name`?, `role`? | `--listen` のセッションに名乗る。`role` は `agent`（既定）か `viewer`（見るだけの窓。数に入れない）か `ghost`（下の「ゴースト」。数に入れず、変える要求はすべて 403 で断る） |
+| `hello` | `name`?, `role`? | `--listen` のセッションに名乗る。`role` は `agent`（既定）か `viewer`（見るだけの窓。数に入れない）か `ghost`（下の「ゴースト」。数に入れず、変える要求はすべて 403 で断る）か `resident`（kiri の画面の外で編集する人。ハブのブラウザの編集画面など。書けるが、エージェントの数に入れない） |
 | `agents` | | 今つながっている接続の一覧（名前、役割、つないだ時刻、何秒動いていないか `idle_s`、最後に `path` で触ったファイル。ゴーストの行には今の報告 `report`）。切れた接続は忘れる |
 | `report` | `items` | ゴーストが今見つけている問題の一覧を置き換える。項目は `{path, line, col, severity, text}`（`line` `col` は 1 から、`severity` は `error` `warning` `info`）。接続が切れたら消える |
 | `help` | `topic`?, `lang`? | ヘルプの項目を Markdown で返す（`text`）。いくつも一致すれば名前の一覧（`matches`）、`topic` がなければ目次。`lang` の既定は `en`（`helplang` は見ない） |
@@ -296,6 +297,22 @@ claude mcp add kiri -- python3 /path/to/kiri/plugin/kiri_mcp.py --socket /tmp/k.
 # 画面なしで、エージェント 1 つが自分用の kiri を使う
 claude mcp add kiri -- python3 /path/to/kiri/plugin/kiri_mcp.py --embed /path/to/kiri
 ```
+
+#### Antigravity（`agy`）から使う
+
+同じ [plugin/](plugin/) が Antigravity CLI のプラグインでもあります（`plugin/.antigravity-plugin/plugin.json`。Claude Code の `.claude-plugin/` と並べて置いてあり、ブリッジ、フック、スキルは同じものを使います）。2026-11-27 に `agy` 1.5.18 で確かめました。
+
+```sh
+agy plugin install /path/to/kiri/plugin     # 消すときは agy plugin uninstall kiri
+```
+
+- 入るのは、ブリッジ（MCP のサーバー `kiri_kiri`、`plugin/mcp_config.json`）、フック（`plugin/hooks.json`）、ルール（`plugin/rules/kiri.md`。kiri の道具で読み書きすることをいつも伝える）、スキルです。エージェント（`kiri-worker`、`kiri-ghost`）は Claude Code の形なので、Antigravity は読み飛ばします
+- フックが今の状態を kiri に知らせます。モデルを呼ぶ前と道具の後は作業中、始まったときと応答が終わったときは返事待ちです。Antigravity には「許可を待っている」と「セッションが終わった」のイベントがないので、許可待ちは出ず、`agy` を終えたら kiri が忘れます。共有の kiri が見つかったときは、始まったときに kiri の道具を使うように伝えます
+- `~/.gemini/config/plugins/kiri/` に写して入るので、kiri を新しくしたら入れ直します
+- Antigravity はプラグインの MCP サーバーをプラグインのディレクトリで起動するので、ブリッジは MCP の roots（Antigravity が答えるワークスペース）を作業ディレクトリにします。相対のパスと、共有の kiri を探す場所は、そこが基準です（`KIRI_SOCKET` があればそちらが先）
+- ブリッジの使い方の案内（MCP の `instructions`）は、会話には入らず `~/.gemini/antigravity-cli/mcp/kiri_kiri/instructions.md` に置かれます。その代わりに、ルールが同じことを伝えます
+- MCP の道具は、既定では呼ぶたびに許可を聞かれます（Antigravity の設定で変えられます）
+- ブリッジは `agy` のプロセスをたどって名乗るので、`kiri --status` などには名前の後に `agy` と出ます（Ghostty に並べるときは `set gridagents=claude,agy`）
 
 | 道具 | 内容 |
 |---|---|
@@ -362,26 +379,27 @@ python3 plugin/kiri_fog_pr.py sync                     # マージの後、作�
 
 エージェントの編集にかかる時間は、エディタの速さではなく、道具を呼ぶ回数でほぼ決まります。そのため、1 回の呼び出しで多くの変更を済ませられる道具（`kiri_substitute`、`kiri_replace` の `edits`、`save`）を用意しています。実際の Claude Code（Sonnet）で測ると、1440 行のファイルの 20 か所を直す課題は、Claude Code の標準の道具（Read / Edit）で 35 秒・22 往復、kiri の道具で 10 秒・3 往復でした。テストを走らせながら 12 個の不具合を直す課題は、32 秒・20 往復に対して 21 秒・9 往復です。修正が 1 か所だけの課題では差がありません。1 つのファイルを複数のエージェントで分けても、速さの得は小さく、費用は 2 倍以上になりました（詳しくは #51）。測り方は [tools/agent_compare.py](tools/agent_compare.py) にあります。
 
-### ブラウザで霧を見る（kiri view）
+### ブラウザで霧を見る
 
-[tools/kiri_view.py](tools/kiri_view.py) は、`--listen` のセッションにつないで、作業の様子をブラウザに見せる窓です（#71。Python の標準ライブラリだけで動き、kiri 本体には何も足していません）。
+ハブ（[hub/](hub/README.md)。Elixir / Phoenix の別のプログラムで、kiri 本体には何も足していません）が、`--listen` のセッションにつないで、作業の様子をブラウザに見せる窓を出します（#149。前は `tools/kiri_view.py` でした。#71）。Erlang と Elixir（版は `mise.toml`）が要ります。
 
 ```sh
-python3 tools/kiri_view.py --open             # このディレクトリで動いているセッションにつなぐ
-python3 tools/kiri_view.py --socket /tmp/k.sock --port 8765
+cd hub && mix deps.get && mix phx.server
 ```
+
+`hub/` かその上（`KIRI_HUB_DIR` があればそこ）で動いているセッションにつなぎます（kiri の中から起動したときは、その kiri）。起動すると窓の URL を 1 行出すので、それを開きます。窓に出るもの:
 
 - **霧の地図**: セッションのファイルを 1 つずつ縦の列にして、行を細い線で描きます。変わった行は濃い霧に覆われ、30 秒かけて晴れていきます。誰が変えたかは出しません（#49）
 - **差分**: ファイルごとに、最後に保存してからの変更を unified 形式で出します（`:Gaslight` と同じ見方）
 - 上の欄に、深い霧（deep fog）の有無と、その中で変わったファイル、つながっているエージェント（名前、最後に触ったファイル、黙っている秒数）、ゴースト（下）ごとの今の報告を出します。窓自身は `viewer` として名乗るので、エージェントの数には入りません
-- Markdown の ```` ```mermaid ```` のブロックと `.mmd` のファイルは、図にして描きます。mermaid.js は、描く図があるときにだけ CDN から（版は固定）読みます。`--mermaid PATH` で手元の `mermaid.min.js` を使えます
+- Markdown の ```` ```mermaid ```` のブロックと `.mmd` のファイルは、図にして描きます。mermaid.js は、描く図があるときにだけ CDN から（版は固定）読みます。`KIRI_HUB_MERMAID` に手元の `mermaid.min.js` のパスを入れると、そちらを使います
 - 起動のたびに作る合言葉（token）が URL に入っていて、それがない要求と、Host が `127.0.0.1` / `localhost` でない要求には答えません（ファイルの中身を流すため）
 
-見ている間も、エージェントの RPC はほとんど遅くなりません。窓は変わったバッファだけを読み直し（1 秒に 10 回まで）、差分は窓の側の Python で取ります。`python3 tools/kiri_view_test.py target/release/kiri --bench` で、画面つきの kiri への `edit` の往復を測ると、中央値で窓なし 124µs、窓あり 150µs でした。増えた分は、変更を知らせる相手がいるときに kiri が `changed` を作る費用で、何もしない購読者 1 つでも同じだけ増えます（145µs）。
+窓をいくつ開いても、kiri への接続は 1 本で、変わったバッファを読み直して差分を取るのも 1 回です（1 秒に 10 回まで。差分はハブの側で取ります）。見ている間も、エージェントの RPC はほとんど遅くなりません。2026-11-24 に前の窓（`tools/kiri_view.py`）で、画面つきの kiri への `edit` の往復を測ると、中央値で窓なし 124µs、窓あり 150µs でした。増えた分は、変更を知らせる相手がいるときに kiri が `changed` を作る費用で、何もしない購読者 1 つでも同じだけ増えます（145µs）。ページの分け方（#172）と霧のページ（#173）は、これから作ります。
 
 ### ゴースト
 
-[tools/kiri_ghost.py](tools/kiri_ghost.py) は、目的を 1 つだけ持って `--listen` のセッションに住みつく見張り役です（#102。Python の標準ライブラリだけ）。**自分では書かず**（kiri が `ghost` の役割の書き込みを断ります）、見つけたものを `report` で知らせます。一覧は今の問題だけで、調べるたびに置き換わり、ゴーストが去れば消えます。kiri view の上の欄に、ゴーストごとに出ます。
+[tools/kiri_ghost.py](tools/kiri_ghost.py) は、目的を 1 つだけ持って `--listen` のセッションに住みつく見張り役です（#102。Python の標準ライブラリだけ）。**自分では書かず**（kiri が `ghost` の役割の書き込みを断ります）、見つけたものを `report` で知らせます。一覧は今の問題だけで、調べるたびに置き換わり、ゴーストが去れば消えます。ブラウザの窓の上の欄に、ゴーストごとに出ます。
 
 ```sh
 python3 tools/kiri_ghost.py check                       # 静かになったら、保存していない中身まで含めてビルドする
@@ -392,7 +410,7 @@ python3 tools/kiri_ghost.py watch                       # 止まったエージ�
 
 - **check**: 編集が 5 秒（`--quiet`）静かになると、ゴースト専用の git worktree を、作業ツリーの今の姿（コミットしていない変更と、追跡していないファイル）に kiri の保存していないバッファを重ねたものにそろえ、`--cmd`（既定は `cargo check --message-format short`）を走らせます。出力の `ファイル:行:列: …` の行が問題になります。作業ツリーにも人やエージェントのバッファにも触らず、ビルドの出力先もゴースト専用です（人の `target/` のロックを取り合いません）。worktree は使い回して変わったファイルだけを書き直し、終わるときに消します
 - **review**: `check` と同じことをして、通ったときに、前に見たときから 20 行（`--min-lines`）以上変わっていれば、Claude Code（`claude -p`、`--model` の既定は sonnet）に worktree の中で変更とその周りを読ませ、ビルドでは分からない食い違い（古いままの呼び出し側やテスト、README、CLAUDE.md、ヘルプ、1 か所だけ変えた名前）を探させます。使える道具は Read、Grep、Glob だけで、答えは同じ問題の一覧の形（`--json-schema`）で受け取り、`check` の問題の後ろに並べます。比べる相手は前に見たときの中身（最初は `HEAD`）なので、間のコミットも含みます。1 回に使うのは 1 ドル（`--max-usd`）まで、合わせて 5 ドル（`--budget`）使ったら、もう見ません。見つけた問題は、そのファイルが変わると消えます。走らせる Claude Code には `KIRI_SOCKET` を渡さないので、エージェントの一覧には出ません
-- **話しかけられるゴースト**: `KIRI_ROLE=ghost claude --agent kiri:kiri-ghost` で、Claude Code を読むだけのゴーストとして起動します。ブリッジが `ghost` の役割で名乗るので、kiri が書き込みを断ります。見せる道具は読むもの（`kiri_read`、`kiri_search` など）と `kiri_report` だけで、見つけたものは `kiri --status` と kiri view に出ます。Ghostty に並べるマスのゴーストのマスは、これを起動します（プラグインがあればどのプロジェクトでも動きます。頼まれるまでは何もしないので、入力欄から頼みます）。フックが送る状態（作業中、返事を待っている）も同じ行に付きます
+- **話しかけられるゴースト**: `KIRI_ROLE=ghost claude --agent kiri:kiri-ghost` で、Claude Code を読むだけのゴーストとして起動します。ブリッジが `ghost` の役割で名乗るので、kiri が書き込みを断ります。見せる道具は読むもの（`kiri_read`、`kiri_search` など）と `kiri_report` だけで、見つけたものは `kiri --status` とブラウザの窓に出ます。Ghostty に並べるマスのゴーストのマスは、これを起動します（プラグインがあればどのプロジェクトでも動きます。頼まれるまでは何もしないので、入力欄から頼みます）。フックが送る状態（作業中、返事を待っている）も同じ行に付きます
 - **watch**: 霧の中で 2 分（`--idle`）要求を送っていないエージェント、誰もいないのに残った霧（`[fog 0]`）、同じファイルにいる 2 つ以上のエージェントを知らせます。誰がどの行を変えたかは見ません（#49）
 - エージェントは、ゴーストが見つけたものを MCP の道具 `kiri_ghosts` で読みます（自分から読みに行く形で、作業の途中には届きません）。`kiri:kiri-worker` は、終わる前に自分のファイルのものを見ます
 - deep fog の途中の不整合は問題ではないので、ゴーストは知らせるだけで、エージェントを止めたり割り込んだりはしません
@@ -410,7 +428,7 @@ kiri --status                       # このディレクトリで動いている
 kiri --status --socket /tmp/k.sock
 ```
 
-Elixir（BEAM）で協働用のハブを作る案もありましたが、3 つのエージェントと人 1 人なら 1 つのソケットで足りたので、保留にしています（#7。経緯は [docs/history.md](docs/history.md)）。
+Elixir（BEAM）で協働用のハブを作る案もありましたが、3 つのエージェントと人 1 人なら 1 つのソケットで足りたので、保留にしました。2026-11-26 に役目を変え、エディタの外側のプログラムの置き場と配信の層として作り始めています（#7、[hub/](hub/README.md)。経緯は [docs/history.md](docs/history.md)）。
 
 ## 性能: 言語の置き換えで何が変わったか
 
@@ -475,3 +493,13 @@ kiri は独自に書いた実装で、Vim / Neovim のソースコード、ヘ�
 | regex | MIT OR Apache-2.0 |
 | unicode-width | MIT OR Apache-2.0 |
 | serde_json | MIT OR Apache-2.0 |
+
+ハブ（[hub/](hub/README.md)、作っている途中。kiri のバイナリには入らない別のプログラム）が使う Hex のパッケージは、間接的なものも含めて 19 個で、MIT か Apache-2.0 です（2026-11-27 に確かめた。そのうち lazy_html と、それが使う fine、elixir_make、cc_precompiler の 4 つはテストのときだけ）。直接使っているのは次の 5 つです。
+
+| パッケージ | ライセンス |
+|---|---|
+| phoenix | MIT |
+| phoenix_live_view | MIT |
+| jason | Apache-2.0 |
+| bandit | MIT |
+| lazy_html（テストだけ） | Apache-2.0 |

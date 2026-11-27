@@ -121,9 +121,13 @@ pub struct Settings {
     /// locale's variables say Japanese, else `en,ja`.
     pub helplang: String,
     /// The cells of the Ghostty grid (#103, `builtin::grid`): rows split by
-    /// `/`, `c` an agent (Claude Code or a shell), `k` this kiri, `s` the
+    /// `/`, `c` an agent ('gridagents', or a shell), `k` this kiri, `s` the
     /// status, `g` the ghost. kiri only; `cccc/kksg`.
     pub ghosttygrid: String,
+    /// The commands of the agents' cells of the Ghostty grid, in turn and
+    /// the last again for the rest, split by `,` (#166, `builtin::grid`);
+    /// the first is `:Agent`'s without one. kiri only; `claude`.
+    pub gridagents: String,
     /// The language servers (#143, `builtin::lsp`): a buffer whose
     /// 'filetype' has one in 'lspservers' starts it. kiri only (`silent!
     /// set …`); off. A build without the lsp feature takes it and does
@@ -318,6 +322,7 @@ impl Default for Settings {
             imageprotocol: "auto".into(),
             helplang: helplang_default(),
             ghosttygrid: "cccc/kksg".into(),
+            gridagents: "claude".into(),
             lsp: false,
             lspservers: "rust:rust-analyzer".into(),
             buf: BufOpts::default(),
@@ -346,7 +351,7 @@ pub const ALL: &[&str] = &[
     "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks", "showagents",
     "makeprg", "errorformat", "lint", "signcolumn", "termguicolors", "imeauto", "imerestore", "imeabc", "imecmd",
     "autoread", "humor", "fogfocus", "gaslight", "brainfog", "claudelog", "explorerdotfiles", "openprg", "diagramprg", "diagramtext", "imageprotocol",
-    "helplang", "ghosttygrid", "lsp", "lspservers",
+    "helplang", "ghosttygrid", "gridagents", "lsp", "lspservers",
 ];
 
 /// A set of options that `:set` arguments can be applied to.
@@ -394,6 +399,12 @@ pub trait Options {
                         #[cfg(feature = "ghostty")]
                         "ghosttygrid" => {
                             if let Err(e) = crate::builtin::grid::parse(v) {
+                                return Err(format!("E474: Invalid argument: {a} ({e})"));
+                            }
+                        }
+                        #[cfg(feature = "ghostty")]
+                        "gridagents" => {
+                            if let Err(e) = crate::builtin::grid::agents(v) {
                                 return Err(format!("E474: Invalid argument: {a} ({e})"));
                             }
                         }
@@ -510,6 +521,7 @@ impl Options for Settings {
             "imageprotocol" => ("imageprotocol", Opt::Str(&mut self.imageprotocol)),
             "helplang" | "hlg" => ("helplang", Opt::Str(&mut self.helplang)),
             "ghosttygrid" => ("ghosttygrid", Opt::Str(&mut self.ghosttygrid)),
+            "gridagents" => ("gridagents", Opt::Str(&mut self.gridagents)),
             "lsp" => ("lsp", Opt::Bool(&mut self.lsp)),
             "lspservers" => ("lspservers", Opt::Str(&mut self.lspservers)),
             _ => return None,

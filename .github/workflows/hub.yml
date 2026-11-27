@@ -1,0 +1,66 @@
+name: Hub
+
+# The hub (#7, hub/), in Elixir. It runs only when the hub, the RPC it talks
+# to (src/rpc.rs, src/server.rs) or the versions change, so that a change to
+# kiri alone does not wait for it (#147).
+on:
+  push:
+    branches: [main]
+    paths: [hub/**, src/rpc.rs, src/server.rs, mise.toml, .github/workflows/hub.yml]
+  pull_request:
+    paths: [hub/**, src/rpc.rs, src/server.rs, mise.toml, .github/workflows/hub.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: hub
+    steps:
+      - uses: actions/checkout@v4
+      # The tests start a real kiri (hub/test/support/kiri_case.ex), the release
+      # build, in a pty made by Python.
+      - name: Install Rust (version from mise.toml)
+        working-directory: .
+        run: |
+          v=$(sed -n 's/^rust *= *"\([^"]*\)".*/\1/p' mise.toml)
+          test -n "$v" || { echo "rust version not found in mise.toml" >&2; exit 1; }
+          rustup toolchain install "$v" --profile minimal
+          rustup default "$v"
+      - uses: Swatinem/rust-cache@v2
+      - name: Build kiri
+        working-directory: .
+        run: cargo build --release
+      # The versions are not written here: they are read from mise.toml, as
+      # Rust's in ci.yml.
+      - name: Versions from mise.toml
+        id: v
+        working-directory: .
+        run: |
+          otp=$(sed -n 's/^erlang *= *"\([^"]*\)".*/\1/p' mise.toml)
+          ex=$(sed -n 's/^elixir *= *"\([^"]*\)".*/\1/p' mise.toml)
+          test -n "$otp" && test -n "$ex" || { echo "erlang or elixir not found in mise.toml" >&2; exit 1; }
+          echo "otp=$otp" >> "$GITHUB_OUTPUT"
+          echo "elixir=${ex%%-otp-*}" >> "$GITHUB_OUTPUT"
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ steps.v.outputs.otp }}
+          elixir-version: ${{ steps.v.outputs.elixir }}
+          version-type: strict
+      - uses: actions/cache@v4
+        with:
+          path: |
+            hub/deps
+            hub/_build
+          key: hub-${{ steps.v.outputs.otp }}-${{ steps.v.outputs.elixir }}-${{ hashFiles('hub/mix.lock') }}
+      - run: mix deps.get
+      - run: mix format --check-formatted
+      - run: mix compile --warnings-as-errors
+        env:
+          MIX_ENV: test
+      - run: mix test
+        env:
+          KIRI_BIN: ${{ github.workspace }}/target/release/kiri

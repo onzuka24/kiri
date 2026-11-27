@@ -313,11 +313,8 @@ pub fn remote(s: std::os::unix::net::UnixStream, sock: &std::path::Path, files: 
 pub struct Conn {
     /// From `hello`; none if it never said one.
     pub name: Option<String>,
-    /// `agent`, or `viewer` (a window that only looks: not counted).
-    pub viewer: bool,
-    /// A `ghost` (#102): not counted, and the hub refuses its writes. It
-    /// stays one until it goes.
-    pub ghost: bool,
+    /// From `hello`; an agent if it never said one.
+    pub role: Role,
     /// A ghost's problems now (`report`), replaced whole each time.
     pub report: Vec<Value>,
     /// When it came (seconds since the epoch).
@@ -326,18 +323,56 @@ pub struct Conn {
     pub last: Instant,
     /// The file its last request with a `path` was about.
     pub file: Option<String>,
-    /// From `hello`: the `claude` process the bridge runs under, which ties
-    /// it to the state its hooks send (#104), and `KIRI_CELL` (#103).
-    pub claude_pid: Option<u32>,
+    /// From `hello`: the AI agent's process the bridge runs under, which
+    /// ties it to the state its hooks send (#104, #167), the kind of agent
+    /// (`claude`, `agy`, ...), and `KIRI_CELL` (#103).
+    pub agent_pid: Option<u32>,
+    pub agent: Option<String>,
     pub cell: Option<String>,
 }
 
-/// What a Claude Code session is doing now, as its hooks last said (#104).
-/// Replaced at each change, forgotten when the session ends or its
-/// process is gone: no history.
-pub struct Claude {
-    /// One of `CLAUDE_STATES`.
+/// What a connection is, from `hello`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Role {
+    /// An AI agent: counted on the status line (`showagents`).
+    Agent,
+    /// A window that only looks (#71, `kiri --status`): not counted.
+    Viewer,
+    /// A ghost (#102): not counted, and the hub refuses its writes. It
+    /// stays one until it goes.
+    Ghost,
+    /// A person at a screen of their own, not kiri's (the hub's editor in a
+    /// browser, #146): writes as an agent does, and is not counted as one
+    /// (#157).
+    Resident,
+}
+
+impl Role {
+    const ALL: [Role; 4] = [Role::Agent, Role::Viewer, Role::Ghost, Role::Resident];
+
+    /// Its name in `hello` and in `agents`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Agent => "agent",
+            Role::Viewer => "viewer",
+            Role::Ghost => "ghost",
+            Role::Resident => "resident",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Role> {
+        Role::ALL.into_iter().find(|r| r.name() == name)
+    }
+}
+
+/// What an AI agent's session (Claude Code's first, #104; any kind, #167)
+/// is doing now, as its hooks last said. Replaced at each change,
+/// forgotten when the session ends or its process is gone: no history.
+pub struct Session {
+    /// One of `AGENT_STATES`.
     pub state: &'static str,
+    /// The kind of agent (`claude`, `agy`, ...), if its hook said.
+    pub agent: Option<String>,
     pub session_id: Option<String>,
     pub cwd: Option<String>,
     pub cell: Option<String>,
@@ -348,7 +383,20 @@ pub struct Claude {
 /// The states of `agent_state`: at work, waiting for the person to allow a
 /// tool, waiting for the person's next prompt. The last two count as
 /// waiting for the person (the status line's `!N`).
-pub const CLAUDE_STATES: [&str; 3] = ["working", "permission", "reply"];
+pub const AGENT_STATES: [&str; 3] = ["working", "permission", "reply"];
+
+/// The agent's process in `hello` and `agent_state` (#167): `agent_pid`,
+/// or `claude_pid` from a bridge or a hook of before.
+fn pid_param(p: &Value) -> Option<u32> {
+    let n = p.get("agent_pid").or_else(|| p.get("claude_pid")).and_then(Value::as_u64)?;
+    (n > 0 && n <= i32::MAX as u64).then_some(n as u32)
+}
+
+/// The kind of agent (`agent`); Claude Code when only `claude_pid` says.
+fn kind_param(p: &Value) -> Option<String> {
+    let given = p.get("agent").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    given.or_else(|| p.get("claude_pid").filter(|v| !v.is_null()).map(|_| "claude".to_string()))
+}
 
 /// Whether process `pid` is there (someone else's counts too).
 fn alive(pid: u32) -> bool {
@@ -421,8 +469,8 @@ pub struct Hub {
     /// screen).
     last_seen: Option<(usize, u64, u64)>,
     conns: BTreeMap<usize, Conn>,
-    /// Claude Code sessions by the pid of their `claude` process (#104).
-    claudes: BTreeMap<u32, Claude>,
+    /// The agents' sessions by the pid of their process (#104, #167).
+    sessions: BTreeMap<u32, Session>,
     /// The list changed since `agents_changed` was last sent: someone came
     /// or went, said `hello`, or moved to another file (not the time of a
     /// request alone, or every request would send one).
@@ -446,7 +494,7 @@ impl Hub {
             Request::Subscribe(conn, s) => self.subscribers.push((conn, s)),
             Request::Open(conn) => {
                 let since = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                self.conns.insert(conn, Conn { name: None, viewer: false, ghost: false, report: Vec::new(), since, last: Instant::now(), file: None, claude_pid: None, cell: None });
+                self.conns.insert(conn, Conn { name: None, role: Role::Agent, report: Vec::new(), since, last: Instant::now(), file: None, agent_pid: None, agent: None, cell: None });
                 self.conns_changed = true;
             }
             Request::Close(conn) => {
@@ -457,36 +505,35 @@ impl Hub {
                 self.conns_changed = true;
             }
         }
-        // A Claude Code session counts before its bridge connects (#104).
-        let alone = self.claudes.keys().filter(|p| !self.conns.values().any(|c| c.claude_pid == Some(**p))).count();
-        ed.agents = self.conns.values().filter(|c| !c.viewer && !c.ghost).count() + alone;
-        ed.waiting = self.claudes.values().filter(|c| c.state != "working").count();
+        // A session counts before its bridge connects (#104).
+        let alone = self.sessions.keys().filter(|p| !self.conns.values().any(|c| c.agent_pid == Some(**p))).count();
+        ed.agents = self.conns.values().filter(|c| c.role == Role::Agent).count() + alone;
+        ed.waiting = self.sessions.values().filter(|c| c.state != "working").count();
     }
 
-    /// `agent_state` from a Claude Code hook (#104): the session's state
+    /// `agent_state` from an agent's hook (#104, #167): the session's state
     /// replaces the one before; `ended` forgets it. The same state again
     /// (`PostToolUse` after each tool) changes nothing and tells nobody.
     /// With `log`, the hook wrote that Claude Code log (#113), which is read
     /// again; the answer says where the logs go (`log_answer`).
     fn agent_state(&mut self, ed: &mut Editor, p: &Value) -> Result<Value, String> {
-        let pid = p.get("claude_pid").and_then(Value::as_u64).filter(|&n| n > 0 && n <= i32::MAX as u64);
-        let Some(pid) = pid.map(|n| n as u32) else { return Err("claude_pid: the pid of the claude process".to_string()) };
+        let Some(pid) = pid_param(p) else { return Err("agent_pid: the pid of the agent's process".to_string()) };
         let state = p.get("state").and_then(Value::as_str).unwrap_or("");
         let text = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
         if state == "ended" {
-            self.conns_changed |= self.claudes.remove(&pid).is_some();
+            self.conns_changed |= self.sessions.remove(&pid).is_some();
         } else {
-            let Some(state) = CLAUDE_STATES.iter().find(|s| **s == state) else {
-                return Err(format!("state is one of {}, or ended; not {state:?}", CLAUDE_STATES.join(", ")));
+            let Some(state) = AGENT_STATES.iter().find(|s| **s == state) else {
+                return Err(format!("state is one of {}, or ended; not {state:?}", AGENT_STATES.join(", ")));
             };
-            let (session_id, cwd, cell) = (text("session_id"), text("cwd"), text("cell"));
-            let same = self.claudes.get(&pid).is_some_and(|c| c.state == *state && c.session_id == session_id && c.cwd == cwd && c.cell == cell);
+            let (agent, session_id, cwd, cell) = (kind_param(p), text("session_id"), text("cwd"), text("cell"));
+            let same = self.sessions.get(&pid).is_some_and(|c| c.state == *state && c.agent == agent && c.session_id == session_id && c.cwd == cwd && c.cell == cell);
             if !same {
-                self.claudes.insert(pid, Claude { state, session_id, cwd, cell, changed: Instant::now() });
+                self.sessions.insert(pid, Session { state, agent, session_id, cwd, cell, changed: Instant::now() });
                 self.conns_changed = true;
             }
         }
-        // Sessions whose `claude` is gone (it crashed, or was killed before
+        // Sessions whose agent is gone (it crashed, or was killed before
         // `SessionEnd`) go too.
         self.prune();
         if let Some(log) = p.get("log").and_then(Value::as_str) {
@@ -495,11 +542,11 @@ impl Hub {
         Ok(json!({"log": log_answer(ed, p.get("cell").is_some_and(Value::is_string))}))
     }
 
-    /// Forget the Claude Code sessions whose process is gone.
+    /// Forget the agents' sessions whose process is gone.
     fn prune(&mut self) {
-        let before = self.claudes.len();
-        self.claudes.retain(|pid, _| alive(*pid));
-        self.conns_changed |= self.claudes.len() != before;
+        let before = self.sessions.len();
+        self.sessions.retain(|pid, _| alive(*pid));
+        self.conns_changed |= self.sessions.len() != before;
     }
 
     /// `hello`, `agents`, `report` (#102) and `fog` with `join` / `leave`
@@ -508,7 +555,7 @@ impl Hub {
     /// requests that could change anything are refused here (403), so no
     /// ghost writes whatever the program behind it does.
     fn request(&mut self, ed: &mut Editor, conn: usize, line: &str) -> Option<String> {
-        let ghost = self.conns.get(&conn).is_some_and(|c| c.ghost);
+        let ghost = self.conns.get(&conn).is_some_and(|c| c.role == Role::Ghost);
         let Ok(req) = serde_json::from_str::<Value>(line) else {
             return if ghost { None } else { rpc::handle_line(ed, line) };
         };
@@ -522,7 +569,7 @@ impl Hub {
         if let Some(c) = self.conns.get_mut(&conn) {
             c.last = Instant::now();
             // A ghost reads every file it checks: that is not where it is.
-            if let Some(p) = params.get("path").and_then(Value::as_str).filter(|_| !c.ghost) {
+            if let Some(p) = params.get("path").and_then(Value::as_str).filter(|_| c.role != Role::Ghost) {
                 if c.file.as_deref() != Some(p) {
                     c.file = Some(p.to_string());
                     self.conns_changed = true;
@@ -531,21 +578,21 @@ impl Hub {
         }
         let res = match method {
             "hello" => {
-                let role = params.get("role").and_then(Value::as_str).unwrap_or("agent");
-                if !matches!(role, "agent" | "viewer" | "ghost") {
-                    Err(format!("role is agent, viewer or ghost, not {role}"))
-                } else if ghost && role != "ghost" {
-                    Err("a ghost stays a ghost until it goes".to_string())
-                } else {
-                    if let Some(c) = self.conns.get_mut(&conn) {
-                        c.name = params.get("name").and_then(Value::as_str).map(str::to_string);
-                        c.viewer = role == "viewer";
-                        c.ghost = role == "ghost";
-                        c.claude_pid = params.get("claude_pid").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
-                        c.cell = params.get("cell").and_then(Value::as_str).map(str::to_string);
+                let name = params.get("role").and_then(Value::as_str).unwrap_or("agent");
+                match Role::from_name(name) {
+                    None => Err(format!("role is agent, viewer, ghost or resident, not {name}")),
+                    Some(r) if ghost && r != Role::Ghost => Err("a ghost stays a ghost until it goes".to_string()),
+                    Some(role) => {
+                        if let Some(c) = self.conns.get_mut(&conn) {
+                            c.name = params.get("name").and_then(Value::as_str).map(str::to_string);
+                            c.role = role;
+                            c.agent_pid = pid_param(&params);
+                            c.agent = kind_param(&params);
+                            c.cell = params.get("cell").and_then(Value::as_str).map(str::to_string);
+                        }
+                        self.conns_changed = true;
+                        Ok(json!({"connection": conn}))
                     }
-                    self.conns_changed = true;
-                    Ok(json!({"connection": conn}))
                 }
             }
             "agents" => {
@@ -555,7 +602,7 @@ impl Hub {
             "agent_state" => {
                 // A hook's connection lasts for this one request: not an agent.
                 if let Some(c) = self.conns.get_mut(&conn) {
-                    c.viewer = true;
+                    c.role = Role::Viewer;
                 }
                 self.agent_state(ed, &params)
             }
@@ -582,17 +629,18 @@ impl Hub {
         .to_string())
     }
 
-    /// The connections now: agents, viewers and ghosts, with how long each
+    /// The connections now: agents, viewers, ghosts and residents, with how long each
     /// has been quiet and whether it is in the deep fog; a ghost also with
-    /// its problems now (`report`). A bridge that said its `claude_pid`
+    /// its problems now (`report`). A bridge that said its `agent_pid`
     /// carries its session's state (#104); a session whose bridge has not
     /// connected is a row of its own, with no connection. The rows of
     /// agents have the same keys (null when unknown).
     pub fn list(&self, ed: &Editor) -> Vec<Value> {
         let secs = |i: Instant| (i.elapsed().as_secs_f64() * 10.0).round() / 10.0;
-        let with_state = |mut row: Value, pid: Option<u32>, cell: Option<&String>| {
-            let cl = pid.and_then(|p| self.claudes.get(&p));
-            row["claude_pid"] = json!(pid);
+        let with_state = |mut row: Value, pid: Option<u32>, agent: Option<&String>, cell: Option<&String>| {
+            let cl = pid.and_then(|p| self.sessions.get(&p));
+            row["agent_pid"] = json!(pid);
+            row["agent"] = json!(agent.or(cl.and_then(|c| c.agent.as_ref())));
             row["cell"] = json!(cell.or(cl.and_then(|c| c.cell.as_ref())));
             row["state"] = json!(cl.map(|c| c.state));
             row["state_s"] = json!(cl.map(|c| secs(c.changed)));
@@ -604,18 +652,17 @@ impl Hub {
             .conns
             .iter()
             .map(|(n, c)| {
-                let role = if c.ghost { "ghost" } else if c.viewer { "viewer" } else { "agent" };
-                let mut v = json!({"connection": n, "name": c.name, "role": role, "since": c.since,
+                let mut v = json!({"connection": n, "name": c.name, "role": c.role.name(), "since": c.since,
                        "idle_s": secs(c.last), "file": c.file, "fog": ed.in_fog(*n)});
-                if c.ghost {
+                if c.role == Role::Ghost {
                     v["report"] = json!(c.report);
                 }
-                with_state(v, c.claude_pid, c.cell.as_ref())
+                with_state(v, c.agent_pid, c.agent.as_ref(), c.cell.as_ref())
             })
             .collect();
-        for pid in self.claudes.keys().filter(|p| !self.conns.values().any(|c| c.claude_pid == Some(**p))) {
+        for pid in self.sessions.keys().filter(|p| !self.conns.values().any(|c| c.agent_pid == Some(**p))) {
             let row = json!({"connection": null, "name": null, "role": "agent", "since": null, "idle_s": null, "file": null, "fog": false});
-            rows.push(with_state(row, Some(*pid), None));
+            rows.push(with_state(row, Some(*pid), None, None));
         }
         rows
     }
@@ -1146,6 +1193,8 @@ mod tests {
             ("save", json!({})),
             ("open", json!({"path": "/tmp/kiri-ghost-x.txt"})),
             ("set_cursor", json!({"at": {"line": 1, "col": 0}})),
+            ("undo", json!({})),
+            ("redo", json!({})),
             ("fog", json!({"enter": true})),
             ("fog", json!({"join": true})),
             ("toggle", json!({"name": "number"})),
@@ -1190,12 +1239,41 @@ mod tests {
         assert_eq!(ed.agents, 1);
     }
 
-    /// Claude Code's state from its hooks (#104): one per session, replaced
-    /// and never stacked; one row with the bridge that said the same
-    /// `claude_pid`; the count of those waiting for the person; gone at
-    /// `ended`, and with its process.
+    /// A resident (#157): a person at a screen of their own (the hub's
+    /// editor, #146). Listed with its role, not counted as an agent, and
+    /// writes as an agent does; a ghost cannot become one.
     #[test]
-    fn claude_states() {
+    fn resident() {
+        let mut ed = Editor::new();
+        ed.bufs[0] = Buffer::from_text("a\nb");
+        let mut hub = Hub::default();
+        hub.handle(&mut ed, Request::Open(1));
+        hub.handle(&mut ed, Request::Open(2));
+        assert_eq!(ed.agents, 2);
+        assert_eq!(ask(&mut hub, &mut ed, 1, "hello", json!({"name": "hana", "role": "resident"}))["connection"], 1);
+        assert_eq!(ed.agents, 1, "a resident is not an agent");
+        ask(&mut hub, &mut ed, 1, "edits", json!({"edits": [{"start": {"line": 0, "col": 0}, "end": {"line": 0, "col": 1}, "text": "A"}]}));
+        assert_eq!(ed.buf().contents(), "A\nb\n");
+        assert_eq!(ask(&mut hub, &mut ed, 1, "undo", json!({}))["moved"], true);
+        assert_eq!(ed.buf().contents(), "a\nb\n");
+        let list = ask(&mut hub, &mut ed, 2, "agents", json!({}));
+        let r = &list["agents"][0];
+        assert_eq!((r["role"].clone(), r["name"].clone()), (json!("resident"), json!("hana")));
+        assert!(r.get("report").is_none());
+        assert_eq!(list["agents"][1]["role"], "agent");
+        // Back to an agent, and a ghost stays a ghost.
+        ask(&mut hub, &mut ed, 1, "hello", json!({"role": "agent"}));
+        assert_eq!(ed.agents, 2);
+        ask(&mut hub, &mut ed, 2, "hello", json!({"role": "ghost"}));
+        assert_eq!(ask(&mut hub, &mut ed, 2, "hello", json!({"role": "resident"}))["error"]["code"], 400);
+    }
+
+    /// An agent's state from its hooks (#104, #167): one per session,
+    /// replaced and never stacked; one row with the bridge that said the
+    /// same `agent_pid`; the count of those waiting for the person; gone at
+    /// `ended`, and with its process. `claude_pid` of before is Claude Code's.
+    #[test]
+    fn agent_states() {
         let mut ed = Editor::new();
         let mut hub = Hub::default();
         let me = std::process::id();
@@ -1206,7 +1284,7 @@ mod tests {
         // The hooks' connection: not an agent once it has said a state.
         hub.handle(&mut ed, Request::Open(9));
         let state = |hub: &mut Hub, ed: &mut Editor, pid: u32, s: &str| {
-            ask(hub, ed, 9, "agent_state", json!({"claude_pid": pid, "session_id": "s1", "state": s, "cwd": "/w", "cell": "c1"}))
+            ask(hub, ed, 9, "agent_state", json!({"agent_pid": pid, "agent": "agy", "session_id": "s1", "state": s, "cwd": "/w", "cell": "c1"}))
         };
         let heard = |hub: &mut Hub, ed: &Editor| {
             hub.notify(ed);
@@ -1230,15 +1308,16 @@ mod tests {
         assert_eq!(rows.len(), 1);
         let r = &rows[0];
         assert_eq!((r["connection"].clone(), r["idle_s"].clone()), (Value::Null, Value::Null));
-        assert_eq!((r["claude_pid"].clone(), r["state"].clone(), r["session_id"].clone()), (json!(me), json!("reply"), json!("s1")));
+        assert_eq!((r["agent_pid"].clone(), r["agent"].clone(), r["state"].clone(), r["session_id"].clone()), (json!(me), json!("agy"), json!("reply"), json!("s1")));
         assert_eq!((r["cwd"].clone(), r["cell"].clone()), (json!("/w"), json!("c1")));
-        // Its bridge connects and says the same claude_pid: one row.
+        assert!(r.get("claude_pid").is_none());
+        // Its bridge connects and says the same agent_pid: one row.
         hub.handle(&mut ed, Request::Open(2));
-        ask(&mut hub, &mut ed, 2, "hello", json!({"name": "worker", "claude_pid": me}));
+        ask(&mut hub, &mut ed, 2, "hello", json!({"name": "worker", "agent_pid": me, "agent": "agy"}));
         assert_eq!((ed.agents, ed.waiting), (1, 1));
         let rows = agents(&mut hub, &mut ed);
         assert_eq!(rows.len(), 1);
-        assert_eq!((rows[0]["name"].clone(), rows[0]["state"].clone(), rows[0]["cell"].clone()), (json!("worker"), json!("reply"), json!("c1")));
+        assert_eq!((rows[0]["name"].clone(), rows[0]["state"].clone(), rows[0]["cell"].clone(), rows[0]["agent"].clone()), (json!("worker"), json!("reply"), json!("c1"), json!("agy")));
         assert!(rows[0]["idle_s"].is_number() && rows[0]["state_s"].is_number());
         // A prompt: at work. The same state again (PostToolUse) tells nobody.
         heard(&mut hub, &ed);
@@ -1251,7 +1330,7 @@ mod tests {
         state(&mut hub, &mut ed, me, "permission");
         assert_eq!(ed.waiting, 1);
         assert_eq!(agents(&mut hub, &mut ed)[0]["state"], "permission");
-        assert_eq!(hub.claudes.len(), 1);
+        assert_eq!(hub.sessions.len(), 1);
         // What is not a state, or not a pid, is refused.
         assert_eq!(state(&mut hub, &mut ed, me, "thinking")["error"]["code"], 400);
         assert_eq!(state(&mut hub, &mut ed, 0, "working")["error"]["code"], 400);
@@ -1266,10 +1345,16 @@ mod tests {
         let mut child = std::process::Command::new("true").spawn().unwrap();
         let dead = child.id();
         child.wait().unwrap();
-        hub.claudes.insert(dead, Claude { state: "permission", session_id: None, cwd: None, cell: None, changed: Instant::now() });
+        hub.sessions.insert(dead, Session { state: "permission", agent: None, session_id: None, cwd: None, cell: None, changed: Instant::now() });
         assert_eq!(agents(&mut hub, &mut ed).len(), 1);
-        assert!(hub.claudes.is_empty());
+        assert!(hub.sessions.is_empty());
         assert!(heard(&mut hub, &ed));
+        // A hook and a bridge of before (`claude_pid`): Claude Code, one row.
+        ask(&mut hub, &mut ed, 9, "agent_state", json!({"claude_pid": me, "session_id": "s2", "state": "working"}));
+        ask(&mut hub, &mut ed, 2, "hello", json!({"name": "old", "claude_pid": me}));
+        let rows = agents(&mut hub, &mut ed);
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0]["agent_pid"].clone(), rows[0]["agent"].clone(), rows[0]["state"].clone()), (json!(me), json!("claude"), json!("working")));
     }
 
     /// The Claude Code logs (#113): where they go, in the answer of
@@ -1288,7 +1373,7 @@ mod tests {
         hub.handle(&mut ed, Request::Open(9));
         let me = std::process::id();
         let state = |hub: &mut Hub, ed: &mut Editor, more: Value| {
-            let mut p = json!({"claude_pid": me, "session_id": "s1", "state": "reply", "cell": "1"});
+            let mut p = json!({"agent_pid": me, "agent": "claude", "session_id": "s1", "state": "reply", "cell": "1"});
             p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
             ask(hub, ed, 9, "agent_state", p)
         };
@@ -1300,7 +1385,7 @@ mod tests {
         assert_eq!(r["log"]["grid"], Value::Null, "no grid open");
         #[cfg(feature = "ghostty")]
         {
-            ed.ghostty.grid.table = Some(crate::builtin::grid::Table { layout: crate::builtin::grid::parse("kc").unwrap(), ids: Vec::new(), claude: true, last: None, opened: 1764051000 });
+            ed.ghostty.grid.table = Some(crate::builtin::grid::Table { layout: crate::builtin::grid::parse("kc").unwrap(), ids: Vec::new(), agents: vec!["claude".into()], last: None, opened: 1764051000 });
             assert_eq!(state(&mut hub, &mut ed, json!({}))["log"]["grid"], 1764051000);
             assert_eq!(state(&mut hub, &mut ed, json!({"cell": null}))["log"]["grid"], Value::Null, "not in a cell");
         }

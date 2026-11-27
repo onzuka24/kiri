@@ -26,7 +26,7 @@ use crate::render::{Frame, Terminal};
 use crate::server;
 
 /// The least time between two `fog` questions while there is a fog: kiri
-/// diffs every buffer to answer (as `tools/kiri_view.py` does).
+/// diffs every buffer to answer (as the hub's window does, hub/).
 const FOG_EVERY: Duration = Duration::from_secs(2);
 
 /// What the cell shows: the last answers of `agents` and `fog`.
@@ -42,7 +42,7 @@ pub struct Status {
     pub cwd: Option<String>,
 }
 
-/// A state of #104 (`server::CLAUDE_STATES`) that waits for the person:
+/// A state of #104 (`server::AGENT_STATES`) that waits for the person:
 /// to allow a tool, or for the next prompt. The status line's `!N` counts
 /// the same ones.
 pub fn waits(state: &str) -> bool {
@@ -53,8 +53,8 @@ pub fn waits(state: &str) -> bool {
 type Line = Vec<(String, Hl)>;
 
 impl Status {
-    /// The agents to show (not the viewers): by cell, then the rest as
-    /// they came.
+    /// The agents to show, with the ghosts and residents (not the
+    /// viewers): by cell, then the rest as they came.
     fn rows(&self) -> Vec<&Value> {
         let mut rows: Vec<&Value> = self.agents.iter().filter(|a| a["role"] != "viewer").collect();
         rows.sort_by_key(|a| {
@@ -97,7 +97,14 @@ impl Status {
             out.push(vec![("no agents".into(), Hl::Comment)]);
         }
         // `cell name state file idle`, the file taking what is left.
-        let state = |a: &Value| a["state"].as_str().map(str::to_string).unwrap_or_else(|| if a["role"] == "ghost" { "ghost".into() } else { "-".into() });
+        // A ghost and a resident (a person in the hub's editor, #157) say
+        // what they are: neither is counted among the agents.
+        let state = |a: &Value| {
+            a["state"].as_str().map(str::to_string).unwrap_or_else(|| match a["role"].as_str() {
+                Some(r @ ("ghost" | "resident")) => r.into(),
+                _ => "-".into(),
+            })
+        };
         let cw = rows.iter().map(|a| cell(a).map_or(1, |c| c.width())).max().unwrap_or(0).clamp(2, 6);
         let nw = rows.iter().map(|a| name(a).width()).max().unwrap_or(0).clamp(4, 16);
         let sw = rows.iter().map(|a| state(a).width()).max().unwrap_or(1);
@@ -193,14 +200,20 @@ fn cell(a: &Value) -> Option<String> {
     }
 }
 
-/// The name it said; else its connection, or the `claude` process of a
-/// session whose bridge has not connected yet.
+/// The name it said; else its connection, or the kind and process of a
+/// session whose bridge has not connected yet (`claude 4242`). An agent
+/// that is not Claude Code says its kind after its name (#167).
 fn name(a: &Value) -> String {
-    match (a["name"].as_str(), a["connection"].as_u64(), a["claude_pid"].as_u64()) {
+    let kind = a["agent"].as_str();
+    let named = match (a["name"].as_str(), a["connection"].as_u64(), a["agent_pid"].as_u64()) {
         (Some(n), _, _) => n.to_string(),
         (None, Some(c), _) => format!("#{c}"),
-        (None, None, Some(p)) => format!("claude {p}"),
-        (None, None, None) => "claude".into(),
+        (None, None, Some(p)) => return format!("{} {p}", kind.unwrap_or("agent")),
+        (None, None, None) => return kind.unwrap_or("agent").into(),
+    };
+    match kind {
+        Some(k) if k != "claude" => format!("{named} {k}"),
+        _ => named,
     }
 }
 

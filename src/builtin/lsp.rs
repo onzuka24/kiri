@@ -1185,6 +1185,12 @@ fn apply_edit(ed: &mut Editor, edit: &Value, enc: Enc) -> Result<usize, String> 
             b.pos_to_idx(Pos::new(l, c))
         };
         let spans: Vec<(usize, usize, String)> = edits.iter().map(|e| (at(&e["range"]["start"]), at(&e["range"]["end"]), e["newText"].as_str().unwrap_or("").to_string())).collect();
+        // LSP forbids overlapping edits; a server that sends them gets none
+        // made, in any file, rather than a text made on another's text.
+        let ranges: Vec<(usize, usize)> = spans.iter().map(|s| (s.0, s.1)).collect();
+        if ranges.iter().any(|r| r.1 < r.0) || crate::rpc::overlap(&ranges, &crate::rpc::text_order(&ranges)) {
+            return Err(format!("The server's edits to {} overlap", p.display()));
+        }
         plan.push((i, spans));
     }
     let n = plan.len();

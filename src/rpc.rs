@@ -20,6 +20,8 @@
 //!   buffer do not matter.
 //! - `if_version` is the stricter check: 409 if anything in the buffer
 //!   changed since the caller last looked.
+//! - `undo` / `redo` take one step of a buffer's undo tree, as `u` and
+//!   `Ctrl-R` do: the newest change first, whoever made it (#157).
 //! - `fog` is the deep fog (#75): `{"enter": true}` brings it, `{}` says
 //!   what changed since, `{"clear": true}` clears it and returns the diff.
 //!   `{"join": true}` and `{"leave": true}` are for sessions working as
@@ -39,7 +41,7 @@ use crate::key::Key;
 use crate::search;
 
 pub const METHODS: &[&str] = &[
-    "state", "keys", "ex", "get_lines", "get_text", "set_lines", "edit", "edits", "insert", "search", "fog", "hello", "agents", "agent_state", "report", "open", "save", "set_cursor", "registers", "subscribe", "quit", "help",
+    "state", "keys", "ex", "get_lines", "get_text", "set_lines", "edit", "edits", "insert", "undo", "redo", "search", "fog", "hello", "agents", "agent_state", "report", "open", "save", "set_cursor", "registers", "subscribe", "quit", "help",
 ];
 
 /// Code, message, and for a conflict what the caller needs to go on.
@@ -193,11 +195,32 @@ fn apply_edit(ed: &mut Editor, i: usize, s: usize, e: usize, text: &str, all_lin
     apply_edits(ed, i, vec![(s, e, text.to_string())], all_lines_deleted);
 }
 
+/// The edits of chars `[s, e)` in the order of the text (indexes into
+/// `spans`): by where they start, an insertion (`s == e`) before a
+/// replacement that starts at the same place, and insertions at one place
+/// in the order given (as LSP's text edits). Made from the last to the
+/// first, every edit lands where it would if all were made at once on the
+/// text as it was (#156: `proofs::edits_as_if_at_once_*`).
+pub(crate) fn text_order(spans: &[(usize, usize)]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..spans.len()).collect();
+    order.sort_by_key(|&k| (spans[k].0, spans[k].1, k));
+    order
+}
+
+/// Whether two of the edits overlap, `order` being their `text_order`:
+/// two replacements share a char, or an insertion is inside a replacement
+/// (at its start or its end it is not). Each starts no earlier than the
+/// one before it, so only neighbours need a look.
+pub(crate) fn overlap(spans: &[(usize, usize)], order: &[usize]) -> bool {
+    order.windows(2).any(|w| spans[w[0]].1 > spans[w[1]].0)
+}
+
 /// Several replacements of chars `[s, e)`, which do not overlap, as one
 /// undo step. They are made from the last to the first, so that the
 /// positions of the ones still to come stay right.
 pub(crate) fn apply_edits(ed: &mut Editor, i: usize, mut edits: Vec<(usize, usize, String)>, all_lines_deleted: bool) {
-    edits.sort_by_key(|e| std::cmp::Reverse(e.0));
+    let order = text_order(&edits.iter().map(|e| (e.0, e.1)).collect::<Vec<_>>());
+    let edits: Vec<_> = order.iter().rev().map(|&k| std::mem::take(&mut edits[k])).collect();
     ed.external_edit_in(i, |b| {
         for (s, e, text) in edits {
             let text = text.replace("\r\n", "\n");
@@ -342,9 +365,8 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
                 }
                 spans.push((s, en, str_param(e, "text")?.to_string()));
             }
-            let mut order: Vec<(usize, usize)> = spans.iter().map(|x| (x.0, x.1)).collect();
-            order.sort_unstable();
-            if order.windows(2).any(|w| w[0].1 > w[1].0) {
+            let ranges: Vec<(usize, usize)> = spans.iter().map(|x| (x.0, x.1)).collect();
+            if overlap(&ranges, &text_order(&ranges)) {
                 return Err("edits overlap".into());
             }
             if !spans.is_empty() {
@@ -381,6 +403,18 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
             let text = str_param(p, "text")?.to_string();
             apply_edit(ed, i, s, e, &text, false);
             Ok(done(ed, i, p))
+        }
+        "undo" | "redo" => {
+            // One step of the buffer's undo tree, as `u` / `Ctrl-R` takes it
+            // (#157): the newest change first, whoever made it. `moved` is
+            // false when there was none to take, which is no error.
+            let i = target(ed, p)?;
+            check_version(ed, i, p)?;
+            let step = if method == "undo" { crate::undo::Step::Undo } else { crate::undo::Step::Redo(None) };
+            let moved = ed.undo_in(i, step);
+            let mut v = done(ed, i, p);
+            v["moved"] = json!(moved);
+            Ok(v)
         }
         "hello" => Ok(json!({})),
         // The help (#94): a topic's Markdown, English unless `lang` says.
@@ -574,6 +608,7 @@ pub fn handle_request(ed: &mut Editor, req: &Value) -> Option<String> {
     let id = req.get("id").cloned();
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let params = req.get("params").cloned().unwrap_or(json!({}));
+
     let res = dispatch(ed, method, &params);
     let id = id?;
     Some(
@@ -588,6 +623,158 @@ pub fn handle_request(ed: &mut Editor, req: &Value) -> Option<String> {
 
 pub fn notification(ed: &Editor) -> String {
     json!({"method": "changed", "params": state(ed)}).to_string()
+}
+
+/// Proofs for the Kani model checker (#156): `cargo kani --harness edits`.
+/// Fixed arrays rather than `Vec`s keep them small for the solver.
+#[cfg(kani)]
+mod proofs {
+    use super::{overlap, text_order};
+
+    /// Up to this many chars of text, and this many edits; each edit puts
+    /// in at most one char, so the text never gets longer than `CAP`.
+    const LEN: usize = 3;
+    const N: usize = 3;
+    const CAP: usize = LEN + N;
+
+    /// A text and the edits in it, each one replacing its chars with
+    /// nothing or with a letter of its own (so a lost one shows).
+    struct Case {
+        text: [u8; CAP],
+        len: usize,
+        spans: [(usize, usize); N],
+        texts: [Option<u8>; N],
+        n: usize,
+    }
+
+    /// Any text of up to `LEN` chars with `n` edits in it. The number of
+    /// edits is not left to the solver: with a slice of unknown length it
+    /// would follow every path of the standard library's sort.
+    fn any_case(n: usize) -> Case {
+        let len: usize = kani::any_where(|&l| l <= LEN);
+        let mut spans = [(0, 0); N];
+        let mut texts = [None; N];
+        for k in 0..n {
+            let s: usize = kani::any_where(|&s| s <= len);
+            let e: usize = kani::any_where(|&e| s <= e && e <= len);
+            spans[k] = (s, e);
+            texts[k] = if kani::any() { Some(b'A' + k as u8) } else { None };
+        }
+        Case { text: [b'x', b'y', b'z', 0, 0, 0], len, spans, texts, n }
+    }
+
+    /// Whether no two edits overlap: two replacements share no char, and no
+    /// insertion is strictly inside a replacement (one at its start or its
+    /// end is fine).
+    fn disjoint(spans: &[(usize, usize)]) -> bool {
+        for a in 0..spans.len() {
+            for b in 0..spans.len() {
+                let ((s, e), (t, f)) = (spans[a], spans[b]);
+                if a != b && s < e && t < f && s < f && t < e {
+                    return false;
+                }
+                if s == e && t < s && s < f {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// What `edits` promises: every edit made at once on the text as it
+    /// was. Insertions at a place come before a replacement that starts
+    /// there, and among themselves in the order given.
+    fn at_once(c: &Case) -> ([u8; CAP], usize) {
+        let spans = &c.spans[..c.n];
+        let (mut out, mut m) = ([0u8; CAP], 0);
+        let mut p = 0;
+        loop {
+            for k in 0..c.n {
+                if spans[k] == (p, p) {
+                    if let Some(x) = c.texts[k] {
+                        out[m] = x;
+                        m += 1;
+                    }
+                }
+            }
+            if p == c.len {
+                return (out, m);
+            }
+            match (0..c.n).find(|&k| spans[k].0 == p && spans[k].1 > p) {
+                Some(k) => {
+                    if let Some(x) = c.texts[k] {
+                        out[m] = x;
+                        m += 1;
+                    }
+                    p = spans[k].1;
+                }
+                None => {
+                    out[m] = c.text[p];
+                    m += 1;
+                    p += 1;
+                }
+            }
+        }
+    }
+
+    /// `edits` refuses exactly the edits that overlap.
+    fn refuse_only_overlaps(n: usize) {
+        let c = any_case(n);
+        let spans = &c.spans[..c.n];
+        assert_eq!(overlap(spans, &text_order(spans)), !disjoint(spans));
+    }
+
+    /// Made one at a time from the last in the text to the first, as
+    /// `apply_edits` makes them, the edits give the text `at_once` promises:
+    /// none is lost or made on another's text.
+    fn as_if_at_once(n: usize) {
+        let c = any_case(n);
+        let spans = &c.spans[..c.n];
+        kani::assume(disjoint(spans));
+        let (mut t, mut len) = (c.text, c.len);
+        for &k in text_order(spans).iter().rev() {
+            // `replace(s..e, text)` on the rope.
+            let (s, e) = spans[k];
+            let add = usize::from(c.texts[k].is_some());
+            let mut u = [0u8; CAP];
+            u[..s].copy_from_slice(&t[..s]);
+            if let Some(x) = c.texts[k] {
+                u[s] = x;
+            }
+            let rest = len - e;
+            u[s + add..s + add + rest].copy_from_slice(&t[e..len]);
+            t = u;
+            len = s + add + rest;
+        }
+        let (want, m) = at_once(&c);
+        assert_eq!(&t[..len], &want[..m]);
+    }
+
+    // No loop goes round more than `CAP` times (comparing the texts), so
+    // `CAP + 1` is the unwinding. One harness for each number of edits; one
+    // edit cannot overlap or be made out of order.
+    macro_rules! harnesses {
+        ($($n:literal: $refuse:ident, $at_once:ident;)*) => {$(
+            #[kani::proof]
+            #[kani::unwind(7)]
+            #[kani::solver(cadical)]
+            fn $refuse() {
+                refuse_only_overlaps($n);
+            }
+
+            #[kani::proof]
+            #[kani::unwind(7)]
+            #[kani::solver(cadical)]
+            fn $at_once() {
+                as_if_at_once($n);
+            }
+        )*};
+    }
+
+    harnesses! {
+        2: edits_refuse_only_overlaps_2, edits_as_if_at_once_2;
+        3: edits_refuse_only_overlaps_3, edits_as_if_at_once_3;
+    }
 }
 
 #[cfg(test)]
@@ -765,10 +952,34 @@ mod tests {
         assert_eq!(ed.buf().contents(), "one two\nthree four\nfive\n");
         let r = call(&mut ed, &q(json!([e(0, 0, 5, "a", "one t"), e(0, 4, 7, "b", "two")])));
         assert_eq!(r["error"]["message"], "edits overlap");
+        // An insertion inside a replacement overlaps it; one at its end
+        // does not.
+        let r = call(&mut ed, &q(json!([e(0, 0, 3, "a", "one"), e(0, 1, 1, "b", "")])));
+        assert_eq!(r["error"]["message"], "edits overlap");
         let r = call(&mut ed, &q(json!([e(9, 0, 1, "a", "x")])));
         assert_eq!(r["error"]["code"], 409);
         assert!(call(&mut ed, &q(json!([]))).get("result").is_some());
         assert_eq!(ed.buf().contents(), "one two\nthree four\nfive\n");
+    }
+
+    #[test]
+    fn edits_at_one_place() {
+        // #156: an insertion and a replacement that start at one place. The
+        // insertion came first and the replacement then took its text.
+        let q = |edits: Value| json!({"id": 1, "method": "edits", "params": {"edits": edits}}).to_string();
+        let e = |a: usize, z: usize, text: &str| json!({"start": {"line": 0, "col": a}, "end": {"line": 0, "col": z}, "text": text});
+        for edits in [json!([e(0, 0, "A"), e(0, 1, "B")]), json!([e(0, 1, "B"), e(0, 0, "A")])] {
+            let mut ed = Editor::new();
+            ed.bufs[0] = Buffer::from_text("xy");
+            assert!(call(&mut ed, &q(edits)).get("result").is_some());
+            assert_eq!(ed.buf().contents(), "ABy\n");
+        }
+        // Insertions at one place in the order given, before a deletion
+        // that starts there and after one that ends there.
+        let mut ed = Editor::new();
+        ed.bufs[0] = Buffer::from_text("xyz");
+        assert!(call(&mut ed, &q(json!([e(1, 1, "B"), e(1, 2, ""), e(0, 1, ""), e(1, 1, "C")]))).get("result").is_some());
+        assert_eq!(ed.buf().contents(), "BCz\n");
     }
 
     #[test]
@@ -870,6 +1081,55 @@ mod tests {
         assert_eq!(r["-"], json!({"text": "two", "linewise": false, "blockwise": false}));
         assert_eq!(r["\""], r["-"]);
         assert!(r.get("1").is_none());
+    }
+
+    /// `undo` / `redo` (#157): one step of a buffer's tree, the newest
+    /// change first whoever made it. Off screen the screen stays; someone
+    /// typing in the buffer has their step closed first; nothing left to
+    /// take is no error.
+    #[test]
+    fn undo_and_redo() {
+        let dir = std::env::temp_dir().join(format!("kiri-rpc-undo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        std::fs::write(&a, "one\ntwo\n").unwrap();
+        std::fs::write(&b, "b1\nb2\n").unwrap();
+        let mut ed = Editor::new();
+        ed.regs.no_clipboard = true;
+        ed.open(&a).unwrap();
+        let q = |m: &str, params: Value| json!({"id": 1, "method": m, "params": params}).to_string();
+        let path = b.to_string_lossy().into_owned();
+        // The person, then an agent: undone in time order.
+        ed.feed_str("x");
+        call(&mut ed, &q("edit", json!({"start": {"line": 1, "col": 0}, "end": {"line": 1, "col": 3}, "text": "TWO"})));
+        let r = call(&mut ed, &q("undo", json!({})));
+        assert_eq!((r["result"]["moved"].clone(), ed.buf().contents()), (json!(true), "ne\ntwo\n".into()));
+        call(&mut ed, &q("undo", json!({})));
+        assert_eq!(ed.buf().contents(), "one\ntwo\n");
+        let r = call(&mut ed, &q("undo", json!({})));
+        assert_eq!(r["result"]["moved"], false, "{r}");
+        let r = call(&mut ed, &q("redo", json!({})));
+        assert_eq!((r["result"]["moved"].clone(), ed.buf().contents()), (json!(true), "ne\ntwo\n".into()));
+        let v = ed.buf().version;
+        call(&mut ed, &q("edit", json!({"start": {"line": 0, "col": 0}, "end": {"line": 0, "col": 0}, "text": "o"})));
+        assert_eq!(call(&mut ed, &q("undo", json!({"if_version": v})))["error"]["code"], 409);
+        call(&mut ed, &q("undo", json!({})));
+        // A buffer off screen: the one on screen stays as it is.
+        call(&mut ed, &q("set_lines", json!({"path": path, "start": 0, "end": 1, "lines": ["B1"]})));
+        let r = call(&mut ed, &q("undo", json!({"path": path})));
+        assert_eq!(r["result"]["moved"], true, "{r}");
+        assert!(r["result"].get("mode").is_none(), "a call with a path answers about that buffer only");
+        assert_eq!((ed.cur, ed.bufs[1].contents(), ed.buf().contents()), (0, "b1\nb2\n".into(), "ne\ntwo\n".into()));
+        // Someone typing: what they typed so far is a step of its own, and
+        // they go on typing.
+        ed.feed_str("Ahey");
+        call(&mut ed, &q("undo", json!({})));
+        assert_eq!((ed.buf().contents(), ed.mode), ("ne\ntwo\n".into(), crate::editor::Mode::Insert));
+        ed.feed_str("!<Esc>");
+        assert!(ed.buf().contents().contains('!'));
+        ed.feed_str("u");
+        assert_eq!(ed.buf().contents(), "ne\ntwo\n");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

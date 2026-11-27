@@ -81,9 +81,10 @@ pub enum Builtin {
     GhosttyScrollTop,
     #[cfg(feature = "ghostty")]
     GhosttyScrollBottom,
-    /// Every cell of 'ghosttygrid' (#103), with Claude Code or with shells.
+    /// Every cell of 'ghosttygrid' (#103), with the agents of 'gridagents'
+    /// (#166) or with shells.
     #[cfg(feature = "ghostty")]
-    GridClaude,
+    GridAgents,
     #[cfg(feature = "ghostty")]
     GridShell,
     /// `CTRL-]` in the help: the topic under the cursor (#94).
@@ -169,7 +170,10 @@ impl Builtin {
         #[cfg(feature = "ghostty")]
         (Builtin::GhosttyScrollBottom, "kiri-ghostty-scroll-bottom"),
         #[cfg(feature = "ghostty")]
-        (Builtin::GridClaude, "kiri-grid-claude"),
+        (Builtin::GridAgents, "kiri-grid-agents"),
+        // Its name before 'gridagents' (#166), for the kirircs that have it.
+        #[cfg(feature = "ghostty")]
+        (Builtin::GridAgents, "kiri-grid-claude"),
         #[cfg(feature = "ghostty")]
         (Builtin::GridShell, "kiri-grid-shell"),
         #[cfg(feature = "help")]

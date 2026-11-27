@@ -1,0 +1,9 @@
+{
+  "name": "kiri",
+  "displayName": "kiri",
+  "description": "Edit through a kiri editor that a person and other agents share: few round trips, no clobbered edits, the deep fog for teams of agents, and the agent's state on kiri's screen",
+  "author": { "name": "onzuka24" },
+  "repository": "https://github.com/onzuka24/kiri",
+  "license": "MIT",
+  "keywords": ["editor", "mcp", "multi-agent"]
+}

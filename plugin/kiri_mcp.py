@@ -87,9 +87,11 @@ work in one file and still leave one commit each. kiri itself keeps no record
 of who changed what. A change made on top of someone else's uncommitted change
 cannot be committed alone: the commit is refused until theirs is in.
 """
-import argparse, contextlib, difflib, glob, json, os, queue, re, shutil, socket, subprocess, sys, tempfile, threading, time
+import argparse, contextlib, difflib, glob, json, os, queue, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.parse
 
 PROTOCOL = "2025-06-18"
+# The id of the bridge's own request to the client (`roots/list`, #167).
+ROOTS_ID = "kiri-roots"
 
 TOOLS = [
     {
@@ -264,7 +266,7 @@ TOOLS = [
             "changes was made on top of someone else's change that is not committed yet (you edited a line they had added or changed), "
             "nothing is committed and the answer says where: call again with `wait_seconds` to wait for their commit. Do not use `git` yourself for "
             "this: `git commit` would take everyone's changes, and a commit you build by hand from the working tree cannot tell yours "
-            "from theirs. On an editor shared with others, every agent's commits go on one branch of the remote that kiri keeps "
+            "from theirs. To delete whole files, give them in `remove`: they go from git and from the disk in the same commit. On an editor shared with others, every agent's commits go on one branch of the remote that kiri keeps "
             "for them (made on the default branch when there is none open), which is pushed, with one draft pull request for it "
             "that each commit adds its part to; the local HEAD, index and checkout stay as they are. On an editor of your own "
             "(--embed): on the local HEAD."
@@ -276,6 +278,7 @@ TOOLS = [
                 "body": {"type": "string", "description": "On a shared editor: your part of the pull request's description (what the diff does not say; `Closes #N` for an issue it settles). Default: the message's body."},
                 "paths": {"type": "array", "items": {"type": "string"}, "description": "Commit only your changes to these files. Default: all files you changed."},
                 "wait_seconds": {"type": "number", "description": "If your changes sit on someone else's uncommitted change, wait up to this long for their commit instead of refusing at once. Default: 0."},
+                "remove": {"type": "array", "items": {"type": "string"}, "description": "Files to delete in this commit, from git and from the disk (the only way to delete a file with these tools). Each must be as HEAD has it, on disk and in the editor: a file someone has changed is not removed, and nothing is committed."},
             },
             "required": ["message"],
             "additionalProperties": False,
@@ -531,34 +534,66 @@ def connect_unix(path):
     return s
 
 
-def is_claude(args):
-    """Whether a command line (as `ps` shows it) is Claude Code's: the
-    `claude` program, or a script by that name run by node (or a shell)."""
+# The AI agents whose kiri tools and hooks kiri ties together (#167), by
+# the name of their program, and how to call them to a person.
+AGENTS = {"claude": "Claude Code", "agy": "Antigravity", "codex": "Codex"}
+
+
+def agent_kind(args, also=None):
+    """The kind of agent a command line (as `ps` shows it) runs, or None:
+    a program of `AGENTS` (or `also`) by its name, as itself or as a script
+    run by node (or a shell), or Claude Code's script."""
     argv = args.split()
-    return any(os.path.basename(a) == "claude" for a in argv[:2]) or (len(argv) > 1 and argv[1].endswith("claude-code/cli.js"))
+    for a in argv[:2]:
+        n = os.path.basename(a)
+        if n in AGENTS or (also and n == also):
+            return n
+    return "claude" if len(argv) > 1 and argv[1].endswith("claude-code/cli.js") else None
 
 
-def claude_pid():
-    """The pid of the `claude` process this one runs under, or None. Claude
-    Code starts both the bridge and the hooks (kiri_hook.py), and neither
-    is told the other's session: the pid of their `claude` ties them
-    (#104). One `ps` for all processes, then up the parents."""
+def agent_pid():
+    """The pid and kind of the AI agent this process runs under, or (None,
+    None). The agent starts both the bridge and its hooks (kiri_hook.py),
+    and neither is told the other's session: the pid of their agent ties
+    them (#104). `KIRI_AGENT` (set by kiri's grid and `:Agent`, #166) is
+    one more name to look for. One `ps` for all processes, then up the
+    parents."""
     try:
         out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,args="], capture_output=True, text=True, timeout=2).stdout
     except (OSError, subprocess.SubprocessError):
-        return None
+        return None, None
     procs = {}
     for line in out.splitlines():
         f = line.split(None, 2)
         if len(f) >= 2 and f[0].isdigit() and f[1].isdigit():
             procs[int(f[0])] = (int(f[1]), f[2] if len(f) > 2 else "")
+    also = os.environ.get("KIRI_AGENT") or None
     pid, seen = os.getppid(), set()
     while pid in procs and pid > 1 and pid not in seen:
         seen.add(pid)
-        if is_claude(procs[pid][1]):
-            return pid
+        kind = agent_kind(procs[pid][1], also)
+        if kind:
+            return pid, kind
         pid = procs[pid][0]
-    return None
+    return None, None
+
+
+def agent_label(row):
+    """A session of `agents` whose bridge has not connected, for a person:
+    `(Claude Code 2)`, by its cell or its process."""
+    kind = row.get("agent") or "claude"
+    return f"({AGENTS.get(kind, kind)} {row.get('cell') or row.get('agent_pid')})"
+
+
+# The directory the agent works in, as its client says with MCP's roots
+# (#167): Antigravity starts a plugin's MCP server in the plugin's own
+# directory, not the project's. None: the bridge's working directory.
+ROOT = None
+
+
+def here():
+    """The directory the agent works in: the client's root, else ours."""
+    return ROOT or os.getcwd()
 
 
 class Kiri:
@@ -583,12 +618,12 @@ class Kiri:
         """With no --socket or --embed: which editor to use, decided once."""
         if self.sock_path or self.embed:
             return
-        self.sock_path = find_session(os.getcwd())
+        self.sock_path = find_session(here())
         if not self.sock_path and self.role == "ghost":
             raise ToolError("a ghost looks at a shared kiri, and there is no `kiri --listen` session for this directory "
                             "(start one, or :Listen in the kiri you use)")
         if not self.sock_path:
-            self.private = os.getcwd()
+            self.private = here()
             self.embed = self.kiri_bin or shutil.which("kiri")
             if not self.embed:
                 raise ToolError("kiri is not installed: no `kiri` on PATH, and no `kiri --listen` session for this directory. "
@@ -599,7 +634,9 @@ class Kiri:
             return
         self.decide()
         if self.embed:
-            self.proc = subprocess.Popen([self.embed, "--embed"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+            # In the agent's directory: relative paths are the project's.
+            self.proc = subprocess.Popen([self.embed, "--embed"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+                                         cwd=here())
             self.r, self.w = self.proc.stdout, self.proc.stdin
         else:
             try:
@@ -618,10 +655,11 @@ class Kiri:
         threading.Thread(target=self._read, args=(self.r, self.q), daemon=True).start()
         if not self.embed:
             # Say who this is (a kiri from before #81 does not know `hello`),
-            # and which Claude Code runs it: its hooks say its state (#104).
+            # and which agent runs it: its hooks say its state (#104, #167).
             who = {"name": self.name or f"{self.role}-{os.getpid()}", "role": self.role}
             if self.role in ("agent", "ghost"):
-                who.update(claude_pid=claude_pid(), cell=os.environ.get("KIRI_CELL"))
+                pid, kind = agent_pid()
+                who.update(agent_pid=pid, agent=kind, cell=os.environ.get("KIRI_CELL"))
             try:
                 self.call("hello", **who)
             except ToolError:
@@ -724,10 +762,25 @@ class Bridge:
         # This bridge's agent knows the fog is on (it brought or joined it,
         # or was told on its first edit in it, #123).
         self.fog_told = False
+        # The client said in `initialize` that it has roots (#167).
+        self.roots = False
 
     @staticmethod
     def path(args):
-        return os.path.abspath(os.path.expanduser(args["path"]))
+        return os.path.abspath(os.path.join(here(), os.path.expanduser(args["path"])))
+
+    @staticmethod
+    def take_roots(result):
+        """The client's answer to `roots/list`: its first local directory is
+        where the agent works (`here`)."""
+        global ROOT
+        for r in result.get("roots") or []:
+            uri = r.get("uri") if isinstance(r, dict) else None
+            if isinstance(uri, str) and uri.startswith("file://"):
+                p = urllib.parse.unquote(urllib.parse.urlparse(uri).path)
+                if os.path.isdir(p):
+                    ROOT = p
+                    return
 
     # ---- the tools ------------------------------------------------------
 
@@ -959,9 +1012,22 @@ class Bridge:
         message = args["message"].strip()
         if not message:
             raise ToolError("the commit message is empty")
-        only = {os.path.abspath(os.path.expanduser(p)) for p in args.get("paths") or []}
+        only = {os.path.abspath(os.path.join(here(), os.path.expanduser(p))) for p in args.get("paths") or []}
         mine = {p: h for p, h in self.mine.items() if h and (not only or p in only)}
-        if not mine:
+        # Files deleted in this commit: only as HEAD has them (checked again
+        # in _commit, on the HEAD it commits on), never a file being edited.
+        gone = []
+        for p in args.get("remove") or []:
+            a = os.path.abspath(os.path.join(here(), os.path.expanduser(p)))
+            if a not in gone:
+                gone.append(a)
+            mine.pop(a, None)
+        if gone:
+            st = self.kiri.call("state")
+            for b in st.get("buffers") or []:
+                if b.get("path") and b.get("modified") and os.path.abspath(os.path.join(st.get("cwd") or here(), b["path"])) in gone:
+                    raise ToolError(f"Nothing was committed: {b['path']} has unsaved changes in the editor, so it is not removed")
+        if not mine and not gone:
             raise ToolError("nothing to commit: you have made no changes with these tools since your last commit")
         # Changes of mine that are no longer in the editor, because the user
         # (or someone) undid them, are not committed.
@@ -979,18 +1045,20 @@ class Bridge:
             if not kept:
                 del mine[p]
         note = f" Not committed, because they were undone in the editor: your changes at {', '.join(undone)}." if undone else ""
-        if not mine:
+        if not mine and not gone:
             raise ToolError("nothing to commit: your changes were undone in the editor" + (f" ({', '.join(undone)})" if undone else ""))
-        top = subprocess.run(["git", "-C", os.path.dirname(next(iter(mine))), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+        first = next(iter(mine), None) or gone[0]
+        top = subprocess.run(["git", "-C", os.path.dirname(first), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
         if top.returncode:
-            raise ToolError(f"{next(iter(mine))} is not in a git repository")
+            raise ToolError(f"{first} is not in a git repository")
         root = os.path.realpath(top.stdout.strip())
         rels = {}
-        for p in mine:
+        for p in [*mine, *gone]:
             rel = os.path.relpath(os.path.realpath(p), root)
             if rel.startswith(".."):
                 raise ToolError(f"{p} is outside the repository {root}: commit it separately with `paths`")
             rels[p] = rel
+        gone = {p: rels[p] for p in gone}
         # On a shared editor (#141, #145): onto the branch checked out (on
         # the remote's default branch, a new one made there), pushed, with
         # its draft pull request; under a lock, so that the agents' commits
@@ -998,13 +1066,15 @@ class Bridge:
         shared = (not self.commit_head and self.shared()
                   and self._git(root, "remote", "get-url", "origin", check=False).returncode == 0)   # a repository with no remote: HEAD
         if not shared:
-            return self._commit(root, mine, rels, args, message, note, None)
+            return self._commit(root, mine, rels, args, message, note, None, gone)
         with self._pr_lock(root) as d:
-            return self._commit(root, mine, rels, args, message, note, self._shared_target(root, d))
+            return self._commit(root, mine, rels, args, message, note, self._shared_target(root, d), gone)
 
-    def _commit(self, root, mine, rels, args, message, note, target):
+    def _commit(self, root, mine, rels, args, message, note, target, gone=None):
         """kiri_commit's commit, on HEAD; pushed, with its part in the draft
-        pull request, when there is a `target` (a shared editor)."""
+        pull request, when there is a `target` (a shared editor). `gone`: the
+        files it deletes (path: path in the repository)."""
+        gone = gone or {}
         # A change of mine that sits on someone else's uncommitted change has
         # to wait for their commit: keep trying for `wait_seconds`.
         deadline = time.time() + float(args.get("wait_seconds") or 0)
@@ -1042,6 +1112,20 @@ class Bridge:
                     mode = self._git(root, "ls-tree", head, "--", rel).stdout.decode().split()[0]
                 eol = "\r\n" if crlf else "\n"
                 files[rel] = (mode, (eol.join(lines) + (eol if lines and (not existed or base.endswith("\n") or base == "") else "")).encode())
+            removed = []
+            for p, rel in gone.items():
+                if problems:
+                    break
+                ls = self._git(root, "ls-tree", head, "--", rel).stdout.decode().split()
+                if not ls:
+                    continue   # not in HEAD: removed already, or never committed
+                if ls[1] != "blob":
+                    problems.append(f"{rel}: not a file in HEAD")
+                elif os.path.lexists(p) and (os.path.islink(p) or not os.path.isfile(p)
+                                             or self._git(root, "hash-object", "--", rel).stdout.decode().strip() != ls[2]):
+                    problems.append(f"{rel}: the file on disk is not as HEAD has it (someone's uncommitted change), so it is not removed")
+                else:
+                    removed.append(rel)
             if problems:
                 if time.time() < deadline:
                     time.sleep(0.5)
@@ -1062,9 +1146,12 @@ class Bridge:
                 for rel, (mode, content) in files.items():
                     blobs[rel] = self._git(root, "hash-object", "-w", "--stdin", data=content).stdout.decode().strip()
                     self._git(root, "update-index", "--add", "--cacheinfo", f"{mode},{blobs[rel]},{rel}", env=env)
+                for rel in removed:
+                    self._git(root, "update-index", "--force-remove", "--", rel, env=env)
                 tree = self._git(root, "write-tree", env=env).stdout.decode().strip()
             if tree == self._git(root, "rev-parse", f"{head}^{{tree}}").stdout.decode().strip():
                 self._forget(mine)
+                self._forget(gone)
                 return f"nothing to commit: your changes are in {target['branch'] if target else 'HEAD'} already"
             commit = self._git(root, "commit-tree", tree, "-p", head, "-m", message).stdout.decode().strip()
             if target:
@@ -1088,7 +1175,18 @@ class Bridge:
                     if self._git(root, "update-index", "--add", "--cacheinfo", f"{mode},{blobs[rel]},{rel}", check=False).returncode == 0:
                         break
                     time.sleep(0.05)
+            for rel in removed:   # off the real index and the disk (best effort too)
+                for _ in range(20):
+                    if self._git(root, "update-index", "--force-remove", "--", rel, check=False).returncode == 0:
+                        break
+                    time.sleep(0.05)
+                try:
+                    os.remove(os.path.join(root, rel))
+                except FileNotFoundError:
+                    pass
+            what = ", ".join([*sorted(files), *(f"{rel} (removed)" for rel in removed)])
             self._forget(mine)
+            self._forget(gone)
             for p in mine:
                 try:
                     self.kiri.call("save", path=p)
@@ -1100,8 +1198,8 @@ class Bridge:
                 pr = self._draft_pr_locked(root, target, message, args.get("body"))
                 synced = f" (First: {target['synced']}.)" if target.get("synced") else ""
                 return (f"committed {commit[:9]} ({message.splitlines()[0]}) on {target['branch']} and pushed it; HEAD is on it: your "
-                        f"changes to {', '.join(sorted(files))}. {pr} Changes by others stay uncommitted.{synced}{note}")
-            return f"committed {commit[:9]} ({message.splitlines()[0]}): your changes to {', '.join(sorted(files))}. Changes by others stay uncommitted.{note}"
+                        f"changes to {what}. {pr} Changes by others stay uncommitted.{synced}{note}")
+            return f"committed {commit[:9]} ({message.splitlines()[0]}): your changes to {what}. Changes by others stay uncommitted.{note}"
 
     def _forget(self, mine):
         for p in mine:
@@ -1370,7 +1468,7 @@ class Bridge:
             return None
         finally:
             sys.path.pop(0)
-        return current(self.kiri.call("state").get("cwd") or os.getcwd())
+        return current(self.kiri.call("state").get("cwd") or here())
 
     @staticmethod
     def fog_pr_start():
@@ -1412,18 +1510,18 @@ class Bridge:
                 "the fog commits the whole change; tell the person what your part was." + self.fog_pr_missing()) + ")")
 
     def busy_others(self):
-        """The other Claude Code sessions on this editor at work now (the
-        state their hooks gave, #104), by name."""
+        """The other agents' sessions on this editor at work now (the state
+        their hooks gave, #104), by name."""
         if not self.shared():
             return []
-        mine = claude_pid()
+        mine, _ = agent_pid()
         out = []
         for a in self.kiri.call("agents")["agents"]:
-            if a.get("state") != "working" or a["role"] != "agent" or (mine and a.get("claude_pid") == mine):
+            if a.get("state") != "working" or a["role"] != "agent" or (mine and a.get("agent_pid") == mine):
                 continue
             if a["name"] and a["name"] == (self.name or f"agent-{os.getpid()}"):
                 continue
-            name = a["name"] or f"(Claude Code {a.get('cell') or a.get('claude_pid')})"
+            name = a["name"] or agent_label(a)
             out.append(name + (f" in cell {a['cell']}" if a.get("cell") and a["name"] else ""))
         return out
 
@@ -1444,8 +1542,8 @@ class Bridge:
                 ghosts.append(f"{a['name'] or a['connection']} (a ghost)\t{n or 'no'} problem{'' if n == 1 else 's'} reported"
                               + (" (kiri_ghosts reads them)" if n else ""))
                 continue
-            if a.get("connection") is None:   # a Claude Code session whose bridge has not connected (#104)
-                name, quiet = f"(Claude Code {a.get('cell') or a.get('claude_pid')})", "not connected yet"
+            if a.get("connection") is None:   # an agent's session whose bridge has not connected (#104)
+                name, quiet = agent_label(a), "not connected yet"
             else:
                 name, quiet = a["name"] or f"(no name, connection {a['connection']})", f"quiet for {a['idle_s']:g} s"
             me = " (you)" if a["name"] == (self.name or f"agent-{os.getpid()}") else ""
@@ -1555,7 +1653,7 @@ class Bridge:
 
     def kiri_report(self, args):
         st = self.kiri.call("state")
-        cwd = st.get("cwd") or os.getcwd()
+        cwd = st.get("cwd") or here()
         items = []
         for it in args.get("items") or []:
             item = {k: it[k] for k in ("line", "col", "severity", "text") if it.get(k) is not None}
@@ -1618,12 +1716,21 @@ class Bridge:
     def handle(self, msg):
         """One JSON-RPC message from the client; the reply, or None."""
         method, mid = msg.get("method"), msg.get("id")
+        if method is None:
+            # An answer to the bridge's own request: the client's roots.
+            if mid == ROOTS_ID:
+                self.take_roots(msg.get("result") or {})
+            return None
         if mid is None:
-            return None  # a notification (`notifications/initialized`, ...)
+            # Initialized, or the roots changed: ask the client for them.
+            if method in ("notifications/initialized", "notifications/roots/list_changed") and self.roots:
+                return {"jsonrpc": "2.0", "id": ROOTS_ID, "method": "roots/list"}
+            return None  # a notification
         def ok(result):
             return {"jsonrpc": "2.0", "id": mid, "result": result}
         if method == "initialize":
             asked = (msg.get("params") or {}).get("protocolVersion")
+            self.roots = isinstance(((msg.get("params") or {}).get("capabilities") or {}).get("roots"), dict)
             return ok({
                 "protocolVersion": asked if isinstance(asked, str) else PROTOCOL,
                 "capabilities": {"tools": {}},

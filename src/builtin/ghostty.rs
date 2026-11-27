@@ -730,19 +730,24 @@ pub fn focus_self(ed: &mut Editor) {
     }
 }
 
-/// `:Claude`: Claude Code in a new split (typed into its shell, so that
-/// it gets the PATH of the shell), and the input line. kiri listens first,
-/// for Claude Code's kiri plugin to use this session.
-pub fn claude(ed: &mut Editor) -> Result<(), String> {
+/// `:Agent {command}` (#166): an AI agent in a new split (typed into its
+/// shell, so that it gets the PATH of the shell), told its kind
+/// (`KIRI_AGENT`), and the input line; without a command, the first of
+/// 'gridagents'. `:Claude` is `:Agent claude`. kiri listens first, for the
+/// agent's kiri tools to use this session.
+pub fn agent(ed: &mut Editor, cmd: &str) -> Result<(), String> {
+    let cmd = match cmd.trim() {
+        "" => grid::agents(&ed.set.gridagents).map_err(|e| format!("gridagents: {e}"))?.swap_remove(0),
+        c => c.to_string(),
+    };
     ready(ed)?;
     listen(ed)?;
     split(ed, true)?;
+    let typed = grid::agent_line(&cmd, None);
     // With `:ClaudeCode` running, Claude Code connects to it by itself (#17).
     #[cfg(feature = "claude")]
-    let cmd = crate::builtin::claude::command(ed, "claude");
-    #[cfg(not(feature = "claude"))]
-    let cmd = String::from("claude");
-    submit(ed, Job::Send(line(&cmd)));
+    let typed = if grid::agent_name(&cmd) == Some("claude") { crate::builtin::claude::command(ed, &typed) } else { typed };
+    submit(ed, Job::Send(line(&typed)));
     inputline::open(ed, Owner::Ghostty)?;
     own(ed);
     Ok(())
@@ -840,7 +845,8 @@ pub fn ex(ed: &mut Editor, name: &str, range: Option<(usize, usize)>, arg: &str)
         "Ghostty" | "Claude" | "GhosttyLog" | "GhosttyGridClose" if !arg.is_empty() => Err(format!("{name}: takes no argument")),
         "GhosttyGridClose" => grid::close(ed),
         "Ghostty" => open(ed),
-        "Claude" => claude(ed),
+        "Agent" => agent(ed, arg),
+        "Claude" => agent(ed, "claude"),
         "GhosttyLog" => log(ed),
         "GhosttyRun" => {
             let l = ed.buf().cursor.line;
@@ -869,7 +875,7 @@ pub fn key(ed: &mut Editor, key: Key) -> bool {
         return true;
     }
     let Key::Builtin(b) = key else { return false };
-    if !matches!(b, Builtin::GhosttyOpen | Builtin::GhosttyRun | Builtin::GhosttyInterrupt | Builtin::GhosttyPassthrough | Builtin::GridClaude | Builtin::GridShell) {
+    if !matches!(b, Builtin::GhosttyOpen | Builtin::GhosttyRun | Builtin::GhosttyInterrupt | Builtin::GhosttyPassthrough | Builtin::GridAgents | Builtin::GridShell) {
         return false;
     }
     ed.pending.clear();
@@ -885,7 +891,7 @@ pub fn key(ed: &mut Editor, key: Key) -> bool {
         Builtin::GhosttyOpen => open(ed),
         Builtin::GhosttyRun => run(ed, &text),
         Builtin::GhosttyInterrupt => interrupt(ed),
-        Builtin::GridClaude => grid::open(ed, true),
+        Builtin::GridAgents => grid::open(ed, true),
         Builtin::GridShell => grid::open(ed, false),
         _ => split(ed, false).map(|_| inputline::pass_through(ed, Owner::Ghostty)),
     };
@@ -1215,7 +1221,7 @@ mod tests {
         assert_eq!(e.exec_ex("Claude"), Ok(()));
         let s = sent(&dir);
         assert_eq!(s.matches("split t direction up").count(), 2);
-        assert!(s.ends_with("\tinput text \"claude\" to t\n\tsend key \"enter\" to t\nend tell\n"), "{s}");
+        assert!(s.ends_with("\tinput text \"KIRI_AGENT=claude claude\" to t\n\tsend key \"enter\" to t\nend tell\n"), "{s}");
         assert_eq!(e.ghostty.target.as_deref(), Some("term-1"));
         std::fs::remove_dir_all(&dir).unwrap();
     }

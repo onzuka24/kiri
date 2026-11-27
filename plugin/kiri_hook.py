@@ -45,6 +45,20 @@ how far the record was written (`log <offset> <section>`), so only what
 is new is added; then kiri is told the file (`log`), to read it again if
 it is open.
 
+Antigravity (`agy`, #169) runs it as `kiri_hook.py --agent agy`, from the
+plugin's hooks.json, with its own events and keys (`hookEventName`,
+`conversationId`, camelCase), which `from_agy` reads as Claude Code's:
+
+    working     PreInvocation (before each call of the model), PostToolUse
+    reply       SessionStart, Stop (the loop ended, `fullyIdle`)
+
+Antigravity has no event for a tool waiting to be allowed, nor for the
+session's end: kiri forgets a session whose `agy` is gone. Its hooks must
+write a JSON object: `{}`, or at SessionStart the note (`GUIDE`) as a step
+for the model (`injectSteps`). With 'claudelog', its conversation is written
+as Claude Code's is (#170), from its record of steps (`transcriptPath`,
+`render_agy`), when an answer is done (Stop).
+
 At SessionStart, in a repository where kiri keeps its files
 (`<git dir>/kiri/`, the pull requests, #123), the checkout is put where it
 belongs (#133, #145: back on the default branch when the branch's pull
@@ -56,12 +70,36 @@ import json, os, subprocess, sys
 
 PERMISSION = ("permission_prompt", "elicitation_dialog")
 GUIDE = ("This session shares a kiri editor with a person (socket {}). Read and change files with the kiri tools "
-         "(mcp__plugin_kiri_kiri__*), not Read/Edit/Write: the person sees your edits as you make them, and edits are not clobbered.")
+         "({}), not {}: the person sees your edits as you make them, and edits are not clobbered.")
+# Per agent: what the kiri tools are called, and the file tools not to use.
+TOOLS = {"claude": ("mcp__plugin_kiri_kiri__*", "Read/Edit/Write"), "agy": ("the MCP server kiri_kiri", "your own file tools")}
+
+# The states of the events of agents other than Claude Code (#169), whose
+# events `from_*` gave Claude Code's keys.
+EVENTS = {
+    "agy": {"PreInvocation": "working", "PostToolUse": "working", "SessionStart": "reply", "Stop": "reply"},
+}
+# Events that come again and again while at work: when the state is the
+# same, nothing is imported or sent.
+REPEATS = ("PostToolUse", "PreInvocation")
 
 
-def state_of(event):
+def from_agy(raw):
+    """An Antigravity hook's input (#169) with Claude Code's keys."""
+    paths = raw.get("workspacePaths") or []
+    return {"hook_event_name": raw.get("hookEventName"), "session_id": raw.get("conversationId"),
+            "cwd": raw.get("cwd") or (paths[0] if paths else None), "transcript_path": raw.get("transcriptPath"),
+            "fully_idle": raw.get("fullyIdle")}
+
+
+def state_of(event, agent="claude"):
     """The state an event gives, or None for one that says nothing."""
     name = event.get("hook_event_name")
+    if agent != "claude":
+        # A loop that stops only to go on is still at work.
+        if name == "Stop" and event.get("fully_idle") is False:
+            return None
+        return EVENTS.get(agent, {}).get(name)
     if event.get("agent_id") or name == "SubagentStop":
         return None
     if name in ("UserPromptSubmit", "PostToolUse"):
@@ -102,16 +140,19 @@ def last_file(session_id):
     return os.path.join(state, "kiri", "claude", sid)
 
 
-def main():
+def main(agent="claude"):
+    """Tell kiri the session's state; the note to give the agent (`GUIDE`), or None."""
     try:
         event = json.loads(sys.stdin.read() or "{}")
     except ValueError:
-        return
+        return None
     if not isinstance(event, dict):
-        return
-    state = state_of(event)
+        return None
+    if agent == "agy":
+        event = from_agy(event)
+    state = state_of(event, agent)
     if state is None:
-        return
+        return None
     name = event.get("hook_event_name")
     if name == "SessionStart":
         sync_later(event.get("cwd") or os.getcwd())
@@ -126,8 +167,8 @@ def main():
                 os.remove(last)
         except OSError:
             pass
-        if was and state == was[0] and name == "PostToolUse":
-            return   # still at work: nothing to say
+        if was and state == was[0] and name in REPEATS:
+            return None   # still at work: nothing to say
         guided = "guided" in was[1:]
     logged = next((w for w in was[1:] if w.startswith("log ")), None)
 
@@ -142,16 +183,17 @@ def main():
     if name == "SessionStart":
         guided = False   # a new conversation: whatever was said is gone
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from kiri_mcp import claude_pid, connect_unix, find_session
+    from kiri_mcp import agent_pid, connect_unix, find_session
     sock = find_session(event.get("cwd") or os.getcwd())
+    guide = None
     if sock and not guided and name in ("SessionStart", "UserPromptSubmit"):
-        print(GUIDE.format(os.path.abspath(sock)))
+        guide = GUIDE.format(os.path.abspath(sock), *TOOLS.get(agent, TOOLS["claude"]))
         guided = True
     keep()
-    pid = sock and claude_pid()
+    pid, kind = agent_pid() if sock else (None, None)
     if not pid:
-        return
-    params = {"claude_pid": pid, "session_id": event.get("session_id"), "state": state,
+        return guide
+    params = {"agent_pid": pid, "agent": kind, "session_id": event.get("session_id"), "state": state,
               "cwd": event.get("cwd"), "cell": os.environ.get("KIRI_CELL")}
     try:
         s = connect_unix(sock)
@@ -160,7 +202,7 @@ def main():
         answer = s.makefile("r", encoding="utf-8").readline()   # kiri has it
         log = (json.loads(answer or "{}").get("result") or {}).get("log")
         if log and (name in ("Stop", "SessionEnd") or state == "permission"):
-            path, now = write_log(event, log, logged)
+            path, now = write_log(event, log, logged, agent)
             if now != logged:
                 logged = now
                 keep()
@@ -171,6 +213,7 @@ def main():
         s.close()
     except (OSError, ValueError, AttributeError):
         pass
+    return guide
 
 
 def safe(s):
@@ -191,7 +234,7 @@ def clock(entry, form="%H:%M"):
     """The local time of a record's entry."""
     import datetime
     try:
-        t = datetime.datetime.fromisoformat(str(entry.get("timestamp")).replace("Z", "+00:00"))
+        t = datetime.datetime.fromisoformat(str(entry.get("timestamp") or entry.get("created_at")).replace("Z", "+00:00"))
     except ValueError:
         t = datetime.datetime.now()
     return t.astimezone().strftime(form)
@@ -248,7 +291,58 @@ def render(entries, section, first):
     return "".join(out), section
 
 
-def write_log(event, log, logged):
+def agy_call(call):
+    """An Antigravity tool call: its name and input (each argument is a
+    JSON text); an MCP tool by its own name (`kiri_read`)."""
+    def value(v):
+        if isinstance(v, str):
+            try:
+                return json.loads(v)
+            except ValueError:
+                return v
+        return v
+    args = {k: value(v) for k, v in (call.get("args") or {}).items()} if isinstance(call.get("args"), dict) else {}
+    if call.get("name") == "call_mcp_tool" and args.get("ToolName"):
+        return args["ToolName"], value(args.get("Arguments")) or {}
+    return call.get("name"), args
+
+
+def render_agy(entries, section, first):
+    """Markdown for Antigravity's record of steps (#170), as `render` for
+    Claude Code's: the person's request (`USER_INPUT`, inside
+    `<USER_REQUEST>`), the model's words and tool calls (`PLANNER_RESPONSE`);
+    tool results (`GENERIC`), thinking and system messages are left out."""
+    import re
+    out = []
+    steps = [e for e in entries if e.get("type") in ("USER_INPUT", "PLANNER_RESPONSE")]
+    if first and steps:
+        model = next((e.get("model") for e in steps if e.get("model")), None)
+        out.append(f"# Antigravity {clock(steps[0], '%Y-%m-%d %H:%M')}\n\n- session: `{first}`\n" + (f"- model: `{model}`\n" if model else ""))
+        section = ""
+    for e in steps:
+        if e["type"] == "USER_INPUT":
+            text = str(e.get("content") or "")
+            m = re.search(r"(?s)<USER_REQUEST>(.*?)</USER_REQUEST>", text)
+            said = (m.group(1) if m else re.sub(r"(?s)<([A-Z_]+)>.*?</\1>", "", text)).strip()
+            if said:
+                out.append(f"\n## 人 ({clock(e)})\n\n{said}\n")
+                section = "person"
+            continue
+        text = str(e.get("content") or "").strip()
+        calls = [c for c in e.get("tool_calls") or [] if isinstance(c, dict)]
+        if (text or calls) and section not in ("claude", "tool"):
+            out.append(f"\n## Antigravity ({clock(e)})\n")
+        if text:
+            out.append(f"\n{text}\n")
+            section = "claude"
+        for c in calls:
+            name, args = agy_call(c)
+            out.append(("" if section == "tool" else "\n") + f"- `{name}` {one_line(args)}\n")
+            section = "tool"
+    return "".join(out), section
+
+
+def write_log(event, log, logged, agent="claude"):
     """Add what is new in the session's record to its log. Returns the
     log's path (None when nothing was added) and the new `log ...` line of
     the session's file."""
@@ -274,7 +368,7 @@ def write_log(event, log, logged):
             continue
         if isinstance(e, dict):
             entries.append(e)
-    text, section = render(entries, section, offset == 0 and (event.get("session_id") or "?"))
+    text, section = (render_agy if agent == "agy" else render)(entries, section, offset == 0 and (event.get("session_id") or "?"))
     line = f"log {offset + len(data)} {section}"
     path = log_path(event, log)
     if not text:
@@ -290,8 +384,17 @@ def write_log(event, log, logged):
 
 
 if __name__ == "__main__":
+    who = sys.argv[sys.argv.index("--agent") + 1] if "--agent" in sys.argv[:-1] else "claude"
+    note = None
     try:
-        main()
-    except Exception:   # never in Claude Code's way
+        note = main(who)
+    except Exception:   # never in the agent's way
         pass
+    if who == "claude":
+        # What SessionStart and UserPromptSubmit print goes into the conversation.
+        if note:
+            print(note)
+    else:
+        # Antigravity reads a JSON object; a step it gives the model.
+        print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": note}}]} if note else {}))
     sys.exit(0)

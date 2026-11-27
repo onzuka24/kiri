@@ -118,6 +118,20 @@ Several edits in one call, positions as before any of them. If one is out
 of range, does not hold its `expect`, or overlaps another, none goes in
 (`data.index` says which). One undo step.
 
+An insertion (`start` equal to `end`) overlaps a replacement only when it
+is inside it: one at the place where a replacement starts goes before the
+new text, one at the place where it ends goes after. Insertions at one
+place go in the order given.
+
+### `rpc-undo` `rpc-redo`
+
+Take one step back (or forward) in a buffer's undo tree, as `u` (`Ctrl-R`)
+does: the newest change first, whoever made it, an agent or the person.
+`path` picks the buffer (the one on screen without it); `if_version` gives
+409 if it changed since. Someone typing in that buffer has what they typed
+so far made a step of its own first, and goes on typing. The answer has
+`moved`: false when there was no step to take, which is not an error.
+
 ### `rpc-search`
 
 `{"pattern": "..."}`: the matches, as `/` finds them (`\v` for Rust's regular
@@ -144,19 +158,26 @@ after each change.
 ### `rpc-hello` `rpc-agents`
 
 `hello` tells the session who is connected (`name`, `role`: `agent`,
-`viewer` for a window that only looks, or `ghost`). `agents` lists the
-connections now: name, `role`, seconds since its last request, the file it
-was last at; a ghost's row also has its report now (`report`). kiri keeps no
-record of who changed what.
+`viewer` for a window that only looks, `ghost`, or `resident` for a
+person editing on a screen other than kiri's, such as the hub's editor in a
+browser: it writes as an agent does and is not counted as one). A bridge also
+says which AI agent runs it: `agent_pid` (the pid of its process) and `agent`
+(its kind, the name of its program: `claude`, `agy`, `codex`); `claude_pid`,
+which bridges sent before, is taken as Claude Code's `agent_pid`. `agents`
+lists the connections now: name, `role`, seconds since its last request, the
+file it was last at, `agent_pid` and `agent`; a ghost's row also has its
+report now (`report`). kiri keeps no record of who changed what.
 
 ### `rpc-agent_state`
 
-What a Claude Code session is doing now, from the kiri plugin's hooks:
-`{"claude_pid": 123, "state": "working", "session_id": "…", "cwd": "…", "cell": "…"}`.
+What an AI agent's session (Claude Code, Antigravity, ...) is doing now, from
+the hooks of the kiri plugin:
+`{"agent_pid": 123, "agent": "claude", "state": "working", "session_id": "…", "cwd": "…", "cell": "…"}`
+(`claude_pid` in place of `agent_pid` is Claude Code's, as hooks sent it before).
 `state` is `working`, `permission` (waiting for the person to allow a tool),
 `reply` (waiting for the person's next prompt), or `ended` (forget it). Each
 state replaces the one before; kiri keeps no history, and forgets a session
-whose `claude` process is gone. A bridge that sends the same `claude_pid` in
+whose agent's process is gone. A bridge that sends the same `agent_pid` in
 `hello` gets that state on its row of `agents` (`state`, `state_s` seconds
 since it changed, `session_id`, `cwd`, `cell`); a session whose bridge has not
 connected yet is a row with `"connection": null`. The status line shows the
@@ -278,6 +299,11 @@ Commit to git only the changes this agent made through its bridge. A change
 on top of someone else's uncommitted change is refused (`wait_seconds` waits
 for their commit). Not offered in the deep fog.
 
+To delete whole files, list them in `remove`: they go from git and from
+the disk in the same commit (the only way the kiri tools delete a file).
+Only a file as `HEAD` has it on disk, with no unsaved change in the
+editor, is removed; if someone has changed it, nothing is committed.
+
 On a shared kiri (`--listen`), in a repository with an `origin` remote, the
 commit goes on the `HEAD` of the branch checked out, which is pushed, with
 one draft pull request for it (#141, #145). On the default branch (`main`,
@@ -351,7 +377,7 @@ Asks the language server about a name in a file: its definition (`definition`, t
 
 A ghost is a program that lives in a session with one purpose
 (`tools/kiri_ghost.py`). It writes nothing; it tells what it finds with
-`report`. The window in the browser (`tools/kiri_view.py`) shows each
+`report`. The window in the browser (the hub, `hub/`) shows each
 ghost's list at its top.
 
 - `python3 tools/kiri_ghost.py check`: when editing has been quiet for 5

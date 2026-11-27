@@ -117,8 +117,8 @@ nmap <leader>c <Plug>(kiri-ghostty-interrupt)
 nmap <leader>p <Plug>(kiri-ghostty-passthrough)
 " 分割で Claude Code を起動する（kiri のソケットを渡すので、プラグインがこの kiri を使う）
 nnoremap <leader>a <Cmd>Claude<CR>
-" 'ghosttygrid' のマスを並べる（Claude Code / シェル）、閉じる
-nmap <leader>fc <Plug>(kiri-grid-claude)
+" 'ghosttygrid' のマスを並べる（'gridagents' のエージェント / シェル）、閉じる
+nmap <leader>fc <Plug>(kiri-grid-agents)
 nmap <leader>ft <Plug>(kiri-grid-shell)
 nnoremap <leader>fq <Cmd>GhosttyGridClose<CR>
 
@@ -148,6 +148,8 @@ silent! set imeauto imerestore
 " silent! set diagramtext=mermaid-ascii
 " Ghostty に並べるマス（c: エージェント、k: この kiri、s: 様子、g: ゴースト）
 " silent! set ghosttygrid=cc/kk
+" 並べたエージェントのマスで起動するもの（順に使い、足りなければ最後のもの）
+" silent! set gridagents=claude,agy
 " Claude Code の会話を作業ディレクトリの .kiri/claude/ に Markdown で書き出す
 " silent! set claudelog
 " 言語サーバーを使う（--features lsp。既定は Rust の rust-analyzer だけ）
