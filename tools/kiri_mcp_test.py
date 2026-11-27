@@ -453,6 +453,18 @@ check("removed, with A's change", (err, "cases.py, old.txt (removed)" in text, o
 check("the index follows", git("status", "--porcelain", "--untracked-files=no"), " M busy.txt\n")
 check("removing what is gone already: nothing to commit", "nothing to commit" in a.tool("kiri_commit", message="x", remove=["old.txt"])[0], True)
 git("checkout", "--", "busy.txt")
+# The pull request's draft lives in the git directory (#123): written with
+# kiri, never committed, and no hindrance to the commit (#177).
+draft = os.path.join(".git", "kiri", "pr", "x.md")
+os.makedirs(os.path.dirname(draft), exist_ok=True)
+open(draft, "w").write("draft\n")
+check("the draft is written", a.tool("kiri_replace", path=draft, old_text="draft", new_text="draft, edited", save=True)[1], False)
+check("the draft alone: nothing to commit", "nothing to commit" in a.tool("kiri_commit", message="x")[0], True)
+a.tool("kiri_replace", path=draft, old_text="edited", new_text="edited again", save=True)
+a.tool("kiri_replace", path="cases.py", old_text="'b'", new_text="'B'")
+text, err = a.tool("kiri_commit", message="A: B")
+check("the draft is no hindrance", (err, "cases.py" in text, git("show", "--name-only", "--format=", "HEAD").split()), (False, True, ["cases.py"]))
+check("the draft is on disk", open(draft).read(), "draft, edited again\n")
 # An agent changes its own change, and changes it back (#46, second run):
 # what is committed is the net change.
 open("g.py", "w").write("def g():\n    return 1\n\n\ndef h():\n    return 2\n")
