@@ -884,7 +884,9 @@ class Bridge:
         goes. A hunk not found in `now` keeps the context it had."""
         spans = self._locate(now, hunks)
         base, k, where = [], 0, {}
-        for s1, s2, h in sorted((sp[0], sp[1], h) for h, sp in zip(hunks, spans) if sp):
+        # Ordered by place only: two hunks that only removed lines can be at
+        # the same place, and the hunks themselves (dicts) do not compare.
+        for s1, s2, h in sorted(((sp[0], sp[1], h) for h, sp in zip(hunks, spans) if sp), key=lambda x: x[:2]):
             base += now[k:s1]
             where[id(h)] = len(base)
             base += h["old"]
@@ -927,7 +929,7 @@ class Bridge:
             return x + d
 
         # The text without this agent's changes, and where an index of `a` is in it.
-        located = sorted((sp[0], sp[1], h) for h, sp in zip(hunks, spans) if sp)
+        located = sorted(((sp[0], sp[1], h) for h, sp in zip(hunks, spans) if sp), key=lambda x: x[:2])
         base, k = [], 0
         for s1, s2, h in located:
             base += a[k:s1] + h["old"]

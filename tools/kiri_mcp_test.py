@@ -82,6 +82,23 @@ unasked.send("notifications/initialized", notify=True)
 check("no roots offered: nothing asked", unasked.send("ping"), {"jsonrpc": "2.0", "id": 2, "result": {}})
 unasked.close()
 
+# ---- 0c. the hunks of kiri_commit, on their own --------------------------
+# Two hunks that only removed lines can be found at the same place. Sorting
+# them by place compared the hunks (dicts) and failed with a TypeError after
+# the edit had gone in, so the edit went unrecorded (#156).
+import importlib.util
+_spec = importlib.util.spec_from_file_location("kiri_mcp_alone", BRIDGE)
+_mod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_mod)
+_b = object.__new__(_mod.Bridge)
+_base = ["x", "D1", "D2", "y"]
+_h1, _h2 = _mod.Bridge._hunk(_base, 1, ["D1"], []), _mod.Bridge._hunk(_base, 2, ["D2"], [])
+check("two removals at one place: both found there", _b._locate(["x", "y"], [_h1, _h2]), [(1, 1), (1, 1)])
+check("two removals at one place: anchored", [h["old"] for h in _b._anchor(["x", "y"], [_h1, _h2])], [["D1"], ["D2"]])
+_b.mine = {"f": [_h1, _h2]}
+_b._remember("f", "x\ny", "x\nz")
+check("two removals at one place: an edit next to them joins them", [(h["old"], h["new"]) for h in _b.mine["f"]], [(["D1", "D2", "y"], ["z"])])
+
 # ---- 1. the protocol, and every tool, with a private editor -------------
 c = Client("--embed", KIRI)
 r = c.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
