@@ -14,6 +14,7 @@ use crate::buffer::{char_width, Buffer, Pos};
 use crate::builtin::diffview;
 use crate::builtin::highlight::{Hl, Palette};
 use crate::editor::{CmdKind, Editor, Mode};
+use crate::mist::{self, Paint};
 use crate::search;
 use crate::settings::ListChars;
 use crate::syntax::{self, Tok};
@@ -74,11 +75,46 @@ pub struct Frame {
     pub cells: Vec<Cell>,
     pub cursor: (usize, usize),
     pub shape: Shape,
+    /// The fog drawn as a picture over the cells (#171, 'fogstyle'
+    /// `image`); none while there is no such fog.
+    pub fog: Option<Box<mist::Fog>>,
 }
 
 impl Frame {
     pub(crate) fn new(w: usize, h: usize, style: Style) -> Frame {
-        Frame { w, h, cells: vec![Cell { sym: " ".into(), style }; w * h], cursor: (0, 0), shape: Shape::Block }
+        Frame { w, h, cells: vec![Cell { sym: " ".into(), style }; w * h], cursor: (0, 0), shape: Shape::Block, fog: None }
+    }
+
+    /// Cells (`xs` of `rows`) in fog (its kind and thickness), for the
+    /// picture: all but those drawn other than `base` (a search match,
+    /// the selection: they show through).
+    fn fog(&mut self, pal: &Palette, drift: bool, rows: std::ops::Range<usize>, xs: std::ops::Range<usize>, base: Style, (kind, thick): (mist::Kind, u8)) {
+        let (w, h) = (self.w, self.h);
+        let fog = self.fog.get_or_insert_with(|| {
+            let color = |g: Hl| mist::rgb(pal.get(g).fg.unwrap_or(Color::AnsiValue(244)));
+            Box::new(mist::Fog::new(w, h, [color(Hl::KiriFog), color(Hl::KiriFogOfWar), color(Hl::KiriDeepFog)], drift))
+        });
+        for y in rows.filter(|&y| y < h) {
+            for x in xs.clone().filter(|&x| x < w) {
+                let st = self.cells[y * w + x].style;
+                let hole = st.bg != base.bg || st.reverse != base.reverse;
+                fog.cells[y * w + x] = if hole { 0 } else { mist::byte(kind, thick) };
+            }
+        }
+    }
+
+    /// No fog over cells `xs` of `rows` (a popup, the cursor).
+    fn clear_fog(&mut self, rows: std::ops::Range<usize>, xs: std::ops::Range<usize>) {
+        let w = self.w;
+        if let Some(fog) = self.fog.as_mut() {
+            for y in rows {
+                for x in xs.clone() {
+                    if let Some(c) = fog.cells.get_mut(y * w + x) {
+                        *c = 0;
+                    }
+                }
+            }
+        }
     }
 
     fn put(&mut self, x: usize, y: usize, sym: &str, style: Style) {
@@ -237,6 +273,7 @@ pub fn build(ed: &Editor, w: usize, h: usize) -> Frame {
 
     let c = cursor_cell(ed);
     f.cursor = (c.col.min(w - 1), c.line.min(h - 1));
+    f.clear_fog(f.cursor.1..f.cursor.1 + 1, f.cursor.0..f.cursor.0 + 1);
     f.shape = match ed.mode {
         Mode::Insert => Shape::Bar,
         Mode::Replace => Shape::Underline,
@@ -290,6 +327,7 @@ fn draw_popup(f: &mut Frame, pal: &Palette, p: &crate::popup::Popup) {
         }
         f.put(x0 + bw - 1, y, r, border);
     };
+    f.clear_fog(y0..y0 + bh, x0..x0 + bw);
     line(f, y0, "┌", "─", "┐");
     f.text_until(x0 + 2, y0, &format!(" {} ", p.title), title, x0 + bw - 2);
     line(f, y0 + 1, "│", " ", "│");
@@ -454,10 +492,14 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
     #[cfg(feature = "fogofwar")]
     let shaded = {
         let shade = crate::builtin::fogofwar::shade(ed, b, view.cursor.line, view.top, text_h);
-        move |l: usize| shade.as_ref().is_some_and(|s| s.fogged(l))
+        move |l: usize| shade.as_ref().and_then(|s| s.kind(l))
     };
     #[cfg(not(feature = "fogofwar"))]
-    let shaded = |_: usize| false;
+    let shaded = |_: usize| None;
+    // The fog of a line, the deep fog first; how it is drawn (#171).
+    let fog_kind = |l: usize| if fog.iter().any(|&(a, z)| a <= l && l <= z) { Some(mist::Kind::Deep) } else { shaded(l) };
+    let paint = mist::paint(ed);
+    let mut fogged = false;
     // A directory listing (#14): per line, a directory? marked? Its
     // cursor line is always drawn (#99).
     #[cfg(feature = "explorer")]
@@ -648,14 +690,20 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
                 *st = st.over(top);
             }
         }
-        // Deep fog: lines changed from outside are in fog, their text still
-        // readable. Search matches and the selection still show over it.
-        if fog.iter().any(|&(a, z)| a <= l && l <= z) || shaded(l) {
-            let top = pal.get(Hl::KiriFog);
-            for st in styles.iter_mut() {
-                *st = st.over(top);
+        // The fogs (#171): their text still readable. Search matches and
+        // the selection still show over them.
+        let in_fog = fog_kind(l).map(|k| (k, mist::thickness(|x| fog_kind(x).is_some(), l, b.last_line())));
+        if let Some((k, thick)) = in_fog {
+            let top = pal.get(k.hl());
+            match paint {
+                Paint::Flat => styles.iter_mut().for_each(|st| *st = mist::flat(*st, top)),
+                Paint::Cells => styles.iter_mut().enumerate().for_each(|(i, st)| *st = mist::cell(*st, top, thick, l, i)),
+                // A picture over the text, made after its rows are drawn.
+                Paint::Image => {}
             }
         }
+        let in_fog = in_fog.filter(|_| paint == Paint::Image);
+        fogged |= in_fog.is_some();
         // Directories, and marked entries.
         if let Some(&(_, marked)) = entries.as_ref().and_then(|v| v.get(l)).filter(|&&(d, m)| d || m) {
             let top = pal.get(if marked { Hl::KiriMarked } else { Hl::Directory });
@@ -729,6 +777,9 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
         let eol = list.as_ref().and_then(|lc| lc.eol);
         if wrap {
             draw_wrapped(f, b, l, &styles, WrapArea { x0, y0: y as isize - skip as isize, top: y, bottom: y + shown, width: tw, ts, sel_end, pal: &pal }, &syms, eol);
+            if let Some(cloud) = in_fog {
+                f.fog(&pal, ed.set.fogdrift, y..y + shown, x0..ox + text_w, text_st, cloud);
+            }
             if skip > 0 {
                 // Like Neovim: the line is shown from its middle.
                 f.text_until(ox, y, "<<<", nontext, ox + text_w);
@@ -796,8 +847,15 @@ fn draw_window(f: &mut Frame, ed: &Editor, b: &Buffer, view: View, r: Rect, id: 
                 f.put(x0 + d - left, y, " ", styles[len]);
             }
         }
+        if let Some(cloud) = in_fog {
+            f.fog(&pal, ed.set.fogdrift, y..y + 1, x0..ox + text_w, text_st, cloud);
+        }
         row += 1;
         l += 1;
+    }
+    // The window's picture of fog (#171): its text area.
+    if let Some(fog) = f.fog.as_mut().filter(|_| fogged) {
+        fog.layers.push(mist::Layer { win: id, x: x0, y: oy, w: ox + text_w - x0, h: text_h });
     }
 
     // Separator between side-by-side windows.
@@ -1044,11 +1102,35 @@ pub fn cursor_cell(ed: &Editor) -> Pos {
 #[derive(Default)]
 pub struct Terminal {
     prev: Option<Frame>,
+    /// The pictures of fog on the terminal (#171).
+    mist: mist::Painter,
 }
 
 impl Terminal {
     pub fn invalidate(&mut self) {
         self.prev = None;
+    }
+
+    /// A picture of fog is shown and drifts ('fogdrift'): the screen loop
+    /// calls `drift` now and then.
+    pub fn drifting(&self) -> bool {
+        self.mist.drifting()
+    }
+
+    /// Move the fog of the last frame on (its pictures only: the cells
+    /// are as they were).
+    pub fn drift<W: Write>(&mut self, out: &mut W) -> io::Result<()> {
+        let Some(f) = &self.prev else { return Ok(()) };
+        let fog = self.mist.paint(f.fog.as_deref(), f.w, false);
+        queue!(out, BeginSynchronizedUpdate)?;
+        out.write_all(fog.as_bytes())?;
+        queue!(out, MoveTo(f.cursor.0 as u16, f.cursor.1 as u16), EndSynchronizedUpdate)?;
+        out.flush()
+    }
+
+    /// On quit: what deletes the pictures of fog.
+    pub fn clear_fog(&mut self) -> String {
+        self.mist.clear()
     }
 
     pub fn draw<W: Write>(&mut self, out: &mut W, f: &Frame) -> io::Result<()> {
@@ -1101,6 +1183,8 @@ impl Terminal {
             }
             queue!(out, SetAttribute(Attribute::Reset))?;
         }
+        // The fog over the text (#171), in the same frame.
+        out.write_all(self.mist.paint(f.fog.as_deref(), f.w, full).as_bytes())?;
         let shape = match f.shape {
             Shape::Block => SetCursorStyle::SteadyBlock,
             Shape::Bar => SetCursorStyle::SteadyBar,

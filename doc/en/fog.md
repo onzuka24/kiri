@@ -44,6 +44,33 @@ changes goes back into the fog until you look again. `:FogOfWar` again lifts
 it and says how much was left unread. Without a screen, nothing is ever
 seen.
 
+## How the fog looks
+
+### `'fogstyle'` `'fogdrift'`
+
+`'fogstyle'` picks how the fogs (deep fog, `:Fog`, `:FogOfWar`) are drawn.
+
+- `image`: the text keeps its colours, under a translucent picture of fog
+  (Kitty's graphics protocol: Ghostty shows it). The fog is thicker away
+  from the clear lines, uneven, and with `'fogdrift'` on it drifts slowly,
+  about ten times a second. The cursor, the selection, search matches and
+  popups are not fogged. It does not drift while the terminal has not the
+  focus (when focus events are asked for)
+- `cells`: the text in fog takes the fog's colour, and where the fog is
+  thick, the fog's background shows here and there. Any terminal draws it
+  (Terminal.app's 256 colours too). It does not drift
+- `flat`: the text in fog takes the fog's colour, nothing more (the
+  lightest)
+- `auto` (the default): `image` where the terminal shows pictures
+  (`'imageprotocol'`), else `cells`
+
+Each fog has its colours: `:Fog` `KiriFog` (grey), `:FogOfWar`
+`KiriFogOfWar` (a dark shroud), the deep fog `KiriDeepFog` (white). A
+group's foreground is the fog's colour (the text in it for `flat` and
+`cells`, the picture for `image`), its background the spots of `cells`;
+`:highlight` changes them. A line in two fogs shows the deep fog first,
+then `:FogOfWar`, then `:Fog`.
+
 ## Gaslight
 
 ### `:Gaslight` `'gaslight'`

@@ -416,7 +416,7 @@ Draws a `.mmd` file, or the ```` ```mermaid ```` block under the cursor in Markd
 
 ### `:Fog` `:FogOfWar`
 
-`:Fog` sinks in fog everything outside the cursor's paragraph (`:Fog indent`: the block of the same indent; `:'<,'>Fog`: the selected lines); typed again, the fog lifts. `:FogOfWar` sinks the lines not yet shown on screen and clears those you have seen. [fog.md](fog.md)
+`:Fog` sinks in fog everything but the cursor's line and 5 lines above and below it (`:Fog 3`: 3 lines; `:Fog paragraph`: the cursor's paragraph; `:Fog indent`: the block of the same indent; `:'<,'>Fog`: the selected lines; what it keeps without an argument is `'fogfocus'`); typed again, the fog lifts. `:FogOfWar` sinks the lines not yet shown on screen and clears those you have seen. [fog.md](fog.md)
 
 ### `:Gaslight`
 

@@ -252,17 +252,7 @@ pub fn delete(id: u32) -> String {
     apc(&format!("a=d,d=I,i={id}"), "")
 }
 
-fn base64(b: &[u8]) -> String {
-    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut s = String::with_capacity(b.len().div_ceil(3) * 4);
-    for c in b.chunks(3) {
-        let n = c.iter().enumerate().fold(0u32, |a, (k, &x)| a | (x as u32) << (16 - 8 * k));
-        for k in 0..4 {
-            s.push(if k <= c.len() { A[(n >> (18 - 6 * k) & 63) as usize] as char } else { '=' });
-        }
-    }
-    s
-}
+use super::base64;
 
 /// Before a frame: what to write to the terminal so that it has the
 /// pictures in view in the windows of this tab page, and no others.

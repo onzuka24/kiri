@@ -15,6 +15,7 @@ pub mod jumps;
 pub mod ex;
 pub mod key;
 pub mod map;
+pub mod mist;
 pub mod motion;
 pub mod parser;
 pub mod popup;

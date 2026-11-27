@@ -151,7 +151,12 @@ groups! {
     KiriModeReplace = c(BOLD, 0, 9),
     KiriModeVisual = c(BOLD, 0, 13),
     KiriAgentsWaiting = c(BOLD, 0, 11),
-    KiriFog = c(0, 244, -1),
+    // The fogs (#171): the fog's colour (the text in it for `flat` and
+    // `cells`, the picture of `image`), and the spots of `cells`. `:Fog`
+    // grey, `:FogOfWar` a dark shroud, the deep fog white.
+    KiriFog = c(0, 244, 237),
+    KiriFogOfWar = c(0, 240, 234),
+    KiriDeepFog = c(0, 251, 240),
     KiriIdeographicSpace = c(0, -1, 2),
     KiriMark = c(0, 14, -1),
     KiriMarked = c(BOLD, 11, -1),
@@ -707,7 +712,7 @@ mod tests {
         assert_eq!(show(&mut h, "Comment"), "Comment        xxx ctermfg=81 guifg=#6dceeb");
         assert_eq!(show(&mut h, "Statement"), "Statement      xxx cterm=bold ctermfg=186 gui=bold guifg=#f0e68c");
         // What desert does not set is default's.
-        assert_eq!(show(&mut h, "KiriFog"), "KiriFog        xxx ctermfg=244");
+        assert_eq!(show(&mut h, "KiriFog"), "KiriFog        xxx ctermfg=244 ctermbg=237");
         let (off, on) = (h.palette(false), h.palette(true));
         assert_eq!((off.get(Hl::Normal).fg, off.get(Hl::Normal).bg), (Some(Color::AnsiValue(231)), Some(Color::AnsiValue(236))));
         assert_eq!(on.get(Hl::Normal).bg, Some(Color::Rgb { r: 0x33, g: 0x33, b: 0x33 }));

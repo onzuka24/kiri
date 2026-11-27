@@ -83,6 +83,13 @@ pub struct Settings {
     /// cursor's line and N lines above and below it), `paragraph` or
     /// `indent`. kiri only (`silent! set …`); `5`.
     pub fogfocus: String,
+    /// How the fogs are drawn (#171, `mist`): `auto` (`image` where the
+    /// terminal shows Kitty's pictures, else `cells`), `image` (a
+    /// translucent picture over the text), `cells` (the fog's colours in
+    /// the cells), `flat` (the text in the fog's colour). kiri only; `auto`.
+    pub fogstyle: String,
+    /// The fog of `image` drifts slowly (#171). kiri only; on.
+    pub fogdrift: bool,
     /// Look at the open files again when a buffer is shown and when the
     /// terminal gets the focus back (#39, `builtin::gaslight`). kiri only
     /// (Vim always does); on. `:checktime` works either way.
@@ -309,6 +316,8 @@ impl Default for Settings {
             autoread: true,
             humor: true,
             fogfocus: "5".into(),
+            fogstyle: "auto".into(),
+            fogdrift: true,
             gaslight: true,
             brainfog: true,
             claudelog: false,
@@ -347,7 +356,7 @@ pub const ALL: &[&str] = &[
     "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir", "timeout", "timeoutlen", "softtabstop", "smarttab", "list", "listchars", "clipboard",
     "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks", "showagents",
     "makeprg", "errorformat", "lint", "signcolumn", "termguicolors", "imeauto", "imeabc", "imecmd",
-    "autoread", "humor", "fogfocus", "gaslight", "brainfog", "claudelog", "explorerdotfiles", "openprg", "diagramprg", "diagramtext", "imageprotocol",
+    "autoread", "humor", "fogfocus", "fogstyle", "fogdrift", "gaslight", "brainfog", "claudelog", "explorerdotfiles", "openprg", "diagramprg", "diagramtext", "imageprotocol",
     "helplang", "ghosttygrid", "gridagents", "lsp", "lspservers",
 ];
 
@@ -390,6 +399,7 @@ pub trait Options {
                         "clipboard" | "cb" if v.split(',').any(|x| !matches!(x, "" | "unnamed" | "unnamedplus")) => return Err(format!("E474: Invalid argument: {a}")),
                         "signcolumn" | "scl" if !matches!(v, "auto" | "yes" | "no") => return Err(format!("E474: Invalid argument: {a}")),
                         "imageprotocol" if !matches!(v, "auto" | "kitty" | "none") => return Err(format!("E474: Invalid argument: {a}")),
+                        "fogstyle" if !matches!(v, "auto" | "image" | "cells" | "flat") => return Err(format!("E474: Invalid argument: {a}")),
                         // Checked in every build, as `:Fog` reads it (#106).
                         "fogfocus" if !(matches!(v, "paragraph" | "indent") || v.parse::<usize>().is_ok_and(|n| n > 0)) => return Err(format!("E474: Invalid argument: {a}")),
                         // A build without the grid takes any value (one kirirc for all).
@@ -507,6 +517,8 @@ impl Options for Settings {
             "autoread" | "ar" => ("autoread", Opt::Bool(&mut self.autoread)),
             "humor" => ("humor", Opt::Bool(&mut self.humor)),
             "fogfocus" => ("fogfocus", Opt::Str(&mut self.fogfocus)),
+            "fogstyle" => ("fogstyle", Opt::Str(&mut self.fogstyle)),
+            "fogdrift" => ("fogdrift", Opt::Bool(&mut self.fogdrift)),
             "gaslight" => ("gaslight", Opt::Bool(&mut self.gaslight)),
             "brainfog" => ("brainfog", Opt::Bool(&mut self.brainfog)),
             "claudelog" => ("claudelog", Opt::Bool(&mut self.claudelog)),

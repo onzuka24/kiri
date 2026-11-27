@@ -66,6 +66,7 @@ flowchart TD
     render --> editor
     render --> syntax["syntax.rs"]
     render --> window["window.rs"]
+    render --> mist["mist.rs（霧の描き方）"]
     editor <-->|"impl Editor を分けて書く"| ex["ex.rs"]
     editor --> parser["parser.rs"]
     editor --> map["map.rs"]
@@ -165,7 +166,10 @@ sequenceDiagram
     end
     E->>E: finish_key（カーソル、縦移動の列、ほかのウィンドウ、スクロール）
     L->>R: render::build（ウィンドウごとのセルの格子）
-    R->>T: Terminal::draw（前のフレームと違う行だけ）
+    R->>T: Terminal::draw（前のフレームと違う行だけ。霧の画像も同じ同期の中で mist::Painter が送る）
+    opt 霧の画像が流れている間（'fogdrift'）
+        L->>T: 何も来ない 0.1 秒ごとに Terminal::drift（画像だけを送り直す）
+    end
 ```
 
 - **入口は 2 つ**あります。`handle_key` は打ったキーで、マッピングを通します。`exec_key` はマッピングの後のキーをそのまま実行します（`.` の再生はこちら）

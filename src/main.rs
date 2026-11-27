@@ -298,6 +298,9 @@ fn run_tui(mut ed: Editor, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg>, ends:
     // the first frame.
     let mut ime = Ime::default();
     let (mut focus, mut started) = (false, false);
+    // The terminal has the focus (known while focus events are asked for):
+    // the fog drifts only then (#171).
+    let mut focused = true;
     let res = (|| -> io::Result<()> {
         loop {
             let (w, h) = terminal::size()?;
@@ -346,6 +349,16 @@ fn run_tui(mut ed: Editor, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg>, ends:
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
                 }
+            } else if term.drifting() && (focused || !focus) {
+                // A picture of fog drifts (#171): moved ten times a second
+                // (the picture only), till something comes.
+                loop {
+                    match rx.recv_timeout(Duration::from_millis(100)) {
+                        Ok(m) => break m,
+                        Err(mpsc::RecvTimeoutError::Timeout) => term.drift(&mut out)?,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                    }
+                }
             } else {
                 let Ok(m) = rx.recv() else { return Ok(()) };
                 m
@@ -365,7 +378,9 @@ fn run_tui(mut ed: Editor, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg>, ends:
                     }
                     Msg::Term(Event::Paste(s)) => ed.paste(&s),
                     Msg::Term(Event::Resize(..)) => term.invalidate(),
+                    Msg::Term(Event::FocusLost) => focused = false,
                     Msg::Term(Event::FocusGained) => {
+                        focused = true;
                         ime.refresh(&ed.set, ed.mode);
                         #[cfg(feature = "gaslight")]
                         kiri::builtin::gaslight::focus(&mut ed);
@@ -392,6 +407,7 @@ fn run_tui(mut ed: Editor, tx: mpsc::Sender<Msg>, rx: mpsc::Receiver<Msg>, ends:
             hub.notify(&ed);
         }
     })();
+    let _ = io::Write::write_all(&mut out, term.clear_fog().as_bytes());
     #[cfg(feature = "image")]
     {
         let _ = io::Write::write_all(&mut out, kiri::builtin::picture::quit(&mut ed).as_bytes());

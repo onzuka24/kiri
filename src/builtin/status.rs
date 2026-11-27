@@ -90,7 +90,7 @@ impl Status {
                 None => "[fog]".into(),
             };
             head.push(("  ".into(), Hl::Normal));
-            head.push((fog, Hl::KiriFog));
+            head.push((fog, Hl::KiriDeepFog));
         }
         let mut out = vec![head];
         if rows.is_empty() {
