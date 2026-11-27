@@ -256,9 +256,7 @@ defmodule KiriHubWeb.ChatLive do
   def render(assigns) do
     ~H"""
     <header>
-      <b>kiri hub</b>
-      <a href={"/?" <> URI.encode_query(t: @token)}>window</a>
-      · <a href={"/chat?" <> URI.encode_query(t: @token)}>rooms</a>
+      <.nav token={@token} here={if @abs, do: nil, else: :chat} />
       <span :if={@abs}>
         · <b id="room">{if @title != "", do: @title, else: @room}</b>
         <span :if={@state == :live and not @writable} class="idle">read only</span>

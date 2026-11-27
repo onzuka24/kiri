@@ -311,9 +311,7 @@ defmodule KiriHubWeb.EditLive do
   def render(assigns) do
     ~H"""
     <header>
-      <b>kiri hub</b>
-      <a href={"/?" <> URI.encode_query(t: @token)}>window</a>
-      · <a href={"/edit?" <> URI.encode_query(t: @token)}>files</a>
+      <.nav token={@token} here={if @path, do: nil, else: :files} />
       <span :if={@path}>
         · <b id="editpath">{@path}</b>
         <span :if={@modified} id="modified" class="waiting">modified</span>

@@ -1,11 +1,14 @@
 defmodule KiriHubWeb.ViewLive do
   @moduledoc """
-  The window (#149): what `tools/kiri_view.py` showed, on LiveView. At the
-  top the deep fog, the agents connected now and what each ghost reports;
-  under them the fog map (every file a column of its lines, a changed line
-  lit and fading over 30 seconds, drawn on a canvas by window.js), the
-  changes since each file was last saved, and the Mermaid diagrams (drawn
-  by mermaid.js in the page, `securityLevel: "strict"`).
+  The window (#149), the hub's top page since #172: what is going on now.
+  First what waits for the person (a Claude Code session asking to allow
+  something, or done and waiting for a reply, #104; buffers unsaved and
+  files changed outside, the notices of kiri's `:Toggles`, #43), then the
+  deep fog, the agents connected now, what each ghost reports, and the
+  files changed since they were last saved (each diff closed until opened;
+  its lines open the editor there, #160). The fog map is the fog's page
+  (`KiriHubWeb.FogLive`, #173) and the diagrams the documents' page
+  (`KiriHubWeb.DocLive`); `KiriHubWeb.Nav` links them all.
 
   It shows the kiri the hub follows (`KiriHub.Kiri.Watcher`), and the next
   one when that one ends. What it shows comes made from `KiriHub.View`,
@@ -21,7 +24,7 @@ defmodule KiriHubWeb.ViewLive do
 
   use KiriHubWeb, :live_view
 
-  alias KiriHub.Kiri.Watcher
+  alias KiriHub.Kiri.{Session, Watcher}
   alias KiriHub.View
 
   @impl true
@@ -35,10 +38,10 @@ defmodule KiriHubWeb.ViewLive do
         cwd: "",
         files: %{},
         list: [],
-        diagrams: [],
         agents: [],
         agents_at: 0,
         fog: %{"deepfog" => false, "files" => []},
+        notices: [],
         now: now(),
         local: false,
         people: [],
@@ -85,8 +88,15 @@ defmodule KiriHubWeb.ViewLive do
   defp follow(socket, nil), do: assign(socket, state: :none, sock: nil)
 
   defp follow(socket, sock) do
-    if old = socket.assigns.sock, do: Phoenix.PubSub.unsubscribe(KiriHub.PubSub, View.topic(old))
+    if old = socket.assigns.sock do
+      Phoenix.PubSub.unsubscribe(KiriHub.PubSub, View.topic(old))
+      Phoenix.PubSub.unsubscribe(KiriHub.PubSub, Session.topic(old))
+    end
+
     Phoenix.PubSub.subscribe(KiriHub.PubSub, View.topic(sock))
+    # kiri's notices (`toggled`, #43) come from the session itself.
+    Phoenix.PubSub.subscribe(KiriHub.PubSub, Session.topic(sock))
+    socket = assign(socket, notices: notices(sock))
 
     case View.join(sock) do
       nil ->
@@ -124,6 +134,11 @@ defmodule KiriHubWeb.ViewLive do
 
   def handle_info({:session, _, _}, socket), do: {:noreply, socket}
   def handle_info(:tick, socket), do: {:noreply, assign(socket, now: now())}
+
+  def handle_info({:kiri, sock, {:toggled, params}}, %{assigns: %{sock: sock}} = socket),
+    do: {:noreply, assign(socket, notices: params["notices"] || socket.assigns.notices)}
+
+  def handle_info({:kiri, _, _}, socket), do: {:noreply, socket}
   def handle_info({:invites, list}, socket), do: {:noreply, assign(socket, people: others(list))}
 
   @impl true
@@ -157,28 +172,37 @@ defmodule KiriHubWeb.ViewLive do
 
   defp agents(socket, list), do: assign(socket, agents: list, agents_at: now())
 
+  # What waits for the person in kiri now (unsaved buffers, files changed
+  # outside), as `:Toggles` counts it.
+  defp notices(sock) do
+    case Session.call(Session.via(sock), "toggles") do
+      {:ok, %{"notices" => list}} -> list
+      _ -> []
+    end
+  catch
+    :exit, _ -> []
+  end
+
   defp files(socket, order, records) do
     files = Enum.reduce(records, socket.assigns.files, fn r, acc -> Map.put(acc, r.path, prep(r)) end)
     files = Map.take(files, order)
     list = for p <- order, f = files[p], do: f
-    diagrams = for f <- list, {src, i} <- Enum.with_index(f.mermaid, 1), do: {"#{f.path}##{i}", src}
-    assign(socket, files: files, list: list, diagrams: diagrams)
+    assign(socket, files: files, list: list)
   end
 
   # What the page needs of a record, made once when it comes.
   defp prep(r) do
+    lines = diff_lines(r.diff)
+
     Map.merge(r, %{
       key: key(r.path),
-      shape_json: Jason.encode!(r.shape),
-      heat_json: Jason.encode!(r.heat),
-      height: min(max(r.lines, 1) * 3, 900),
-      diff_lines: diff_lines(r.diff)
+      diff_lines: lines,
+      added: Enum.count(lines, &(elem(&1, 0) == "add")),
+      removed: Enum.count(lines, &(elem(&1, 0) == "del"))
     })
   end
 
-  # The editor's page (#159) for one file, or its list of files, with the
-  # page's own key.
-  defp edit_url(token, nil), do: "/edit?" <> URI.encode_query(t: token)
+  # The editor's page (#159) for one file, with the page's own key.
   defp edit_url(token, path), do: "/edit?" <> URI.encode_query(t: token, path: path)
 
   # At a line (from 1, #160): a line of a diff opens the editor there.
@@ -231,15 +255,26 @@ defmodule KiriHubWeb.ViewLive do
   def render(assigns) do
     ~H"""
     <header>
-      <b>kiri hub</b> <span id="cwd">{@cwd}</span>
-      · <a href={edit_url(@token, nil)}>edit</a>
-      · <a href={"/fog?" <> URI.encode_query(t: @token)}>fog</a>
-      · deep fog <span id="fogbadge" class={@fog["deepfog"] && "on"}>{if @fog["deepfog"], do: "on", else: "off"}</span>
-      <span id="fogfiles">
-        <span :for={f <- fog_files(@fog)}>
-          <a href={edit_url(@token, f["path"])}>{f["path"]}</a> +{f["added"]} −{f["removed"]}
+      <.nav token={@token} here={:window} />
+      <span id="cwd" class="idle">{@cwd}</span>
+      <div id="status">{status(@state)}</div>
+    </header>
+    <section id="now">
+      <div :if={waiting(@agents) != [] or open_notices(@notices) != []} id="waiting">
+        <b>waiting for you:</b>
+        <span :for={a <- waiting(@agents)} class="waiting">
+          {who(a)}: {if a["state"] == "permission", do: "allow?", else: "your turn"}
         </span>
-      </span>
+        <span :for={n <- open_notices(@notices)} class="notice">{n["label"]}: {n["count"]}</span>
+      </div>
+      <div id="fogline">
+        deep fog <span id="fogbadge" class={@fog["deepfog"] && "on"}>{if @fog["deepfog"], do: "on", else: "off"}</span>
+        <span id="fogfiles">
+          <span :for={f <- fog_files(@fog)}>
+            <a href={edit_url(@token, f["path"])}>{f["path"]}</a> +{f["added"]} −{f["removed"]}
+          </span>
+        </span>
+      </div>
       <div id="agents">
         <span>{agents_head(@agents)}</span>
         <span :for={a <- Enum.filter(@agents, &(&1["role"] == "agent"))}>
@@ -258,7 +293,6 @@ defmodule KiriHubWeb.ViewLive do
           <div :for={it <- g["report"] || []} class={it["severity"]}>{at(it)}{it["severity"]}: {it["text"]}</div>
         </div>
       </div>
-      <div id="status">{status(@state)}</div>
       <details :if={@local} id="keys" phx-mounted={JS.ignore_attributes(["open"])}>
         <summary>keys for other machines ({length(@people)})</summary>
         <form id="invite" phx-submit="invite">
@@ -280,24 +314,7 @@ defmodule KiriHubWeb.ViewLive do
           <button type="button" class="switch" phx-click="revoke" phx-value-name={p.name}>take back</button>
         </div>
       </details>
-    </header>
-    <h2>fog map</h2>
-    <div id="map">
-      <div :for={f <- @list} :key={f.path} class="col" title={f.path}>
-        <div><a href={edit_url(@token, f.path)}>{f.path}</a></div>
-        <canvas
-          id={"map-" <> f.key}
-          phx-hook="FogMap"
-          width="120"
-          height={f.height}
-          data-lines={f.lines}
-          data-shape={f.shape_json}
-          data-heat={f.heat_json}
-          data-now={f.now}
-        >
-        </canvas>
-      </div>
-    </div>
+    </section>
     <h2>changes since saved</h2>
     <div id="diffs">
       <div :if={Enum.all?(@list, &(&1.diff == ""))} class="none">no changes</div>
@@ -306,10 +323,12 @@ defmodule KiriHubWeb.ViewLive do
         :if={f.diff != ""}
         :key={f.path}
         id={"diff-" <> f.key}
-        open
         phx-mounted={JS.ignore_attributes(["open"])}
       >
-        <summary>{f.path} <a href={edit_url(@token, f.path)}>edit</a></summary>
+        <summary>
+          {f.path} <span class="add">+{f.added}</span> <span class="del">−{f.removed}</span>
+          <a href={edit_url(@token, f.path)}>edit</a>
+        </summary>
         <pre><%= for {class, line, at} <- f.diff_lines do %><a
           :if={at}
           class={class}
@@ -317,22 +336,14 @@ defmodule KiriHubWeb.ViewLive do
         >{line}</a><span :if={!at} class={class}>{line}</span><% end %></pre>
       </details>
     </div>
-    <h2 :if={@diagrams != []}>diagrams</h2>
-    <div id="diagrams">
-      <div
-        :for={{name, src} <- @diagrams}
-        :key={name}
-        id={"dg-" <> key(name)}
-        class="diagram"
-        phx-hook="Mermaid"
-        data-src={src}
-      >
-        <div>{name}</div>
-        <div id={"dgo-" <> key(name)} phx-update="ignore"></div>
-      </div>
-    </div>
     """
   end
+
+  # The Claude Code sessions waiting for the person (#104).
+  defp waiting(agents), do: Enum.filter(agents, &(&1["state"] in ["permission", "reply"]))
+
+  # kiri's notices with something to count (#43).
+  defp open_notices(notices), do: Enum.filter(notices, &((&1["count"] || 0) > 0))
 
   # The files changed in the deep fog, each a link to the editor (#160).
   defp fog_files(%{"deepfog" => true, "files" => files}), do: Enum.filter(files, &is_binary(&1["path"]))

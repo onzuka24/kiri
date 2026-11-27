@@ -24,6 +24,7 @@ defmodule KiriHubWeb.Router do
     live "/", ViewLive
     live "/edit", EditLive
     live "/chat", ChatLive
+    live "/doc", DocLive
   end
 
   scope "/api", KiriHubWeb do
