@@ -755,6 +755,7 @@ class Bridge:
         self.watch = None       # a second connection, subscribed to changes
         self.seen = {}          # path -> version when last reported
         self.mine = {}          # path -> the hunks this agent made and has not committed
+        self.git_dirs = {}      # directory -> whether it is in a git directory (#177)
         # path -> the last version of the file whose whole content was read
         # through this bridge. Subagents of one Claude Code share the bridge,
         # so kiri_write also takes the version the caller itself read.
@@ -884,7 +885,9 @@ class Bridge:
         goes. A hunk not found in `now` keeps the context it had."""
         spans = self._locate(now, hunks)
         base, k, where = [], 0, {}
-        for s1, s2, h in sorted((sp[0], sp[1], h) for h, sp in zip(hunks, spans) if sp):
+        # Ordered by place only: two hunks that only removed lines can be at
+        # the same place, and the hunks themselves (dicts) do not compare.
+        for s1, s2, h in sorted(((sp[0], sp[1], h) for h, sp in zip(hunks, spans) if sp), key=lambda x: x[:2]):
             base += now[k:s1]
             where[id(h)] = len(base)
             base += h["old"]
@@ -899,6 +902,10 @@ class Bridge:
         change: an edit and its undoing leave nothing. Not under the deep
         fog (`result` of the edit says): then nobody commits on their own."""
         if result and result.get("deepfog"):
+            return
+        # A file in a git directory (the pull request's draft, .git/kiri/pr/,
+        # #123) is written with these tools but never committed (#177).
+        if self._in_git_dir(path):
             return
         a, b = self._lines(before), self._lines(after)
         ops = [op[1:] for op in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes() if op[0] != "equal"]
@@ -927,7 +934,7 @@ class Bridge:
             return x + d
 
         # The text without this agent's changes, and where an index of `a` is in it.
-        located = sorted((sp[0], sp[1], h) for h, sp in zip(hunks, spans) if sp)
+        located = sorted(((sp[0], sp[1], h) for h, sp in zip(hunks, spans) if sp), key=lambda x: x[:2])
         base, k = [], 0
         for s1, s2, h in located:
             base += a[k:s1] + h["old"]
@@ -993,6 +1000,23 @@ class Bridge:
         bof, eof = h.get("bof", False), h.get("eof", False)
         return self._exactly(lines, h["pre"], h["old"], h["post"], bof, eof) and not self._exactly(lines, h["pre"], h["new"], h["post"], bof, eof)
 
+    def _in_git_dir(self, path):
+        """Whether `path` is in a git directory (`.git/`), where files are
+        written but never committed. Asked of git once per directory."""
+        d = os.path.dirname(os.path.abspath(path))
+        known = self.__dict__.setdefault("git_dirs", {})
+        if d not in known:
+            r = subprocess.run(["git", "-C", d, "rev-parse", "--is-inside-git-dir"], capture_output=True, text=True)
+            known[d] = r.returncode == 0 and r.stdout.strip() == "true"
+        return known[d]
+
+    @staticmethod
+    def _toplevel(path):
+        """The work tree `path` is in (its real path), or None."""
+        r = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(path)), "rev-parse", "--show-toplevel"],
+                           capture_output=True, text=True)
+        return os.path.realpath(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+
     def _git(self, root, *args, data=None, env=None, check=True):
         r = subprocess.run(["git", "-C", root, *args], input=data, capture_output=True, env={**os.environ, **(env or {})})
         if check and r.returncode:
@@ -1014,6 +1038,12 @@ class Bridge:
             raise ToolError("the commit message is empty")
         only = {os.path.abspath(os.path.join(here(), os.path.expanduser(p))) for p in args.get("paths") or []}
         mine = {p: h for p, h in self.mine.items() if h and (not only or p in only)}
+        # Changes kept before files in a git directory were left out (#177):
+        # left out now, and forgotten.
+        in_git = [p for p in mine if self._in_git_dir(p)]
+        for p in in_git:
+            del mine[p]
+            self.mine.pop(p, None)
         # Files deleted in this commit: only as HEAD has them (checked again
         # in _commit, on the HEAD it commits on), never a file being edited.
         gone = []
@@ -1028,7 +1058,8 @@ class Bridge:
                 if b.get("path") and b.get("modified") and os.path.abspath(os.path.join(st.get("cwd") or here(), b["path"])) in gone:
                     raise ToolError(f"Nothing was committed: {b['path']} has unsaved changes in the editor, so it is not removed")
         if not mine and not gone:
-            raise ToolError("nothing to commit: you have made no changes with these tools since your last commit")
+            raise ToolError("nothing to commit: you have made no changes with these tools since your last commit"
+                            + (f" (only to {', '.join(in_git)}, in the git directory: never committed)" if in_git else ""))
         # Changes of mine that are no longer in the editor, because the user
         # (or someone) undid them, are not committed.
         undone = []
@@ -1045,13 +1076,18 @@ class Bridge:
             if not kept:
                 del mine[p]
         note = f" Not committed, because they were undone in the editor: your changes at {', '.join(undone)}." if undone else ""
+        if in_git:
+            note += f" Not committed, being in the git directory: {', '.join(in_git)}."
         if not mine and not gone:
             raise ToolError("nothing to commit: your changes were undone in the editor" + (f" ({', '.join(undone)})" if undone else ""))
-        first = next(iter(mine), None) or gone[0]
-        top = subprocess.run(["git", "-C", os.path.dirname(first), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
-        if top.returncode:
-            raise ToolError(f"{first} is not in a git repository")
-        root = os.path.realpath(top.stdout.strip())
+        # The repository: that of the first file in a work tree (each file is
+        # asked, not just the first); a file of none, or of another, is
+        # refused below.
+        tops = {p: self._toplevel(p) for p in [*mine, *gone]}
+        first = next((p for p, t in tops.items() if t), None)
+        if first is None:
+            raise ToolError(f"{next(iter(tops))} is not in a git repository")
+        root = tops[first]
         rels = {}
         for p in [*mine, *gone]:
             rel = os.path.relpath(os.path.realpath(p), root)

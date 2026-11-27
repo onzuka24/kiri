@@ -22,9 +22,18 @@ defmodule KiriHubWeb.Router do
     pipe_through :window
 
     live "/", ViewLive
+    live "/edit", EditLive
+    live "/chat", ChatLive
   end
 
   scope "/api", KiriHubWeb do
     pipe_through :api
+  end
+
+  # The fog's page (#173).
+  scope "/", KiriHubWeb do
+    pipe_through :window
+
+    live "/fog", FogLive
   end
 end

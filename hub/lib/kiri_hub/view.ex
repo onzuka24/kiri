@@ -10,6 +10,10 @@ defmodule KiriHub.View do
   - `{:files, now, order, records}`: the files in kiri's order, and the
     records of those that changed (`record/2`)
   - `{:agents, agents}`, `{:fog, fog}`
+  - for the fog's pages (#173, `watch/1`): `{:windows, windows}` (what
+    kiri's windows show: the file, top line, height, cursor line) and
+    `{:fog_lines, lines, since}` (in a deep fog, the lines of each file
+    changed since it came, and when it came, if the view saw it come)
   - `:gone` when the session ends; the process ends then
 
   A buffer is read again (`get_text`) only when its version moved. The
@@ -19,8 +23,13 @@ defmodule KiriHub.View do
   `tools/kiri_view.py` did.
 
   It starts with the first page (`join/1`) and ends 30 seconds after the
-  last one leaves, so with no page open it costs kiri nothing.
+  last one leaves, so with no page open it costs kiri nothing. The
+  windows (kiri says nothing when a window scrolls: asked every second)
+  and the deep fog's lines (a diff of each changed file) are made only
+  while a fog's page watches (`watch/1`).
   """
+
+  alias KiriHub.Doc.Text
 
   use GenServer, restart: :temporary
 
@@ -30,6 +39,7 @@ defmodule KiriHub.View do
   @fade 30_000
   @shape_max 120
   @linger 30_000
+  @poll 1_000
 
   defmodule File do
     @moduledoc false
@@ -62,6 +72,17 @@ defmodule KiriHub.View do
     :exit, _ -> nil
   end
 
+  @doc """
+  The calling page (the fog's, #173) wants the windows and the deep fog's
+  lines as well (`{:windows, _}`, `{:fog_lines, _, _}`); answers them now
+  (`%{windows, fog_lines, fog_since}`). Join first.
+  """
+  def watch(socket) do
+    GenServer.call(via(socket), {:watch, self()}, 15_000)
+  catch
+    :exit, _ -> nil
+  end
+
   defp ensure(socket) do
     case DynamicSupervisor.start_child(KiriHub.Kiri.Sessions, {__MODULE__, socket: socket}) do
       {:ok, pid} -> {:ok, pid}
@@ -87,7 +108,12 @@ defmodule KiriHub.View do
           agents: snap.agents,
           fog: snap.fog,
           pages: %{},
-          linger: nil
+          linger: nil,
+          watchers: MapSet.new(),
+          poll: nil,
+          windows: [],
+          fog_lines: %{},
+          fog_since: nil
         }
 
         {:ok, s |> refresh(snap.state) |> elem(0) |> wait()}
@@ -105,8 +131,21 @@ defmodule KiriHub.View do
     {:reply, snapshot(s), s}
   end
 
+  def handle_call({:watch, page}, _from, s) do
+    s = %{s | pages: Map.put_new_lazy(s.pages, page, fn -> Process.monitor(page) end)}
+    first = MapSet.size(s.watchers) == 0
+    s = %{s | watchers: MapSet.put(s.watchers, page)}
+    s = if first, do: s |> ask_windows() |> make_fog_lines() |> schedule_poll(), else: s
+    {:reply, %{windows: s.windows, fog_lines: s.fog_lines, fog_since: s.fog_since}, s}
+  end
+
   @impl true
-  def handle_info({:kiri, _, {:changed, st}}, s), do: {:noreply, publish_files(s, st)}
+  def handle_info({:kiri, _, {:changed, st}}, s), do: {:noreply, s |> publish_files(st) |> windows(st)}
+
+  def handle_info(:poll, s) do
+    s = %{s | poll: nil}
+    {:noreply, if(MapSet.size(s.watchers) > 0, do: s |> ask_windows() |> schedule_poll(), else: s)}
+  end
 
   # A save moves no version: the session found it in kiri's state.
   def handle_info({:kiri, _, {:saved, _}}, s), do: {:noreply, publish_files(s, Session.snapshot(s.session).state)}
@@ -118,7 +157,17 @@ defmodule KiriHub.View do
 
   def handle_info({:kiri, _, {:fog, fog}}, s) do
     publish(s, {:fog, fog})
-    {:noreply, %{s | fog: fog}}
+    was = s.fog["deepfog"] == true
+
+    since =
+      case {was, fog["deepfog"] == true} do
+        {false, true} -> now()
+        {_, true} -> s.fog_since
+        _ -> nil
+      end
+
+    s = %{s | fog: fog, fog_since: since}
+    {:noreply, if(MapSet.size(s.watchers) > 0, do: make_fog_lines(s), else: s)}
   end
 
   def handle_info({:kiri, _, :gone}, s), do: gone(s)
@@ -126,7 +175,7 @@ defmodule KiriHub.View do
   def handle_info({:DOWN, _, :process, pid, _}, %{session: pid} = s), do: gone(s)
 
   def handle_info({:DOWN, _, :process, pid, _}, s) do
-    {:noreply, wait(%{s | pages: Map.delete(s.pages, pid)})}
+    {:noreply, wait(%{s | pages: Map.delete(s.pages, pid), watchers: MapSet.delete(s.watchers, pid)})}
   end
 
   def handle_info(:linger, %{pages: pages} = s) when map_size(pages) == 0, do: {:stop, :normal, s}
@@ -142,6 +191,64 @@ defmodule KiriHub.View do
     do: %{s | linger: Process.send_after(self(), :linger, @linger)}
 
   defp wait(s), do: s
+
+  defp schedule_poll(%{poll: nil} = s), do: %{s | poll: Process.send_after(self(), :poll, @poll)}
+  defp schedule_poll(s), do: s
+
+  defp ask_windows(s) do
+    case Session.call(s.session, "state", %{}) do
+      {:ok, st} -> windows(s, st)
+      _ -> s
+    end
+  end
+
+  # What kiri's windows (of the tab page shown) show, when it changed.
+  defp windows(s, st) do
+    case window_list(s.cwd, st) do
+      same when same == s.windows ->
+        s
+
+      list ->
+        if MapSet.size(s.watchers) > 0, do: publish(s, {:windows, list})
+        %{s | windows: list}
+    end
+  end
+
+  @doc false
+  def window_list(cwd, st) do
+    bufs = st["buffers"] || []
+
+    for w <- st["windows"] || [],
+        b = Enum.at(bufs, w["buffer"] || -1),
+        is_map(b) and is_binary(b["path"]) do
+      %{
+        path: shown(cwd, b["path"]),
+        top: w["top"] || 0,
+        height: w["height"] || 0,
+        cursor: get_in(w, ["cursor", "line"]) || 0,
+        current: w["id"] == st["window"]
+      }
+    end
+  end
+
+  # In a deep fog, the lines (from 0) of each changed file changed since it
+  # came, from kiri's diff of the file (one request a file).
+  defp make_fog_lines(s) do
+    lines =
+      if s.fog["deepfog"] do
+        for f <- s.fog["files"] || [], is_binary(f["path"]), into: %{} do
+          case Session.call(s.session, "fog", %{path: f["path"]}) do
+            {:ok, %{"diff" => diff}} when is_binary(diff) -> {shown(s.cwd, f["path"]), Text.changed_lines(diff)}
+            _ -> {shown(s.cwd, f["path"]), []}
+          end
+        end
+      else
+        %{}
+      end
+
+    if lines != s.fog_lines, do: publish(s, {:fog_lines, lines, s.fog_since})
+    %{s | fog_lines: lines}
+  end
 
   defp snapshot(s) do
     now = now()

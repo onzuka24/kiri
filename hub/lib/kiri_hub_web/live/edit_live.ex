@@ -1,0 +1,421 @@
+defmodule KiriHubWeb.EditLive do
+  @moduledoc """
+  The editor in the browser (#146, #159), for people who do not use Vim:
+  `/edit?path=…` edits one file of the kiri the hub follows, `/edit`
+  lists the files to pick from (the buffers open in kiri, then `git
+  ls-files`).
+
+  The page's hook (assets/js/editor.js, CodeMirror 6) keeps in step with
+  the file's `KiriHub.Doc` through this LiveView: it asks for the text
+  (`doc`), sends what was typed (`push`), and asks for kiri's `save`,
+  `undo` and `redo`; the doc's updates come to it as the event `updates`.
+  Writing goes through the person's own connection to kiri
+  (`KiriHub.Kiri.Resident`), and only with a key that may write (#161,
+  `KiriHub.Invites`): the person at this machine's (named as the page
+  says: `name` in the connect params, else "browser"), or a key given
+  with `write` (named by the key). Whether a page may write is never
+  told by the peer's address: a page through `ssh -L` comes from
+  127.0.0.1 too. A key taken back stops writing at the next push.
+  The links carry the page's own key, never this machine's.
+
+  At the top, kiri's fog switches (`KiriHub.Kiri.Resident.switches/0`:
+  the deep fog, `:Fog`, `:FogOfWar`), turned by a click as `:Toggles`
+  turns them, so for everyone (`:Fog` and `:FogOfWar` change what kiri's
+  screen shows), by a page that may write. Clearing the deep fog while a
+  Claude Code session is at work takes a second click, as the bridge's
+  `clear` asks for `force`. The fog drawn in the editor itself is the
+  hook's, and the page's only.
+  """
+
+  use KiriHubWeb, :live_view
+
+  alias KiriHub.Doc
+  alias KiriHub.Kiri.{Resident, Session, Watcher}
+
+  @list_max 5_000
+
+  @impl true
+  def mount(params, _session, socket) do
+    socket =
+      assign(socket,
+        editor: true,
+        state: :connecting,
+        sock: nil,
+        cwd: "",
+        path: params["path"],
+        # The line to open at (from 1, #160: a line of a diff in the window).
+        line: line(params["line"]),
+        abs: nil,
+        # Who is in kiri now, those of them at this file (#160), and this
+        # page's own name there when it writes.
+        agents: [],
+        here: [],
+        me: nil,
+        files: [],
+        filter: "",
+        modified: false,
+        fog: false,
+        resident: nil,
+        writable: false,
+        ready: false,
+        why: nil,
+        # The page's own key (the URL's, which the router checked).
+        token: params["t"],
+        invite: nil,
+        session: nil,
+        switches: Map.new(Resident.switches(), &{&1, false}),
+        confirm: nil,
+        said: nil
+      )
+
+    if connected?(socket) do
+      t = get_connect_params(socket)["t"]
+
+      case KiriHub.Invites.find(t) do
+        nil -> {:ok, assign(socket, state: :refused)}
+        who -> {:ok, socket |> assign(token: t, invite: who) |> open(Watcher.current(watcher()))}
+      end
+    else
+      {:ok, socket}
+    end
+  end
+
+  # The key may write now (it may have been taken back since the page opened).
+  defp may_write?(socket) do
+    match?(%{write: true}, socket.assigns.invite && KiriHub.Invites.find(socket.assigns.token))
+  end
+
+  defp watcher, do: Application.get_env(:kiri_hub, :watcher, Watcher)
+
+  defp line(text) when is_binary(text) do
+    case Integer.parse(text) do
+      {n, ""} when n >= 1 -> n
+      _ -> nil
+    end
+  end
+
+  defp line(_), do: nil
+
+  defp open(socket, nil), do: assign(socket, state: :none)
+
+  defp open(socket, sock) do
+    case Registry.lookup(KiriHub.Kiri.Registry, sock) do
+      [{session, _}] ->
+        Phoenix.PubSub.subscribe(KiriHub.PubSub, Session.topic(sock))
+        snap = Session.snapshot(session)
+        cwd = snap.state["cwd"] || ""
+
+        socket =
+          assign(socket,
+            sock: sock,
+            session: session,
+            cwd: cwd,
+            fog: snap.fog["deepfog"] || false,
+            agents: snap.agents || [],
+            state: :live
+          )
+
+        socket =
+          case Session.call(session, "toggles") do
+            {:ok, %{"toggles" => list}} -> switches(socket, list)
+            _ -> socket
+          end
+
+        case socket.assigns.path do
+          nil -> assign(socket, files: files(snap.state, cwd))
+          path -> edit(socket, path)
+        end
+
+      [] ->
+        assign(socket, state: :none)
+    end
+  end
+
+  # One file: its doc, and the person's connection when they may write.
+  defp edit(socket, path) do
+    %{sock: sock, cwd: cwd} = socket.assigns
+    abs = Path.expand(path, cwd)
+
+    if inside?(abs, cwd) do
+      Phoenix.PubSub.subscribe(KiriHub.PubSub, Doc.topic(sock, abs))
+      me = if may_write?(socket), do: name(socket)
+      resident = if me, do: resident(sock, me)
+      socket |> assign(abs: abs, writable: resident != nil, resident: resident, me: resident && me) |> here()
+    else
+      assign(socket, state: :outside)
+    end
+  end
+
+  defp inside?(abs, cwd), do: abs == cwd or String.starts_with?(abs, String.trim_trailing(cwd, "/") <> "/")
+
+  # The person at this machine names themself on the page; anyone else is
+  # the name of their key.
+  defp name(%{assigns: %{invite: %{name: "local"}}} = socket) do
+    name = get_connect_params(socket)["name"]
+    name = if is_binary(name), do: name |> String.trim() |> String.slice(0, 40), else: ""
+    if name == "", do: "browser", else: name
+  end
+
+  defp name(socket), do: socket.assigns.invite.name
+
+  defp resident(sock, name) do
+    case Resident.start(sock, name) do
+      {:ok, pid} -> pid
+      _ -> nil
+    end
+  end
+
+  defp switches(socket, list) when is_list(list) do
+    on = for %{"name" => n, "on" => v} <- list, n in Resident.switches(), into: %{}, do: {n, v}
+    assign(socket, switches: Map.merge(socket.assigns.switches, on))
+  end
+
+  defp switches(socket, _), do: socket
+
+  # The Claude Code sessions at work now (their hooks say so, #104).
+  defp busy(socket) do
+    for a <- Session.snapshot(socket.assigns.session).agents,
+        a["state"] == "working",
+        do: a["name"] || a["agent"] || "an agent"
+  end
+
+  defp files(st, cwd) do
+    open = for %{"path" => p} <- st["buffers"] || [], is_binary(p), do: shown(p, cwd)
+
+    tracked =
+      case System.cmd("git", ["ls-files"], cd: cwd, stderr_to_stdout: true) do
+        {out, 0} -> out |> String.split("\n", trim: true) |> Enum.take(@list_max)
+        _ -> []
+      end
+
+    Enum.uniq(open ++ tracked)
+  end
+
+  defp shown(path, cwd) do
+    rel = Path.relative_to(Path.expand(path, cwd), cwd)
+    if Path.type(rel) == :absolute, do: path, else: rel
+  end
+
+  @impl true
+  def handle_event("doc", _, %{assigns: %{abs: abs}} = socket) when is_binary(abs) do
+    case Doc.join(socket.assigns.sock, abs) do
+      {:ok, d} ->
+        socket = assign(socket, ready: true, modified: d.modified)
+        reply = %{text: d.text, version: d.version, writable: socket.assigns.writable, fog_lines: d.fog_lines}
+        {:reply, reply, socket}
+
+      {:error, reason} ->
+        {:reply, %{error: message(reason)}, socket}
+    end
+  end
+
+  def handle_event("push", %{"version" => v, "updates" => ups, "changes" => changes}, socket)
+      when is_integer(v) do
+    %{sock: sock, abs: abs, resident: resident} = socket.assigns
+
+    reply =
+      if resident && may_write?(socket) do
+        case Doc.push(sock, abs, v, ups, changes, resident) do
+          :ok -> %{ok: true}
+          {:error, :stale} -> %{ok: false, stale: true}
+          {:error, e} -> %{ok: false, error: message(e)}
+        end
+      else
+        %{ok: false, error: "read only"}
+      end
+
+    {:reply, reply, socket}
+  end
+
+  def handle_event(what, _, %{assigns: %{resident: r, abs: abs}} = socket)
+      when what in ["save", "undo", "redo"] and r != nil do
+    result =
+      case may_write?(socket) && what do
+        false -> {:error, "read only: the key may no longer write"}
+        "save" -> Resident.save(r, abs)
+        "undo" -> Resident.undo(r, abs)
+        "redo" -> Resident.redo(r, abs)
+      end
+
+    case result do
+      {:ok, %{"moved" => false}} -> {:reply, %{error: "nothing to #{what}"}, socket}
+      {:ok, _} -> {:reply, %{}, socket}
+      {:error, e} -> {:reply, %{error: message(e)}, socket}
+    end
+  end
+
+  def handle_event(what, _, socket) when what in ["push", "save", "undo", "redo", "doc"],
+    do: {:reply, %{error: "read only"}, socket}
+
+  # One of kiri's fog switches, by a click: turned over, for everyone.
+  def handle_event("switch", %{"name" => name}, %{assigns: %{resident: r}} = socket) when r != nil do
+    cond do
+      name not in Resident.switches() ->
+        {:noreply, socket}
+
+      not may_write?(socket) ->
+        {:noreply, assign(socket, said: "read only: the key may no longer write")}
+
+      true ->
+        switch(socket, name, not socket.assigns.switches[name])
+    end
+  end
+
+  def handle_event("switch", _, socket), do: {:noreply, assign(socket, said: "read only")}
+
+  def handle_event("filter", %{"q" => q}, socket), do: {:noreply, assign(socket, filter: q)}
+
+  @impl true
+  def handle_info({:doc, _, {:updates, from, ups}}, %{assigns: %{ready: true}} = socket),
+    do: {:noreply, push_event(socket, "updates", %{from: from, updates: ups})}
+
+  def handle_info({:doc, _, {:meta, %{modified: m}}}, socket), do: {:noreply, assign(socket, modified: m)}
+
+  def handle_info({:doc, _, {:fog_lines, lines}}, %{assigns: %{ready: true}} = socket),
+    do: {:noreply, push_event(socket, "fogmarks", %{lines: lines})}
+
+  def handle_info({:doc, _, :gone}, socket),
+    do: {:noreply, socket |> assign(state: :gone) |> push_event("gone", %{why: status(:gone)})}
+
+  def handle_info({:doc, _, _}, socket), do: {:noreply, socket}
+  def handle_info({:kiri, _, {:fog, fog}}, socket), do: {:noreply, assign(socket, fog: fog["deepfog"] || false)}
+  def handle_info({:kiri, _, {:toggled, params}}, socket), do: {:noreply, switches(socket, params["toggles"])}
+  def handle_info({:kiri, _, {:agents, agents}}, socket), do: {:noreply, socket |> assign(agents: agents) |> here()}
+
+  def handle_info({:kiri, _, :gone}, socket),
+    do: {:noreply, socket |> assign(state: :gone) |> push_event("gone", %{why: status(:gone)})}
+
+  def handle_info({:kiri, _, _}, socket), do: {:noreply, socket}
+
+  # Clearing the deep fog while someone is at work takes a second click.
+  defp switch(socket, name, on) do
+    busy = if name == "deepfog" and not on and socket.assigns.confirm != name, do: busy(socket), else: []
+
+    if busy != [] do
+      {:noreply, assign(socket, confirm: name, said: "#{Enum.join(busy, ", ")} at work: click again to clear")}
+    else
+      socket = assign(socket, confirm: nil, said: nil)
+
+      case Resident.toggle(socket.assigns.resident, name, on) do
+        {:ok, %{"on" => v}} -> {:noreply, assign(socket, switches: Map.put(socket.assigns.switches, name, v))}
+        {:error, e} -> {:noreply, assign(socket, said: message(e))}
+      end
+    end
+  end
+
+  defp message(%{"message" => m}), do: m
+  defp message(m) when is_binary(m), do: m
+  defp message(m), do: inspect(m)
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <header>
+      <b>kiri hub</b>
+      <a href={"/?" <> URI.encode_query(t: @token)}>window</a>
+      · <a href={"/edit?" <> URI.encode_query(t: @token)}>files</a>
+      <span :if={@path}>
+        · <b id="editpath">{@path}</b>
+        <span :if={@modified} id="modified" class="waiting">modified</span>
+        <span :if={@state == :live and not @writable} class="idle">read only</span>
+      </span>
+      <span :if={@fog} id="fogbadge" class="on">deep fog: your edits go into it</span>
+      <span :if={@here != []} id="here">
+        · here:
+        <span :for={a <- @here}>
+          {a.name}<span :if={a.state} class={if a.state == "working", do: "idle", else: "waiting"}> {a.state}</span>
+        </span>
+      </span>
+      <div :if={@state == :live and @path != nil} id="switches">
+        kiri:
+        <button
+          :for={{name, label} <- [{"deepfog", "deep fog"}, {"fog", "fog"}, {"fog-of-war", "fog of war"}]}
+          id={"switch-" <> name}
+          class={["switch", @switches[name] && "on", @confirm == name && "ask"]}
+          phx-click="switch"
+          phx-value-name={name}
+          disabled={not @writable}
+          title={switch_title(name)}
+        >
+          {label}
+        </button>
+        <span :if={@said} id="said" class="waiting">{@said}</span>
+      </div>
+      <span :if={local?(@invite)} class="name">
+        name <input id="name" phx-update="ignore" size="12" placeholder="browser" />
+      </span>
+      <span :if={not local?(@invite)} class="name">{@invite.name}</span>
+      <div id="status">{status(@state)}</div>
+    </header>
+    <div :if={@abs} id="editor" phx-hook="Editor" phx-update="ignore" data-path={@path} data-line={@line}></div>
+    <div :if={@state == :live and @path == nil} id="files">
+      <form id="filter" phx-change="filter" phx-submit="filter">
+        <input name="q" value={@filter} placeholder="filter" autocomplete="off" phx-debounce="100" />
+      </form>
+      <ul>
+        <li :for={f <- shown_files(@files, @filter)}>
+          <a href={"/edit?" <> URI.encode_query(t: @token, path: f)}>{f}</a>
+        </li>
+      </ul>
+    </div>
+    """
+  end
+
+  # The agents and people whose last file is this one (#160): not viewers
+  # nor ghosts, and not this page's own connection.
+  defp here(%{assigns: %{abs: abs, agents: agents, cwd: cwd, me: me}} = socket) when is_binary(abs) do
+    here =
+      for a <- agents,
+          a["role"] in ["agent", "resident"],
+          not (a["role"] == "resident" and a["name"] == me),
+          is_binary(a["file"]) and same_file?(Path.expand(a["file"], cwd), abs) do
+        %{name: a["name"] || a["agent"] || "##{a["connection"]}", state: shown_state(a["state"])}
+      end
+
+    assign(socket, here: here)
+  end
+
+  defp here(socket), do: socket
+
+  # The same path, or the same file by another (macOS's /var is /private/var).
+  defp same_file?(a, a), do: true
+
+  defp same_file?(a, b) do
+    with {:ok, %File.Stat{major_device: d, inode: i}} <- File.stat(a),
+         {:ok, %File.Stat{major_device: ^d, inode: ^i}} <- File.stat(b) do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  defp shown_state("working"), do: "at work"
+  defp shown_state("permission"), do: "allow?"
+  defp shown_state("reply"), do: "your turn"
+  defp shown_state(_), do: nil
+
+  # The person at this machine (before the page connects, the URL's key).
+  defp local?(nil), do: true
+  defp local?(invite), do: invite.name == "local"
+
+  defp switch_title("deepfog"), do: "kiri's deep fog: every change goes into one diff, shown when it clears"
+  defp switch_title("fog"), do: "kiri's :Fog: fog on kiri's screen, around its cursor"
+  defp switch_title("fog-of-war"), do: "kiri's :FogOfWar: fog on kiri's screen over the lines not seen there"
+
+  defp shown_files(files, ""), do: Enum.take(files, 500)
+
+  defp shown_files(files, q) do
+    q = String.downcase(q)
+    files |> Enum.filter(&String.contains?(String.downcase(&1), q)) |> Enum.take(500)
+  end
+
+  defp status(:connecting), do: "connecting…"
+
+  defp status(:refused),
+    do: "the URL needs the token the hub printed when it started, or a key it gave you (one taken back no longer opens)"
+
+  defp status(:none), do: "no kiri session (kiri --listen, or :Listen in kiri)"
+  defp status(:outside), do: "only the files under kiri's directory can be edited here"
+  defp status(:gone), do: "the kiri session has ended: reload the page"
+  defp status(:live), do: ""
+end

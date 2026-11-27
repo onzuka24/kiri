@@ -49,6 +49,10 @@ defmodule KiriHubWeb.ViewLiveTest do
     shows(view, "+ALPHA")
     html = render(view)
     assert html =~ "-alpha"
+    # Each line of the diff opens the editor at its line (#160); so does the agent's file.
+    assert html =~ ~r{<a class="add" href="/edit\?t=[^"]*&amp;path=a.txt&amp;line=1">\+ALPHA}
+    assert html =~ ~r{<a class="hunk" href="/edit\?t=[^"]*&amp;line=1">@@}
+    assert html =~ ~r{<a href="/edit\?t=[^"]*&amp;path=a.txt">a.txt</a>}
     # The changed line is lit (its time is in the map's data).
     assert [_, heat] = Regex.run(~r/data-heat="([^"]*)"/, html)
     assert heat =~ ~r/\[\[0,\d+\]\]/
@@ -60,7 +64,7 @@ defmodule KiriHubWeb.ViewLiveTest do
     {:ok, _} = Raw.call(alice, "fog", %{enter: true})
     shows(view, ~s(id="fogbadge" class="on"))
     edit(alice, "a.txt", 1, 0, 4, "BETA")
-    shows(view, "a.txt +1 −1")
+    wait_until(fn -> render(view) =~ ~r{path=a.txt">a.txt</a> \+1 −1} end, 5_000)
     {:ok, _} = Raw.call(alice, "fog", %{clear: true})
     shows(view, ">off</span>")
   end
@@ -96,5 +100,49 @@ defmodule KiriHubWeb.ViewLiveTest do
 
     stop_kiri(k)
     for v <- views, do: shows(v, "the kiri session has ended")
+  end
+
+  test "the person at this machine gives keys on the page, and takes them back (#154, #161)" do
+    on_exit(fn -> for n <- ["ken", "mia"], do: KiriHub.Invites.revoke(n) end)
+    view = open()
+    other = open()
+    assert render(view) =~ "keys for other machines (0)"
+
+    html = view |> form("#invite", %{"name" => "ken", "write" => "true"}) |> render_submit()
+    [_, url] = Regex.run(~r/value="(http:\/\/127\.0\.0\.1:\d+\/\?t=[^"]+)"/, html)
+    key = URI.decode_query(URI.parse(url).query)["t"]
+    assert KiriHub.Invites.find(key) == %{name: "ken", write: true}
+    assert html =~ "may write"
+    assert html =~ "ssh -N -L"
+
+    # Another page of this machine's lists ken too, without his key.
+    shows(other, "keys for other machines (1)")
+    refute render(other) =~ key
+
+    view |> form("#invite", %{"name" => "mia"}) |> render_submit()
+    assert KiriHub.Invites.list() |> Enum.find(&(&1.name == "mia")) |> Map.get(:write) == false
+    assert view |> form("#invite", %{"name" => "local"}) |> render_submit() =~ "the person at this machine"
+
+    view |> element("button[phx-value-name=ken]") |> render_click()
+    assert KiriHub.Invites.find(key) == nil
+    refute render(view) =~ key
+    shows(other, "keys for other machines (1)")
+  end
+
+  test "a page opened with someone else's key gives no keys" do
+    on_exit(fn -> for n <- ["ken", "eve"], do: KiriHub.Invites.revoke(n) end)
+    {:ok, writer} = KiriHub.Invites.create("ken", true)
+
+    {:ok, view, _} =
+      build_conn()
+      |> Map.put(:host, "127.0.0.1")
+      |> put_connect_params(%{"t" => writer})
+      |> live("/?t=#{writer}")
+
+    refute render(view) =~ "keys for other machines"
+    render_submit(view, "invite", %{"name" => "eve", "write" => "true"})
+    render_click(view, "revoke", %{"name" => "ken"})
+    refute Enum.any?(KiriHub.Invites.list(), &(&1.name == "eve"))
+    assert KiriHub.Invites.find(writer) == %{name: "ken", write: true}
   end
 end

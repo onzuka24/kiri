@@ -47,6 +47,10 @@ claude = []            # #17 Claude Code's IDE integration: a WebSocket for its 
 # Not in the default build either (child processes and threads): with
 # `--features lsp`, nothing runs before `:set lsp` (or `:lsp enable`).
 lsp = ["quickfix"]     # #143 language servers: diagnostics, going to a definition, references (:lsp, 'lsp', 'lspservers')
+# Left out of the default build too (found awkward to use, 2026-11-27):
+# with `--features tabzoom`, the Ghostty splits belong to the tab page they
+# were opened in and are hidden (kiri's terminal zoomed) in the others.
+tabzoom = ["ghostty"]  # #119 the Ghostty splits and the grid hidden away from their tab page
 
 # The proofs for the Kani model checker (#156) are under `#[cfg(kani)]`:
 # `cargo kani` builds them, `cargo build` and `cargo test` never see them.

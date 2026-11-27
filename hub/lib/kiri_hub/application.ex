@@ -8,6 +8,8 @@ defmodule KiriHub.Application do
     children =
       [
         {Phoenix.PubSub, name: KiriHub.PubSub},
+        # Who may open the pages (#154).
+        KiriHub.Invites,
         {Registry, keys: :unique, name: KiriHub.Kiri.Registry},
         {DynamicSupervisor, name: KiriHub.Kiri.Sessions, strategy: :one_for_one}
       ] ++ kiri() ++ [KiriHubWeb.Endpoint]

@@ -11,6 +11,12 @@ defmodule KiriHubWeb.ViewLive do
   one when that one ends. What it shows comes made from `KiriHub.View`,
   one for every page, so more pages cost kiri nothing more. Files' contents
   go into the page as text only.
+
+  The person at this machine (the key the hub printed, `local`) also gives
+  the keys for other machines here (#154, #161): a name and whether it may
+  write make a key, whose URL is shown once on that page; the people with a
+  key are listed (never their keys) and can be taken back. Anyone else's
+  page has none of it, and its events are refused.
   """
 
   use KiriHubWeb, :live_view
@@ -19,9 +25,11 @@ defmodule KiriHubWeb.ViewLive do
   alias KiriHub.View
 
   @impl true
-  def mount(_params, _session, socket) do
+  def mount(params, _session, socket) do
     socket =
       assign(socket,
+        # The page's own key, for its links (#161: never this machine's).
+        token: params["t"],
         state: :connecting,
         sock: nil,
         cwd: "",
@@ -31,7 +39,11 @@ defmodule KiriHubWeb.ViewLive do
         agents: [],
         agents_at: 0,
         fog: %{"deepfog" => false, "files" => []},
-        now: now()
+        now: now(),
+        local: false,
+        people: [],
+        made: nil,
+        key_error: nil
       )
 
     cond do
@@ -42,15 +54,33 @@ defmodule KiriHubWeb.ViewLive do
         {:ok, assign(socket, state: :refused)}
 
       true ->
+        socket = assign(socket, token: get_connect_params(socket)["t"])
+        socket = if local?(socket), do: keys(socket), else: socket
         Phoenix.PubSub.subscribe(KiriHub.PubSub, "kiri:sessions")
         :timer.send_interval(1_000, :tick)
         {:ok, follow(socket, Watcher.current(watcher()))}
     end
   end
 
-  defp token?(t), do: is_binary(t) and Plug.Crypto.secure_compare(t, KiriHub.token())
+  # The person at this machine's key, or one it gave (#154).
+  defp token?(t), do: KiriHub.Invites.find(t) != nil
 
   defp watcher, do: Application.get_env(:kiri_hub, :watcher, Watcher)
+
+  # The page of the person at this machine, who gives the keys (asked
+  # again at each event: never from what the page sends).
+  defp local?(socket), do: match?(%{name: "local"}, KiriHub.Invites.find(socket.assigns.token))
+
+  defp keys(socket) do
+    Phoenix.PubSub.subscribe(KiriHub.PubSub, KiriHub.Invites.topic())
+    assign(socket, local: true, people: others(KiriHub.Invites.list()))
+  end
+
+  defp others(list), do: Enum.reject(list, &(&1.name == "local"))
+
+  # The key just made stops showing once it is taken back.
+  defp unless_named(%{name: name}, name), do: nil
+  defp unless_named(made, _), do: made
 
   defp follow(socket, nil), do: assign(socket, state: :none, sock: nil)
 
@@ -94,6 +124,36 @@ defmodule KiriHubWeb.ViewLive do
 
   def handle_info({:session, _, _}, socket), do: {:noreply, socket}
   def handle_info(:tick, socket), do: {:noreply, assign(socket, now: now())}
+  def handle_info({:invites, list}, socket), do: {:noreply, assign(socket, people: others(list))}
+
+  @impl true
+  def handle_event("invite", %{"name" => name} = params, socket) do
+    if local?(socket) do
+      write = params["write"] in ["true", "on"]
+
+      case KiriHub.Invites.create(String.trim(name), write) do
+        {:ok, key} ->
+          made = %{name: String.trim(name), write: write, url: KiriHub.url(key)}
+          {:noreply, assign(socket, made: made, key_error: nil)}
+
+        {:error, m} ->
+          {:noreply, assign(socket, made: nil, key_error: m)}
+      end
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("revoke", %{"name" => name}, socket) do
+    if local?(socket) do
+      case KiriHub.Invites.revoke(name) do
+        :ok -> {:noreply, assign(socket, key_error: nil, made: unless_named(socket.assigns.made, name))}
+        {:error, m} -> {:noreply, assign(socket, key_error: m)}
+      end
+    else
+      {:noreply, socket}
+    end
+  end
 
   defp agents(socket, list), do: assign(socket, agents: list, agents_at: now())
 
@@ -116,22 +176,54 @@ defmodule KiriHubWeb.ViewLive do
     })
   end
 
+  # The editor's page (#159) for one file, or its list of files, with the
+  # page's own key.
+  defp edit_url(token, nil), do: "/edit?" <> URI.encode_query(t: token)
+  defp edit_url(token, path), do: "/edit?" <> URI.encode_query(t: token, path: path)
+
+  # At a line (from 1, #160): a line of a diff opens the editor there.
+  defp edit_url(token, path, line), do: "/edit?" <> URI.encode_query(t: token, path: path, line: line)
+
   defp key(name), do: Base.url_encode64(:crypto.hash(:sha256, name), padding: false) |> binary_part(0, 16)
 
   defp diff_lines(""), do: []
 
+  # Each line of a unified diff: its class, its text, and the line of the
+  # file now it stands at (#160: a hunk's first line, an added or kept line
+  # itself, a removed line where it was), or nil for the file headers.
   defp diff_lines(diff) do
-    for line <- String.split(diff, "\n") do
-      class =
+    {lines, _} =
+      Enum.map_reduce(String.split(diff, "\n"), nil, fn line, at ->
         cond do
-          String.starts_with?(line, "@@") -> "hunk"
-          String.starts_with?(line, "+++") or String.starts_with?(line, "---") -> nil
-          String.starts_with?(line, "+") -> "add"
-          String.starts_with?(line, "-") -> "del"
-          true -> nil
-        end
+          String.starts_with?(line, "@@") ->
+            start = hunk_start(line)
+            {{"hunk", line, start}, start}
 
-      {class, line <> "\n"}
+          String.starts_with?(line, "+++") or String.starts_with?(line, "---") ->
+            {{nil, line, nil}, at}
+
+          at == nil ->
+            {{nil, line, nil}, at}
+
+          String.starts_with?(line, "+") ->
+            {{"add", line, at}, at + 1}
+
+          String.starts_with?(line, "-") ->
+            {{"del", line, at}, at}
+
+          true ->
+            {{nil, line, at}, at + 1}
+        end
+      end)
+
+    for {class, line, at} <- lines, do: {class, line <> "\n", at}
+  end
+
+  # `@@ -a,b +c,d @@`: c (an empty side's c is the line before, so at least 1).
+  defp hunk_start(line) do
+    case Regex.run(~r/^@@ -\d+(?:,\d+)? \+(\d+)/, line) do
+      [_, c] -> max(String.to_integer(c), 1)
+      _ -> nil
     end
   end
 
@@ -140,12 +232,18 @@ defmodule KiriHubWeb.ViewLive do
     ~H"""
     <header>
       <b>kiri hub</b> <span id="cwd">{@cwd}</span>
+      · <a href={edit_url(@token, nil)}>edit</a>
+      · <a href={"/fog?" <> URI.encode_query(t: @token)}>fog</a>
       · deep fog <span id="fogbadge" class={@fog["deepfog"] && "on"}>{if @fog["deepfog"], do: "on", else: "off"}</span>
-      <span id="fogfiles">{fog_files(@fog)}</span>
+      <span id="fogfiles">
+        <span :for={f <- fog_files(@fog)}>
+          <a href={edit_url(@token, f["path"])}>{f["path"]}</a> +{f["added"]} −{f["removed"]}
+        </span>
+      </span>
       <div id="agents">
         <span>{agents_head(@agents)}</span>
         <span :for={a <- Enum.filter(@agents, &(&1["role"] == "agent"))}>
-          {who(a)}{if a["fog"], do: " [fog]"}{if a["file"], do: " " <> a["file"]}<span
+          {who(a)}{if a["fog"], do: " [fog]"} <a :if={a["file"]} href={edit_url(@token, a["file"])}>{a["file"]}</a><span
             :if={a["idle_s"]}
             class="idle"
           > {idle(a, @agents_at, @now)}s</span><span :if={a["state"] == "working"} class="idle"> at work</span><span :if={
@@ -161,11 +259,32 @@ defmodule KiriHubWeb.ViewLive do
         </div>
       </div>
       <div id="status">{status(@state)}</div>
+      <details :if={@local} id="keys" phx-mounted={JS.ignore_attributes(["open"])}>
+        <summary>keys for other machines ({length(@people)})</summary>
+        <form id="invite" phx-submit="invite">
+          name <input name="name" size="14" autocomplete="off" placeholder="hana" required />
+          <label><input type="checkbox" name="write" value="true" /> may write</label>
+          <button type="submit" class="switch">make a key</button>
+        </form>
+        <div :if={@key_error} class="waiting">{@key_error}</div>
+        <div :if={@made} id="made" phx-hook="Copy">
+          {@made.name}'s key ({if @made.write, do: "may write", else: "sees only"}), shown only now:
+          <input readonly value={@made.url} size="60" />
+          <button type="button" class="switch">copy</button>
+          <div class="idle">
+            {@made.name} opens it after <code>ssh -N -L {KiriHub.port()}:127.0.0.1:{KiriHub.port()} &lt;this machine&gt;</code>
+          </div>
+        </div>
+        <div :for={p <- @people} class="person">
+          {p.name} <span class="idle">{if p.write, do: "may write", else: "sees only"}</span>
+          <button type="button" class="switch" phx-click="revoke" phx-value-name={p.name}>take back</button>
+        </div>
+      </details>
     </header>
     <h2>fog map</h2>
     <div id="map">
       <div :for={f <- @list} :key={f.path} class="col" title={f.path}>
-        <div>{f.path}</div>
+        <div><a href={edit_url(@token, f.path)}>{f.path}</a></div>
         <canvas
           id={"map-" <> f.key}
           phx-hook="FogMap"
@@ -190,8 +309,12 @@ defmodule KiriHubWeb.ViewLive do
         open
         phx-mounted={JS.ignore_attributes(["open"])}
       >
-        <summary>{f.path}</summary>
-        <pre><span :for={{class, line} <- f.diff_lines} class={class}>{line}</span></pre>
+        <summary>{f.path} <a href={edit_url(@token, f.path)}>edit</a></summary>
+        <pre><%= for {class, line, at} <- f.diff_lines do %><a
+          :if={at}
+          class={class}
+          href={edit_url(@token, f.path, at)}
+        >{line}</a><span :if={!at} class={class}>{line}</span><% end %></pre>
       </details>
     </div>
     <h2 :if={@diagrams != []}>diagrams</h2>
@@ -211,10 +334,9 @@ defmodule KiriHubWeb.ViewLive do
     """
   end
 
-  defp fog_files(%{"deepfog" => true, "files" => files}),
-    do: Enum.map_join(files, "  ", &"#{&1["path"]} +#{&1["added"]} −#{&1["removed"]}")
-
-  defp fog_files(_), do: ""
+  # The files changed in the deep fog, each a link to the editor (#160).
+  defp fog_files(%{"deepfog" => true, "files" => files}), do: Enum.filter(files, &is_binary(&1["path"]))
+  defp fog_files(_), do: []
 
   defp agents_head(agents) do
     case Enum.count(agents, &(&1["role"] == "agent")) do
@@ -246,7 +368,10 @@ defmodule KiriHubWeb.ViewLive do
   defp at(_), do: ""
 
   defp status(:connecting), do: "connecting…"
-  defp status(:refused), do: "the URL needs the token the hub printed when it started"
+
+  defp status(:refused),
+    do: "the URL needs the token the hub printed when it started, or a key it gave you (one taken back no longer opens)"
+
   defp status(:none), do: "no kiri session: waiting for one (kiri --listen, or :Listen)"
   defp status(:gone), do: "the kiri session has ended: waiting for the next one"
   defp status(:live), do: ""

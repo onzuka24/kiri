@@ -82,6 +82,23 @@ unasked.send("notifications/initialized", notify=True)
 check("no roots offered: nothing asked", unasked.send("ping"), {"jsonrpc": "2.0", "id": 2, "result": {}})
 unasked.close()
 
+# ---- 0c. the hunks of kiri_commit, on their own --------------------------
+# Two hunks that only removed lines can be found at the same place. Sorting
+# them by place compared the hunks (dicts) and failed with a TypeError after
+# the edit had gone in, so the edit went unrecorded (#156).
+import importlib.util
+_spec = importlib.util.spec_from_file_location("kiri_mcp_alone", BRIDGE)
+_mod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_mod)
+_b = object.__new__(_mod.Bridge)
+_base = ["x", "D1", "D2", "y"]
+_h1, _h2 = _mod.Bridge._hunk(_base, 1, ["D1"], []), _mod.Bridge._hunk(_base, 2, ["D2"], [])
+check("two removals at one place: both found there", _b._locate(["x", "y"], [_h1, _h2]), [(1, 1), (1, 1)])
+check("two removals at one place: anchored", [h["old"] for h in _b._anchor(["x", "y"], [_h1, _h2])], [["D1"], ["D2"]])
+_b.mine = {"f": [_h1, _h2]}
+_b._remember("f", "x\ny", "x\nz")
+check("two removals at one place: an edit next to them joins them", [(h["old"], h["new"]) for h in _b.mine["f"]], [(["D1", "D2", "y"], ["z"])])
+
 # ---- 1. the protocol, and every tool, with a private editor -------------
 c = Client("--embed", KIRI)
 r = c.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
@@ -436,6 +453,18 @@ check("removed, with A's change", (err, "cases.py, old.txt (removed)" in text, o
 check("the index follows", git("status", "--porcelain", "--untracked-files=no"), " M busy.txt\n")
 check("removing what is gone already: nothing to commit", "nothing to commit" in a.tool("kiri_commit", message="x", remove=["old.txt"])[0], True)
 git("checkout", "--", "busy.txt")
+# The pull request's draft lives in the git directory (#123): written with
+# kiri, never committed, and no hindrance to the commit (#177).
+draft = os.path.join(".git", "kiri", "pr", "x.md")
+os.makedirs(os.path.dirname(draft), exist_ok=True)
+open(draft, "w").write("draft\n")
+check("the draft is written", a.tool("kiri_replace", path=draft, old_text="draft", new_text="draft, edited", save=True)[1], False)
+check("the draft alone: nothing to commit", "nothing to commit" in a.tool("kiri_commit", message="x")[0], True)
+a.tool("kiri_replace", path=draft, old_text="edited", new_text="edited again", save=True)
+a.tool("kiri_replace", path="cases.py", old_text="'b'", new_text="'B'")
+text, err = a.tool("kiri_commit", message="A: B")
+check("the draft is no hindrance", (err, "cases.py" in text, git("show", "--name-only", "--format=", "HEAD").split()), (False, True, ["cases.py"]))
+check("the draft is on disk", open(draft).read(), "draft, edited again\n")
 # An agent changes its own change, and changes it back (#46, second run):
 # what is committed is the net change.
 open("g.py", "w").write("def g():\n    return 1\n\n\ndef h():\n    return 2\n")

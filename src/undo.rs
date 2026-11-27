@@ -321,16 +321,38 @@ pub fn text_hash(text: &Rope, empty: bool) -> u64 {
 
 /// Bytes the two texts share at the start, and (of the rest) at the end.
 fn common(a: &Rope, b: &Rope) -> (usize, usize) {
+    let (mut fa, mut fb) = (a.chunks(), b.chunks());
+    let (mut ba, mut bb) = (a.chunks_at_byte(a.len_bytes()).0, b.chunks_at_byte(b.len_bytes()).0);
+    common_parts(
+        a.len_bytes().min(b.len_bytes()),
+        || fa.next().map(str::as_bytes),
+        || fb.next().map(str::as_bytes),
+        || ba.prev().map(str::as_bytes),
+        || bb.prev().map(str::as_bytes),
+    )
+}
+
+/// `common` on two texts given as their chunks, `next_*` from the start and
+/// `prev_*` from the end; `shorter` is the length of the shorter text. The
+/// two texts are cut into chunks in different places, so neither loop may
+/// take a chunk of one for a chunk of the other (#156: the test
+/// `common_however_cut` tries every way of cutting small texts).
+fn common_parts<'a>(
+    shorter: usize,
+    mut next_a: impl FnMut() -> Option<&'a [u8]>,
+    mut next_b: impl FnMut() -> Option<&'a [u8]>,
+    mut prev_a: impl FnMut() -> Option<&'a [u8]>,
+    mut prev_b: impl FnMut() -> Option<&'a [u8]>,
+) -> (usize, usize) {
     let mut prefix = 0;
     {
-        let (mut ca, mut cb) = (a.chunks(), b.chunks());
         let (mut sa, mut sb): (&[u8], &[u8]) = (&[], &[]);
         loop {
             if sa.is_empty() {
-                sa = ca.next().map_or(&[][..], str::as_bytes);
+                sa = next_a().unwrap_or(&[]);
             }
             if sb.is_empty() {
-                sb = cb.next().map_or(&[][..], str::as_bytes);
+                sb = next_b().unwrap_or(&[]);
             }
             if sa.is_empty() || sb.is_empty() {
                 break;
@@ -349,17 +371,16 @@ fn common(a: &Rope, b: &Rope) -> (usize, usize) {
             }
         }
     }
-    let limit = a.len_bytes().min(b.len_bytes()) - prefix;
+    let limit = shorter - prefix;
     let mut suffix = 0;
     {
-        let (mut ca, mut cb) = (a.chunks_at_byte(a.len_bytes()).0, b.chunks_at_byte(b.len_bytes()).0);
         let (mut sa, mut sb): (&[u8], &[u8]) = (&[], &[]);
         while suffix < limit {
             if sa.is_empty() {
-                sa = ca.prev().map_or(&[][..], str::as_bytes);
+                sa = prev_a().unwrap_or(&[]);
             }
             if sb.is_empty() {
-                sb = cb.prev().map_or(&[][..], str::as_bytes);
+                sb = prev_b().unwrap_or(&[]);
             }
             if sa.is_empty() || sb.is_empty() {
                 break;
@@ -707,6 +728,49 @@ mod tests {
             t.insert(d.start, &d.inserted);
             assert_eq!(t.to_string(), b, "{a:?} -> {b:?}: {d:?}");
         }
+    }
+
+    /// `common` on every pair of texts of up to 4 bytes of two values, each
+    /// cut into up to 3 chunks in every way (#156). Every input up to that
+    /// size, as a model checker would; Kani took more than 5 minutes on 2
+    /// bytes, this takes milliseconds. Without empty chunks (ropey gives
+    /// none in a text that is not empty) it finds the longest common start
+    /// and end; with them it may find less, but what it finds is common and
+    /// the two do not overlap, so the diff still gives the text back.
+    #[test]
+    fn common_however_cut() {
+        fn texts() -> Vec<Vec<u8>> {
+            (0..=4).flat_map(|n| (0..1u32 << n).map(move |bits| (0..n).map(|i| (bits >> i & 1) as u8).collect())).collect()
+        }
+        // The chunks of `t` cut at `c0 <= c1`: `[0, c0)`, `[c0, c1)`, `[c1, len)`.
+        fn cuts(t: &[u8]) -> Vec<[&[u8]; 3]> {
+            let n = t.len();
+            (0..=n).flat_map(|c0| (c0..=n).map(move |c1| [&t[..c0], &t[c0..c1], &t[c1..]])).collect()
+        }
+        fn parts(a: &[&[u8]; 3], b: &[&[u8]; 3], skip: bool, shorter: usize) -> (usize, usize) {
+            let keep = |c: &&&[u8]| !(skip && c.is_empty());
+            let (mut fa, mut fb) = (a.iter().filter(keep), b.iter().filter(keep));
+            let (mut ba, mut bb) = (a.iter().rev().filter(keep), b.iter().rev().filter(keep));
+            common_parts(shorter, || fa.next().copied(), || fb.next().copied(), || ba.next().copied(), || bb.next().copied())
+        }
+        let all = texts();
+        let mut tried = 0;
+        for a in &all {
+            for b in &all {
+                let shorter = a.len().min(b.len());
+                let p = (0..shorter).take_while(|&i| a[i] == b[i]).count();
+                let s = (0..shorter - p).take_while(|&i| a[a.len() - 1 - i] == b[b.len() - 1 - i]).count();
+                for ca in cuts(a) {
+                    for cb in cuts(b) {
+                        assert_eq!(parts(&ca, &cb, true, shorter), (p, s), "{ca:?} {cb:?}");
+                        let (q, t) = parts(&ca, &cb, false, shorter);
+                        assert!(q + t <= shorter && a[..q] == b[..q] && a[a.len() - t..] == b[b.len() - t..], "{ca:?} {cb:?} with empty chunks");
+                        tried += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(tried, 351 * 351);
     }
 
     #[test]

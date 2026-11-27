@@ -9,6 +9,7 @@ defmodule KiriHub.MixProject do
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
       deps: deps(),
+      aliases: aliases(),
       listeners: [Phoenix.CodeReloader]
     ]
   end
@@ -33,6 +34,17 @@ defmodule KiriHub.MixProject do
       {:jason, "~> 1.2"},
       {:bandit, "~> 1.5"},
       {:lazy_html, ">= 0.1.0", only: :test}
+    ]
+  end
+
+  # The editor in the browser (#159) is CodeMirror 6, from npm
+  # (assets/package.json, every package MIT), bundled by esbuild into
+  # priv/static/editor.js. The rest of the pages has no build step.
+  defp aliases do
+    [
+      setup: ["deps.get", "assets.setup", "assets.build"],
+      "assets.setup": ["cmd --cd assets npm ci"],
+      "assets.build": ["cmd --cd assets npm run build"]
     ]
   end
 end

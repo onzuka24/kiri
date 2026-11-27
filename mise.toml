@@ -12,7 +12,9 @@
 
 [tools]
 rust = "1.99.1"
-# The hub (#7, hub/). CI (.github/workflows/hub.yml) reads these two lines
-# too; the part after "-otp-" of the Elixir version is the OTP it is built for.
+# The hub (#7, hub/). CI (.github/workflows/hub.yml) reads these lines too;
+# the part after "-otp-" of the Elixir version is the OTP it is built for.
 erlang = "29.1.2"
 elixir = "1.20.5-otp-29"
+# The hub's editor in the browser (#159) is bundled from npm (hub/assets/).
+node = "26.12.1"

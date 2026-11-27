@@ -249,6 +249,88 @@ mod tests {
         assert_eq!(unified("a", "b", &Vec::<String>::new(), &["x".to_string()], 3), "--- a\n+++ b\n@@ -0,0 +1 @@\n+x\n");
     }
 
+    /// The longest common subsequence of lines: the fewest lines a diff can
+    /// add and remove is `a.len() + b.len()` less twice this.
+    fn lcs(a: &[&str], b: &[&str]) -> usize {
+        let mut t = vec![vec![0; b.len() + 1]; a.len() + 1];
+        for i in 1..=a.len() {
+            for j in 1..=b.len() {
+                t[i][j] = if a[i - 1] == b[j - 1] { t[i - 1][j - 1] + 1 } else { t[i - 1][j].max(t[i][j - 1]) };
+            }
+        }
+        t[a.len()][b.len()]
+    }
+
+    /// `a` with the unified diff `u` applied, as `git apply` reads it: the
+    /// counts in each `@@` line, the context and removed lines checked
+    /// against `a`, and where each hunk starts in the new text.
+    fn patch(a: &[&str], u: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut ai = 0;
+        let mut body = u.lines().skip(2).peekable();
+        let range = |s: &str| -> (usize, usize) {
+            let (start, len) = s.split_once(',').map_or((s, 1), |(x, n)| (x, n.parse().unwrap()));
+            let start: usize = start.parse().unwrap();
+            (if len == 0 { start } else { start - 1 }, len)
+        };
+        while let Some(head) = body.next() {
+            let mid = head.strip_prefix("@@ -").and_then(|h| h.strip_suffix(" @@")).unwrap_or_else(|| panic!("not a hunk: {head:?}"));
+            let (old, new) = mid.split_once(" +").unwrap();
+            let ((o0, olen), (n0, nlen)) = (range(old), range(new));
+            assert!(o0 >= ai, "hunks out of order: {u:?}");
+            out.extend(a[ai..o0].iter().map(|s| s.to_string()));
+            assert_eq!(out.len(), n0, "the new start of {head:?} in {u:?}");
+            ai = o0;
+            let (mut seen_old, mut seen_new) = (0, 0);
+            while body.peek().is_some_and(|l| !l.starts_with("@@ ")) {
+                let l = body.next().unwrap();
+                let (mark, text) = l.split_at(1);
+                if mark != "+" {
+                    assert_eq!(a.get(ai), Some(&text), "{head:?} in {u:?}");
+                    ai += 1;
+                    seen_old += 1;
+                }
+                if mark != "-" {
+                    out.push(text.to_string());
+                    seen_new += 1;
+                }
+            }
+            assert_eq!((seen_old, seen_new), (olen, nlen), "the counts of {head:?} in {u:?}");
+        }
+        out.extend(a[ai..].iter().map(|s| s.to_string()));
+        out
+    }
+
+    /// Every pair of texts of up to 4 lines from three (#156: what a model
+    /// checker would try, in milliseconds). The changes are in order, none
+    /// empty, with alike lines between two of them, and turn one text into
+    /// the other with the fewest lines added and removed. Given up early
+    /// (`max_d` 0 to 2) they still turn one into the other. The unified
+    /// diff, read as `git apply` reads it, gives the other text back with
+    /// any context: the deep fog's diff goes to `git apply` (#123).
+    #[test]
+    fn every_small_pair() {
+        let texts: Vec<Vec<&str>> = (0..=4u32).flat_map(|n| (0..3usize.pow(n)).map(move |k| (0..n).map(|i| ["a", "b", ""][k / 3usize.pow(i) % 3]).collect())).collect();
+        assert_eq!(texts.len(), 121);
+        let want = |b: &[&str]| b.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for a in &texts {
+            for b in &texts {
+                for (max_d, c) in [(usize::MAX, diff(a, b)), (0, diff_limited(a, b, 0)), (1, diff_limited(a, b, 1)), (2, diff_limited(a, b, 2))] {
+                    assert!(c.iter().all(|c| c.a0 <= c.a1 && c.b0 <= c.b1 && c.a1 <= a.len() && c.b1 <= b.len() && (c.a0 < c.a1 || c.b0 < c.b1)), "{a:?} -> {b:?}: {c:?}");
+                    assert!(c.windows(2).all(|w| w[0].a1 < w[1].a0 && w[1].a0 - w[0].a1 == w[1].b0 - w[0].b1), "{a:?} -> {b:?}: {c:?}");
+                    assert_eq!(apply(a, b, &c), want(b), "{a:?} -> {b:?} (max_d {max_d})");
+                    if max_d == usize::MAX {
+                        let (added, removed) = stats(&c);
+                        assert_eq!(added + removed, a.len() + b.len() - 2 * lcs(a, b), "{a:?} -> {b:?}: {c:?}");
+                    }
+                }
+                for context in [0, 1, 3] {
+                    assert_eq!(patch(a, &unified("a", "b", a, b, context)), want(b), "{a:?} -> {b:?}, context {context}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn limited() {
         // Past the limit, the lines between the alike ends are one change.

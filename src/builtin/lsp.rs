@@ -1940,7 +1940,14 @@ mod tests {
             // Fixed and written: the server hears the text, then the save.
             e.feed_str(":2d<CR>:w<CR>");
             until(&mut e, |e| e.buf().diags.len() == 1);
-            let l = log(&dir);
+            // The diagnostics come after didChange already: wait for the
+            // save to reach the server too (on a slow machine it comes later).
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let mut l = log(&dir);
+            while !l.contains("textDocument/didSave") && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                l = log(&dir);
+            }
             let (c, s) = (l.find("textDocument/didChange").unwrap(), l.find("textDocument/didSave").unwrap());
             assert!(c < s, "{l}");
             // In quickfix.

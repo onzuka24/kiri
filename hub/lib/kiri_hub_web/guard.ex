@@ -1,15 +1,20 @@
 defmodule KiriHubWeb.Guard do
   @moduledoc """
-  What keeps the window (#149) to the person at this machine, as
-  `tools/kiri_view.py` did. The page streams the files' contents, and
-  whoever reaches kiri could do anything with it:
+  What keeps the window (#149) to the people it is meant for: the person at
+  this machine, and those given a key (#154, `KiriHub.Invites`), who come
+  through `ssh -L` (the hub listens on 127.0.0.1 only). The page streams
+  the files' contents, and whoever reaches kiri could do anything with it:
 
   - `local_only/2` (the endpoint, before anything): only the Host
     `127.0.0.1` or `localhost`, so that a page of another site cannot reach
     the hub through DNS rebinding. The LiveView socket checks the Origin.
-  - `token/2` (the page): the token made at each start (`KiriHub.token/0`)
-    must be in the URL (`?t=`). The LiveView socket needs a session signed
-    by that page, and `KiriHubWeb.ViewLive` checks the token again.
+    A page forwarded by `ssh -L` is at localhost too.
+  - `token/2` (the page): a key of `KiriHub.Invites` must be in the URL
+    (`?t=`); the page has its person as `@invite`. The LiveView socket
+    needs a session signed by that page, and `KiriHubWeb.ViewLive` checks
+    the key again. The peer's address tells nothing about who it is (a
+    page through `ssh -L` comes from 127.0.0.1 as well): whether someone
+    may write is the key's (`write`, #161).
   - `headers/2` (the page): a Content-Security-Policy that runs only the
     page's own scripts (by a nonce made for each page, `@nonce`) and
     mermaid.js, `Referrer-Policy: no-referrer` (the token is in the URL),
@@ -28,9 +33,10 @@ defmodule KiriHubWeb.Guard do
     conn = fetch_query_params(conn)
     given = conn.query_params["t"]
 
-    if is_binary(given) and Plug.Crypto.secure_compare(given, KiriHub.token()),
-      do: conn,
-      else: refuse(conn, "the URL needs the token the hub printed when it started")
+    case KiriHub.Invites.find(given) do
+      nil -> refuse(conn, "the URL needs the token the hub printed when it started, or a key it gave you")
+      who -> assign(conn, :invite, who)
+    end
   end
 
   def headers(conn, _opts) do

@@ -11,6 +11,10 @@ defmodule KiriHub.ToolSocket do
     notifications `changed` (kiri's state), `saved` (`path`), `fog`,
     `agents_changed` (`agents`), `toggled` and `gone`, each with `socket`
   - `sessions`: the sessions the hub follows, and the current one
+  - `invite` (`name`, `write`: false by default), `invites`, `revoke`
+    (`name`): the keys of the people who may open the pages from another
+    machine (#154, `KiriHub.Invites`). Only this machine's user reaches
+    this socket, so this is where keys are given.
   - the requests that only read (`@relayed`, as `ghost_may` in kiri's
     `server.rs`): passed on to kiri, and its answer back. Anything else is
     refused (403): whoever reaches kiri's socket can run anything with `:!`.
@@ -143,8 +147,37 @@ defmodule KiriHub.ToolSocket.Client do
   end
 
   defp handle("sessions", _params, s) do
-    sessions = Registry.select(KiriHub.Kiri.Registry, [{{:"$1", :_, :_}, [], [:"$1"]}])
+    # The sessions are the keys that are sockets' paths; the registry also
+    # holds the views' `{:view, socket}` and the docs' `{:doc, socket, path}`.
+    sessions = Registry.select(KiriHub.Kiri.Registry, [{{:"$1", :_, :_}, [{:is_binary, :"$1"}], [:"$1"]}])
     {%{result: %{sessions: sessions, current: Watcher.current(s.watcher)}}, s}
+  end
+
+  defp handle("invite", params, s) do
+    case KiriHub.Invites.create(params["name"], params["write"] == true) do
+      {:ok, key} ->
+        {%{
+           result: %{
+             name: params["name"],
+             write: params["write"] == true,
+             token: key,
+             url: KiriHub.url(key),
+             port: KiriHub.port()
+           }
+         }, s}
+
+      {:error, m} ->
+        {%{error: %{code: 400, message: m}}, s}
+    end
+  end
+
+  defp handle("invites", _params, s), do: {%{result: %{invites: KiriHub.Invites.list()}}, s}
+
+  defp handle("revoke", params, s) do
+    case KiriHub.Invites.revoke(params["name"]) do
+      :ok -> {%{result: %{}}, s}
+      {:error, m} -> {%{error: %{code: 400, message: m}}, s}
+    end
   end
 
   defp handle("subscribe", params, s) do
