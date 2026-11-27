@@ -84,6 +84,23 @@
     },
   };
 
+  // A key just made (#154, the window's keys): its URL selected on focus,
+  // and copied by the button (127.0.0.1 is a secure context for it).
+  const Copy = {
+    mounted() {
+      const input = this.el.querySelector("input"), button = this.el.querySelector("button");
+      input.addEventListener("focus", () => input.select());
+      button.addEventListener("click", () => {
+        const done = () => { button.textContent = "copied"; };
+        // Where the browser lets no page write the clipboard: selected, for Cmd-C.
+        const byHand = () => { input.focus(); input.select(); button.textContent = "Cmd-C to copy"; };
+        const old = () => { input.select(); if (document.execCommand("copy")) done(); else byHand(); };
+        if (navigator.clipboard) navigator.clipboard.writeText(input.value).then(done, old);
+        else old();
+      });
+    },
+  };
+
   // The editor page (#159) names the person's connection to kiri: the name
   // is kept in this browser, and a new one takes a reload.
   const store = (() => { try { return window.localStorage; } catch (e) { return null; } })();
@@ -99,7 +116,7 @@
 
   const live = new LiveView.LiveSocket("/live", Phoenix.Socket, {
     params: { _csrf_token: csrf, t: token, name },
-    hooks: Object.assign({ FogMap, Mermaid }, window.kiriHooks || {}),
+    hooks: Object.assign({ FogMap, Mermaid, Copy }, window.kiriHooks || {}),
   });
   live.connect();
 })();

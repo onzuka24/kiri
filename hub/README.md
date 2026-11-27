@@ -79,6 +79,14 @@ mix test
 
 ハブは `127.0.0.1` だけで待ちます（[#154](https://github.com/onzuka24/kiri/issues/154)）。ほかのマシンの人には、その人だけの鍵を渡し、`ssh -L` でこのマシンのハブにつないでもらいます（Tailscale の中なら、Tailscale の名前に ssh します）。ハブに TLS や外向きの口はありません。
 
+鍵は、このマシンで開いた窓のページの上の「keys for other machines」で作れます。
+
+- 名前と、書けるか（may write）を選んで「make a key」を押すと、その人に渡す URL が一度だけ出ます（copy で写せます）。
+- 鍵を持っている人の一覧（鍵そのものは出しません）が出て、「take back」で取り消せます。
+- この欄は、起動したときに出す URL（このマシンの人の鍵）で開いたページにだけ出ます。
+
+ツールの口からも作れます。
+
 ```sh
 # このマシンで: 鍵を作る（ツールの口は、このマシンのユーザーしか入れない）
 printf '{"id":1,"method":"invite","params":{"name":"hana"}}\n' | nc -U "$TMPDIR/kiri/hub.sock"

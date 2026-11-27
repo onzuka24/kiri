@@ -10,8 +10,10 @@ defmodule KiriHub.Invites do
   of their own with `invite` on the tools' socket (`KiriHub.ToolSocket`),
   and is shown the pages through `ssh -L` (or ssh over Tailscale) to this
   machine: the hub listens on 127.0.0.1 only, so it has no TLS and no
-  door of its own to the network. `revoke` takes a key back; the pages
-  already open with it are refused at their next connection.
+  door of its own to the network. The window's page gives keys too, to
+  the person at this machine only (`KiriHubWeb.ViewLive`). `revoke` takes
+  a key back; the pages already open with it are refused at their next
+  connection. Each change goes out on `topic/0` as `{:invites, list()}`.
   """
 
   use Agent
@@ -32,11 +34,14 @@ defmodule KiriHub.Invites do
 
   def find(_key), do: nil
 
+  def topic, do: "hub:invites"
+
   @doc "A new key for `name`, who may write or not; a key `name` had before is taken back."
   def create(name, write) when is_boolean(write) do
     with :ok <- check(name) do
       key = Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
       Agent.update(__MODULE__, fn keys -> keys |> drop(name) |> Map.put(key, %{name: name, write: write}) end)
+      changed()
       {:ok, key}
     end
   end
@@ -48,6 +53,7 @@ defmodule KiriHub.Invites do
         left = drop(keys, name)
         {if(map_size(left) < map_size(keys), do: :ok, else: {:error, "#{name} has no key"}), left}
       end)
+      |> tap(fn r -> if r == :ok, do: changed() end)
     end
   end
 
@@ -55,6 +61,8 @@ defmodule KiriHub.Invites do
   def list do
     Agent.get(__MODULE__, &Map.values/1) |> Enum.sort_by(&{&1.name != @local, &1.name})
   end
+
+  defp changed, do: Phoenix.PubSub.broadcast(KiriHub.PubSub, topic(), {:invites, list()})
 
   defp check(@local), do: {:error, "#{@local} is the person at this machine: its key is the one the hub printed"}
 

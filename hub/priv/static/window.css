@@ -42,6 +42,12 @@ button.switch { font: inherit; color: #9aa3b2; background: #2c313a; border: 1px 
 button.switch.on { background: #8a93a6; color: #15181d; }
 button.switch.ask { outline: 2px solid #e5c07b; }
 button.switch:disabled { cursor: default; opacity: .5; }
+
+/* The keys for other machines (#154, #161). */
+#keys { margin: 6px 0 0; }
+#keys form, #keys #made, #keys .person { margin: 4px 0 0 1em; }
+#keys input { font: inherit; color: #c8ccd4; background: #15181d; border: 1px solid #2c313a; padding: 1px 4px; }
+#keys code { color: #9aa3b2; }
 .edithost { flex: 1; min-height: 0; }
 .edithost .cm-editor { height: 100%; }
 #files { padding: 8px 12px; }

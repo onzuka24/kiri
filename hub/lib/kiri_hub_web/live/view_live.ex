@@ -11,6 +11,12 @@ defmodule KiriHubWeb.ViewLive do
   one when that one ends. What it shows comes made from `KiriHub.View`,
   one for every page, so more pages cost kiri nothing more. Files' contents
   go into the page as text only.
+
+  The person at this machine (the key the hub printed, `local`) also gives
+  the keys for other machines here (#154, #161): a name and whether it may
+  write make a key, whose URL is shown once on that page; the people with a
+  key are listed (never their keys) and can be taken back. Anyone else's
+  page has none of it, and its events are refused.
   """
 
   use KiriHubWeb, :live_view
@@ -33,7 +39,11 @@ defmodule KiriHubWeb.ViewLive do
         agents: [],
         agents_at: 0,
         fog: %{"deepfog" => false, "files" => []},
-        now: now()
+        now: now(),
+        local: false,
+        people: [],
+        made: nil,
+        key_error: nil
       )
 
     cond do
@@ -45,6 +55,7 @@ defmodule KiriHubWeb.ViewLive do
 
       true ->
         socket = assign(socket, token: get_connect_params(socket)["t"])
+        socket = if local?(socket), do: keys(socket), else: socket
         Phoenix.PubSub.subscribe(KiriHub.PubSub, "kiri:sessions")
         :timer.send_interval(1_000, :tick)
         {:ok, follow(socket, Watcher.current(watcher()))}
@@ -55,6 +66,21 @@ defmodule KiriHubWeb.ViewLive do
   defp token?(t), do: KiriHub.Invites.find(t) != nil
 
   defp watcher, do: Application.get_env(:kiri_hub, :watcher, Watcher)
+
+  # The page of the person at this machine, who gives the keys (asked
+  # again at each event: never from what the page sends).
+  defp local?(socket), do: match?(%{name: "local"}, KiriHub.Invites.find(socket.assigns.token))
+
+  defp keys(socket) do
+    Phoenix.PubSub.subscribe(KiriHub.PubSub, KiriHub.Invites.topic())
+    assign(socket, local: true, people: others(KiriHub.Invites.list()))
+  end
+
+  defp others(list), do: Enum.reject(list, &(&1.name == "local"))
+
+  # The key just made stops showing once it is taken back.
+  defp unless_named(%{name: name}, name), do: nil
+  defp unless_named(made, _), do: made
 
   defp follow(socket, nil), do: assign(socket, state: :none, sock: nil)
 
@@ -98,6 +124,36 @@ defmodule KiriHubWeb.ViewLive do
 
   def handle_info({:session, _, _}, socket), do: {:noreply, socket}
   def handle_info(:tick, socket), do: {:noreply, assign(socket, now: now())}
+  def handle_info({:invites, list}, socket), do: {:noreply, assign(socket, people: others(list))}
+
+  @impl true
+  def handle_event("invite", %{"name" => name} = params, socket) do
+    if local?(socket) do
+      write = params["write"] in ["true", "on"]
+
+      case KiriHub.Invites.create(String.trim(name), write) do
+        {:ok, key} ->
+          made = %{name: String.trim(name), write: write, url: KiriHub.url(key)}
+          {:noreply, assign(socket, made: made, key_error: nil)}
+
+        {:error, m} ->
+          {:noreply, assign(socket, made: nil, key_error: m)}
+      end
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("revoke", %{"name" => name}, socket) do
+    if local?(socket) do
+      case KiriHub.Invites.revoke(name) do
+        :ok -> {:noreply, assign(socket, key_error: nil, made: unless_named(socket.assigns.made, name))}
+        {:error, m} -> {:noreply, assign(socket, key_error: m)}
+      end
+    else
+      {:noreply, socket}
+    end
+  end
 
   defp agents(socket, list), do: assign(socket, agents: list, agents_at: now())
 
@@ -202,6 +258,27 @@ defmodule KiriHubWeb.ViewLive do
         </div>
       </div>
       <div id="status">{status(@state)}</div>
+      <details :if={@local} id="keys" phx-mounted={JS.ignore_attributes(["open"])}>
+        <summary>keys for other machines ({length(@people)})</summary>
+        <form id="invite" phx-submit="invite">
+          name <input name="name" size="14" autocomplete="off" placeholder="hana" required />
+          <label><input type="checkbox" name="write" value="true" /> may write</label>
+          <button type="submit" class="switch">make a key</button>
+        </form>
+        <div :if={@key_error} class="waiting">{@key_error}</div>
+        <div :if={@made} id="made" phx-hook="Copy">
+          {@made.name}'s key ({if @made.write, do: "may write", else: "sees only"}), shown only now:
+          <input readonly value={@made.url} size="60" />
+          <button type="button" class="switch">copy</button>
+          <div class="idle">
+            {@made.name} opens it after <code>ssh -N -L {KiriHub.port()}:127.0.0.1:{KiriHub.port()} &lt;this machine&gt;</code>
+          </div>
+        </div>
+        <div :for={p <- @people} class="person">
+          {p.name} <span class="idle">{if p.write, do: "may write", else: "sees only"}</span>
+          <button type="button" class="switch" phx-click="revoke" phx-value-name={p.name}>take back</button>
+        </div>
+      </details>
     </header>
     <h2>fog map</h2>
     <div id="map">
