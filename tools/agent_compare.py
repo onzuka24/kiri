@@ -2,6 +2,7 @@
 """Compare how fast AI agents edit with and without kiri.
 
 usage: python3 tools/agent_compare.py target/release/kiri <results dir> [--only NAME] [--reps N] [--model M]
+       [--local MODEL [--base-url URL]]
 
 Runs real Claude Code agents (`claude -p`), so it costs money: 60 runs
 (one to three agents each) by default. Results are appended to
@@ -50,6 +51,14 @@ function they fix goes into the FIXED list at the end of the file.
 The tests read the file on disk: with kiri, edits count once saved. With
 three agents, one agent's half-done work can break another's test run.
 
+With `--local` (#74), Claude Code runs on a model of Ollama on this machine
+(its Anthropic-compatible API at `--base-url`): nothing is paid, and the
+cost recorded is Claude Code's guess. The tool search is off, so the
+model sees the tools at once (small models got lost behind it). Ollama's
+context must hold Claude Code's system prompt (`OLLAMA_CONTEXT_LENGTH`):
+the input tokens of a run say how much it took. Run the one-agent runs
+(`--only single/`, `--only debug/one-`): there is one GPU.
+
 Each run is checked by a test the agents do not see. What is recorded: wall
 time, turns, cost, tokens, tool calls and failed tool calls (for kiri, the
 conflicts the bridge reports), and whether the result is right.
@@ -62,6 +71,10 @@ KIRI_TOOLS = ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute
 # In deep fog the agents only edit: committing and the fog are the caller's.
 FOG_TOOLS = [t for t in KIRI_TOOLS if t not in ("kiri_commit", "kiri_fog")]
 DONE = "The task is done when the file on disk holds the change. Do not run anything. Reply with one short sentence when you are done."
+# `--local` (#74): what Claude Code is given to run on Ollama, and how long
+# an agent may take.
+LOCAL_ENV = {}
+AGENT_TIMEOUT = 1500
 
 # ---- the tasks ---------------------------------------------------------
 
@@ -663,8 +676,9 @@ def toolkit_prompt(groups, others, commit):
 def run_agent(prompt, cwd, tools, out, model, mcp=None, commands=()):
     """One `claude -p`. `tools`: "standard" or "kiri". `commands`: shell
     commands the agent may run (exactly these). Returns its figures."""
+    # On Ollama nothing is paid: Claude Code's guess of the cost would stop it.
     cmd = ["claude", "-p", prompt, "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence",
-           "--strict-mcp-config", "--setting-sources", "", "--max-budget-usd", "3"]
+           "--strict-mcp-config", "--setting-sources", "", "--max-budget-usd", "1000" if LOCAL_ENV else "3"]
     shell = [f"Bash({c})" for c in commands]
     if tools == "standard":
         cmd += ["--tools", "Read,Edit,Write" + (",Bash" if shell else ""), "--allowedTools", ",".join(["Read", "Edit", "Write", *shell]), "--permission-mode", "acceptEdits"]
@@ -673,9 +687,12 @@ def run_agent(prompt, cwd, tools, out, model, mcp=None, commands=()):
     t = time.time()
     # No bytecode files: two writes of the same size in the same second
     # would let Python run a stale one.
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **LOCAL_ENV}
     with open(out, "w") as f:
-        p = subprocess.run(cmd, cwd=cwd, stdout=f, stderr=subprocess.PIPE, text=True, timeout=1500, env=env)
+        try:
+            p = subprocess.run(cmd, cwd=cwd, stdout=f, stderr=subprocess.PIPE, text=True, timeout=AGENT_TIMEOUT, env=env)
+        except subprocess.TimeoutExpired as e:
+            p = subprocess.CompletedProcess(cmd, -9, stderr=f"no end in {e.timeout}s")
     wall = time.time() - t
     calls, errors, result = {}, 0, {}
     for line in open(out):
@@ -1044,7 +1061,20 @@ def main():
     ap.add_argument("--model", default="sonnet")
     ap.add_argument("--only", help="run only the runs whose name contains this (e.g. single/small, multi/three-kiri)")
     ap.add_argument("--selfcheck", action="store_true", help="check the tasks and their hidden tests with solutions written here (no agents, no cost)")
+    ap.add_argument("--local", metavar="MODEL", help="run Claude Code on this model of Ollama on this machine (#74)")
+    ap.add_argument("--base-url", default="http://localhost:11434", help="--local: Ollama's address")
+    ap.add_argument("--timeout", type=float, default=1500, help="seconds an agent may take")
     opts = ap.parse_args()
+    global AGENT_TIMEOUT
+    AGENT_TIMEOUT = opts.timeout
+    if opts.local:
+        opts.model = opts.local
+        LOCAL_ENV.update({
+            "ANTHROPIC_BASE_URL": opts.base_url, "ANTHROPIC_AUTH_TOKEN": "ollama", "ANTHROPIC_API_KEY": "",
+            "ANTHROPIC_MODEL": opts.local, "ANTHROPIC_DEFAULT_HAIKU_MODEL": opts.local,
+            "ANTHROPIC_DEFAULT_SONNET_MODEL": opts.local, "ANTHROPIC_DEFAULT_OPUS_MODEL": opts.local,
+            "ENABLE_TOOL_SEARCH": "false", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        })
     if opts.selfcheck:
         return selfcheck(opts.results)
     opts.kiri = os.path.abspath(shutil.which(opts.kiri) or opts.kiri)
