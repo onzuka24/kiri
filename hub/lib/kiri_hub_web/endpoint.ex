@@ -6,11 +6,12 @@ defmodule KiriHubWeb.Endpoint do
   @session_options [store: :cookie, key: "_kiri_hub", signing_salt: "kiri-hub", same_site: "Strict"]
 
   # The window (#149). Only from the hub's own pages (127.0.0.1 or
-  # localhost); a page of another site is refused by its Origin. The peer's
-  # address tells the editor (#159) whether it may write.
+  # localhost); a page of another site is refused by its Origin. Whether a
+  # page may write is its key's (#161), never the peer's address: a page
+  # through `ssh -L` comes from 127.0.0.1 too.
   socket "/live", Phoenix.LiveView.Socket,
     websocket: [
-      connect_info: [:peer_data, session: @session_options],
+      connect_info: [session: @session_options],
       check_origin: ["//127.0.0.1", "//localhost"]
     ],
     longpoll: false

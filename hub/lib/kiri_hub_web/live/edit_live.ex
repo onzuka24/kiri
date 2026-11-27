@@ -10,9 +10,13 @@ defmodule KiriHubWeb.EditLive do
   (`doc`), sends what was typed (`push`), and asks for kiri's `save`,
   `undo` and `redo`; the doc's updates come to it as the event `updates`.
   Writing goes through the person's own connection to kiri
-  (`KiriHub.Kiri.Resident`, named as the page says: `name` in the connect
-  params, else "browser"), and only from this machine; from elsewhere the
-  page is read only (#161).
+  (`KiriHub.Kiri.Resident`), and only with a key that may write (#161,
+  `KiriHub.Invites`): the person at this machine's (named as the page
+  says: `name` in the connect params, else "browser"), or a key given
+  with `write` (named by the key). Whether a page may write is never
+  told by the peer's address: a page through `ssh -L` comes from
+  127.0.0.1 too. A key taken back stops writing at the next push.
+  The links carry the page's own key, never this machine's.
   """
 
   use KiriHubWeb, :live_view
@@ -40,17 +44,27 @@ defmodule KiriHubWeb.EditLive do
         writable: false,
         ready: false,
         why: nil,
-        token: KiriHub.token()
+        # The page's own key (the URL's, which the router checked).
+        token: params["t"],
+        invite: nil
       )
 
-    cond do
-      not connected?(socket) -> {:ok, socket}
-      not token?(get_connect_params(socket)["t"]) -> {:ok, assign(socket, state: :refused)}
-      true -> {:ok, open(socket, Watcher.current(watcher()))}
+    if connected?(socket) do
+      t = get_connect_params(socket)["t"]
+
+      case KiriHub.Invites.find(t) do
+        nil -> {:ok, assign(socket, state: :refused)}
+        who -> {:ok, socket |> assign(token: t, invite: who) |> open(Watcher.current(watcher()))}
+      end
+    else
+      {:ok, socket}
     end
   end
 
-  defp token?(t), do: is_binary(t) and Plug.Crypto.secure_compare(t, KiriHub.token())
+  # The key may write now (it may have been taken back since the page opened).
+  defp may_write?(socket) do
+    match?(%{write: true}, socket.assigns.invite && KiriHub.Invites.find(socket.assigns.token))
+  end
 
   defp watcher, do: Application.get_env(:kiri_hub, :watcher, Watcher)
 
@@ -81,8 +95,7 @@ defmodule KiriHubWeb.EditLive do
 
     if inside?(abs, cwd) do
       Phoenix.PubSub.subscribe(KiriHub.PubSub, Doc.topic(sock, abs))
-      writable = local?(get_connect_info(socket, :peer_data))
-      resident = if writable, do: resident(sock, get_connect_params(socket)["name"])
+      resident = if may_write?(socket), do: resident(sock, name(socket))
       assign(socket, abs: abs, writable: resident != nil, resident: resident)
     else
       assign(socket, state: :outside)
@@ -91,13 +104,18 @@ defmodule KiriHubWeb.EditLive do
 
   defp inside?(abs, cwd), do: abs == cwd or String.starts_with?(abs, String.trim_trailing(cwd, "/") <> "/")
 
-  defp local?(%{address: address}), do: address in [{127, 0, 0, 1}, {0, 0, 0, 0, 0, 0, 0, 1}]
-  defp local?(_), do: false
+  # The person at this machine names themself on the page; anyone else is
+  # the name of their key.
+  defp name(%{assigns: %{invite: %{name: "local"}}} = socket) do
+    name = get_connect_params(socket)["name"]
+    name = if is_binary(name), do: name |> String.trim() |> String.slice(0, 40), else: ""
+    if name == "", do: "browser", else: name
+  end
+
+  defp name(socket), do: socket.assigns.invite.name
 
   defp resident(sock, name) do
-    name = if is_binary(name), do: name |> String.trim() |> String.slice(0, 40), else: ""
-
-    case Resident.start(sock, if(name == "", do: "browser", else: name)) do
+    case Resident.start(sock, name) do
       {:ok, pid} -> pid
       _ -> nil
     end
@@ -137,7 +155,7 @@ defmodule KiriHubWeb.EditLive do
     %{sock: sock, abs: abs, resident: resident} = socket.assigns
 
     reply =
-      if resident do
+      if resident && may_write?(socket) do
         case Doc.push(sock, abs, v, ups, changes, resident) do
           :ok -> %{ok: true}
           {:error, :stale} -> %{ok: false, stale: true}
@@ -153,7 +171,8 @@ defmodule KiriHubWeb.EditLive do
   def handle_event(what, _, %{assigns: %{resident: r, abs: abs}} = socket)
       when what in ["save", "undo", "redo"] and r != nil do
     result =
-      case what do
+      case may_write?(socket) && what do
+        false -> {:error, "read only: the key may no longer write"}
         "save" -> Resident.save(r, abs)
         "undo" -> Resident.undo(r, abs)
         "redo" -> Resident.redo(r, abs)
@@ -205,7 +224,10 @@ defmodule KiriHubWeb.EditLive do
         <span :if={@state == :live and not @writable} class="idle">read only</span>
       </span>
       <span :if={@fog} id="fogbadge" class="on">deep fog: your edits go into it</span>
-      <span class="name">name <input id="name" phx-update="ignore" size="12" placeholder="browser" /></span>
+      <span :if={local?(@invite)} class="name">
+        name <input id="name" phx-update="ignore" size="12" placeholder="browser" />
+      </span>
+      <span :if={not local?(@invite)} class="name">{@invite.name}</span>
       <div id="status">{status(@state)}</div>
     </header>
     <div :if={@abs} id="editor" phx-hook="Editor" phx-update="ignore" data-path={@path}></div>
@@ -221,6 +243,10 @@ defmodule KiriHubWeb.EditLive do
     </div>
     """
   end
+
+  # The person at this machine (before the page connects, the URL's key).
+  defp local?(nil), do: true
+  defp local?(invite), do: invite.name == "local"
 
   defp shown_files(files, ""), do: Enum.take(files, 500)
 

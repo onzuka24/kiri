@@ -19,9 +19,11 @@ defmodule KiriHubWeb.ViewLive do
   alias KiriHub.View
 
   @impl true
-  def mount(_params, _session, socket) do
+  def mount(params, _session, socket) do
     socket =
       assign(socket,
+        # The page's own key, for its links (#161: never this machine's).
+        token: params["t"],
         state: :connecting,
         sock: nil,
         cwd: "",
@@ -42,6 +44,7 @@ defmodule KiriHubWeb.ViewLive do
         {:ok, assign(socket, state: :refused)}
 
       true ->
+        socket = assign(socket, token: get_connect_params(socket)["t"])
         Phoenix.PubSub.subscribe(KiriHub.PubSub, "kiri:sessions")
         :timer.send_interval(1_000, :tick)
         {:ok, follow(socket, Watcher.current(watcher()))}
@@ -117,9 +120,10 @@ defmodule KiriHubWeb.ViewLive do
     })
   end
 
-  # The editor's page (#159) for one file, or its list of files.
-  defp edit_url(nil), do: "/edit?" <> URI.encode_query(t: KiriHub.token())
-  defp edit_url(path), do: "/edit?" <> URI.encode_query(t: KiriHub.token(), path: path)
+  # The editor's page (#159) for one file, or its list of files, with the
+  # page's own key.
+  defp edit_url(token, nil), do: "/edit?" <> URI.encode_query(t: token)
+  defp edit_url(token, path), do: "/edit?" <> URI.encode_query(t: token, path: path)
 
   defp key(name), do: Base.url_encode64(:crypto.hash(:sha256, name), padding: false) |> binary_part(0, 16)
 
@@ -145,7 +149,7 @@ defmodule KiriHubWeb.ViewLive do
     ~H"""
     <header>
       <b>kiri hub</b> <span id="cwd">{@cwd}</span>
-      · <a href={edit_url(nil)}>edit</a>
+      · <a href={edit_url(@token, nil)}>edit</a>
       · deep fog <span id="fogbadge" class={@fog["deepfog"] && "on"}>{if @fog["deepfog"], do: "on", else: "off"}</span>
       <span id="fogfiles">{fog_files(@fog)}</span>
       <div id="agents">
@@ -171,7 +175,7 @@ defmodule KiriHubWeb.ViewLive do
     <h2>fog map</h2>
     <div id="map">
       <div :for={f <- @list} :key={f.path} class="col" title={f.path}>
-        <div><a href={edit_url(f.path)}>{f.path}</a></div>
+        <div><a href={edit_url(@token, f.path)}>{f.path}</a></div>
         <canvas
           id={"map-" <> f.key}
           phx-hook="FogMap"
@@ -196,7 +200,7 @@ defmodule KiriHubWeb.ViewLive do
         open
         phx-mounted={JS.ignore_attributes(["open"])}
       >
-        <summary>{f.path} <a href={edit_url(f.path)}>edit</a></summary>
+        <summary>{f.path} <a href={edit_url(@token, f.path)}>edit</a></summary>
         <pre><span :for={{class, line} <- f.diff_lines} class={class}>{line}</span></pre>
       </details>
     </div>

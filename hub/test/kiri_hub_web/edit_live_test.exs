@@ -24,12 +24,12 @@ defmodule KiriHubWeb.EditLiveTest do
     {:ok, dir: dir, kiri: kiri, alice: alice}
   end
 
-  defp open(query, name \\ nil) do
+  defp open(query, name \\ nil, key \\ KiriHub.token()) do
     {:ok, view, html} =
       build_conn()
       |> Map.put(:host, "127.0.0.1")
-      |> put_connect_params(%{"t" => KiriHub.token(), "name" => name})
-      |> live("/edit?" <> URI.encode_query([t: KiriHub.token()] ++ query))
+      |> put_connect_params(%{"t" => key, "name" => name})
+      |> live("/edit?" <> URI.encode_query([t: key] ++ query))
 
     {view, html}
   end
@@ -107,6 +107,54 @@ defmodule KiriHubWeb.EditLiveTest do
     assert Enum.any?(agents(alice), &(&1["name"] == "dave"))
     GenServer.stop(view.pid)
     wait_until(fn -> not Enum.any?(agents(alice), &(&1["name"] == "dave")) end, 2_000)
+  end
+
+  test "who may write is the key's, never the address; a key taken back writes no more (#161)", %{alice: alice} do
+    on_exit(fn -> for n <- ["hana", "taro"], do: KiriHub.Invites.revoke(n) end)
+    {:ok, viewer} = KiriHub.Invites.create("hana", false)
+    {:ok, writer} = KiriHub.Invites.create("taro", true)
+
+    # Seeing only: from 127.0.0.1 like any page through ssh -L, and still read only.
+    {view, _} = open([path: "a.txt"], "hana?", viewer)
+    render_hook(view, "doc", %{})
+    assert_reply(view, %{writable: false})
+    push(view, 0, [5, [0, "!"], 5])
+    assert_reply(view, %{ok: false, error: "read only"})
+    render_hook(view, "save", %{})
+    assert_reply(view, %{error: "read only"})
+    refute Enum.any?(agents(alice), &(&1["role"] == "resident"))
+    assert text(alice) == "alpha\nbeta"
+
+    # The links carry the page's own key, never this machine's.
+    html = render(view)
+    assert html =~ viewer
+    refute html =~ KiriHub.token()
+
+    {:ok, _, window} =
+      build_conn()
+      |> Map.put(:host, "127.0.0.1")
+      |> put_connect_params(%{"t" => viewer})
+      |> live("/?t=#{viewer}")
+
+    refute window =~ KiriHub.token()
+
+    # Writing: by the key's name, whatever name the page gives.
+    {view, _} = open([path: "a.txt"], "someone", writer)
+    render_hook(view, "doc", %{})
+    assert_reply(view, %{writable: true})
+    assert Enum.any?(agents(alice), &(&1["name"] == "taro" and &1["role"] == "resident"))
+    refute Enum.any?(agents(alice), &(&1["name"] == "someone"))
+    push(view, 0, [5, [0, "!"], 5])
+    assert_reply(view, %{ok: true})
+    assert text(alice) == "alpha!\nbeta"
+
+    # Taken back: the open page writes no more.
+    :ok = KiriHub.Invites.revoke("taro")
+    push(view, 1, [6, [0, "?"], 5])
+    assert_reply(view, %{ok: false, error: "read only"})
+    render_hook(view, "undo", %{})
+    assert_reply(view, %{error: "read only: the key may no longer write"})
+    assert text(alice) == "alpha!\nbeta"
   end
 
   test "only the files under kiri's directory" do
