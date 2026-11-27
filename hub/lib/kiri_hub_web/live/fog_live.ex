@@ -227,7 +227,10 @@ defmodule KiriHubWeb.FogLive do
   defp key(name), do: Base.url_encode64(:crypto.hash(:sha256, name), padding: false) |> binary_part(0, 16)
 
   defp status(:connecting), do: "connecting…"
-  defp status(:refused), do: "the URL needs the token the hub printed when it started, or a key it gave you"
+
+  defp status(:refused),
+    do: "the URL needs the token the hub printed when it started, or a key it gave you (a key taken back opens nothing)"
+
   defp status(:none), do: "no kiri session (kiri --listen, or :Listen in kiri)"
   defp status(:gone), do: "the kiri session has ended"
   defp status(:live), do: ""

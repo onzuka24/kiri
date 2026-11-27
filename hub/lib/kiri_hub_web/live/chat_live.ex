@@ -324,7 +324,10 @@ defmodule KiriHubWeb.ChatLive do
   defp local?(invite), do: invite.name == "local"
 
   defp status(:connecting), do: "connecting…"
-  defp status(:refused), do: "the URL needs the token the hub printed at its start"
+
+  defp status(:refused),
+    do: "the URL needs the token the hub printed when it started, or a key it gave you (a key taken back opens nothing)"
+
   defp status(:none), do: "no kiri session (kiri --listen, or :Listen in kiri)"
   defp status(:bad_room), do: "a room's name is a plain name (the file .kiri/chat/<name>.md)"
   defp status(:no_room), do: "no such room: tools/kiri_chat.py makes one"
