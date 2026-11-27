@@ -4,7 +4,9 @@ header { position: sticky; top: 0; background: #1d2128; padding: 8px 12px; borde
 header b { color: #e6e9ef; }
 #fogbadge { padding: 1px 6px; border-radius: 3px; background: #2c313a; }
 #fogbadge.on { background: #8a93a6; color: #15181d; }
-#agents > span { margin-right: 14px; }
+/* One line an agent, under the count. */
+#agents > span { display: block; }
+#agents > .agent { padding-left: 1em; }
 .idle { color: #6b7280; }
 .waiting { color: #15181d; background: #e5c07b; padding: 0 4px; border-radius: 3px; }
 #ghosts div { margin-top: 2px; }

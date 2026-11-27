@@ -277,7 +277,7 @@ defmodule KiriHubWeb.ViewLive do
       </div>
       <div id="agents">
         <span>{agents_head(@agents)}</span>
-        <span :for={a <- Enum.filter(@agents, &(&1["role"] == "agent"))}>
+        <span :for={a <- Enum.filter(@agents, &(&1["role"] == "agent"))} class="agent">
           {who(a)}{if a["fog"], do: " [fog]"} <a :if={a["file"]} href={edit_url(@token, a["file"])}>{a["file"]}</a><span
             :if={a["idle_s"]}
             class="idle"
