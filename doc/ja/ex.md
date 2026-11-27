@@ -412,7 +412,7 @@ Markdown のバッファを整えて、右のウィンドウに読むだけで�
 
 ### `:Diagram`
 
-`.mmd` のファイル全体か、Markdown のカーソルのある ```` ```mermaid ```` のブロックを、`diagramprg` で画像にして `openprg` のアプリで開きます。描くのは裏で行います。[builtins.md](builtins.md)
+`.mmd` のファイル全体か、Markdown のカーソルのある ```` ```mermaid ```` のブロックを、`diagramprg` で画像にして開きます。端末が画像を出せるなら kiri の窓に、そうでなければ `openprg` のアプリで開きます。描くのは裏で行います。[builtins.md](builtins.md)
 
 ### `:Fog` `:FogOfWar`
 

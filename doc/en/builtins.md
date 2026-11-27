@@ -115,8 +115,11 @@ and scroll. `:Preview` again (in either window) closes it. No default key.
 
 Draws the Mermaid diagram of the buffer (a `.mmd` file, or the ```` ```mermaid ````
 block at the cursor in Markdown) with `'diagramprg'` (by default
-`mmdc`), and opens the picture with `'openprg'`. Writing the file draws it
-again. With `'diagramtext'`, the preview draws diagrams as text.
+`mmdc`), and opens the picture: in a window of kiri on the right where the
+terminal shows pictures (Ghostty, `'imageprotocol'`), else with `'openprg'`.
+Writing the file draws it again. The preview shows a block drawn before as
+its picture, and writing a Markdown file that has a preview draws its blocks
+not drawn yet. Else, with `'diagramtext'`, the preview draws diagrams as text.
 
 ## Images
 

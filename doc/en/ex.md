@@ -412,7 +412,7 @@ Shows a Markdown buffer laid out, read only, in a window on the right. It is mad
 
 ### `:Diagram`
 
-Draws a `.mmd` file, or the ```` ```mermaid ```` block under the cursor in Markdown, as an image with 'diagramprg', and opens it with 'openprg'. The drawing is done in the background. [builtins.md](builtins.md)
+Draws a `.mmd` file, or the ```` ```mermaid ```` block under the cursor in Markdown, as an image with 'diagramprg', and opens it: in a window of kiri where the terminal shows pictures, else with 'openprg'. The drawing is done in the background. [builtins.md](builtins.md)
 
 ### `:Fog` `:FogOfWar`
 

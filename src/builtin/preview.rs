@@ -3,8 +3,9 @@
 //! headings, emphasis, code, links, lists, quotes, rules, code blocks in
 //! the colours of their language, tables lined up by display width, an
 //! image as a line with its size (`<CR>` opens it with 'openprg'), and a
-//! Mermaid block drawn as text when the diagram feature can (#36). Typed
-//! again, in either window, it closes.
+//! Mermaid block as the picture of its image when it was drawn and the
+//! terminal draws pictures, or drawn as text when the diagram feature can
+//! (#36). Typed again, in either window, it closes.
 //!
 //! The preview is a buffer with no file: its text is what is drawn, and
 //! the colours are spans per line kept here (`doc`, asked by the
@@ -65,6 +66,9 @@ pub struct Ctx<'a> {
     /// The columns and rows an image file takes as a picture under its
     /// line; None draws none.
     pub picture: &'a dyn Fn(&Path) -> Option<(usize, usize)>,
+    /// The image a Mermaid source was drawn to (`Editor::diagram_png`),
+    /// shown as a picture when `picture` can.
+    pub drawn: &'a dyn Fn(&str) -> Option<PathBuf>,
 }
 
 /// The headings' groups, by level.
@@ -787,8 +791,13 @@ impl Fmt<'_> {
         }
         let name = info.split_whitespace().next().unwrap_or("");
         let start = self.doc.lines.len();
-        let drawn = if name == "mermaid" { (self.ctx.diagram)(&body.join("\n")) } else { None };
-        let shown = drawn.as_ref().unwrap_or(&body);
+        // A Mermaid block: the picture of its image when it was drawn (its
+        // source made as `diagram::source` makes it, to find the same
+        // image), else its drawing as text, else its source.
+        let src: String = body.iter().map(|l| format!("{l}\n")).collect();
+        let picture = if name == "mermaid" { (self.ctx.drawn)(&src).and_then(|p| (self.ctx.picture)(&p).map(|(c, r)| (p, c, r))) } else { None };
+        let drawn = if name == "mermaid" && picture.is_none() { (self.ctx.diagram)(&body.join("\n")) } else { None };
+        let shown: &[String] = if picture.is_some() { &[] } else { drawn.as_deref().unwrap_or(&body[..]) };
         let inner = shown.iter().map(|l| width(l)).max().unwrap_or(0).max(width(name));
         let pad = |l: &mut Line| {
             let w = width(&l.text);
@@ -823,15 +832,21 @@ impl Fmt<'_> {
             pad(&mut l);
             self.emit(l);
         }
+        if let Some((p, cols, rows)) = picture {
+            let first = self.doc.lines.len();
+            for _ in 0..rows {
+                self.emit(Line::default());
+            }
+            self.doc.pictures.push((first, p, cols, rows));
+        }
         #[cfg(feature = "diagram")]
         if name == "mermaid" {
-            let src = body.join("\n");
             for l in start..self.doc.lines.len() {
                 self.doc.targets.push((l, Target::Diagram(src.clone())));
             }
         }
         // The source's lines: spread over the drawing's.
-        let (n, m) = (body.len(), shown.len());
+        let (n, m) = (body.len(), self.doc.lines.len() - start - 1);
         for r in 0..n {
             self.doc.map.push(start + 1 + if n == m { r } else { r * m / n });
         }
@@ -949,6 +964,12 @@ pub fn doc(ed: &Editor, id: usize) -> Option<&Doc> {
     ed.preview.0.iter().find(|p| p.buf == id).map(|p| &p.doc)
 }
 
+/// Whether a preview of this tab page shows buffer `id` (`Buffer::id`)
+/// formatted.
+pub fn shows(ed: &Editor, id: usize) -> bool {
+    ed.preview.0.iter().any(|p| ed.wins.iter().any(|w| w.id == p.src_win) && ed.bufs[ed.win_state(p.src_win).0].id == id)
+}
+
 /// Whether the current window has a preview, or is one: what `:Preview`
 /// would close (the switches of #43).
 pub fn here(ed: &Editor) -> bool {
@@ -1007,7 +1028,7 @@ fn alive(ed: &Editor, id: usize) -> bool {
 /// A preview whose window or source window was closed goes.
 fn diagram_gen(ed: &Editor) -> u64 {
     #[cfg(feature = "diagram")]
-    return ed.diagrams.text_gen();
+    return ed.diagrams.gen();
     #[cfg(not(feature = "diagram"))]
     {
         let _ = ed;
@@ -1084,7 +1105,12 @@ fn build(ed: &mut Editor, k: usize, sbi: usize, pbi: usize, width: usize, pics: 
     };
     #[cfg(not(feature = "image"))]
     let picture = |_: &Path| None;
-    let ctx = Ctx { width, tabstop: src.opt.tabstop, dir: dir.as_deref(), diagram: &diagram, picture: &picture };
+    // Only when pictures are drawn: it looks at the cache on disk.
+    #[cfg(feature = "diagram")]
+    let drawn = |s: &str| (pics.0 > 0).then(|| ed.diagram_png(s)).flatten();
+    #[cfg(not(feature = "diagram"))]
+    let drawn = |_: &str| None;
+    let ctx = Ctx { width, tabstop: src.opt.tabstop, dir: dir.as_deref(), diagram: &diagram, picture: &picture, drawn: &drawn };
     let mut doc = format(&lines, &ctx);
     let made = (src.id, src.version, width, diagram_gen(ed), pics);
     let b = &mut ed.bufs[pbi];
@@ -1190,10 +1216,14 @@ mod tests {
         None
     }
 
+    fn no_drawn(_: &str) -> Option<PathBuf> {
+        None
+    }
+
     fn fmt_in(src: &str, dir: Option<&Path>) -> Doc {
         let lines: Vec<String> = src.lines().map(String::from).collect();
         let none = |_: &str| None;
-        let d = format(&lines, &Ctx { width: 20, tabstop: 8, dir, diagram: &none, picture: &no_picture });
+        let d = format(&lines, &Ctx { width: 20, tabstop: 8, dir, diagram: &none, picture: &no_picture, drawn: &no_drawn });
         assert_eq!(d.map.len(), lines.len(), "a place for every source line");
         assert!(d.map.windows(2).all(|w| w[0] <= w[1]), "the map never goes back: {:?}", d.map);
         assert!(d.map.iter().all(|&l| l <= d.lines.len()));
@@ -1300,14 +1330,35 @@ mod tests {
     fn mermaid_drawn_as_text_or_shown() {
         let src: Vec<String> = "```mermaid\ngraph TD\nA-->B\n```".lines().map(String::from).collect();
         let none = |_: &str| None;
-        let d = format(&src, &Ctx { width: 40, tabstop: 8, dir: None, diagram: &none, picture: &no_picture });
+        let d = format(&src, &Ctx { width: 40, tabstop: 8, dir: None, diagram: &none, picture: &no_picture, drawn: &no_drawn });
         assert_eq!(d.lines[1].trim_end(), "  graph TD");
         let drawn = |s: &str| (s == "graph TD\nA-->B").then(|| vec!["┌─┐".to_string(), "│A│".into(), "└─┘".into()]);
-        let d = format(&src, &Ctx { width: 40, tabstop: 8, dir: None, diagram: &drawn, picture: &no_picture });
+        let d = format(&src, &Ctx { width: 40, tabstop: 8, dir: None, diagram: &drawn, picture: &no_picture, drawn: &no_drawn });
         assert_eq!(d.lines.iter().map(|l| l.trim_end()).collect::<Vec<_>>(), ["  mermaid", "  ┌─┐", "  │A│", "  └─┘"]);
         assert_eq!(d.map, [0, 1, 2, 4]);
         #[cfg(feature = "diagram")]
-        assert_eq!(d.targets[1], (1, Target::Diagram("graph TD\nA-->B".into())));
+        assert_eq!(d.targets[1], (1, Target::Diagram("graph TD\nA-->B\n".into())));
+    }
+
+    /// A Mermaid block drawn before (#36): its picture under the label, in
+    /// place of the text drawing, when pictures are drawn; `<CR>` on any of
+    /// its lines draws it as `:Diagram` does.
+    #[test]
+    fn mermaid_picture() {
+        let src: Vec<String> = "```mermaid\ngraph TD\nA-->B\n```\nafter".lines().map(String::from).collect();
+        let text = |_: &str| Some(vec!["┌─┐".to_string()]);
+        let png = |p: &Path| (p == Path::new("/c/d.png")).then_some((6, 3));
+        let drawn = |s: &str| (s == "graph TD\nA-->B\n").then(|| PathBuf::from("/c/d.png"));
+        let d = format(&src, &Ctx { width: 40, tabstop: 8, dir: None, diagram: &text, picture: &png, drawn: &drawn });
+        assert_eq!(d.lines.iter().map(|l| l.trim_end()).collect::<Vec<_>>(), ["  mermaid", "", "", "", "after"]);
+        assert_eq!(d.pictures, [(1, PathBuf::from("/c/d.png"), 6, 3)]);
+        assert_eq!(d.lines[d.map[4]], "after");
+        #[cfg(feature = "diagram")]
+        assert!((0..4).all(|l| d.targets.contains(&(l, Target::Diagram("graph TD\nA-->B\n".into())))));
+        // Pictures not drawn: the text drawing.
+        let d = format(&src, &Ctx { width: 40, tabstop: 8, dir: None, diagram: &text, picture: &no_picture, drawn: &drawn });
+        assert_eq!(d.lines[1].trim_end(), "  ┌─┐");
+        assert!(d.pictures.is_empty());
     }
 
     fn tmp(name: &str) -> PathBuf {
@@ -1383,7 +1434,7 @@ mod tests {
         let lines: Vec<String> = src.lines().map(String::from).collect();
         let none = |_: &str| None;
         let png = |p: &Path| (p.extension().is_some_and(|e| e == "png")).then_some((4, 2));
-        let d = format(&lines, &Ctx { width: 20, tabstop: 8, dir: Some(&dir), diagram: &none, picture: &png });
+        let d = format(&lines, &Ctx { width: 20, tabstop: 8, dir: Some(&dir), diagram: &none, picture: &png, drawn: &no_drawn });
         let i = d.lines.iter().position(|l| l.starts_with("image: a.png")).unwrap();
         assert_eq!(d.lines[i + 1..i + 3], ["", ""]);
         assert_eq!(d.pictures, [(i + 1, dir.join("a.png"), 4, 2)]);
@@ -1529,7 +1580,7 @@ mod tests {
         let lines: Vec<String> = src.lines().map(String::from).collect();
         let none = |_: &str| None;
         let t = std::time::Instant::now();
-        let d = format(&lines, &Ctx { width: 60, tabstop: 8, dir: None, diagram: &none, picture: &no_picture });
+        let d = format(&lines, &Ctx { width: 60, tabstop: 8, dir: None, diagram: &none, picture: &no_picture, drawn: &no_drawn });
         eprintln!("preview of 10,000 lines: {each:?} per key, of which formatting {:?}", t.elapsed());
         assert_eq!(d.map.len(), 10_000);
         assert!(each < std::time::Duration::from_secs(1), "{each:?}");

@@ -1,13 +1,16 @@
 //! Mermaid diagrams (#36). `:Diagram` draws the Mermaid source of the
 //! buffer (file type `mermaid`) or of the ```` ```mermaid ```` block under
 //! the cursor to an image with 'diagramprg', on a thread of its own (made
-//! the first time), and opens the image with 'openprg'
-//! (`builtin::open_external`). The images are kept in the cache directory
-//! under a name made from the program and the source (for a file, its
-//! path): a diagram drawn before opens at once, and a file drawn again when
-//! it is written goes to the same image, so a viewer that reloads follows.
-//! 'diagramtext' draws a diagram as text, for the Markdown preview
-//! (`Editor::diagram_text`).
+//! the first time), and opens the image: in a window of kiri when the
+//! terminal draws pictures (Ghostty, `builtin::picture`), else with
+//! 'openprg' (`builtin::open_external`). The images are kept in the cache
+//! directory under a name made from the program and the source (for a file,
+//! its path): a diagram drawn before opens at once, and a file drawn again
+//! when it is written goes to the same image, so a viewer that reloads (and
+//! the picture in kiri) follows. The Markdown preview shows a block drawn
+//! before as a picture (`Editor::diagram_png`), and writing a Markdown file
+//! that has a preview draws its blocks not drawn yet. 'diagramtext' draws
+//! a diagram as text, for the preview (`Editor::diagram_text`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -67,6 +70,9 @@ pub struct Diagrams {
     pending: RefCell<HashSet<u64>>,
     done: Arc<AtomicU64>,
     seen: Cell<u64>,
+    /// The images drawn in this session (the preview is made again when
+    /// that changes; `Diagrams::gen`).
+    images: u64,
     /// The cache directory, when not the usual one (tests).
     pub dir: Option<PathBuf>,
 }
@@ -76,6 +82,12 @@ impl Diagrams {
     /// compares to know a mermaid block's drawing came.
     pub fn text_gen(&self) -> u64 {
         self.done.load(Ordering::Relaxed)
+    }
+
+    /// How many drawings (text or images) have finished: what the preview
+    /// compares to know a mermaid block's drawing came.
+    pub fn gen(&self) -> u64 {
+        self.text_gen() + self.images
     }
 
     fn cache(&self) -> PathBuf {
@@ -174,9 +186,11 @@ fn start(wake: Option<crate::editor::Waker>) -> (Sender<Job>, Receiver<Done>) {
     (jobs, done)
 }
 
-/// The lines of the ```` ```mermaid ```` block that line `at` is in (its
-/// fences too), without the fences.
-pub fn block_at(lines: &[String], at: usize) -> Option<Vec<String>> {
+/// The fenced blocks of `lines`: the line of the opening fence, the line of
+/// the closing one (the body is between them), and whether it is a
+/// ```` ```mermaid ```` block. A block not closed runs to the end.
+fn fences(lines: &[String]) -> Vec<(usize, usize, bool)> {
+    let mut v = Vec::new();
     // (first line, fence character, fence length, is mermaid)
     let mut open: Option<(usize, char, usize, bool)> = None;
     for (i, l) in lines.iter().enumerate() {
@@ -185,23 +199,38 @@ pub fn block_at(lines: &[String], at: usize) -> Option<Vec<String>> {
         let run = fence.map_or(0, |c| t.chars().take_while(|&x| x == c).count());
         match open {
             None if run >= 3 => {
-                if i > at {
-                    return None;
-                }
                 let info = t[run..].trim();
                 open = Some((i, fence.unwrap(), run, info.split_whitespace().next() == Some("mermaid")));
             }
             Some((start, c, n, mermaid)) if fence == Some(c) && run >= n && t[run..].trim().is_empty() => {
-                if at <= i {
-                    return mermaid.then(|| lines[start + 1..i].to_vec());
-                }
+                v.push((start, i, mermaid));
                 open = None;
             }
             _ => {}
         }
     }
-    // A block not closed runs to the end.
-    open.filter(|o| o.3).map(|(start, ..)| lines[start + 1..].to_vec())
+    if let Some((start, _, _, mermaid)) = open {
+        v.push((start, lines.len(), mermaid));
+    }
+    v
+}
+
+/// The lines of the ```` ```mermaid ```` block that line `at` is in (its
+/// fences too), without the fences.
+pub fn block_at(lines: &[String], at: usize) -> Option<Vec<String>> {
+    let &(start, end, mermaid) = fences(lines).iter().find(|f| f.0 <= at && at <= f.1)?;
+    mermaid.then(|| lines[start + 1..end].to_vec())
+}
+
+/// The bodies of the ```` ```mermaid ```` blocks of `lines`.
+fn blocks(lines: &[String]) -> Vec<Vec<String>> {
+    fences(lines).into_iter().filter(|f| f.2).map(|(start, end, _)| lines[start + 1..end].to_vec()).collect()
+}
+
+/// The source of a block, as it is drawn: each line with its newline (the
+/// Markdown preview makes it the same way, to find the same image).
+pub fn source<S: AsRef<str>>(lines: &[S]) -> String {
+    lines.iter().map(|l| format!("{}\n", l.as_ref())).collect()
 }
 
 impl Editor {
@@ -221,8 +250,47 @@ impl Editor {
         }
         let lines: Vec<String> = (0..b.text.len_lines()).map(|i| b.line_string(i)).collect();
         let Some(block) = block_at(&lines, b.cursor.line) else { return Err("no Mermaid diagram here (a .mmd file, or a ```mermaid block)".into()) };
-        let src: String = block.iter().map(|l| format!("{l}\n")).collect();
-        self.draw_diagram(src, None, true)
+        self.draw_diagram(source(&block), None, true)
+    }
+
+    /// The files of a drawing of `src` (of `file`, when it is one): the
+    /// source given to 'diagramprg', the image, and the stamp written once
+    /// it is drawn.
+    fn diagram_files(&self, src: &str, file: Option<&Path>) -> (PathBuf, PathBuf, PathBuf) {
+        let k = key(&self.set.diagramprg, &file.map_or_else(|| src.to_string(), |f| f.display().to_string()));
+        let dir = self.diagrams.cache();
+        let at = |ext: &str| dir.join(format!("{k:016x}.{ext}"));
+        (at("mmd"), at("png"), at("drawn"))
+    }
+
+    /// The image a block's `src` was drawn to, when it is there and was
+    /// drawn from this source: what the Markdown preview shows as a picture.
+    pub fn diagram_png(&self, src: &str) -> Option<PathBuf> {
+        let (_, img, stamp) = self.diagram_files(src, None);
+        (img.is_file() && fs::read_to_string(&stamp).is_ok_and(|s| s == src)).then_some(img)
+    }
+
+    /// Open image `img`: when the terminal draws pictures, in a window of
+    /// kiri (split on the right, the cursor staying where it is; nothing
+    /// when a window shows it already), else with 'openprg'.
+    fn diagram_open(&mut self, img: &Path) -> Result<(), String> {
+        #[cfg(feature = "image")]
+        if crate::builtin::picture::enabled(self) {
+            let i = self.open_background(img)?;
+            if self.bufs[i].image.is_some() {
+                let ids: Vec<usize> = self.wins.iter().map(|w| w.id).collect();
+                if !ids.into_iter().any(|w| self.win_state(w).0 == i) {
+                    let win = self.win;
+                    let spr = std::mem::replace(&mut self.set.splitright, true);
+                    let res = self.split_window(true, Some(i), None);
+                    self.set.splitright = spr;
+                    res?;
+                    self.goto_win(win);
+                }
+                return Ok(());
+            }
+        }
+        crate::builtin::open_external(&self.set.openprg, img)
     }
 
     /// Draw `src` (the source of `file`, if it is one) and, with `open`,
@@ -230,13 +298,11 @@ impl Editor {
     /// (`--embed`, tests) it waits for the drawing.
     pub fn draw_diagram(&mut self, src: String, file: Option<&Path>, open: bool) -> Result<(), String> {
         let prg = self.set.diagramprg.clone();
-        let k = key(&prg, &file.map_or_else(|| src.clone(), |f| f.display().to_string()));
-        let dir = self.diagrams.cache();
-        let at = |ext: &str| dir.join(format!("{k:016x}.{ext}"));
-        let (input, img, stamp) = (at("mmd"), at("png"), at("drawn"));
+        let (input, img, stamp) = self.diagram_files(&src, file);
+        let dir = img.parent().map(Path::to_path_buf).unwrap_or_default();
         if img.is_file() && fs::read_to_string(&stamp).is_ok_and(|s| s == src) {
             if open {
-                crate::builtin::open_external(&self.set.openprg, &img)?;
+                self.diagram_open(&img)?;
             }
             return Ok(());
         }
@@ -264,6 +330,10 @@ impl Editor {
     /// Buffer `i` was written: a Mermaid file drawn before is drawn again
     /// (with a screen only: what is automatic is for the person, #52).
     pub(crate) fn diagram_written(&mut self, i: usize) {
+        if self.has_screen && self.bufs[i].opt.filetype == "markdown" {
+            self.diagram_blocks(i);
+            return;
+        }
         let b = &self.bufs[i];
         if !self.has_screen || b.opt.filetype != "mermaid" {
             return;
@@ -273,6 +343,31 @@ impl Editor {
         if let Err(e) = self.draw_diagram(src, Some(&f), false) {
             self.msg = Some((format!("diagram: {e}"), true));
         }
+    }
+
+    /// Markdown buffer `i` was written and a preview shows it with
+    /// pictures: its Mermaid blocks not drawn yet are drawn, for the
+    /// preview to show. Not on each key: 'diagramprg' is slow.
+    fn diagram_blocks(&mut self, i: usize) {
+        #[cfg(all(feature = "image", feature = "preview"))]
+        {
+            if !crate::builtin::picture::enabled(self) || !crate::builtin::preview::shows(self, self.bufs[i].id) || !found(&self.set.diagramprg) {
+                return;
+            }
+            let b = &self.bufs[i];
+            let lines: Vec<String> = (0..b.text.len_lines()).map(|l| b.line_string(l)).collect();
+            for src in blocks(&lines).iter().map(|v| source(v)) {
+                if self.diagram_png(&src).is_some() {
+                    continue;
+                }
+                if let Err(e) = self.draw_diagram(src, None, false) {
+                    self.msg = Some((format!("diagram: {e}"), true));
+                    return;
+                }
+            }
+        }
+        #[cfg(not(all(feature = "image", feature = "preview")))]
+        let _ = (i, blocks);
     }
 
     /// Take the drawings that are done (the screen's loop calls it when
@@ -288,12 +383,21 @@ impl Editor {
     }
 
     fn diagram_done(&mut self, d: Done) {
+        self.diagrams.images += 1;
         match d.res {
-            Ok(()) if d.open => match crate::builtin::open_external(&self.set.openprg, &d.img) {
-                Ok(()) => self.info(format!("diagram: {}", d.img.display())),
-                Err(e) => self.msg = Some((e, true)),
-            },
-            Ok(()) => {}
+            Ok(()) => {
+                // An image buffer of it shows the new size.
+                #[cfg(feature = "image")]
+                for b in self.bufs.iter_mut().filter(|b| b.path.as_deref() == Some(d.img.as_path())) {
+                    crate::builtin::image::reload(b);
+                }
+                if d.open {
+                    match self.diagram_open(&d.img) {
+                        Ok(()) => self.info(format!("diagram: {}", d.img.display())),
+                        Err(e) => self.msg = Some((e, true)),
+                    }
+                }
+            }
             Err(None) => self.diagram_missing(&d.src),
             Err(Some(e)) => self.msg = Some((format!("diagram: {e}"), true)),
         }
@@ -400,6 +504,8 @@ mod tests {
         fs::write(&opener, format!("printf %s \"$1\" > {}.tmp && mv {0}.tmp {0}\n", quote(&dir.join("opened")))).unwrap();
         e.set.openprg = format!("sh {}", opener.display());
         e.set.diagramprg = "cp %i %o".into();
+        // Not drawn in the terminal running the tests (Ghostty).
+        e.set.imageprotocol = "none".into();
         e
     }
 
@@ -483,6 +589,84 @@ mod tests {
         e.feed_str("o  title x<Esc>");
         assert_eq!(e.exec_ex("Diagram"), Ok(()));
         assert_eq!(e.msg, Some(("diagram: bad".into(), true)));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An editor that draws pictures, whose 'diagramprg' draws a 2×1 PNG,
+    /// or a 4×3 one when the source has a "c".
+    #[cfg(feature = "image")]
+    fn pictures(dir: &Path) -> Editor {
+        let mut e = ed(dir);
+        e.has_screen = true;
+        e.set.imageprotocol = "kitty".into();
+        let png = |name: &str, w: u32, h: u32| {
+            let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+            b.extend(w.to_be_bytes());
+            b.extend(h.to_be_bytes());
+            b.extend([8, 6, 0, 0, 0]);
+            fs::write(dir.join(name), b).unwrap();
+        };
+        png("small.png", 2, 1);
+        png("big.png", 4, 3);
+        let draw = dir.join("draw");
+        fs::write(&draw, format!("if grep -q c \"$1\"; then cp {} \"$2\"; else cp {} \"$2\"; fi\n", quote(&dir.join("big.png")), quote(&dir.join("small.png")))).unwrap();
+        e.set.diagramprg = format!("sh {} %i %o", draw.display());
+        e
+    }
+
+    /// Where the terminal draws pictures: the image in a window of kiri on
+    /// the right, the cursor staying in the source, not 'openprg'; drawn
+    /// again on writing, its buffer tells the new size.
+    #[cfg(feature = "image")]
+    #[test]
+    fn in_kiri() {
+        let dir = tmp("kiri");
+        let mut e = pictures(&dir);
+        let src = dir.join("a.mmd");
+        fs::write(&src, "graph LR\n").unwrap();
+        e.open(&src).unwrap();
+        assert_eq!(e.exec_ex("Diagram"), Ok(()));
+        assert_eq!(e.wins.len(), 2);
+        assert_eq!(e.buf().path.as_deref(), Some(src.as_path()));
+        let size = |e: &Editor| e.bufs.iter().find_map(|b| b.image.as_ref()).and_then(|i| i.info.size);
+        assert_eq!(size(&e), Some((2, 1)));
+        let shown = |e: &Editor| e.wins.iter().filter(|w| e.bufs[e.win_state(w.id).0].image.is_some()).count();
+        assert_eq!(shown(&e), 1);
+        // Shown already: no other window.
+        assert_eq!(e.exec_ex("Diagram"), Ok(()));
+        assert_eq!(e.wins.len(), 2);
+        e.feed_str("oc --> d<Esc>");
+        e.run_ex("w");
+        assert_eq!(size(&e), Some((4, 3)));
+        let img = e.bufs.iter().find(|b| b.image.is_some()).unwrap();
+        assert!(!img.modified() && img.text.to_string().contains("4×3 pixels"), "{}", img.text);
+        assert!(!dir.join("opened").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Writing a Markdown file that a preview shows with pictures draws its
+    /// blocks not drawn yet (without opening them), and the preview shows
+    /// the picture; without a preview nothing is drawn.
+    #[cfg(all(feature = "image", feature = "preview"))]
+    #[test]
+    fn markdown_preview() {
+        let dir = tmp("preview");
+        let mut e = pictures(&dir);
+        let md = dir.join("a.md");
+        fs::write(&md, "# t\n```mermaid\ngraph LR\n```\n").unwrap();
+        e.open(&md).unwrap();
+        assert_eq!(e.buf().opt.filetype, "markdown");
+        e.run_ex("w");
+        assert_eq!(e.diagram_png("graph LR\n"), None);
+        assert_eq!(e.exec_ex("Preview"), Ok(()));
+        e.run_ex("w");
+        let png = e.diagram_png("graph LR\n").expect("drawn on writing");
+        crate::builtin::preview::refresh(&mut e);
+        let id = e.bufs.iter().find(|b| b.scratch_name.as_deref().is_some_and(|n| n.starts_with("[preview"))).unwrap().id;
+        let pictures = &crate::builtin::preview::doc(&e, id).unwrap().pictures;
+        assert_eq!(pictures.iter().map(|p| &p.1).collect::<Vec<_>>(), [&png]);
+        assert_eq!(e.wins.len(), 2);
+        assert!(!dir.join("opened").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 
