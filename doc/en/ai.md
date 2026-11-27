@@ -118,6 +118,11 @@ Several edits in one call, positions as before any of them. If one is out
 of range, does not hold its `expect`, or overlaps another, none goes in
 (`data.index` says which). One undo step.
 
+An insertion (`start` equal to `end`) overlaps a replacement only when it
+is inside it: one at the place where a replacement starts goes before the
+new text, one at the place where it ends goes after. Insertions at one
+place go in the order given.
+
 ### `rpc-undo` `rpc-redo`
 
 Take one step back (or forward) in a buffer's undo tree, as `u` (`Ctrl-R`)

@@ -1044,6 +1044,89 @@ pub fn line_changes(a: &Rope, b: &Rope, max_d: usize) -> Vec<(usize, usize, usiz
     crate::diff::diff_limited(&mid(a, n), &mid(b, m), max_d).into_iter().map(|c| (c.a0 + pre, c.a1 + pre, c.b0 + pre, c.b1 + pre)).collect()
 }
 
+/// Proofs for the Kani model checker (#156): `cargo kani --harness change`.
+/// They hold for every change `Buffer` makes (`log_moves`, `log_whole`)
+/// and every position: with no loops in `shift`, the solver takes any
+/// line and column (below a quarter of `usize`, so that adding two never
+/// overflows), not only small ones.
+#[cfg(kani)]
+mod proofs {
+    use super::{Change, Pos};
+
+    fn any_index() -> usize {
+        kani::any_where(|&x| x < usize::MAX / 4)
+    }
+
+    fn any_pos() -> Pos {
+        Pos::new(any_index(), any_index())
+    }
+
+    /// A change as `log_moves` or `log_whole` makes it: text from `start`
+    /// to `end` replaced by text that ends at `new_end`, the lines between
+    /// `start` and `end` merged, whole lines starting at `gone`.
+    fn any_change() -> Change {
+        let (start, end, new_end) = (any_pos(), any_pos(), any_pos());
+        kani::assume(start <= end && start <= new_end);
+        let whole: bool = kani::any();
+        if whole {
+            kani::assume(start.col == 0 && end.col == 0 && new_end.col == 0);
+        }
+        let gone = if !whole && kani::any() { start.line + 1 } else { start.line };
+        Change { start, end, new_end, gone, ngone: end.line - start.line, split: !whole && kani::any(), whole }
+    }
+
+    fn inside(c: &Change, p: Pos) -> bool {
+        c.start <= p && p < c.end
+    }
+
+    /// An edit inside one line moves no position and no mark (Vim's
+    /// `mark_adjust`).
+    #[kani::proof]
+    fn change_in_a_line_moves_nothing() {
+        let (c, p) = (any_change(), any_pos());
+        kani::assume(c.start.line == c.end.line && c.end.line == c.new_end.line);
+        assert_eq!(c.shift(p), p);
+        assert_eq!(c.shift_mark(p, kani::any()), Some(p));
+    }
+
+    /// Positions before the change stay where they are.
+    #[kani::proof]
+    fn change_leaves_what_is_before() {
+        let (c, p) = (any_change(), any_pos());
+        kani::assume(p < c.start);
+        assert_eq!(c.shift(p), p);
+        assert_eq!(c.shift_mark(p, kani::any()), Some(p));
+    }
+
+    /// Positions outside the text taken away keep their order, so marks,
+    /// cursors and the jump list never cross; one after the change ends up
+    /// after the new text.
+    #[kani::proof]
+    fn change_keeps_the_order() {
+        let (c, p, q) = (any_change(), any_pos(), any_pos());
+        kani::assume(p <= q && !inside(&c, p) && !inside(&c, q));
+        assert!(c.shift(p) <= c.shift(q));
+        let d = kani::any();
+        let (mp, mq) = (c.shift_mark(p, d), c.shift_mark(q, d));
+        assert!(mp.is_some() && mq.is_some() && mp <= mq);
+        let in_line = c.start.line == c.end.line && c.end.line == c.new_end.line;
+        if p >= c.end && !in_line {
+            assert!(c.shift(p) >= c.new_end);
+        }
+    }
+
+    /// A mark is deleted only when its line went, and only a lowercase
+    /// mark or `''` (`deletes`); the others always find a place.
+    #[kani::proof]
+    fn change_deletes_only_marks_on_lines_gone() {
+        let (c, p) = (any_change(), any_pos());
+        assert!(c.shift_mark(p, false).is_some());
+        if c.shift_mark(p, true).is_none() {
+            assert!(c.gone <= p.line && p.line < c.gone + c.ngone);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

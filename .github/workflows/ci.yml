@@ -49,6 +49,17 @@ jobs:
           cargo clippy --features lsp --all-targets -- -D warnings
           cargo test --features lsp
 
+  # The proofs for the Kani model checker (#156), `#[cfg(kani)]` in src/.
+  # Kani brings its own Rust (a nightly), so mise.toml is not read here.
+  kani:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: model-checking/kani-github-action@v1
+        with:
+          kani-version: "0.68.0"
+          args: --lib
+
   compat:
     runs-on: ubuntu-24.04
     steps:
