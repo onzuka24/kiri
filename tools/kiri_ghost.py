@@ -10,7 +10,7 @@ working in this directory, found as plugin/kiri_mcp.py finds it) with the
 role `ghost`: it is not counted as an agent, and kiri refuses every request
 of it that could change something. It never writes; it tells what it finds
 with `report`, a list of problems that replaces the one before and goes when
-the ghost does. kiri_view.py shows the lists at its top, and the `agents`
+the ghost does. The hub's window (hub/, #149) shows the lists at its top, and the `agents`
 answer carries them (`report` on each ghost's row).
 
 `check` (stage 1): when no buffer has changed for `--quiet` seconds (5), and
@@ -45,10 +45,10 @@ which line (#49).
 Only the standard library is used; nothing is added to kiri, and kiri is the
 same as before while no ghost runs.
 """
-import argparse, difflib, json, os, re, shlex, shutil, signal, subprocess, sys, tempfile, time
+import argparse, collections, difflib, json, os, queue, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from kiri_view import Gone, Session, find_session  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugin"))
+from kiri_mcp import connect_unix, find_session  # noqa: E402
 
 REPORT_MAX = 1000       # what kiri takes in one report
 LINE = re.compile(r"^(?P<file>[^\s:][^:]*):(?P<line>\d+):(?:(?P<col>\d+):)?\s*(?P<text>.*\S)")
@@ -86,6 +86,65 @@ directory, `line` (from 1) where it should change, `severity` (error: wrong or b
 misleading; info: worth a look), and `text`: one sentence, what is wrong and with what.{more}
 
 {diff}"""
+
+
+class Gone(Exception):
+    """kiri closed the session."""
+
+
+class Session:
+    """One connection to kiri's socket. A thread reads every line; answers
+    go to `call`, notifications wait for `next`. (It was tools/kiri_view.py's,
+    the window in the browser that the hub replaced: #149.)"""
+
+    def __init__(self, path):
+        self.sock = connect_unix(path)
+        self.w = self.sock.makefile("w", encoding="utf-8")
+        self.q = queue.Queue()
+        self.held = collections.deque()
+        self.n = 0
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        try:
+            for line in self.sock.makefile("r", encoding="utf-8"):
+                if line.strip():
+                    self.q.put(json.loads(line))
+        except (OSError, ValueError):
+            pass
+        self.q.put(None)
+
+    def call(self, method, **params):
+        self.n += 1
+        try:
+            self.w.write(json.dumps({"id": self.n, "method": method, "params": params}, ensure_ascii=False) + "\n")
+            self.w.flush()
+        except OSError:
+            raise Gone()
+        while True:
+            try:
+                msg = self.q.get(timeout=30)
+            except queue.Empty:
+                raise Gone()
+            if msg is None:
+                raise Gone()
+            if msg.get("id") == self.n:
+                if "error" in msg:
+                    raise RuntimeError(msg["error"].get("message", "error"))
+                return msg["result"]
+            self.held.append(msg)
+
+    def next(self, timeout):
+        """The next notification; None if none came within `timeout`."""
+        if self.held:
+            return self.held.popleft()
+        try:
+            msg = self.q.get(timeout=max(timeout, 0))
+        except queue.Empty:
+            return None
+        if msg is None:
+            raise Gone()
+        return msg
 
 
 def say(*args):

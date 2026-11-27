@@ -372,7 +372,7 @@ Asks the language server about a name in a file: its definition (`definition`, t
 
 A ghost is a program that lives in a session with one purpose
 (`tools/kiri_ghost.py`). It writes nothing; it tells what it finds with
-`report`. The window in the browser (`tools/kiri_view.py`) shows each
+`report`. The window in the browser (the hub, `hub/`) shows each
 ghost's list at its top.
 
 - `python3 tools/kiri_ghost.py check`: when editing has been quiet for 5

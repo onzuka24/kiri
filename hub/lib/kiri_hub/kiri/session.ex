@@ -17,7 +17,7 @@ defmodule KiriHub.Kiri.Session do
   - `{:toggled, params}`, and `{:notice, method, params}` for the others
   - `:gone` when kiri closes the connection; the process ends then
 
-  This is what `tools/kiri_view.py` does for itself. `call/3` sends any
+  This is what `tools/kiri_view.py` did for itself. `call/3` sends any
   request and waits for the answer: what may go through the hub, its
   callers decide (`KiriHub.ToolSocket`).
   """

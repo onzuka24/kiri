@@ -117,8 +117,6 @@ jobs:
           done
       - name: MCP bridge (plugin/kiri_mcp.py)
         run: python3 tools/kiri_mcp_test.py target/release/kiri
-      - name: The view in the browser (tools/kiri_view.py)
-        run: python3 tools/kiri_view_test.py target/release/kiri
       - name: The ghosts (tools/kiri_ghost.py)
         run: python3 tools/kiri_ghost_test.py target/release/kiri
       - name: The fog's pull request (plugin/kiri_fog_pr.py)

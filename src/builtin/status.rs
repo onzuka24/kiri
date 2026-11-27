@@ -26,7 +26,7 @@ use crate::render::{Frame, Terminal};
 use crate::server;
 
 /// The least time between two `fog` questions while there is a fog: kiri
-/// diffs every buffer to answer (as `tools/kiri_view.py` does).
+/// diffs every buffer to answer (as the hub's window does, hub/).
 const FOG_EVERY: Duration = Duration::from_secs(2);
 
 /// What the cell shows: the last answers of `agents` and `fog`.

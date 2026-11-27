@@ -37,8 +37,8 @@ flowchart LR
     claude["Claude Code（エージェント）"] <-->|"MCP（標準入出力）"| mcp
     hook["フック（plugin/kiri_hook.py）"] -->|"agent_state（--listen）"| hub
     claude -->|"イベントの JSON（標準入力）"| hook
-    view["ブラウザの窓（tools/kiri_view.py）"] <-->|"Unix ソケット（--listen）"| hub
-    browser["ブラウザ"] <-->|"HTTP と SSE"| view
+    kirihub["ハブ（hub/、Elixir / Phoenix）"] <-->|"Unix ソケット（--listen）"| hub
+    browser["ブラウザの窓"] <-->|"HTTP と WebSocket（LiveView）"| kirihub
     status["管理用のマス（kiri --status、builtin/status.rs）"] <-->|"Unix ソケット（--listen）"| hub
     claudeide["Claude Code（IDE として、/ide）"] <-->|"WebSocket（127.0.0.1、MCP）"| ws
     langsrv["言語サーバー（rust-analyzer など、子プロセス）"] <-->|"標準入出力（JSON-RPC、Content-Length）"| lsp
@@ -47,8 +47,8 @@ flowchart LR
 - **画面のループ**（`main.rs` の `run_tui`）: 端末のイベントを読むスレッドと、ソケットの接続ごとのスレッドが、1 本のチャネル（`mpsc`）にメッセージを送ります。ループはそれを受けて `Editor` に渡し、まとめて届いた分を処理してから 1 回描きます
 - **`--embed`**（`run_embed`）: 画面を出さず、標準入力の 1 行を `rpc::handle_line` に渡し、答えを標準出力に書きます。差分テスト（`tools/vim_compat.py`）と、MCP のブリッジの `--embed` はこちらを使います
 - **`--listen`**（`server.rs`）: `--listen` と `:Listen` は `Editor::listen` から `main` が渡した `Editor::listener` を呼び、`server::listen` が聞き始めて `KIRI_SOCKET` を入れます（#108）。`spawn_listener` が Unix ソケットで待ち、接続ごとのスレッドが要求を画面のループへ送ります。`Hub` が答え、`subscribe` した接続に変更を知らせます（`Hub::notify`。切り替えの表 #43 の状態が変わったときの `toggled` も、ここで `toggles::states` を比べて送ります）。接続ごとの今の様子（名前、最後に触ったファイル）と、Claude Code のフックが知らせる各セッションの今の状態（#104、`claude` の pid でブリッジの接続と結ぶ）も `Hub` が持ちます
-- **エディタの外側のプログラム**: MCP のブリッジ（#50）とブラウザの窓（#71）は、kiri 本体には何も足さず、`--listen` か `--embed` につなぎます。どちらも Python の標準ライブラリだけで書いてあります
-- **管理用のマス**（#103、`kiri --status`）: 同じ実行ファイルですが、`Editor` を作らず、ブラウザの窓と同じく `viewer` として `--listen` につなぎ、エージェント、霧、ゴーストの報告を文字で描きます（`status::run`。描くのは `render::Frame` と `render::Terminal`）
+- **エディタの外側のプログラム**: MCP のブリッジ（#50）とハブ（#7、`hub/`）は、kiri 本体には何も足さず、`--listen` か `--embed` につなぎます。ブリッジは Python の標準ライブラリだけで、ハブは Elixir / Phoenix で書いてあります。ブラウザの窓（#149）はハブが出します（前は `tools/kiri_view.py`。#71）
+- **管理用のマス**（#103、`kiri --status`）: 同じ実行ファイルですが、`Editor` を作らず、ハブと同じく `viewer` として `--listen` につなぎ、エージェント、霧、ゴーストの報告を文字で描きます（`status::run`。描くのは `render::Frame` と `render::Terminal`）
 - **Claude Code の IDE 連携**（#17、feature `claude`。既定のビルドには入らない）: `:ClaudeCode` で `claudews::Server` が 127.0.0.1 の WebSocket を自前で待ち受け（crate を足さない）、ロックファイルを書きます。受けたメッセージは `--listen` とは別のチャネルで届き、画面のループを `Editor::waker` で起こして、`take_background` の中の `claude::take` が MCP（JSON-RPC）として答えます。選択の知らせ（`selection_changed`）と、閉じた差分のタブページの断りは、メッセージを処理した後の `claude::after` です。MCP のブリッジとは向きが逆で、Claude Code が kiri を IDE として使います
 - **言語サーバー**（#143、feature `lsp`。既定のビルドには入らない）: `'lsp'` がオンのとき、`lsp::after`（画面のループの各メッセージの後）が画面に出たバッファのサーバーを起動し、変わったテキストをロープの複製で書くスレッドへ渡します（書くスレッドが 150ms まとめて全文を送る）。読むスレッドが受けた答えと診断は `--listen` とは別のチャネルで届き、`Editor::waker` で起こされた画面のループが `take_background` の中の `lsp::take` で受けます。画面がないとき（`--embed`、テスト）は、キーがその場で答えを待ちます
 

@@ -29,7 +29,7 @@ KIRI_TOOLS = ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute
               "kiri_search", "kiri_save", "kiri_commit", "kiri_wait_changes"]
 # Prefix rules: the command must start with this.
 COMMANDS = ["cargo build --release", "cargo test", "cargo clippy --all-targets", "python3 tools/vim_compat.py", "grep -n", "grep -rn",
-            "nvim --clean --headless", "python3 tools/kiri_mcp_test.py", "python3 tools/kiri_view_test.py", "python3 tools/nvim_rpc.py"]
+            "nvim --clean --headless", "python3 tools/kiri_mcp_test.py", "python3 tools/nvim_rpc.py"]
 # How long one agent may run (--limit), and what it may spend (--budget).
 LIMIT_S = 3600
 BUDGET_USD = 10
