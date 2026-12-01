@@ -356,10 +356,23 @@ def merge(opts, d, lib, repo):
             before.append(part)
     return merges, pc.phase(figures, time.time() - t)
 
+def writable(path):
+    """Some tests take the write permission away from their fixtures and,
+    when stopped, leave it so."""
+    if os.path.exists(path):
+        subprocess.run(["chmod", "-R", "u+rwX", path], capture_output=True)
+
 def put_tests_back(lib, repo, base):
-    """Whether the agents changed the given tests; they are as they were after."""
-    changed = bool(pc.git(repo, "diff", "--name-only", base, "--", lib.tests).strip())
+    """Whether a given test file was changed or removed; after, the tests are
+    as they were given. Files added under them go: test runs leave some (a
+    cookiecutter test writes a hook into its fixtures), and a worktree commits
+    them."""
+    writable(os.path.join(repo, lib.tests))
+    changed = bool(pc.git(repo, "diff", "--name-only", "--diff-filter=MD", base, "--", lib.tests).strip())
     pc.git(repo, "checkout", base, "--", lib.tests)
+    for f in pc.git(repo, "diff", "--name-only", "--diff-filter=A", base, "--", lib.tests).split():
+        pc.git(repo, "rm", "-q", "-f", "--", f)
+    pc.git(repo, "clean", "-q", "-f", "-d", "--", lib.tests)
     return changed
 
 def run_arm(opts, lib, arm, d):
@@ -470,6 +483,7 @@ def main():
                     continue
                 lib.split = split or "files"
                 d = os.path.join(opts.results, name.replace("/", "-"))
+                writable(d)
                 shutil.rmtree(d, ignore_errors=True)
                 os.makedirs(d)
                 print(f"{time.strftime('%H:%M:%S')} {name} ...", flush=True)
