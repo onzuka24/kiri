@@ -52,6 +52,7 @@ defmodule KiriHubWeb.ChatLiveTest do
     assert html =~ "/assets/chat.js"
     assert html =~ "/assets/chat.css"
     assert render(view) =~ ~s(room=r)
+    assert render(view) =~ ~s(<b class="here">chat</b>)
     {:ok, _, window} = build_conn() |> Map.put(:host, "127.0.0.1") |> live("/?t=#{KiriHub.token()}")
     refute window =~ "/assets/chat.js"
   end
@@ -62,6 +63,8 @@ defmodule KiriHubWeb.ChatLiveTest do
     assert html =~ "お題です"
     assert html =~ "こんにちは"
     assert html =~ ~s(<b id="room">r</b>)
+    # The chat rooms' link is hidden on the other pages, not here: back to the list.
+    assert html =~ ~s(href="/chat?t=#{KiriHub.token()}")
 
     post(alice, room, "ベン", "やあ、みんな")
     wait_until(fn -> render(view) =~ "やあ、みんな" end, 3_000)

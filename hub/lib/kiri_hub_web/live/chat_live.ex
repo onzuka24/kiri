@@ -243,7 +243,7 @@ defmodule KiriHubWeb.ChatLive do
   def render(assigns) do
     ~H"""
     <header>
-      <.nav token={@token} pick={@pick} here={if @abs, do: nil, else: :chat} />
+      <.nav token={@token} pick={@pick} here={if @abs, do: nil, else: :chat} show={[:chat]} />
       <span :if={@abs}>
         · <b id="room">{if @title != "", do: @title, else: @room}</b>
         <span :if={@state == :live and not @writable} class="idle">read only</span>

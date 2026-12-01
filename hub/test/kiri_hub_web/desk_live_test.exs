@@ -95,6 +95,8 @@ defmodule KiriHubWeb.DeskLiveTest do
   test "only the person at this machine has the desk", c do
     if c.pty do
       {:ok, key} = KiriHub.Invites.create("guest", true)
+      # The keys outlive the test: another test lists them (invites_test).
+      on_exit(fn -> KiriHub.Invites.revoke("guest") end)
       {view, _} = open(key)
       assert render(view) =~ "the desk is for the person at this machine"
       refute has_element?(view, ".panel")

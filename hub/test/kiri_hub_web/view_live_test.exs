@@ -45,7 +45,9 @@ defmodule KiriHubWeb.ViewLiveTest do
     assert html =~ "no changes"
     # The hub's pages in a row, each with the page's key (#172).
     assert html =~ ~r{<b class="here">now</b>}
-    for page <- ["/fog", "/doc", "/edit", "/chat"], do: assert(html =~ ~s(href="#{page}?t=#{KiriHub.token()}"))
+    for page <- ["/fog", "/doc", "/edit"], do: assert(html =~ ~s(href="#{page}?t=#{KiriHub.token()}"))
+    # The chat rooms' link is hidden but on their own pages.
+    refute html =~ ~s(href="/chat?)
     refute html =~ "waiting for you"
 
     edit(alice, "a.txt", 0, 0, 5, "ALPHA")

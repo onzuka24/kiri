@@ -6,6 +6,10 @@ defmodule KiriHubWeb.Nav do
   hub follows (#153). Every link
   carries the page's own key (`token`), never this machine's (#161), and
   the session the page shows (`pick`, `KiriHubWeb.Pick`).
+
+  The chat rooms (#165) are a toy for demos: their link is hidden
+  (2026-12-01), shown only on their own pages (`show`), where it leads
+  from a room back to the list. `/chat` itself stays.
   """
 
   use Phoenix.Component
@@ -15,16 +19,18 @@ defmodule KiriHubWeb.Nav do
     {:fog, "fog", "/fog"},
     {:docs, "docs", "/doc"},
     {:files, "files", "/edit"},
-    {:chat, "chat", "/chat"},
+    {:chat, "chat", "/chat", :hidden},
     {:desk, "desk", "/desk"}
   ]
 
   attr :token, :string, required: true
   attr :pick, :string, default: nil
   attr :here, :atom, default: nil
+  attr :show, :list, default: [], doc: "hidden pages to link to all the same"
 
   def nav(assigns) do
-    assigns = assign(assigns, :pages, @pages)
+    pages = for p <- @pages, tuple_size(p) == 3 or elem(p, 0) in assigns.show, do: {elem(p, 0), elem(p, 1), elem(p, 2)}
+    assigns = assign(assigns, :pages, pages)
 
     ~H"""
     <nav class="pages">
