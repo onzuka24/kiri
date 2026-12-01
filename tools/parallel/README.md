@@ -100,7 +100,7 @@ What these say:
   them apart yet.
 
 So the comparison needs a task that is too big for one agent to do quickly:
-see "Next" below.
+see "Commit0-Lite" below.
 
 ## Related work
 
@@ -169,10 +169,74 @@ comparison can add:
    they are made, types into the same buffers, and can undo an agent's
    change. That is shown by a demo rather than measured.
 
-## Next
+## Commit0-Lite: work big enough to split
 
-The main measurement will use a part of **Commit0-Lite** (implement Python
-libraries against their test suites), as CAID and STORM do. A run takes one
-agent tens of minutes, the numbers sit next to published ones, it needs only
-Python to reproduce, and it is not a task we wrote ourselves. The to-do list
-here stays as the quick version.
+[`tools/commit0_compare.py`](../commit0_compare.py) runs the same four arms on
+libraries of **Commit0-Lite**, as CAID and STORM do: each library has the
+bodies of its functions replaced by `pass`, and the score is the share of the
+tests that pass on the original that pass on the result. Three libraries,
+each split among the three agents in two ways:
+
+- **by files**: each agent rebuilds some source files. The parts do not
+  overlap.
+- **by tests**: each agent makes some test files pass and may change any file
+  of the library. The parts meet in the same files, as the features of the
+  to-do list do.
+
+The agents get a repository with a single commit (the stubs: the original is
+the parent of the stubbed commit, so no history) and `./run_tests`, the only
+command they may run (pytest, on that tree's own code). After the work (and
+the merge), if a test that passes on the original fails, one more agent is
+asked to make it pass ("integrate"). The score is taken before and after it,
+so the cost of putting the parts together shows on its own.
+
+    python3 tools/commit0_compare.py --selfcheck          # builds ~/.cache/kiri/commit0, no agents
+    python3 tools/commit0_compare.py target/release/kiri results/ --repos tinydb,marshmallow,cookiecutter
+
+### Results (2026-12-01, Sonnet, one run each)
+
+Every run ended with at least 98.6% of the tests passing. Wall time in
+seconds and cost; in brackets, conflict hunks for `worktree`, and for the
+others the score after the work when it was low:
+
+| Library (lines taken out) | one | files: worktree | kiri | shared | tests: worktree | kiri | shared |
+|---|---|---|---|---|---|---|---|
+| tinydb (~1,100) | 195 $0.62 | 111 $0.71 (0) | **108 $0.60** | 110 $0.76 | 261 $1.08 (17) | **84 $0.55** | 131 $0.93 |
+| marshmallow (~3,000) | 494 $1.73 | 283 $1.66 (0) | **163 $1.36** | 332 $2.31 | 748 $4.38 (117) | 315 $2.08 | **196 $1.75** |
+| cookiecutter (~1,700) | 515 $1.61 | 293 $1.66 (0) | **223 $1.25** | 262 $1.45 | 384 $1.77 (3) | **225 $1.46** | 646 $1.73 (0.54) |
+| all three | 1,204 $3.96 | 687 $4.03 | **494 $3.21** | 704 $4.52 | 1,393 $7.23 | **624 $4.09** | 973 $4.41 |
+
+What these say:
+
+- **At this size splitting pays.** With `kiri`, three agents took 41% of
+  one agent's time at 81% of its cost (by files), or 52% of the time at the
+  same cost (by tests).
+- **When the parts meet in the same files, worktrees pay at the merge.** By
+  tests, `worktree` took 2.2 times `kiri`'s time and 1.8 times its cost; on
+  marshmallow it hit 117 conflict hunks, spent 204 s merging, and was slower
+  and dearer than one agent.
+- **When they do not, the merge is free but the joints are not.** By files
+  there were no conflicts, but each agent built its part without the others'
+  code: right after the merge, marshmallow scored 0.74 and cookiecutter 0.89
+  (`kiri`: 0.97 to 1.0), and the integrating agent spent 81 to 106 s fixing
+  the joints. This is the split CAID uses.
+- **`kiri` was fastest and cheapest in five of the six cells**, `shared` in
+  the sixth. With one run each, and with no separation of the reasons (edits
+  refused by range rather than by file, or the tools that do several edits in
+  one call), this is a direction, not a result. Claude Code's Edit refused an
+  edit because the file had changed since it was read only 7 times in all
+  the runs; most tool errors were commands the agents were not allowed to run.
+- The slow `shared` run on cookiecutter (by tests) is one agent's doing: it
+  wrote its implementation into a script outside the repository, was not
+  allowed to run it, and stopped without applying it. The integrating agent
+  then did the work.
+- Scores reach about 1.0 everywhere (these libraries are easy for Sonnet), so
+  the arms differ only in time and cost. The papers average 16 libraries with
+  other agents and models; the numbers do not line up with theirs directly.
+
+### Next
+
+More runs of each cell, harder libraries or a weaker model (so that scores
+stay below 1 and can be set beside the papers'), and separating the reasons
+for the difference between `kiri` and `shared`. The to-do list stays as the
+quick version.
