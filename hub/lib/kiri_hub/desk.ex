@@ -102,11 +102,41 @@ defmodule KiriHub.Desk do
         s = %{socket: socket, cwd: cwd, panels: [], next: 1, z: 0}
         # The terminals start under the same supervisor as the desk: once
         # the desk has started (the supervisor waits for init).
-        if conf()[:layout] == :none, do: {:ok, s}, else: {:ok, s, {:continue, {:grid, file}}}
+        {:ok, s, {:continue, {:first, file}}}
 
       [] ->
         {:stop, :normal}
     end
+  end
+
+  # The first panels (#195): for a kiri the hub started (a person working in
+  # the browser), the Ghostty grid's seven and kiri itself in the dock; for
+  # a kiri started elsewhere (a terminal, Ghostty: its agents are there), an
+  # editor and the status, the agents added by hand. `layout` (the tests):
+  # `:none`, `:grid`, `:light`.
+  defp first(s, file) do
+    case conf()[:layout] || if(KiriHub.Projects.owned?(s.socket), do: :own, else: :light) do
+      :none -> s
+      :grid -> grid(s, file)
+      :own -> s |> grid(file) |> own_kiri()
+      :light -> light(s, file)
+    end
+  end
+
+  defp light(s, file) do
+    Enum.reduce([{"editor", [path: file], {0.0, 0.0, 0.6, 1.0}}, {"status", [], {0.6, 0.0, 0.4, 1.0}}], s, &place/2)
+  end
+
+  # kiri's own screen (its terminal, `KiriHub.Projects`'), in the dock.
+  defp own_kiri(s) do
+    k = %{id: "kiri", kind: "kiri", cell: "K", title: "K kiri", path: nil, line: nil, min: true, max: false}
+    k = Map.merge(k, %{x: 0.1, y: 0.08, w: 0.6, h: 0.7, z: s.z + 1})
+    %{s | panels: s.panels ++ [k], z: s.z + 1}
+  end
+
+  defp place({kind, opts, {x, y, w, h}}, s) do
+    {:ok, _, s} = make(s, kind, Keyword.put(opts, :at, %{x: x + 0.004, y: y + 0.006, w: w - 0.008, h: h - 0.012}))
+    s
   end
 
   # The Ghostty grid's cells (cccc/kksl), with a little room between them.
@@ -121,14 +151,11 @@ defmodule KiriHub.Desk do
       {"lookout", [], {0.75, 0.5, 0.25, 0.5}}
     ]
 
-    Enum.reduce(places, s, fn {kind, opts, {x, y, w, h}}, s ->
-      {:ok, _, s} = make(s, kind, Keyword.put(opts, :at, %{x: x + 0.004, y: y + 0.006, w: w - 0.008, h: h - 0.012}))
-      s
-    end)
+    Enum.reduce(places, s, &place/2)
   end
 
   @impl true
-  def handle_continue({:grid, file}, s), do: {:noreply, grid(s, file)}
+  def handle_continue({:first, file}, s), do: {:noreply, tell(first(s, file))}
 
   @impl true
   def handle_call(:panels, _, s), do: {:reply, s.panels, s}
@@ -144,6 +171,9 @@ defmodule KiriHub.Desk do
     case find(s, id) do
       nil ->
         {:reply, {:error, "no such panel"}, s}
+
+      %{kind: "kiri"} ->
+        {:reply, {:error, "kiri itself: quit it with :q in its panel, or close the project"}, s}
 
       p ->
         if term?(p), do: Term.stop(s.socket, id)
@@ -216,7 +246,8 @@ defmodule KiriHub.Desk do
     :ok
   end
 
-  defp term?(p), do: p.kind not in ["editor", "status"]
+  # The panels whose terminals are the desk's (kiri's own is the project's).
+  defp term?(p), do: p.kind not in ["editor", "status", "kiri"]
 
   defp update(s, id, fun, more \\ []) do
     case find(s, id) do
@@ -261,7 +292,9 @@ defmodule KiriHub.Desk do
         _ ->
           {cell, title, line} = line(s, kind, n, opts)
 
-          case Term.start(socket: s.socket, id: id, argv: [shell(), "-l"], cwd: s.cwd, env: env(s), type: line) do
+          term = [socket: s.socket, id: id, argv: [shell(), "-l"], cwd: s.cwd, env: Term.env(s.socket), type: line]
+
+          case Term.start(term) do
             {:ok, _} -> {:ok, %{panel | cell: cell, title: title}}
             {:error, e} -> {:error, "the terminal did not start: #{inspect(e)}"}
           end
@@ -301,14 +334,4 @@ defmodule KiriHub.Desk do
   end
 
   defp shell, do: conf()[:shell] || System.get_env("SHELL") || "/bin/sh"
-
-  # A terminal of this kiri's: its socket, and nothing of the hub's or of
-  # the terminal the hub was started in (a kiri started here must not think
-  # it is in Ghostty and split Ghostty's window).
-  defp env(s) do
-    [{"KIRI_SOCKET", s.socket}, {"TERM", "xterm-256color"}, {"COLORTERM", "truecolor"}, {"TERM_PROGRAM", "kiri-hub"}] ++
-      for k <- ~w(KIRI_HUB_SOCKET KIRI_HUB_PORT KIRI_HUB_ONCE KIRI_HUB_DIR KIRI_CELL KIRI_ROLE KIRI_AGENT
-                  TERM_PROGRAM_VERSION GHOSTTY_RESOURCES_DIR GHOSTTY_BIN_DIR TERM_SESSION_ID MIX_ENV),
-          do: {k, false}
-  end
 end

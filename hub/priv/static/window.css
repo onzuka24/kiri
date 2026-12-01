@@ -136,6 +136,11 @@ button.switch:disabled { cursor: default; opacity: .5; }
 .efiles ul { list-style: none; padding: 0; margin: 6px 0; }
 .efiles input { font: inherit; color: #c8ccd4; background: #15181d; border: 1px solid #2c313a; padding: 1px 4px; width: 90%; }
 .dock { flex: none; padding: 3px 12px; background: #1d2128; border-top: 1px solid #2c313a; min-height: 1.6em; }
+/* The projects of the hub of every kiri (#195), on /all. */
+#projects { padding: 8px 12px; border-bottom: 1px solid #2c313a; }
+#projects > div { margin-top: 4px; }
+#projects input { font: inherit; color: #c8ccd4; background: #15181d; border: 1px solid #2c313a; padding: 1px 4px; }
+.shead button.switch { margin-left: 6px; }
 .panel.lit { box-shadow: 0 0 0 2px #e5c07b, 0 4px 16px rgba(0, 0, 0, .45); transition: box-shadow .2s; }
 /* The status panel: the top page in the panel; names bring their panels up. */
 .vpanel { height: 100%; overflow: auto; }

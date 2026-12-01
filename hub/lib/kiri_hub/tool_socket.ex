@@ -15,7 +15,15 @@ defmodule KiriHub.ToolSocket do
     (the pages' `?s=`), `cwd` and `started` (#153)
   - `url`: the window's URL with the key of the person at this machine,
     the port, and the session followed now: how `kiri-hub` opens
-    the window of a hub already running (#182; the key is written nowhere)
+    the window of a hub already running (#182; the key is written nowhere).
+    `page` `/all` gives the page of every kiri instead (#195)
+  - `project` (`dir`, #195): the kiri of a directory, started on a
+    pseudo-terminal when the hub follows none there (`KiriHub.Projects`);
+    answers its desk's URL (`url`), `socket` and `started`
+  - `desk` (`socket`): the URL of the desk of a kiri the hub follows (`:Hub`
+    in a kiri opens it there when this hub runs)
+  - `quit` (`force`): stops the hub, unless a kiri it started has unsaved
+    buffers (409, with `unsaved`); `force` stops it anyway
   - `invite` (`name`, `write`: false by default), `invites`, `revoke`
     (`name`): the keys of the people who may open the pages from another
     machine (#154, `KiriHub.Invites`). Only this machine's user reaches
@@ -177,8 +185,45 @@ defmodule KiriHub.ToolSocket.Client do
     end
   end
 
-  defp handle("url", _params, s) do
-    {%{result: %{url: KiriHub.url(), port: KiriHub.port(), socket: Watcher.current(s.watcher)}}, s}
+  defp handle("url", params, s) do
+    url = if params["page"] == "/all", do: KiriHub.page_url("/all"), else: KiriHub.url()
+    {%{result: %{url: url, port: KiriHub.port(), socket: Watcher.current(s.watcher)}}, s}
+  end
+
+  defp handle("project", %{"dir" => dir}, s) when is_binary(dir) do
+    case KiriHub.Projects.open(dir) do
+      {:ok, sock, started} -> {%{result: %{url: KiriHub.page_url("/desk", sock), socket: sock, started: started}}, s}
+      {:error, m} -> {%{error: %{code: 400, message: m}}, s}
+    end
+  end
+
+  defp handle("desk", %{"socket" => sock}, s) when is_binary(sock) do
+    real = KiriHub.Kiri.Finder.real(sock)
+
+    case Enum.find(Watcher.sessions(s.watcher), &(KiriHub.Kiri.Finder.real(&1.socket) == real)) do
+      nil -> {%{error: %{code: 404, message: "the hub does not follow the kiri at #{sock}"}}, s}
+      i -> {%{result: %{url: KiriHub.page_url("/desk", i.socket), socket: i.socket}}, s}
+    end
+  end
+
+  defp handle("quit", params, s) do
+    case params["force"] == true || KiriHub.Projects.unsaved() do
+      list when is_list(list) and list != [] ->
+        unsaved = for u <- list, f <- u.files, do: Path.expand(f, u.dir)
+        message = "unsaved in the kiri the hub started: #{Enum.join(unsaved, ", ")}"
+        {%{error: %{code: 409, message: message, data: %{unsaved: unsaved}}}, s}
+
+      _ ->
+        # Once the answer has gone (the tests stop nothing).
+        stop = Application.get_env(:kiri_hub, :stop, fn -> System.stop(0) end)
+
+        spawn(fn ->
+          Process.sleep(200)
+          stop.()
+        end)
+
+        {%{result: %{}}, s}
+    end
   end
 
   defp handle("invites", _params, s), do: {%{result: %{invites: KiriHub.Invites.list()}}, s}

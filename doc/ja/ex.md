@@ -416,7 +416,7 @@ Markdown のバッファを整えて、右のウィンドウに読むだけで�
 
 ### `:Hub`
 
-この kiri のハブ（ブラウザで見る kiri のページ）の窓を開きます。ハブが動いていなければ起動します。走らせるのは 'hubprg'（kiri と一緒に入る `kiri-hub`）で、その前に kiri がソケットで聞き始めます（`:Listen`）。どの端末でも裏で走り、窓の URL をメッセージに出します。ハブはこの kiri と一緒に終わり、ログはハブのソケットの隣の `.log` に残ります（ログを Ghostty の分割で見たいときは `:GhosttyRun kiri-hub`）。ハブには Erlang と Elixir と、kiri のリポジトリの `hub/` での `mix setup` が要ります。
+この kiri のハブ（ブラウザで見る kiri のページ）の窓を開きます。ハブが動いていなければ起動します。走らせるのは 'hubprg'（kiri と一緒に入る `kiri-hub`）で、その前に kiri がソケットで聞き始めます（`:Listen`）。大元のハブ（kiri の外で起動した `kiri-hub`）が動いていれば、そこにあるこの kiri の机を開きます。どの端末でも裏で走り、窓の URL をメッセージに出します。ハブはこの kiri と一緒に終わり、ログはハブのソケットの隣の `.log` に残ります（ログを Ghostty の分割で見たいときは `:GhosttyRun kiri-hub`）。ハブには Erlang と Elixir と、kiri のリポジトリの `hub/` での `mix setup` が要ります。
 
 ### `:Fog` `:FogOfWar`
 

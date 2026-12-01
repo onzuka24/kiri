@@ -28,7 +28,8 @@ defmodule KiriHubWeb.DeskLiveTest do
     kiri = start_kiri(dir)
     start_supervised!({Watcher, cwd: dir, state_dir: Path.join(dir, "state/kiri"), every: 100})
     wait_until(fn -> Watcher.current() != nil end, 3_000)
-    Application.put_env(:kiri_hub, :desk, agents: "claude", shell: shown)
+    # (The grid's seven are a kiri the hub started's, #195: asked for here.)
+    Application.put_env(:kiri_hub, :desk, layout: :grid, agents: "claude", shell: shown)
 
     # (The desk and its terminals go with the kiri, at the test's end.)
     on_exit(fn -> Application.delete_env(:kiri_hub, :desk) end)

@@ -34,7 +34,9 @@ defmodule KiriHub.Term do
   @doc """
   Starts the terminal `id` of the kiri at `socket`: `argv` on a pty of
   `cols` × `rows` in `cwd` with `env` (`[{name, value or false}]`), and
-  `type` typed into it at once (a line for the shell).
+  `type` typed into it at once (a line for the shell). `once`: the terminal
+  ends with its command (a project's kiri, #195), instead of keeping its
+  last screen.
   """
   def start(opts), do: DynamicSupervisor.start_child(KiriHub.Kiri.Sessions, {__MODULE__, opts})
 
@@ -56,6 +58,18 @@ defmodule KiriHub.Term do
     GenServer.stop(via(socket, id))
   catch
     :exit, _ -> :ok
+  end
+
+  @doc """
+  The environment of a terminal of the kiri at `socket`: its socket, and
+  nothing of the hub's or of the terminal the hub was started in (a kiri
+  started here must not think it is in Ghostty and split Ghostty's window).
+  """
+  def env(socket) do
+    [{"KIRI_SOCKET", socket}, {"TERM", "xterm-256color"}, {"COLORTERM", "truecolor"}, {"TERM_PROGRAM", "kiri-hub"}] ++
+      for k <- ~w(KIRI_HUB_SOCKET KIRI_HUB_PORT KIRI_HUB_ONCE KIRI_HUB_DIR KIRI_HUB_PTY KIRI_CELL KIRI_ROLE KIRI_AGENT
+                  TERM_PROGRAM_VERSION GHOSTTY_RESOURCES_DIR GHOSTTY_BIN_DIR TERM_SESSION_ID MIX_ENV),
+          do: {k, false}
   end
 
   @doc "The `kiri-hub` that runs the terminals."
@@ -83,7 +97,8 @@ defmodule KiriHub.Term do
       ])
 
     if opts[:type], do: Port.command(port, [0, opts[:type]])
-    {:ok, %{port: port, id: opts[:id], socket: opts[:socket], out: [], size: 0, at: 0, running: true}}
+    s = %{port: port, id: opts[:id], socket: opts[:socket], out: [], size: 0, at: 0, running: true}
+    {:ok, Map.put(s, :once, opts[:once] == true)}
   end
 
   @impl true
@@ -111,7 +126,8 @@ defmodule KiriHub.Term do
 
   def handle_info({port, {:exit_status, code}}, %{port: port} = s) do
     Phoenix.PubSub.broadcast(KiriHub.PubSub, topic(s.socket, s.id), {:term, s.id, {:exit, code}})
-    {:noreply, %{s | running: false}}
+    s = %{s | running: false}
+    if s.once, do: {:stop, :normal, s}, else: {:noreply, s}
   end
 
   def handle_info(_, s), do: {:noreply, s}

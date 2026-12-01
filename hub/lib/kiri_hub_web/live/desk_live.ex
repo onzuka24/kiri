@@ -6,7 +6,9 @@ defmodule KiriHubWeb.DeskLive do
   in the panel), an editor is the editor's page (`KiriHubWeb.EditLive` in
   the panel), the status is the hub's top page (`KiriHubWeb.ViewLive` in
   the panel: its agents bring their panels to the front, its files open in
-  an editor's panel). A panel brought to the front so lights up a moment. A panel moves by its bar and is
+  an editor's panel). A panel brought to the front so lights up a moment.
+  A kiri the hub started for the project (`KiriHub.Projects`, #195) is the
+  `K` panel, a terminal too, which is not closed here (kiri ends with `:q`). A panel moves by its bar and is
   sized by its corner (the page's hook, assets/js/desk.js), comes to the
   front when touched, hides in the dock and fills the desk; the bar above
   adds panels. Where the panels are is the desk's, so another page of the
@@ -133,6 +135,7 @@ defmodule KiriHubWeb.DeskLive do
                 {if p.max, do: "❐", else: "□"}
               </button>
               <button
+                :if={p.kind != "kiri"}
                 phx-click="close"
                 phx-value-id={p.id}
                 title="close"

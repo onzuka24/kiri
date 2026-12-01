@@ -15,6 +15,11 @@ defmodule KiriHub do
     "http://127.0.0.1:#{port()}/?t=#{key}"
   end
 
+  @doc "A page's URL with the person at this machine's key, and the session's key (`s`, #153) when given."
+  def page_url(path, session \\ nil) do
+    "http://127.0.0.1:#{port()}" <> KiriHubWeb.Pick.url(path, token(), session && KiriHub.Kiri.Watcher.key(session))
+  end
+
   @doc """
   `path` as shown on a page: relative to `cwd` (kiri's directory) when it is
   under it, else as it is. Symbolic links in either are followed, so that

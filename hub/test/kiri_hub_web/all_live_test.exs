@@ -113,4 +113,40 @@ defmodule KiriHubWeb.AllLiveTest do
     shows(gone, "no kiri session")
     refute render(gone) =~ "bob"
   end
+
+  # A project opened here (#195): its kiri started (kiri-hub's pty), its desk
+  # opened; the kiri started here has `close`; only this machine's key.
+  test "open a project: its kiri started, its desk; closed from here", %{dir: dir} do
+    if File.exists?(KiriHub.Term.program()) do
+      proj = Path.join(dir, "p2")
+      File.mkdir_p!(proj)
+      env = [{"XDG_STATE_HOME", Path.join(dir, "state")}]
+      start_supervised!({KiriHub.Projects, file: Path.join(dir, "projects.json"), args: ["--clean"], env: env})
+      Application.put_env(:kiri_hub, :desk, layout: :none)
+      on_exit(fn -> Application.delete_env(:kiri_hub, :desk) end)
+
+      view = open("/all?t=#{KiriHub.token()}")
+      assert has_element?(view, "#projects form#open")
+      view |> form("#open", %{dir: proj}) |> render_submit()
+      {desk, _flash} = assert_redirect(view, 20_000)
+      sock = Enum.find_value(Watcher.sessions(), &(Finder.real(&1.socket) =~ "hub-" && &1.socket))
+      assert desk == "/desk?t=#{KiriHub.token()}&s=#{Watcher.key(sock)}"
+
+      view = open("/all?t=#{KiriHub.token()}")
+      assert has_element?(view, ".recent button", "p2")
+      assert has_element?(view, "button[phx-click=close][phx-value-socket='#{sock}']")
+      view |> element("button[phx-click=close][phx-value-socket='#{sock}']") |> render_click()
+      wait_until(fn -> not Enum.any?(Watcher.sessions(), &(&1.socket == sock)) end, 5_000)
+
+      {:ok, guest} = KiriHub.Invites.create("guest", false)
+      on_exit(fn -> KiriHub.Invites.revoke("guest") end)
+
+      {:ok, other, _} =
+        build_conn() |> Map.put(:host, "127.0.0.1") |> put_connect_params(%{"t" => guest}) |> live("/all?t=#{guest}")
+
+      refute has_element?(other, "#projects")
+    else
+      if System.get_env("CI"), do: flunk("no kiri-hub: cargo build --release")
+    end
+  end
 end

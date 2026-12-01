@@ -53,7 +53,8 @@ defmodule KiriHub.DeskTest do
 
   test "at first, the grid's seven cells, typed as the grid types them", c do
     if c.pty do
-      panels = desk(c, agents: "claude, agy --x", shell: c.shown)
+      # (The grid's seven are a kiri the hub started's, #195: asked for here.)
+      panels = desk(c, layout: :grid, agents: "claude, agy --x", shell: c.shown)
 
       assert Enum.map(panels, &{&1.kind, &1.title}) == [
                {"agent", "1 claude"},

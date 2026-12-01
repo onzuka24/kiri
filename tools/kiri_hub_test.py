@@ -1,6 +1,9 @@
 """Tests of kiri-hub (#182, src/bin/kiri-hub.rs) with a fake `mix` and a fake
 opener: no Elixir is needed. The hub it starts is the fake one, in a
-temporary hub/ (with mix.exs and deps/) given as KIRI_HUB_HOME.
+temporary hub/ (with mix.exs and deps/) given as KIRI_HUB_HOME: a kiri's own
+hub, the hub of every kiri, a project in it (`kiri-hub DIR`, #195), `:Hub`
+opening a kiri's desk there, and Ctrl-C that keeps unsaved edits. Also
+`kiri-hub pty` (#192).
 
     cargo build --release && python3 tools/kiri_hub_test.py target/release/kiri-hub
 """
@@ -8,31 +11,58 @@ temporary hub/ (with mix.exs and deps/) given as KIRI_HUB_HOME.
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 
-# A fake `mix phx.server`: the hub's tools' socket answering `url`, writing
-# its environment and where it was started.
+# A fake `mix phx.server`: the hub's tools' socket, writing its environment
+# and where it was started. It answers `url` (`page` /all), `project` (the
+# directory's desk; written to `projects`), `desk` (a kiri it follows: a
+# socket named followed.sock) and `quit` (refused while the file `unsaved`
+# is there, unless `force`; else it ends).
 FAKE_MIX = r'''#!/usr/bin/env python3
 import json, os, socket, sys
 assert sys.argv[1:] == ["phx.server"], sys.argv
 d = os.environ["FAKE_DIR"]
 with open(os.path.join(d, "starts"), "a") as f:
-    f.write(json.dumps({k: os.environ.get(k) for k in ("KIRI_HUB_SOCKET", "KIRI_HUB_PORT", "KIRI_HUB_ONCE", "KIRI_HUB_DIR", "KIRI_HUB_PTY")} | {"cwd": os.getcwd()}) + "\n")
+    f.write(json.dumps({k: os.environ.get(k) for k in ("KIRI_HUB_SOCKET", "KIRI_HUB_PORT", "KIRI_HUB_ONCE", "KIRI_HUB_DIR", "KIRI_HUB_PTY", "KIRI_SOCKET")} | {"cwd": os.getcwd()}) + "\n")
 print("fake hub log", flush=True)
 s = socket.socket(socket.AF_UNIX)
 s.bind(os.environ["KIRI_HUB_SOCKET"])
 s.listen()
 while True:
     c, _ = s.accept()
-    if json.loads(c.makefile().readline())["method"] == "url":
-        c.sendall(b'{"id": 1, "result": {"url": "http://127.0.0.1:5555/?t=k"}}\n')
+    req = json.loads(c.makefile().readline())
+    m, p = req["method"], req.get("params") or {}
+    out, end = {"result": {}}, False
+    if m == "url":
+        out = {"result": {"url": "http://127.0.0.1:5555/all?t=k" if p.get("page") == "/all" else "http://127.0.0.1:5555/?t=k"}}
+    elif m == "project":
+        with open(os.path.join(d, "projects"), "a") as f:
+            f.write(p["dir"] + "\n")
+        out = {"result": {"url": "http://127.0.0.1:5555/desk?t=k&s=P", "started": True}}
+    elif m == "desk":
+        if p["socket"].endswith("followed.sock"):
+            out = {"result": {"url": "http://127.0.0.1:5555/desk?t=k&s=F"}}
+        else:
+            out = {"error": {"code": 404, "message": "not followed"}}
+    elif m == "quit":
+        if os.path.exists(os.path.join(d, "unsaved")) and not p.get("force"):
+            out = {"error": {"code": 409, "message": "unsaved in the kiri the hub started: /p/a.txt"}}
+        else:
+            end = True
+    c.sendall((json.dumps(out | {"id": req.get("id")}) + "\n").encode())
     c.close()
+    if end:
+        os.remove(os.environ["KIRI_HUB_SOCKET"])
+        sys.exit(0)
 '''
 
 URL = "http://127.0.0.1:5555/?t=k"
+ALL = "http://127.0.0.1:5555/all?t=k"
+DESK = "http://127.0.0.1:5555/desk?t=k&s=P"
 
 
 def fnv(s):
@@ -163,18 +193,70 @@ def main():
             r = run(t, *args, env={"KIRI_SOCKET": kiri, **extra})
             assert URL in r.stdout and not os.path.exists(os.path.join(t["dir"], "opened")), r
 
-        # Without KIRI_SOCKET, in the foreground: the default socket and
-        # port; the hub's log in this terminal, the window opened once it
-        # answers, and kiri-hub waits for the hub.
+        # Without KIRI_SOCKET, in the foreground: the hub of every kiri (the
+        # default socket and port, #153); its log in this terminal, its page
+        # of every kiri opened once it answers, and kiri-hub waits for it.
+        unsaved = os.path.join(t["dir"], "unsaved")
+        proj = os.path.join(t["dir"], "proj")
+        os.makedirs(proj)
         p = run(t, wait=False)
         try:
-            assert opened(t) == URL
+            assert opened(t) == ALL
             s = starts(t)[-1]
             assert s["KIRI_HUB_SOCKET"] == os.path.join(t["tmp"], "kiri", "hub.sock") and s["KIRI_HUB_PORT"] is None and s["KIRI_HUB_ONCE"] is None, s
             assert p.poll() is None, "kiri-hub waits for the hub in the foreground"
+
+            # A project (#195): its desk, in the hub running.
+            r = run(t, "proj")
+            assert r.returncode == 0 and DESK in r.stdout, r
+            assert opened(t) == DESK
+            assert open(os.path.join(t["dir"], "projects")).read().split() == [os.path.realpath(proj)]
+            assert len(starts(t)) == 2, "no hub started for a project"
+            r = run(t, "nowhere")
+            assert r.returncode == 1 and "not a directory" in r.stderr, r
+
+            # Under a kiri that hub follows (`:Hub`): its desk there, no hub of its own.
+            r = run(t, env={"KIRI_SOCKET": os.path.join(t["dir"], "followed.sock")})
+            assert r.returncode == 0 and "/desk?t=k&s=F" in r.stdout, r
+            assert opened(t) == "http://127.0.0.1:5555/desk?t=k&s=F"
+            assert len(starts(t)) == 2
+
+            # Ctrl-C asks the hub to quit; refused while a kiri it started has
+            # unsaved buffers (said); a second Ctrl-C stops it anyway.
+            open(unsaved, "w").close()
+            os.killpg(p.pid, signal.SIGINT)
+            time.sleep(1)
+            assert p.poll() is None, "refused: the hub runs on"
+            os.killpg(p.pid, signal.SIGINT)
+            out, err = p.communicate(timeout=10)
+            assert "unsaved in the kiri the hub started: /p/a.txt" in err and "Ctrl-C again" in err, err
+        finally:
+            if p.poll() is None:
+                os.killpg(p.pid, 15)
+                p.wait()
+
+        # Nothing unsaved: one Ctrl-C stops it.
+        os.remove(unsaved)
+        p = run(t, wait=False)
+        try:
+            assert opened(t) == ALL
+            os.killpg(p.pid, signal.SIGINT)
+            assert p.wait(timeout=10) == 0
+        finally:
+            if p.poll() is None:
+                os.killpg(p.pid, 15)
+                p.wait()
+
+        # A project with no hub running: the hub of every kiri started (not
+        # under the kiri kiri-hub runs in), then the project's desk.
+        p = run(t, "proj", wait=False, env={"KIRI_SOCKET": kiri})
+        try:
+            assert opened(t) == DESK
+            s = starts(t)[-1]
+            assert s["KIRI_HUB_SOCKET"].endswith("/hub.sock") and s["KIRI_SOCKET"] is None and s["KIRI_HUB_ONCE"] is None, s
         finally:
             os.killpg(p.pid, 15)
-            p.wait()
+            p.wait(timeout=10)
 
         # What is missing is said, and nothing started.
         other = {"KIRI_SOCKET": kiri + "2"}

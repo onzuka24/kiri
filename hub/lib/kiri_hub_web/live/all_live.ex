@@ -12,16 +12,24 @@ defmodule KiriHubWeb.AllLive do
   follows its session's events (`KiriHub.Kiri.Session`): the page asks
   kiri nothing more than the first `toggles` of a session. `kiri --status`
   stays the view of one kiri (#103).
+
+  The person at this machine (the `local` key) also opens a project here
+  (#195, `KiriHub.Projects`): a directory, typed or one of the recent ones,
+  whose kiri (the one working there, else one the hub starts) opens in its
+  desk (`/desk?s=…`); a kiri the hub started has `close` (refused while a
+  buffer of it is unsaved).
   """
 
   use KiriHubWeb, :live_view
 
   alias KiriHub.Kiri.{Session, Watcher}
+  alias KiriHub.Projects
   alias KiriHubWeb.Pick
 
   @impl true
   def mount(params, _session, socket) do
-    socket = assign(socket, token: params["t"], state: :connecting, panels: %{})
+    socket = assign(socket, token: params["t"], state: :connecting, panels: %{}, local: false, recent: [])
+    socket = assign(socket, said: nil, opening: nil)
 
     cond do
       not connected?(socket) ->
@@ -32,7 +40,10 @@ defmodule KiriHubWeb.AllLive do
 
       true ->
         Phoenix.PubSub.subscribe(KiriHub.PubSub, "kiri:sessions")
-        socket = assign(socket, token: get_connect_params(socket)["t"], state: :live)
+        t = get_connect_params(socket)["t"]
+        local = local?(t)
+        recent = if local, do: Projects.recent(), else: []
+        socket = assign(socket, token: t, state: :live, local: local, recent: recent)
         {:ok, Enum.reduce(Watcher.sessions(Pick.watcher()), socket, &add(&2, &1.socket, &1))}
     end
   end
@@ -50,7 +61,9 @@ defmodule KiriHubWeb.AllLive do
         started: info.started || 0,
         agents: snap.agents || [],
         fog: snap.fog,
-        notices: notices(session)
+        notices: notices(session),
+        # Started by the hub (#195): it may be closed here.
+        owned: Projects.owned?(sock)
       }
 
       update(socket, :panels, &Map.put(&1, sock, panel))
@@ -84,6 +97,48 @@ defmodule KiriHubWeb.AllLive do
       do: update(socket, :panels, &Map.update!(&1, sock, fn p -> Map.put(p, field, value) end)),
       else: socket
   end
+
+  # The person at this machine's key (asked again at each event).
+  defp local?(t), do: match?(%{name: "local"}, KiriHub.Invites.find(t))
+
+  # A project (#195): its kiri found or started (a few seconds), then its desk.
+  @impl true
+  def handle_event("open", %{"dir" => dir}, socket) do
+    dir = String.trim(dir)
+
+    cond do
+      not local?(socket.assigns.token) ->
+        {:noreply, assign(socket, said: "only the person at this machine opens projects")}
+
+      dir == "" or socket.assigns.opening ->
+        {:noreply, socket}
+
+      true ->
+        {:noreply, socket |> assign(opening: dir, said: nil) |> start_async(:open, fn -> Projects.open(dir) end)}
+    end
+  end
+
+  def handle_event("close", %{"socket" => sock}, socket) do
+    said =
+      if local?(socket.assigns.token) do
+        case Projects.close(sock) do
+          :ok -> nil
+          {:error, m} -> m
+        end
+      else
+        "only the person at this machine closes projects"
+      end
+
+    {:noreply, assign(socket, said: said)}
+  end
+
+  @impl true
+  def handle_async(:open, {:ok, {:ok, sock, _}}, socket) do
+    {:noreply, push_navigate(socket, to: Pick.url("/desk", socket.assigns.token, Watcher.key(sock)))}
+  end
+
+  def handle_async(:open, {:ok, {:error, m}}, socket), do: {:noreply, assign(socket, opening: nil, said: m)}
+  def handle_async(:open, {:exit, why}, socket), do: {:noreply, assign(socket, opening: nil, said: inspect(why))}
 
   @impl true
   def handle_info({:session, :up, sock}, socket) do
@@ -124,6 +179,28 @@ defmodule KiriHubWeb.AllLive do
       <span id="count" class="idle">{count(@panels)}</span>
       <div id="status">{status(@state, @panels)}</div>
     </header>
+    <div :if={@local} id="projects">
+      <form id="open" phx-submit="open">
+        open a project:
+        <input name="dir" size="48" autocomplete="off" placeholder="~/work/project" disabled={@opening != nil} />
+        <button type="submit" class="switch" disabled={@opening != nil}>open</button>
+      </form>
+      <div :if={@recent != []} class="recent">
+        recent:
+        <button
+          :for={d <- @recent}
+          type="button"
+          class="switch"
+          phx-click="open"
+          phx-value-dir={d}
+          disabled={@opening != nil}
+        >
+          {home(d)}
+        </button>
+      </div>
+      <div :if={@opening} class="idle">opening {home(@opening)}… (kiri starts there if none works there)</div>
+      <div :if={@said} id="said" class="waiting">{@said}</div>
+    </div>
     <div id="sessions">
       <section
         :for={p <- ordered(@panels)}
@@ -136,6 +213,17 @@ defmodule KiriHubWeb.AllLive do
           <a href={Pick.url("/fog", @token, p.key)}>fog</a>
           <a href={Pick.url("/edit", @token, p.key)}>files</a>
           <a href={Pick.url("/doc", @token, p.key)}>docs</a>
+          <a :if={@local} href={Pick.url("/desk", @token, p.key)}>desk</a>
+          <button
+            :if={@local and p.owned}
+            type="button"
+            class="switch"
+            phx-click="close"
+            phx-value-socket={p.socket}
+            title="quit this kiri, which the hub started (not while a buffer is unsaved)"
+          >
+            close
+          </button>
         </div>
         <div :if={waiting?(p)} class="swaiting">
           <b>waiting for you:</b>
