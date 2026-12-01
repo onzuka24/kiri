@@ -317,7 +317,7 @@
 
 ### `'hubprg'`
 
-文字列、全体、既定は `kiri-hub`。kiri だけ。`:Hub` がハブを起動して窓を開くために走らせるプログラムです（Ghostty の外では `--background` を付けます）。[ex.md](ex.md)
+文字列、全体、既定は `kiri-hub`。kiri だけ。`:Hub` がハブを起動して窓を開くために走らせるプログラムです（`--background` を付けます）。[ex.md](ex.md)
 
 ### `'imageprotocol'`
 

@@ -317,7 +317,7 @@ String, global, empty. kiri only. A command that draws a Mermaid diagram as text
 
 ### `'hubprg'`
 
-String, global, `kiri-hub`. kiri only. The program `:Hub` runs to start the hub and open its window (given `--background` outside Ghostty). [ex.md](ex.md)
+String, global, `kiri-hub`. kiri only. The program `:Hub` runs to start the hub and open its window (given `--background`). [ex.md](ex.md)
 
 ### `'imageprotocol'`
 

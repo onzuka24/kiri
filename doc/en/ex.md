@@ -416,7 +416,7 @@ Draws a `.mmd` file, or the ```` ```mermaid ```` block under the cursor in Markd
 
 ### `:Hub`
 
-Opens the window of the hub (kiri's pages in the browser) for this kiri, starting the hub if it is not running: runs 'hubprg' (`kiri-hub`, installed with kiri). kiri listens first (`:Listen`). In Ghostty it runs in a split of its own, below, with the hub's log; the split closes when the hub ends, and the hub ends with this kiri. Elsewhere it runs in the background, and the window's URL is shown as a message. The hub needs Erlang and Elixir, and `mix setup` in the `hub/` of kiri's repository.
+Opens the window of the hub (kiri's pages in the browser) for this kiri, starting the hub if it is not running: runs 'hubprg' (`kiri-hub`, installed with kiri). kiri listens first (`:Listen`). It runs in the background in any terminal, and the window's URL is shown as a message. The hub ends with this kiri; its log is kept in the `.log` next to the hub's socket (to watch it in a Ghostty split, `:GhosttyRun kiri-hub`). The hub needs Erlang and Elixir, and `mix setup` in the `hub/` of kiri's repository.
 
 ### `:Fog` `:FogOfWar`
 
