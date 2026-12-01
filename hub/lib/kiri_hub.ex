@@ -75,4 +75,11 @@ defmodule KiriHub do
 
   @doc "A local mermaid.min.js to use instead of the CDN (`KIRI_HUB_MERMAID`), or nil."
   def mermaid_file, do: Application.get_env(:kiri_hub, :mermaid)
+
+  @doc """
+  Whether a row of kiri's `agents` is a lookout's (#102): `ghost` is its role
+  from a kiri of before #188.
+  """
+  def lookout?(%{"role" => role}), do: role in ["lookout", "ghost"]
+  def lookout?(_), do: false
 end

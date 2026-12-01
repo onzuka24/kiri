@@ -51,7 +51,7 @@ defmodule KiriHubWeb.FogLiveTest do
     end
   end
 
-  test "the person's screen, the deep fog's lines, who is where, the ghosts' marks", %{kiri: k, alice: alice} do
+  test "the person's screen, the deep fog's lines, who is where, the lookouts' marks", %{kiri: k, alice: alice} do
     view = open()
     wait_until(fn -> render(view) =~ "a.txt" end, 5_000)
     assert render(view) =~ "no deep fog"
@@ -69,11 +69,14 @@ defmodule KiriHubWeb.FogLiveTest do
     assert data(view, "a.txt", "data-deep") == [4]
     assert render(view) =~ ~r/deep fog · (\d+ joined · )?for \d+s/
 
-    # alice is at a.txt; a ghost's report is a mark at its line.
+    # alice is at a.txt; a lookout's report is a mark at its line.
     assert panel(view, "a.txt") =~ ~s(class="fpwho">alice)
-    ghost = Raw.start!(k.socket)
-    {:ok, _} = Raw.call(ghost, "hello", %{name: "g", role: "ghost"})
-    {:ok, _} = Raw.call(ghost, "report", %{items: [%{path: "a.txt", line: 7, col: 1, severity: "warning", text: "x"}]})
+    lookout = Raw.start!(k.socket)
+    {:ok, _} = Raw.call(lookout, "hello", %{name: "g", role: "lookout"})
+
+    {:ok, _} =
+      Raw.call(lookout, "report", %{items: [%{path: "a.txt", line: 7, col: 1, severity: "warning", text: "x"}]})
+
     wait_until(fn -> data(view, "a.txt", "data-marks") == [[6, "warning"]] end, 3_000)
 
     # Cleared: no deep fog, no lines under it.
@@ -105,11 +108,13 @@ defmodule KiriHubWeb.FogLiveTest do
     assert FogLive.view_of(w, "a") == [[3, 13, 5, true]]
     assert FogLive.view_of(w, "c") == []
 
-    ghosts = [
-      %{"role" => "ghost", "report" => [%{"path" => "/w/a", "line" => 2, "severity" => "info"}, %{"path" => nil}]}
+    lookouts = [
+      %{"role" => "lookout", "report" => [%{"path" => "/w/a", "line" => 2, "severity" => "info"}, %{"path" => nil}]},
+      # A kiri of before #188 calls a lookout a ghost.
+      %{"role" => "ghost", "report" => [%{"path" => "/w/a", "line" => 4}]}
     ]
 
-    assert FogLive.marks_at(ghosts, "a", "/w") == [[1, "info"]]
+    assert FogLive.marks_at(lookouts, "a", "/w") == [[1, "info"], [3, "error"]]
 
     st = %{
       "window" => 2,

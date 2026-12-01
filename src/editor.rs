@@ -248,6 +248,9 @@ pub struct Editor {
     /// `builtin::diagram`).
     #[cfg(feature = "diagram")]
     pub diagrams: crate::builtin::diagram::Diagrams,
+    /// `:Hub` run in the background (#182, `builtin::hub`).
+    #[cfg(feature = "hub")]
+    pub hub: crate::builtin::hub::Hub,
     /// The pictures the terminal has (#34, `builtin::picture`).
     #[cfg(feature = "image")]
     pub pictures: crate::builtin::picture::Pictures,
@@ -414,6 +417,8 @@ impl Editor {
             preview: Default::default(),
             #[cfg(feature = "diagram")]
             diagrams: Default::default(),
+            #[cfg(feature = "hub")]
+            hub: Default::default(),
             #[cfg(feature = "image")]
             pictures: Default::default(),
             #[cfg(feature = "ghostty")]

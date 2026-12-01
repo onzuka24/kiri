@@ -117,6 +117,10 @@ pub struct Settings {
     /// input (`mermaid-ascii`), for the Markdown preview (#36). kiri only;
     /// empty: none.
     pub diagramtext: String,
+    /// The program `:Hub` runs (#182): it starts this kiri's hub, or finds
+    /// it running, and opens its window. kiri only; `kiri-hub`, which
+    /// `cargo install` puts next to kiri.
+    pub hubprg: String,
     /// How pictures are shown in the terminal (#34, `builtin::picture`):
     /// `kitty` (the Kitty graphics protocol: Ghostty, Kitty), `none`, or
     /// `auto` (kitty when the environment says Ghostty or Kitty). kiri only;
@@ -127,7 +131,8 @@ pub struct Settings {
     pub helplang: String,
     /// The cells of the Ghostty grid (#103, `builtin::grid`): rows split by
     /// `/`, `c` an agent ('gridagents', or a shell), `k` this kiri, `s` the
-    /// status, `g` the ghost. kiri only; `cccc/kksg`.
+    /// status, `l` the lookout (`g` too, its letter of before #188). kiri
+    /// only; `cccc/kksl`.
     pub ghosttygrid: String,
     /// The commands of the agents' cells of the Ghostty grid, in turn and
     /// the last again for the rest, split by `,` (#166, `builtin::grid`);
@@ -325,9 +330,10 @@ impl Default for Settings {
             openprg: if cfg!(target_os = "macos") { "open" } else { "xdg-open" }.into(),
             diagramprg: "mmdc -i %i -o %o".into(),
             diagramtext: String::new(),
+            hubprg: "kiri-hub".into(),
             imageprotocol: "auto".into(),
             helplang: helplang_default(),
-            ghosttygrid: "cccc/kksg".into(),
+            ghosttygrid: "cccc/kksl".into(),
             gridagents: "claude".into(),
             lsp: false,
             lspservers: "rust:rust-analyzer".into(),
@@ -356,7 +362,7 @@ pub const ALL: &[&str] = &[
     "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir", "timeout", "timeoutlen", "softtabstop", "smarttab", "list", "listchars", "clipboard",
     "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks", "showagents",
     "makeprg", "errorformat", "lint", "signcolumn", "termguicolors", "imeauto", "imeabc", "imecmd",
-    "autoread", "humor", "fogfocus", "fogstyle", "fogdrift", "gaslight", "brainfog", "claudelog", "explorerdotfiles", "openprg", "diagramprg", "diagramtext", "imageprotocol",
+    "autoread", "humor", "fogfocus", "fogstyle", "fogdrift", "gaslight", "brainfog", "claudelog", "explorerdotfiles", "openprg", "diagramprg", "diagramtext", "hubprg", "imageprotocol",
     "helplang", "ghosttygrid", "gridagents", "lsp", "lspservers",
 ];
 
@@ -526,6 +532,7 @@ impl Options for Settings {
             "openprg" => ("openprg", Opt::Str(&mut self.openprg)),
             "diagramprg" => ("diagramprg", Opt::Str(&mut self.diagramprg)),
             "diagramtext" => ("diagramtext", Opt::Str(&mut self.diagramtext)),
+            "hubprg" => ("hubprg", Opt::Str(&mut self.hubprg)),
             "imageprotocol" => ("imageprotocol", Opt::Str(&mut self.imageprotocol)),
             "helplang" | "hlg" => ("helplang", Opt::Str(&mut self.helplang)),
             "ghosttygrid" => ("ghosttygrid", Opt::Str(&mut self.ghosttygrid)),

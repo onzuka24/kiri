@@ -152,6 +152,8 @@ impl Editor {
         self.finder_take();
         #[cfg(feature = "diagram")]
         self.diagram_take();
+        #[cfg(feature = "hub")]
+        crate::builtin::hub::take(self);
         #[cfg(feature = "ghostty")]
         crate::builtin::ghostty::take(self);
         #[cfg(feature = "claude")]

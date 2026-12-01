@@ -4,7 +4,7 @@ defmodule KiriHubWeb.ViewLive do
   First what waits for the person (a Claude Code session asking to allow
   something, or done and waiting for a reply, #104; buffers unsaved and
   files changed outside, the notices of kiri's `:Toggles`, #43), then the
-  deep fog, the agents connected now, what each ghost reports, and the
+  deep fog, the agents connected now, what each lookout reports, and the
   files changed since they were last saved (each diff closed until opened;
   its lines open the editor there, #160). The fog map is the fog's page
   (`KiriHubWeb.FogLive`, #173) and the diagrams the documents' page
@@ -292,9 +292,9 @@ defmodule KiriHubWeb.ViewLive do
         </span>
         <span :if={viewers(@agents) > 0} class="idle">{plural(viewers(@agents), "viewer")}</span>
       </div>
-      <div id="ghosts">
-        <div :for={g <- Enum.filter(@agents, &(&1["role"] == "ghost"))}>
-          <b>ghost {g["name"] || "#" <> to_string(g["connection"])}: </b><span class="idle">{found(g["report"])}</span>
+      <div id="lookouts">
+        <div :for={g <- Enum.filter(@agents, &KiriHub.lookout?/1)}>
+          <b>lookout {g["name"] || "#" <> to_string(g["connection"])}: </b><span class="idle">{found(g["report"])}</span>
           <div :for={it <- g["report"] || []} class={it["severity"]}>{at(it)}{it["severity"]}: {it["text"]}</div>
         </div>
       </div>

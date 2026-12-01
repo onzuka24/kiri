@@ -9,11 +9,11 @@ header b { color: #e6e9ef; }
 #agents > .agent { padding-left: 1em; }
 .idle { color: #6b7280; }
 .waiting { color: #15181d; background: #e5c07b; padding: 0 4px; border-radius: 3px; }
-#ghosts div { margin-top: 2px; }
-#ghosts div div { margin: 0 0 0 2em; white-space: pre-wrap; }
-#ghosts .error { color: #e07b7b; }
-#ghosts .warning { color: #d9b45f; }
-#ghosts .info { color: #6cb6d9; }
+#lookouts div { margin-top: 2px; }
+#lookouts div div { margin: 0 0 0 2em; white-space: pre-wrap; }
+#lookouts .error { color: #e07b7b; }
+#lookouts .warning { color: #d9b45f; }
+#lookouts .info { color: #6cb6d9; }
 #status { color: #e5c07b; }
 #status:empty { display: none; }
 h2 { font-size: 13px; color: #8a93a6; margin: 16px 12px 6px; text-transform: uppercase; letter-spacing: .08em; }

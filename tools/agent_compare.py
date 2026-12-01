@@ -2,6 +2,7 @@
 """Compare how fast AI agents edit with and without kiri.
 
 usage: python3 tools/agent_compare.py target/release/kiri <results dir> [--only NAME] [--reps N] [--model M]
+       [--local MODEL [--base-url URL]]
 
 Runs real Claude Code agents (`claude -p`), so it costs money: 60 runs
 (one to three agents each) by default. Results are appended to
@@ -50,11 +51,19 @@ function they fix goes into the FIXED list at the end of the file.
 The tests read the file on disk: with kiri, edits count once saved. With
 three agents, one agent's half-done work can break another's test run.
 
+With `--local` (#74), Claude Code runs on a model of Ollama on this machine
+(its Anthropic-compatible API at `--base-url`): nothing is paid, and the
+cost recorded is Claude Code's guess. The tool search is off, so the
+model sees the tools at once (small models got lost behind it). Ollama's
+context must hold Claude Code's system prompt (`OLLAMA_CONTEXT_LENGTH`):
+the input tokens of a run say how much it took. Run the one-agent runs
+(`--only single/`, `--only debug/one-`): there is one GPU.
+
 Each run is checked by a test the agents do not see. What is recorded: wall
 time, turns, cost, tokens, tool calls and failed tool calls (for kiri, the
 conflicts the bridge reports), and whether the result is right.
 """
-import argparse, json, os, pty, select, shutil, subprocess, sys, textwrap, threading, time
+import argparse, json, os, pty, select, shutil, signal, subprocess, sys, tempfile, textwrap, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BRIDGE = os.path.join(os.path.dirname(HERE), "plugin", "kiri_mcp.py")
@@ -62,6 +71,10 @@ KIRI_TOOLS = ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute
 # In deep fog the agents only edit: committing and the fog are the caller's.
 FOG_TOOLS = [t for t in KIRI_TOOLS if t not in ("kiri_commit", "kiri_fog")]
 DONE = "The task is done when the file on disk holds the change. Do not run anything. Reply with one short sentence when you are done."
+# `--local` (#74): what Claude Code is given to run on Ollama, and how long
+# an agent may take.
+LOCAL_ENV = {}
+AGENT_TIMEOUT = 1500
 
 # ---- the tasks ---------------------------------------------------------
 
@@ -660,23 +673,61 @@ def toolkit_prompt(groups, others, commit):
 
 # ---- running agents ----------------------------------------------------
 
-def run_agent(prompt, cwd, tools, out, model, mcp=None, commands=()):
+def run_agent(prompt, cwd, tools, out, model, mcp=None, commands=(), extra=()):
     """One `claude -p`. `tools`: "standard" or "kiri". `commands`: shell
-    commands the agent may run (exactly these). Returns its figures."""
+    commands the agent may run (exactly these). `extra`: more of Claude
+    Code's tools it may use (Glob, Grep). Returns its figures."""
+    # On Ollama nothing is paid: Claude Code's guess of the cost would stop it.
     cmd = ["claude", "-p", prompt, "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence",
-           "--strict-mcp-config", "--setting-sources", "", "--max-budget-usd", "3"]
+           "--strict-mcp-config", "--setting-sources", "", "--max-budget-usd", "1000" if LOCAL_ENV else "3"]
     shell = [f"Bash({c})" for c in commands]
     if tools == "standard":
-        cmd += ["--tools", "Read,Edit,Write" + (",Bash" if shell else ""), "--allowedTools", ",".join(["Read", "Edit", "Write", *shell]), "--permission-mode", "acceptEdits"]
+        cmd += ["--tools", ",".join(["Read", "Edit", "Write", *extra, *(["Bash"] if shell else [])]),
+                "--allowedTools", ",".join(["Read", "Edit", "Write", *extra, *shell]), "--permission-mode", "acceptEdits"]
     else:
-        cmd += ["--tools", "Bash" if shell else "", "--mcp-config", mcp, "--allowedTools", ",".join([*(f"mcp__kiri__{t}" for t in KIRI_TOOLS), *shell])]
+        cmd += ["--tools", ",".join([*extra, *(["Bash"] if shell else [])]), "--mcp-config", mcp,
+                "--allowedTools", ",".join([*(f"mcp__kiri__{t}" for t in KIRI_TOOLS), *extra, *shell])]
     t = time.time()
     # No bytecode files: two writes of the same size in the same second
     # would let Python run a stale one.
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
-    with open(out, "w") as f:
-        p = subprocess.run(cmd, cwd=cwd, stdout=f, stderr=subprocess.PIPE, text=True, timeout=1500, env=env)
-    wall = time.time() - t
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **LOCAL_ENV}
+    answered, stderr = None, ""
+    with open(out, "w") as f, tempfile.TemporaryFile("w+") as err:
+        # Its own process group, to stop whatever it started too.
+        p = subprocess.Popen(cmd, cwd=cwd, stdout=f, stderr=err, text=True, env=env, start_new_session=True)
+        seen = 0
+        while p.poll() is None:
+            time.sleep(0.5)
+            now = time.time()
+            if answered is None:
+                with open(out) as r:
+                    r.seek(seen)
+                    for line in iter(r.readline, ""):
+                        if not line.endswith("\n"):
+                            break
+                        seen += len(line.encode())
+                        try:
+                            if json.loads(line).get("type") == "result":
+                                answered = now
+                        except ValueError:
+                            pass
+            # Once it has answered, it is done: a `claude` that has not ended
+            # 15 s later is waiting on something it started (once, 15 minutes).
+            late = answered is not None and now - answered > 15
+            if late or now - t > AGENT_TIMEOUT:
+                if not late:
+                    stderr = f"no end in {AGENT_TIMEOUT}s"
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                p.wait()
+                break
+        err.seek(0)
+        stderr = stderr or err.read()
+    returncode = -9 if stderr.startswith("no end") else 0 if answered is not None else p.returncode
+    p = subprocess.CompletedProcess(cmd, returncode, stderr=stderr)
+    wall = (answered or time.time()) - t
     calls, errors, result = {}, 0, {}
     for line in open(out):
         try:
@@ -712,15 +763,17 @@ def mcp_config(d, name, args):
     return path
 
 class Session:
-    """A kiri with a screen (in a PTY) that agents join over a socket."""
-    def __init__(self, kiri, d, file):
+    """A kiri with a screen (in a PTY) that agents join over a socket:
+    `sock`, relative to `d` or absolute (kiri does not start when the full
+    path of the socket is longer than 100 bytes)."""
+    def __init__(self, kiri, d, file, sock="k.sock"):
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(d); os.environ["TERM"] = "xterm"
-            os.execv(kiri, [kiri, "--clean", "--listen", "k.sock", file])
+            os.execv(kiri, [kiri, "--clean", "--listen", sock, file])
         threading.Thread(target=self._drain, daemon=True).start()
         for _ in range(100):
-            if os.path.exists(os.path.join(d, "k.sock")):
+            if os.path.exists(os.path.join(d, sock)):
                 return
             time.sleep(0.05)
         raise RuntimeError("kiri did not open its socket")
@@ -742,14 +795,15 @@ class Session:
             time.sleep(0.05)
         os.kill(self.pid, 9); os.waitpid(self.pid, 0)
 
-def rpc(d, method, **params):
+def rpc(d, method, sock="k.sock", **params):
     """One call to the RPC of the session in `d` (for the deep fog arm)."""
     import socket
     s = socket.socket(socket.AF_UNIX)
     here = os.getcwd()
-    os.chdir(d)   # a socket path is short only when relative
+    path = os.path.join(d, sock)
+    os.chdir(os.path.dirname(path))   # a socket path is short only when relative
     try:
-        s.connect("k.sock")
+        s.connect(os.path.basename(path))
     finally:
         os.chdir(here)
     f = s.makefile("rw", encoding="utf-8")
@@ -1044,7 +1098,20 @@ def main():
     ap.add_argument("--model", default="sonnet")
     ap.add_argument("--only", help="run only the runs whose name contains this (e.g. single/small, multi/three-kiri)")
     ap.add_argument("--selfcheck", action="store_true", help="check the tasks and their hidden tests with solutions written here (no agents, no cost)")
+    ap.add_argument("--local", metavar="MODEL", help="run Claude Code on this model of Ollama on this machine (#74)")
+    ap.add_argument("--base-url", default="http://localhost:11434", help="--local: Ollama's address")
+    ap.add_argument("--timeout", type=float, default=1500, help="seconds an agent may take")
     opts = ap.parse_args()
+    global AGENT_TIMEOUT
+    AGENT_TIMEOUT = opts.timeout
+    if opts.local:
+        opts.model = opts.local
+        LOCAL_ENV.update({
+            "ANTHROPIC_BASE_URL": opts.base_url, "ANTHROPIC_AUTH_TOKEN": "ollama", "ANTHROPIC_API_KEY": "",
+            "ANTHROPIC_MODEL": opts.local, "ANTHROPIC_DEFAULT_HAIKU_MODEL": opts.local,
+            "ANTHROPIC_DEFAULT_SONNET_MODEL": opts.local, "ANTHROPIC_DEFAULT_OPUS_MODEL": opts.local,
+            "ENABLE_TOOL_SEARCH": "false", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        })
     if opts.selfcheck:
         return selfcheck(opts.results)
     opts.kiri = os.path.abspath(shutil.which(opts.kiri) or opts.kiri)

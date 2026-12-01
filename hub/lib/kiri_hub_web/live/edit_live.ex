@@ -360,7 +360,7 @@ defmodule KiriHubWeb.EditLive do
   end
 
   # The agents and people whose last file is this one (#160): not viewers
-  # nor ghosts, and not this page's own connection.
+  # nor lookouts, and not this page's own connection.
   defp here(%{assigns: %{abs: abs, agents: agents, cwd: cwd, me: me}} = socket) when is_binary(abs) do
     here =
       for a <- agents,

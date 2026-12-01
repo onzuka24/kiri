@@ -12,11 +12,14 @@ name: Release
 # `cargo install --path .`, README).
 #
 # A pull request that changes this file runs everything too (no release is
-# made then): workflow_dispatch works only once the file is on main.
+# made then): workflow_dispatch works only once the file is on main. Not while
+# the pull request is a draft, as in ci.yml: the called workflows skip their
+# jobs themselves (they see this pull request's event), and kani has its `if`.
 on:
   push:
     tags: ["v*"]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: [.github/workflows/release.yml]
   workflow_dispatch:
 
@@ -37,6 +40,7 @@ jobs:
   # (a nightly), so mise.toml is not read here. The version is the one in
   # CLAUDE.md, step 8.
   kani:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

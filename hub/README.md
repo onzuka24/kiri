@@ -22,20 +22,13 @@ kiri には `viewer` として 1 本だけつなぐので、エージェント�
 
 ### kiri の中から起動する（#182）
 
-`bin/kiri-hub` が、ハブを起動して（もう動いていればそのまま）ブラウザで窓を開きます。URL を写す必要はありません。PATH に置くと（`ln -s "$PWD/bin/kiri-hub" ~/.local/bin/`）、kiri から次のように呼べます。
-
-```vim
-" Ghostty: ハブのログを分割に出す。kiri を終えると分割ごと止まる
-nnoremap <leader>H :GhosttyRun kiri-hub<CR>
-" ターミナル.app: 裏で起動し、ログはファイルに書く
-nnoremap <leader>H :!kiri-hub --background<CR>
-```
+`kiri-hub` が、ハブを起動して（もう動いていればそのまま）ブラウザで窓を開きます。URL を写す必要はありません。`kiri-hub` は kiri と一緒に `cargo install --path . --locked` で入り（Rust の小さなバイナリ。`src/bin/kiri-hub.rs`）、ビルドしたリポジトリのこの `hub/` を使います（`KIRI_HUB_HOME` で変えられます。リポジトリを動かしたら、入れ直すかこれを設定します）。kiri からは `:Hub` で呼びます（`'hubprg'` が `kiri-hub`）。Ghostty では下に開く専用の分割で走り、ハブのログがそこに出て、ハブが終わると分割も閉じます。ほかの端末では `kiri-hub --background` を裏で走らせ（ログはソケットの隣のファイル）、窓の URL をメッセージに出します。端末から直に `kiri-hub` を打っても同じです。
 
 - kiri の中から（`KIRI_SOCKET` があるとき）起動したハブは、その kiri のものです。ツールの口は `$TMPDIR/kiri/hub-<kiri のソケットから作った名前>.sock`、ポートは空いているものを OS が選び、その kiri が終わるとハブも終わります。kiri を 2 つ開けばハブも 2 つになります（1 つのハブが kiri をいくつも束ねるのは #153）
 - kiri の外から起動すると、`mix phx.server` と同じハブ（`$TMPDIR/kiri/hub.sock`、ポート 4000）です
 - 窓の URL（このマシンの人の鍵付き）は、動いているハブにツールの口の `url` で聞きます（鍵はファイルに書きません）
 - 開くのは macOS で `open`、ほかで `xdg-open`（`KIRI_HUB_OPENER` で変えられます）。`--no-open` と ssh の先では URL を出すだけです
-- Elixir がないときと、`mix setup` をまだしていないときは、そう言って終わります
+- Elixir がないとき、ハブが見つからないとき、`mix setup` をまだしていないときは、そう言って終わります
 
 ## ブラウザの窓
 
@@ -46,7 +39,7 @@ nnoremap <leader>H :!kiri-hub --background<CR>
 今の様子（`/`）に出るもの:
 
 - 人を待っているもの（黄色）: 許可を待っている Claude Code（allow?）、返事を待っている Claude Code（your turn）、kiri の知らせ（保存していないバッファの数、外で変わって読み直していないファイルの数。kiri の `:Toggles` と同じ数え方）
-- 深い霧（立っているか、変わったファイル）、つながっているエージェントと Claude Code の状態、ゴーストの報告
+- 深い霧（立っているか、変わったファイル）、つながっているエージェントと Claude Code の状態、見張りの報告
 - 最後に保存してから変わったファイル（足した行と消した行の数）。開くと差分（`:Gaslight` と同じもの）が出て、差分の行を押すとそのファイルのその行で編集のページが開きます（[#160](https://github.com/onzuka24/kiri/issues/160)。消した行は、それがあった所）。開け閉めはそのまま残ります。深い霧で変わったファイルと、エージェントがいるファイルも、押すと編集のページで開きます
 
 文書（`/doc`）は、開いているバッファと `git ls-files` のうち Markdown（`.md` `.markdown`）と Mermaid（`.mmd` `.mermaid`）のファイルを並べ、選ぶと HTML にして見せます:
@@ -66,7 +59,7 @@ nnoremap <leader>H :!kiri-hub --background<CR>
 - **人の画面**: kiri の窓が今見せている範囲は晴れていて（青い枠とカーソルの印）、そこから離れるほど霧が濃くなります。濃さとゆらぎは `tools/fog_demo.py`（#171）と同じ式です
 - **深い霧**: 霧が立ってから変わった行は、白い霧に覆われます。上に、加わっている数、立ってからの時間（ハブが立つ所を見たとき）、変わった行とファイルの数が出ます
 - 最近変わった行は、窓と同じく 30 秒で薄れる色で光ります
-- エージェントとほかの人は、最後に触ったファイルの枠の上に名前で出ます（行は持ちません）。ゴーストの報告は、その行の右端に印で出ます
+- エージェントとほかの人は、最後に触ったファイルの枠の上に名前で出ます（行は持ちません）。見張りの報告は、その行の右端に印で出ます
 - ファイルの名前を押すと、編集のページで開きます
 
 窓の範囲は kiri が知らせない（スクロールでは `changed` が来ない）ので、霧のページが開いている間だけ、ハブが 1 秒ごとに `state` を聞きます。深い霧の行も、霧のページが開いている間だけ、変わったファイルごとに kiri の差分から作ります。ページをいくつ開いても、どちらも 1 回です。
@@ -101,7 +94,7 @@ nnoremap <leader>H :!kiri-hub --background<CR>
 
 - `subscribe`: 今の様子（`state` `agents` `fog`）を答え、その後に知らせを送ります。`changed`（kiri の状態）、`saved`（`path`。kiri は保存を知らせないので、ハブが見つけます）、`fog`、`agents_changed`、`toggled`、`gone`（kiri が終わった）。どの知らせにも `socket` が付きます
 - `sessions`: ハブが追っているセッション
-- `url`: このマシンの人の鍵付きの窓の URL、ポート、追っているセッション（`bin/kiri-hub` が、動いているハブの窓を開くのに使う。#182）
+- `url`: このマシンの人の鍵付きの窓の URL、ポート、追っているセッション（`kiri-hub` が、動いているハブの窓を開くのに使う。#182）
 - 読むだけの要求（`state` `get_lines` `get_text` `search` `registers` `help` `agents` `toggles`、フラグのない `fog`、言語サーバーの `lsp_*`）は kiri に渡して答えを返します。それ以外（`ex` `keys` や編集）は 403 で断ります。kiri のソケットに届けば、`:!` で何でも走らせられるためです
 
 ```python
@@ -122,7 +115,7 @@ cd hub
 mix test
 ```
 
-`bin/kiri-hub` のテストは `python3 bin/kiri_hub_test.py`（1 秒ほど。偽の `mix` で動かすので Elixir は要りません）です。
+`kiri-hub` のテストは、リポジトリ直下で `python3 tools/kiri_hub_test.py target/release/kiri-hub`（1 秒ほど。偽の `mix` で動かすので Elixir は要りません）です。
 
 テストは `target/release/kiri`（`KIRI_BIN` で変えられる）を、Python の `pty.spawn` で作った端末の中で起動します。kiri がなければ、そのテストを飛ばします（CI では失敗にします）。窓のテストは LiveView のテストで、ページの HTML までを確かめます。キャンバスの絵と図は、ブラウザで見て確かめます。
 

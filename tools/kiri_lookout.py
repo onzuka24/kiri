@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Ghosts: programs that live in a kiri session with one purpose (#102).
+"""Lookouts: programs that live in a kiri session with one purpose (#102;
+ghosts until #188).
 
-    python3 tools/kiri_ghost.py check [--socket SOCK] [--cmd CMD] [--quiet S]
-    python3 tools/kiri_ghost.py review [--socket SOCK] [--cmd CMD] [--min-lines N] [--budget USD]
-    python3 tools/kiri_ghost.py watch [--socket SOCK] [--idle S] [--every S]
+    python3 tools/kiri_lookout.py check [--socket SOCK] [--cmd CMD] [--quiet S]
+    python3 tools/kiri_lookout.py review [--socket SOCK] [--cmd CMD] [--min-lines N] [--budget USD]
+    python3 tools/kiri_lookout.py watch [--socket SOCK] [--idle S] [--every S]
 
-A ghost joins a `kiri --listen` session (the one of `--socket`, else the one
+A lookout joins a `kiri --listen` session (the one of `--socket`, else the one
 working in this directory, found as plugin/kiri_mcp.py finds it) with the
-role `ghost`: it is not counted as an agent, and kiri refuses every request
+role `lookout`: it is not counted as an agent, and kiri refuses every request
 of it that could change something. It never writes; it tells what it finds
 with `report`, a list of problems that replaces the one before and goes when
-the ghost does. The hub's window (hub/, #149) shows the lists at its top, and the `agents`
-answer carries them (`report` on each ghost's row).
+the lookout does. The hub's window (hub/, #149) shows the lists at its top, and the `agents`
+answer carries them (`report` on each lookout's row).
 
 `check` (stage 1): when no buffer has changed for `--quiet` seconds (5), and
 some buffer's version moved since the last check, it brings a git worktree
@@ -21,7 +22,7 @@ working tree is now, with the unsaved buffers of kiri on top, and runs
 `file:line:col: text` of its output are the problems, with the worktree's
 paths turned back into the working tree's. Only the files that differ from
 what the worktree holds are written, so the build stays incremental; cargo
-builds into a directory of the ghost's (CARGO_TARGET_DIR), not into target/.
+builds into a directory of the lookout's (CARGO_TARGET_DIR), not into target/.
 Changes that come while it checks are checked once it is done.
 
 `review` (stage 2): does what `check` does, and when the check passes and
@@ -29,12 +30,14 @@ the change since its last look is `--min-lines` (20) lines or more, it has
 Claude Code (`claude -p`, `--model`, sonnet) read the change and what is
 around it in the worktree, with nothing but Read, Grep and Glob, to find
 what a build cannot: callers, tests, README, CLAUDE.md or help still saying
-the old thing, a name renamed in one place only. Its answer comes back as
-the same list of problems (`--json-schema`), after the check's. The change
-is measured against what it looked at last (at the start: HEAD), so a
-commit in between counts too. One look may spend `--max-usd` (1.00), and
-the ghost stops looking once it has spent `--budget` (5.00). A problem it
-found stays on the list until its file changes or the next look.
+the old thing, a name renamed in one place only, and what the project's
+`.kiri/lookout.md` asks for (read from the working tree at each look). Its
+answer comes back as the same list of problems (`--json-schema`), after the
+check's. The change is measured against what it looked at last (at the
+start: HEAD), so a commit in between counts too. One look may spend
+`--max-usd` (1.00), and the lookout stops looking once it has spent
+`--budget` (5.00). A problem it found stays on the list until its file
+changes or the next look.
 
 `watch` (stage 3): looks at the agents and the deep fog when they change and
 every `--every` seconds, and tells of an agent quiet for `--idle` seconds
@@ -43,7 +46,7 @@ and of two or more agents at one file now. It does not look at who changed
 which line (#49).
 
 Only the standard library is used; nothing is added to kiri, and kiri is the
-same as before while no ghost runs.
+same as before while no lookout runs.
 """
 import argparse, collections, difflib, json, os, queue, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 
@@ -71,7 +74,7 @@ REVIEW_SCHEMA = {
     "required": ["items"],
 }
 REVIEW_PROMPT = """\
-You are a ghost in a kiri editor session: you look at a project that people and agents are editing now, and tell \
+You are a lookout in a kiri editor session: you look at a project that people and agents are editing now, and tell \
 what does not fit together. You change nothing and run nothing.
 
 The current directory holds the project as it is now, unsaved editor buffers included. It builds, and its checks \
@@ -83,9 +86,22 @@ more work, or anything you have not seen in a file.
 
 Answer with the list of problems, empty when there are none. For each: `path` relative to the current \
 directory, `line` (from 1) where it should change, `severity` (error: wrong or broken; warning: stale or \
-misleading; info: worth a look), and `text`: one sentence, what is wrong and with what.{more}
+misleading; info: worth a look), and `text`: one sentence, what is wrong and with what.{project}{more}
 
 {diff}"""
+# What the project adds to what to look for, or takes from it (#188): read by
+# the lookout agent of the plugin too.
+PROJECT = os.path.join(".kiri", "lookout.md")
+PROJECT_MAX = 20000
+
+
+def project_says(root):
+    """The project's `.kiri/lookout.md`, as a part of the prompt; "" when
+    it has none."""
+    data = read(os.path.join(root, PROJECT))
+    text = (data or b"")[:PROJECT_MAX].decode(errors="replace").strip()
+    return ("\n\nThis project says what to look for besides, or not to look for, in .kiri/lookout.md; where it "
+            f"differs from the above, it comes first:\n\n{text}") if text else ""
 
 
 class Gone(Exception):
@@ -148,7 +164,7 @@ class Session:
 
 
 def say(*args):
-    print("ghost:", *args, flush=True)
+    print("lookout:", *args, flush=True)
 
 
 def git(root, *args, data=None, check=True):
@@ -203,14 +219,14 @@ def problems(output, here, wt, root, cwd):
 
 
 class Check:
-    """The ghost that builds what is there now, unsaved buffers included."""
+    """The lookout that builds what is there now, unsaved buffers included."""
 
     def __init__(self, sess, args):
         self.sess, self.args = sess, args
         self.cwd = os.path.realpath(sess.call("state").get("cwd") or os.getcwd())
         self.root = git(self.cwd, "rev-parse", "--show-toplevel").decode().strip()
         self.root = os.path.realpath(self.root)
-        self.tmp = tempfile.mkdtemp(prefix="kiri-ghost-")
+        self.tmp = tempfile.mkdtemp(prefix="kiri-lookout-")
         self.wt = os.path.join(self.tmp, "tree")
         self.target = args.target_dir or os.path.join(self.tmp, "target")
         self.head = None
@@ -409,9 +425,10 @@ class Review(Check):
         # worktree, so this Claude is not shown as one of the agents.
         env = {k: v for k, v in os.environ.items() if k not in ("KIRI_SOCKET", "KIRI_CELL", "KIRI_ROLE")}
         say(f"review: {size} lines changed since the last look; asking {self.args.claude} (up to ${cap:.2f})")
+        prompt = REVIEW_PROMPT.format(project=project_says(self.root), more=more, diff="".join(lines))
         t, out, why = time.time(), None, None
         try:
-            r = subprocess.run(cmd, input=REVIEW_PROMPT.format(more=more, diff="".join(lines)), cwd=self.wt, env=env,
+            r = subprocess.run(cmd, input=prompt, cwd=self.wt, env=env,
                                capture_output=True, text=True, errors="replace", timeout=self.args.review_timeout)
             out = json.loads(r.stdout)
             if not isinstance(out, dict):
@@ -456,7 +473,7 @@ class Review(Check):
 
 
 class Watch:
-    """The ghost that looks at the agents and the fog."""
+    """The lookout that looks at the agents and the fog."""
 
     def __init__(self, sess, args):
         self.sess, self.args = sess, args
@@ -504,16 +521,16 @@ class Watch:
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="A ghost in a kiri session (#102): it looks, and reports what it finds.")
+    ap = argparse.ArgumentParser(description="A lookout in a kiri session (#102): it looks, and reports what it finds.")
     ap.add_argument("purpose", choices=["check", "review", "watch"])
     ap.add_argument("--socket", help="the session's socket (default: the `kiri --listen` session working in this directory)")
-    ap.add_argument("--name", help="the name the ghost gives (default: its purpose)")
+    ap.add_argument("--name", help="the name the lookout gives (default: its purpose)")
     ap.add_argument("--cmd", default="cargo check --message-format short", help="check: what to run in the worktree")
     ap.add_argument("--quiet", type=float, default=5.0, help="check: seconds without a change before checking")
-    ap.add_argument("--target-dir", help="check: CARGO_TARGET_DIR (default: one of the ghost's, removed at the end)")
+    ap.add_argument("--target-dir", help="check: CARGO_TARGET_DIR (default: one of the lookout's, removed at the end)")
     ap.add_argument("--min-lines", type=int, default=20, help="review: lines changed since the last look before looking again")
     ap.add_argument("--max-usd", type=float, default=1.0, help="review: dollars one look may spend")
-    ap.add_argument("--budget", type=float, default=5.0, help="review: dollars the ghost spends at most, then looks no more")
+    ap.add_argument("--budget", type=float, default=5.0, help="review: dollars the lookout spends at most, then looks no more")
     ap.add_argument("--model", default="sonnet", help="review: the model Claude Code uses (empty: its default)")
     ap.add_argument("--claude", default="claude", help="review: the Claude Code to run")
     ap.add_argument("--review-timeout", type=float, default=600.0, help="review: seconds one look may take")
@@ -528,18 +545,22 @@ def main(argv=None):
         signal.signal(s, lambda *_: sys.exit(0))
     try:
         sess = Session(sock)
-        sess.call("hello", name=args.name or args.purpose, role="ghost")
+        try:
+            sess.call("hello", name=args.name or args.purpose, role="lookout")
+        except RuntimeError:
+            # A kiri from before #188 calls the lookout a ghost.
+            sess.call("hello", name=args.name or args.purpose, role="ghost")
         sess.call("subscribe")
-        ghost = {"check": Check, "review": Review, "watch": Watch}[args.purpose](sess, args)
+        lookout = {"check": Check, "review": Review, "watch": Watch}[args.purpose](sess, args)
     except (OSError, Gone) as e:
         sys.exit(f"cannot reach kiri at {sock}: {str(e) or 'it closed the connection'}")
     except RuntimeError as e:
-        sys.exit(f"ghost: {e}")
-    say(f"{args.purpose} in {sock}" + (f" ({shlex.quote(args.cmd)})" if isinstance(ghost, Check) else ""))
+        sys.exit(f"lookout: {e}")
+    say(f"{args.purpose} in {sock}" + (f" ({shlex.quote(args.cmd)})" if isinstance(lookout, Check) else ""))
     try:
-        if isinstance(ghost, Check):
-            ghost.start()
-        ghost.loop()
+        if isinstance(lookout, Check):
+            lookout.start()
+        lookout.loop()
     except Gone:
         say("kiri closed the session")
     except KeyboardInterrupt:
@@ -547,8 +568,8 @@ def main(argv=None):
     except RuntimeError as e:
         say(e)
     finally:
-        if isinstance(ghost, Check):
-            ghost.close()
+        if isinstance(lookout, Check):
+            lookout.close()
 
 
 if __name__ == "__main__":

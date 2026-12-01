@@ -7,7 +7,9 @@ on:
   push:
     branches: [main]
     paths: [hub/**, src/rpc.rs, src/server.rs, mise.toml, .github/workflows/hub.yml]
+  # Not while a pull request is a draft (the job's `if`), as in ci.yml.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: [hub/**, src/rpc.rs, src/server.rs, mise.toml, .github/workflows/hub.yml]
   # Called by release.yml (#180), whatever changed.
   workflow_call:
@@ -18,11 +20,13 @@ permissions:
 # A newer push to a pull request stops the run of the one before (agents push
 # at every kiri_commit). Runs on main and of a release are never stopped.
 concurrency:
-  group: hub-${{ github.ref }}
+  # github.workflow: see ci.yml.
+  group: hub-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -74,8 +78,6 @@ jobs:
       - run: mix test
         env:
           KIRI_BIN: ${{ github.workspace }}/target/release/kiri
-      # The launcher (#182), with a fake mix.
-      - run: python3 bin/kiri_hub_test.py
       # The editor in the browser (#159): it is bundled from the locked npm
       # packages (the tests do not need it; this checks that it builds).
       - uses: actions/setup-node@v4

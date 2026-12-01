@@ -146,7 +146,7 @@ silent! set imeauto
 " silent! set imageprotocol=none
 " Markdown のプレビューで Mermaid の図を文字で描く（図の元を標準入力で渡す）
 " silent! set diagramtext=mermaid-ascii
-" Ghostty に並べるマス（c: エージェント、k: この kiri、s: 様子、g: ゴースト）
+" Ghostty に並べるマス（c: エージェント、k: この kiri、s: 様子、l: 見張り）
 " silent! set ghosttygrid=cc/kk
 " 並べたエージェントのマスで起動するもの（順に使い、足りなければ最後のもの）
 " silent! set gridagents=claude,agy

@@ -128,7 +128,7 @@ pub(crate) fn find(prop: &str, value: &str) -> String {
 /// What a new split is made with, after `split … direction …`: when this
 /// kiri listens on `sock`, `KIRI_SOCKET` in the split's environment (#108),
 /// so that what runs there (Claude Code's bridge and hooks, `kiri
-/// --status`, the ghost) works with this kiri rather than looking for one
+/// --status`, the lookout) works with this kiri rather than looking for one
 /// by directory.
 pub(crate) fn configured(sock: Option<&Path>) -> String {
     match sock {
@@ -148,19 +148,36 @@ pub fn send_script(id: &str, acts: &[Act]) -> String {
     send_all_script(&[(id.to_string(), acts.to_vec())])
 }
 
+/// The line of a script that does `a` to the terminal in variable `to`.
+fn act(a: &Act, to: &str) -> String {
+    match a {
+        Act::Text(t) => format!("\tinput text {} to {to}\n", quote(t)),
+        Act::Key(k, "") => format!("\tsend key {} to {to}\n", quote(k)),
+        Act::Key(k, m) => format!("\tsend key {} modifiers {} to {to}\n", quote(k), quote(m)),
+        Act::Action(a) => format!("\tperform action {} on {to}\n", quote(a)),
+    }
+}
+
 /// Send to several terminals: to each id its acts.
 pub fn send_all_script(to: &[(String, Vec<Act>)]) -> String {
     let mut s = String::from("tell application \"Ghostty\"\n");
     for (id, acts) in to {
         s.push_str(&find("id", id));
         for a in acts {
-            match a {
-                Act::Text(t) => s.push_str(&format!("\tinput text {} to t\n", quote(t))),
-                Act::Key(k, "") => s.push_str(&format!("\tsend key {} to t\n", quote(k))),
-                Act::Key(k, m) => s.push_str(&format!("\tsend key {} modifiers {} to t\n", quote(k), quote(m))),
-                Act::Action(a) => s.push_str(&format!("\tperform action {} on t\n", quote(a))),
-            }
+            s.push_str(&act(a, "t"));
         }
+    }
+    s.push_str("end tell\n");
+    s
+}
+
+/// Split the terminal on `tty` (kiri's) downwards, give the focus back to
+/// it, and type `text` as a line in the new one: a split of its own, not
+/// the one `:GhosttyRun` and the input line send to (`:Hub`, #182).
+pub fn split_run_script(tty: &str, sock: Option<&Path>, text: &str) -> String {
+    let mut s = format!("tell application \"Ghostty\"\n{}\tset made to split t direction down{}\n\tfocus t\n", find("tty", tty), configured(sock));
+    for a in line(text) {
+        s.push_str(&act(&a, "made"));
     }
     s.push_str("end tell\n");
     s

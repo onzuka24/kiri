@@ -12,13 +12,13 @@ defmodule KiriHub.ToolSocket do
     `agents_changed` (`agents`), `toggled` and `gone`, each with `socket`
   - `sessions`: the sessions the hub follows, and the current one
   - `url`: the window's URL with the key of the person at this machine,
-    the port, and the session followed now: how `hub/bin/kiri-hub` opens
+    the port, and the session followed now: how `kiri-hub` opens
     the window of a hub already running (#182; the key is written nowhere)
   - `invite` (`name`, `write`: false by default), `invites`, `revoke`
     (`name`): the keys of the people who may open the pages from another
     machine (#154, `KiriHub.Invites`). Only this machine's user reaches
     this socket, so this is where keys are given.
-  - the requests that only read (`@relayed`, as `ghost_may` in kiri's
+  - the requests that only read (`@relayed`, as `lookout_may` in kiri's
     `server.rs`): passed on to kiri, and its answer back. Anything else is
     refused (403): whoever reaches kiri's socket can run anything with `:!`.
 

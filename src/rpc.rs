@@ -441,9 +441,9 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
         "grid" => Err(RpcError::new(400, "grid is not in this build of kiri (feature ghostty)".to_string())),
         // A Claude Code hook's state (#104) is for the hub of `--listen`.
         "agent_state" => Ok(json!({})),
-        // A ghost's list of problems (#102) is kept per connection by the
+        // A lookout's list of problems (#102) is kept per connection by the
         // socket's hub; here there is no connection to keep it on.
-        "report" => Err(RpcError::new(400, "report is for a ghost on a --listen socket")),
+        "report" => Err(RpcError::new(400, "report is for a lookout on a --listen socket")),
         "fog" => {
             // The deep fog: bring it, look at it, clear it. The diff of every
             // file is in the answer when it clears, unless it is large: then

@@ -7,7 +7,11 @@ on:
   push:
     branches: [main]
     paths-ignore: [docs/**, hub/**, tools/tla/**, .github/workflows/hub.yml, .github/workflows/tla.yml, .github/workflows/release.yml]
+  # Not while a pull request is a draft (the jobs' `if`): agents push to their
+  # draft at every kiri_commit. It runs when the pull request is made ready,
+  # and at every push after that.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore: [docs/**, hub/**, tools/tla/**, .github/workflows/hub.yml, .github/workflows/tla.yml, .github/workflows/release.yml]
   # Called by release.yml (#180).
   workflow_call:
@@ -18,7 +22,10 @@ permissions:
 # A newer push to a pull request stops the run of the one before (agents push
 # at every kiri_commit). Runs on main and of a release are never stopped.
 concurrency:
-  group: ci-${{ github.ref }}
+  # github.workflow is the caller's name when release.yml calls this, so the
+  # run inside a release and the one of the pull request do not stop each
+  # other.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -32,6 +39,7 @@ env:
 
 jobs:
   test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -66,6 +74,7 @@ jobs:
   # change. The exhaustive tests are in `cargo test` above.
 
   compat:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -106,11 +115,13 @@ jobs:
           done
       - name: MCP bridge (plugin/kiri_mcp.py)
         run: python3 tools/kiri_mcp_test.py target/release/kiri
-      - name: The ghosts (tools/kiri_ghost.py)
-        run: python3 tools/kiri_ghost_test.py target/release/kiri
+      - name: The lookouts (tools/kiri_lookout.py)
+        run: python3 tools/kiri_lookout_test.py target/release/kiri
       - name: The fog's pull request (plugin/kiri_fog_pr.py)
         run: python3 tools/kiri_fog_pr_test.py target/release/kiri
       - name: The chat room (tools/kiri_chat.py)
         run: python3 tools/kiri_chat_test.py target/release/kiri
       - name: Werewolf in the chat rooms (tools/kiri_wolf.py)
         run: python3 tools/kiri_wolf_test.py target/release/kiri
+      - name: Starting the hub (src/bin/kiri-hub.rs, with a fake mix)
+        run: python3 tools/kiri_hub_test.py target/release/kiri-hub

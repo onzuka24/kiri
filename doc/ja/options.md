@@ -315,6 +315,10 @@
 
 文字列、全体、既定は空。kiri だけ。Mermaid の図を文字で描くコマンド（`mermaid-ascii` など）で、Markdown のプレビューが使います。[builtins.md](builtins.md)
 
+### `'hubprg'`
+
+文字列、全体、既定は `kiri-hub`。kiri だけ。`:Hub` がハブを起動して窓を開くために走らせるプログラムです（Ghostty の外では `--background` を付けます）。[ex.md](ex.md)
+
 ### `'imageprotocol'`
 
 文字列、全体、既定は `auto`。kiri だけ。画像を端末の中に描くか。`kitty`（Kitty の方式で描く）、`none`（描かない）、`auto`（環境変数で Ghostty か Kitty と分かったときだけ描く）。[ghostty.md](ghostty.md)

@@ -414,6 +414,10 @@ Markdown のバッファを整えて、右のウィンドウに読むだけで�
 
 `.mmd` のファイル全体か、Markdown のカーソルのある ```` ```mermaid ```` のブロックを、`diagramprg` で画像にして開きます。端末が画像を出せるなら kiri の窓に、そうでなければ `openprg` のアプリで開きます。描くのは裏で行います。[builtins.md](builtins.md)
 
+### `:Hub`
+
+この kiri のハブ（ブラウザで見る kiri のページ）の窓を開きます。ハブが動いていなければ起動します。走らせるのは 'hubprg'（kiri と一緒に入る `kiri-hub`）で、その前に kiri がソケットで聞き始めます（`:Listen`）。Ghostty では下に開く専用の分割で走り、ハブのログがそこに出ます。ハブが終わると分割も閉じ、ハブはこの kiri と一緒に終わります。Ghostty の外では裏で走り、窓の URL をメッセージに出します。ハブには Erlang と Elixir と、kiri のリポジトリの `hub/` での `mix setup` が要ります。
+
 ### `:Fog` `:FogOfWar`
 
 `:Fog` はカーソルの行と上下 5 行ずつのほかを霧に沈めます（`:Fog 3` は上下 3 行ずつ、`:Fog paragraph` はカーソルのある段落、`:Fog indent` は同じ字下げのかたまり、`:'<,'>Fog` は選んだ行。引数なしで何を残すかは `'fogfocus'`）。もう一度打つと晴れます。`:FogOfWar` は、まだ画面に出ていない行を霧にし、読んだ行を晴らします。[fog.md](fog.md)

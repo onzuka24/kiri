@@ -81,16 +81,16 @@ defmodule KiriHubWeb.ViewLiveTest do
     shows(view, ">off</span>")
   end
 
-  test "what ghosts report", %{kiri: k} do
+  test "what lookouts report", %{kiri: k} do
     view = open()
-    ghost = Raw.start!(k.socket)
-    {:ok, _} = Raw.call(ghost, "hello", %{name: "g", role: "ghost"})
+    lookout = Raw.start!(k.socket)
+    {:ok, _} = Raw.call(lookout, "hello", %{name: "g", role: "lookout"})
     item = %{path: "a.txt", line: 2, col: 1, severity: "warning", text: "beta <b>is</b> stale"}
-    {:ok, _} = Raw.call(ghost, "report", %{items: [item]})
-    # The ghost's line comes with its `hello` ("nothing found"), the report after.
+    {:ok, _} = Raw.call(lookout, "report", %{items: [item]})
+    # The lookout's line comes with its `hello` ("nothing found"), the report after.
     shows(view, "1 found")
     html = render(view)
-    assert html =~ "ghost g:"
+    assert html =~ "lookout g:"
     # The text goes in as text.
     assert html =~ "a.txt:2:1 warning: beta &lt;b&gt;is&lt;/b&gt; stale"
   end

@@ -1,6 +1,6 @@
 //! Panels in a Ghostty grid (#103): one key opens every cell of
 //! 'ghosttygrid' at once in kiri's Ghostty window. The agents' cells (`c`,
-//! running the commands of 'gridagents', #166) and the ghost's (`g`, #102) are a split for the program and, below it, a
+//! running the commands of 'gridagents', #166) and the lookout's (`l`, #102) are a split for the program and, below it, a
 //! split for its input line, which runs a small kiri of its own (`kiri
 //! --input-for <split id>`: the input line of #91 as its one window). The
 //! status cell (`s`) runs `kiri --status`; `k` is the editing kiri.
@@ -26,7 +26,7 @@ use crate::builtin::inputline::{self, Owner};
 use crate::editor::Editor;
 
 /// 'ghosttygrid' when it is not set.
-pub const DEFAULT: &str = "cccc/kksg";
+pub const DEFAULT: &str = "cccc/kksl";
 
 /// Read 'gridagents' (#166): the command typed in each agent's cell in
 /// turn, the last again for the cells after it, split by `,`.
@@ -64,8 +64,8 @@ pub enum Kind {
     Kiri,
     /// `s`: `kiri --status`.
     Status,
-    /// `g`: the ghost (#102).
-    Ghost,
+    /// `l`: the lookout (#102; `g`, the ghost, until #188).
+    Lookout,
 }
 
 impl Kind {
@@ -74,7 +74,7 @@ impl Kind {
             Kind::Agent => "agent",
             Kind::Kiri => "kiri",
             Kind::Status => "status",
-            Kind::Ghost => "ghost",
+            Kind::Lookout => "lookout",
         }
     }
 }
@@ -104,14 +104,14 @@ impl Rect {
 pub struct Cell {
     pub kind: Kind,
     pub rect: Rect,
-    /// `1`, `2`, ... for the agents in reading order; `K`, `S`, `G`.
+    /// `1`, `2`, ... for the agents in reading order; `K`, `S`, `L`.
     pub label: String,
 }
 
 impl Cell {
     /// Has an input line under its program.
     pub fn has_input(&self) -> bool {
-        matches!(self.kind, Kind::Agent | Kind::Ghost)
+        matches!(self.kind, Kind::Agent | Kind::Lookout)
     }
 }
 
@@ -132,21 +132,22 @@ pub struct Layout {
 }
 
 /// Read 'ghosttygrid': rows split by `/`, each the same number of letters.
-/// Every `c` is a cell; the `k` (one, required), `s` and `g` (at most one
+/// Every `c` is a cell; the `k` (one, required), `s` and `l` (at most one
 /// each) may span several letters that make one rectangle. Ghostty's splits
-/// halve a split, so every cut must halve a part through no cell.
+/// halve a split, so every cut must halve a part through no cell. `g` is
+/// the lookout's letter of before #188 (the ghost's), as `l`.
 pub fn parse(spec: &str) -> Result<Layout, String> {
-    let rows: Vec<Vec<char>> = spec.split('/').map(|r| r.chars().collect()).collect();
+    let rows: Vec<Vec<char>> = spec.split('/').map(|r| r.chars().map(|c| if c == 'g' { 'l' } else { c }).collect()).collect();
     let cols = rows[0].len();
     if cols == 0 || rows.iter().any(|r| r.len() != cols) {
         return Err("every row needs the same number of cells".into());
     }
-    if let Some(c) = rows.iter().flatten().find(|c| !"cksg".contains(**c)) {
-        return Err(format!("{c} is not a cell (c, k, s or g)"));
+    if let Some(c) = rows.iter().flatten().find(|c| !"cksl".contains(**c)) {
+        return Err(format!("{c} is not a cell (c, k, s or l)"));
     }
     let at = |ch: char| rows.iter().enumerate().flat_map(move |(r, row)| row.iter().enumerate().filter(move |x| *x.1 == ch).map(move |(c, _)| (r, c)));
     let mut cells: Vec<Cell> = at('c').enumerate().map(|(i, (r, c))| Cell { kind: Kind::Agent, rect: Rect { top: r, left: c, bottom: r + 1, right: c + 1 }, label: (i + 1).to_string() }).collect();
-    for (ch, kind, label) in [('k', Kind::Kiri, "K"), ('s', Kind::Status, "S"), ('g', Kind::Ghost, "G")] {
+    for (ch, kind, label) in [('k', Kind::Kiri, "K"), ('s', Kind::Status, "S"), ('l', Kind::Lookout, "L")] {
         let all: Vec<(usize, usize)> = at(ch).collect();
         if all.is_empty() {
             if ch == 'k' {
@@ -349,11 +350,11 @@ pub fn sh_quote(s: &str) -> String {
 
 /// What is typed in each terminal once the grid is made: the agents of
 /// 'gridagents' in turn, the last again (in their shells, for the shells'
-/// PATH), told their cell and kind; in the ghost's cell Claude Code as
-/// the plugin's read-only ghost (#102: any project with the kiri plugin
+/// PATH), told their cell and kind; in the lookout's cell Claude Code as
+/// the plugin's read-only lookout (#102: any project with the kiri plugin
 /// has it), the input lines' and the status cell's kiris (with `exec`:
 /// when they quit, their split closes). A grid of shells types nothing in
-/// the agents' and the ghost's cells.
+/// the agents' and the lookout's cells.
 pub fn starts(l: &Layout, ids: &[(String, Option<String>)], agents: &[String], exe: &Path, sock: &Path) -> Vec<(String, Vec<Act>)> {
     let (exe, sock) = (sh_quote(&exe.to_string_lossy()), sh_quote(&sock.to_string_lossy()));
     let mut v = Vec::new();
@@ -364,7 +365,7 @@ pub fn starts(l: &Layout, ids: &[(String, Option<String>)], agents: &[String], e
                 n += 1;
                 Some(agent_line(&agents[(n - 1).min(agents.len() - 1)], Some(&c.label)))
             }
-            Kind::Ghost if !agents.is_empty() => Some(format!("KIRI_CELL={} KIRI_ROLE=ghost claude --agent kiri:kiri-ghost", c.label)),
+            Kind::Lookout if !agents.is_empty() => Some(format!("KIRI_CELL={} KIRI_ROLE=lookout claude --agent kiri:kiri-lookout", c.label)),
             Kind::Status => Some(format!("exec {exe} --status --socket {sock}")),
             _ => None,
         };
@@ -723,17 +724,19 @@ mod tests {
                 ("4", Kind::Agent, [0, 3, 1, 4]),
                 ("K", Kind::Kiri, [1, 0, 2, 2]),
                 ("S", Kind::Status, [1, 2, 2, 3]),
-                ("G", Kind::Ghost, [1, 3, 2, 4]),
+                ("L", Kind::Lookout, [1, 3, 2, 4]),
             ]
         );
         assert!(matches!(l.plan, Plan::Split { across: false, .. }));
-        assert!(parse("cc/kk").is_ok() && parse("k").is_ok() && parse("kc").is_ok() && parse("cccc/cccc/kkss/kkgg").is_ok());
+        assert!(parse("cc/kk").is_ok() && parse("k").is_ok() && parse("kc").is_ok() && parse("cccc/cccc/kkss/kkll").is_ok());
+        // `g`, the ghost's letter of before #188, is the lookout's.
+        assert_eq!(parse("cccc/kksg"), parse(DEFAULT));
         let err = |s| parse(s).unwrap_err();
         assert_eq!(err("ccc/kkk"), "Ghostty cannot make it: each split halves a part, through no cell");
-        assert_eq!(err("cccc/kkkg"), "Ghostty cannot make it: each split halves a part, through no cell");
+        assert_eq!(err("cccc/kkkl"), "Ghostty cannot make it: each split halves a part, through no cell");
         assert_eq!(err("cc/k"), "every row needs the same number of cells");
         assert_eq!(err(""), "every row needs the same number of cells");
-        assert_eq!(err("cx/kk"), "x is not a cell (c, k, s or g)");
+        assert_eq!(err("cx/kk"), "x is not a cell (c, k, s or l)");
         assert_eq!(err("cc/cc"), "there must be a k: the editing kiri's own terminal");
         assert_eq!(err("kc/ck"), "the k cells must make one rectangle");
         assert_eq!(err("sc/ks"), "the s cells must make one rectangle");
@@ -798,20 +801,20 @@ mod tests {
         assert_eq!(text("I3"), Some(ghostty::line("exec env KIRI_CELL=4 '/bin/ki ri' --input-for 'T3' --socket '/tmp/s.sock'")));
         assert_eq!(text("T4"), None);
         assert_eq!(text("T5"), Some(ghostty::line("exec '/bin/ki ri' --status --socket '/tmp/s.sock'")));
-        assert_eq!(text("T6"), Some(ghostty::line("KIRI_CELL=G KIRI_ROLE=ghost claude --agent kiri:kiri-ghost")));
-        assert_eq!(text("I6"), Some(ghostty::line("exec env KIRI_CELL=G '/bin/ki ri' --input-for 'T6' --socket '/tmp/s.sock'")));
-        // Shells: nothing typed in the agents' cells nor the ghost's.
+        assert_eq!(text("T6"), Some(ghostty::line("KIRI_CELL=L KIRI_ROLE=lookout claude --agent kiri:kiri-lookout")));
+        assert_eq!(text("I6"), Some(ghostty::line("exec env KIRI_CELL=L '/bin/ki ri' --input-for 'T6' --socket '/tmp/s.sock'")));
+        // Shells: nothing typed in the agents' cells nor the lookout's.
         let v = starts(&l, &ids, &[], Path::new("k"), Path::new("s"));
         assert!(!v.iter().any(|x| x.0 == "T0" || x.0 == "T6"));
         assert!(v.iter().any(|x| x.0 == "I6"));
-        // 'gridagents' (#166): in turn, the last again; the ghost stays Claude Code's.
+        // 'gridagents' (#166): in turn, the last again; the lookout stays Claude Code's.
         let a: Vec<String> = agents("claude, ~/bin/agy --mode plan").unwrap();
         let v = starts(&l, &ids, &a, Path::new("k"), Path::new("s"));
         let text = |id: &str| v.iter().find(|x| x.0 == id).map(|x| x.1.clone());
         assert_eq!(text("T0"), Some(ghostty::line("KIRI_CELL=1 KIRI_AGENT=claude claude")));
         assert_eq!(text("T1"), Some(ghostty::line("KIRI_CELL=2 KIRI_AGENT=agy ~/bin/agy --mode plan")));
         assert_eq!(text("T3"), Some(ghostty::line("KIRI_CELL=4 KIRI_AGENT=agy ~/bin/agy --mode plan")));
-        assert_eq!(text("T6"), Some(ghostty::line("KIRI_CELL=G KIRI_ROLE=ghost claude --agent kiri:kiri-ghost")));
+        assert_eq!(text("T6"), Some(ghostty::line("KIRI_CELL=L KIRI_ROLE=lookout claude --agent kiri:kiri-lookout")));
         assert_eq!(agents("claude,,agy"), Err("a command is empty".into()));
         assert_eq!(agent_line("FOO=1 agy", None), "FOO=1 agy");
     }
@@ -823,19 +826,19 @@ mod tests {
         let c = &l.cells;
         let to = |from: usize, dir, along| step(c, from, dir, along).map(|i| c[i].label.as_str());
         // The editing area: up to the cell above the cursor; right past the
-        // status cell to the ghost's.
+        // status cell to the lookout's.
         assert_eq!(to(4, 'k', 0.3), Some("1"));
         assert_eq!(to(4, 'k', 1.7), Some("2"));
-        assert_eq!(to(4, 'l', 1.5), Some("G"));
+        assert_eq!(to(4, 'l', 1.5), Some("L"));
         assert_eq!(to(4, 'h', 1.5), None);
         assert_eq!(to(4, 'j', 1.5), None);
         // Input 1: right to input 2, down to the editing area, not up.
         assert_eq!(to(0, 'l', 0.5), Some("2"));
         assert_eq!(to(0, 'j', 0.5), Some("K"));
         assert_eq!(to(0, 'k', 0.5), None);
-        // Input 4 down to the ghost's; input 3 down stays (only the status
-        // cell below); the ghost's up to 4 and left past the status to kiri.
-        assert_eq!(to(3, 'j', 3.5), Some("G"));
+        // Input 4 down to the lookout's; input 3 down stays (only the status
+        // cell below); the lookout's up to 4 and left past the status to kiri.
+        assert_eq!(to(3, 'j', 3.5), Some("L"));
         assert_eq!(to(2, 'j', 2.5), None);
         assert_eq!(to(6, 'k', 3.5), Some("4"));
         assert_eq!(to(6, 'h', 1.5), Some("K"));
@@ -852,7 +855,7 @@ mod tests {
             &fake,
             format!(
                 "#!/bin/sh\ns=$(cat)\nprintf -- '----\\n%s\\n' \"$s\" >> '{d}/log'\n\
-                 case \"$s\" in *'direction up'*) printf 'A1\\tI1\\nA2\\tI2\\nA3\\tI3\\nA4\\tI4\\nK\\nS\\nG\\tIG\\n' ;; *) echo term-1 ;; esac\n"
+                 case \"$s\" in *'direction up'*) printf 'A1\\tI1\\nA2\\tI2\\nA3\\tI3\\nA4\\tI4\\nK\\nS\\nL\\tIL\\n' ;; *) echo term-1 ;; esac\n"
             ),
         )
         .unwrap();
@@ -894,7 +897,7 @@ mod tests {
         let s = sent(&dir);
         assert_eq!(s.matches("direction up").count(), 1);
         assert!(s.contains("\tinput text \"KIRI_CELL=1 KIRI_AGENT=claude claude\" to t\n") && s.contains("--input-for 'A2' --socket '/tmp/k.sock'") && s.contains("--status --socket '/tmp/k.sock'"), "{s}");
-        assert_eq!(rpc(&mut e, &json!({})).unwrap()["cells"][6], json!({"cell": "G", "kind": "ghost", "split": "G", "input": "IG"}));
+        assert_eq!(rpc(&mut e, &json!({})).unwrap()["cells"][6], json!({"cell": "L", "kind": "lookout", "split": "L", "input": "IL"}));
         // Up from the editing area, the cursor on the left: input 1.
         e.feed_str("<C-w>k");
         assert!(sent(&dir).ends_with(&focus_script("I1")), "{}", sent(&dir));
@@ -921,7 +924,7 @@ mod tests {
         assert_eq!(sent(&dir).matches("direction up").count(), 1);
         // Closed: every cell but kiri's, the input lines first.
         assert_eq!(e.exec_ex("GhosttyGridClose"), Ok(()));
-        assert!(sent(&dir).ends_with(&close_script(&["I1", "I2", "I3", "I4", "IG", "A1", "A2", "A3", "A4", "S", "G"].map(String::from))));
+        assert!(sent(&dir).ends_with(&close_script(&["I1", "I2", "I3", "I4", "IL", "A1", "A2", "A3", "A4", "S", "L"].map(String::from))));
         assert_eq!(e.exec_ex("GhosttyGridClose"), Err("no Ghostty grid is open".into()));
         assert_eq!(rpc(&mut e, &json!({})).unwrap(), json!({"open": false, "cells": []}));
         // No grid: the window keys are Vim's.
@@ -969,7 +972,7 @@ mod tests {
         e.feed_str("gT");
         assert_eq!(zooms(&dir), 7);
         e.feed_str(":GhosttyGridClose<CR>");
-        assert!(sent(&dir).ends_with(&format!("{zoom}----\n{}", close_script(&["I1", "I2", "I3", "I4", "IG", "A1", "A2", "A3", "A4", "S", "G"].map(String::from)))), "{}", sent(&dir));
+        assert!(sent(&dir).ends_with(&format!("{zoom}----\n{}", close_script(&["I1", "I2", "I3", "I4", "IL", "A1", "A2", "A3", "A4", "S", "L"].map(String::from)))), "{}", sent(&dir));
         assert_eq!((zooms(&dir), e.ghostty.zoom.on), (8, false));
         e.feed_str("gt");
         assert_eq!(zooms(&dir), 8);

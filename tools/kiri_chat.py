@@ -56,7 +56,7 @@ library is used; nothing is added to kiri.
 import argparse, json, os, random, re, shlex, shutil, signal, subprocess, sys, tempfile, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from kiri_ghost import Gone, Session, find_session  # noqa: E402
+from kiri_lookout import Gone, Session, find_session  # noqa: E402
 
 HEAD = re.compile(r"^### +(?P<name>.*?)(?: +(?P<time>\d{1,2}:\d{2}))?\s*$")
 SECTION = re.compile(r"^## +(?P<name>.+?)\s*$")

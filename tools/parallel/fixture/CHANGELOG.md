@@ -1,0 +1,13 @@
+# Changelog
+
+## Unreleased
+
+## 0.3.0
+
+- Added `reopen`.
+- `list` says "nothing to do" when there is nothing to list.
+
+## 0.2.0
+
+- The list is written to a temporary file first, then renamed, so that it is
+  never left half written.
