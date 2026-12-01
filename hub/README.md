@@ -24,7 +24,7 @@ kiri には `viewer` として 1 本だけつなぐので、エージェント�
 
 ### kiri の中から起動する（#182）
 
-`kiri-hub` が、ハブを起動して（もう動いていればそのまま）ブラウザで窓を開きます。URL を写す必要はありません。`kiri-hub` は kiri と一緒に `cargo install --path . --locked` で入り（Rust の小さなバイナリ。`src/bin/kiri-hub.rs`）、ビルドしたリポジトリのこの `hub/` を使います（`KIRI_HUB_HOME` で変えられます。リポジトリを動かしたら、入れ直すかこれを設定します）。kiri からは `:Hub` で呼びます（`'hubprg'` が `kiri-hub`）。Ghostty では下に開く専用の分割で走り、ハブのログがそこに出て、ハブが終わると分割も閉じます。ほかの端末では `kiri-hub --background` を裏で走らせ（ログはソケットの隣のファイル）、窓の URL をメッセージに出します。端末から直に `kiri-hub` を打っても同じです。
+`kiri-hub` が、ハブを起動して（もう動いていればそのまま）ブラウザで窓を開きます。URL を写す必要はありません。`kiri-hub` は kiri と一緒に `cargo install --path . --locked` で入り（Rust の小さなバイナリ。`src/bin/kiri-hub.rs`）、ビルドしたリポジトリのこの `hub/` を使います（`KIRI_HUB_HOME` で変えられます。リポジトリを動かしたら、入れ直すかこれを設定します）。kiri からは `:Hub` で呼びます（`'hubprg'` が `kiri-hub`）。どの端末でも `kiri-hub --background` を裏で走らせ（ログはソケットの隣のファイル）、窓の URL をメッセージに出します。ログを Ghostty の分割で見たいときは `:GhosttyRun kiri-hub` です。端末から直に `kiri-hub` を打っても同じです。
 
 - kiri の中から（`KIRI_SOCKET` があるとき）起動したハブは、その kiri のものです。ツールの口は `$TMPDIR/kiri/hub-<kiri のソケットから作った名前>.sock`、ポートは空いているものを OS が選び、その kiri が終わるとハブも終わります。kiri を 2 つ開けばハブも 2 つになります（いくつもの kiri を 1 つの画面で見るなら、kiri の外から起動したハブの `/all`）
 - kiri の外から起動すると、`mix phx.server` と同じハブ（`$TMPDIR/kiri/hub.sock`、ポート 4000）です
