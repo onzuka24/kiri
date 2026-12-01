@@ -7,8 +7,8 @@
 //! kiri-hub`, `:!kiri-hub --background`), the hub is that kiri's own: its
 //! tools' socket is `$TMPDIR/kiri/hub-<hash of the kiri's socket>.sock`, its
 //! port one the system chooses (`KIRI_HUB_PORT=0`), and it ends when that kiri
-//! ends (`KIRI_HUB_ONCE`). Two kiri, two hubs, until a hub can follow several
-//! (#153). Without KIRI_SOCKET, the hub of the default socket and port
+//! ends (`KIRI_HUB_ONCE`): two kiri, two hubs. (A hub started outside any
+//! kiri follows them all, #153: its `/all`.) Without KIRI_SOCKET, the hub of the default socket and port
 //! (`$TMPDIR/kiri/hub.sock`, 4000), as `mix phx.server` in `hub/` starts it.
 //!
 //! When that hub answers on its socket, its window opens at once: the URL,
