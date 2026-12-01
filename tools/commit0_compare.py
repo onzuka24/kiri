@@ -314,7 +314,7 @@ def work_prompt(lib, part, how):
 
 def merge_prompt(lib, branch, files, before):
     done = f"; what is merged already implements {'; '.join(the_part(lib, p) for p in before)}" if before else ""
-    return (f"{about(lib)} `git merge {branch}` stopped with conflicts in {', '.join(files)}. The branch implements"
+    return (f"{about(lib)} `git merge {BRANCH}{branch}` stopped with conflicts in {', '.join(files)}. The branch implements"
             f" {the_part(lib, branch)}{done}. Resolve the conflicts so that all of it works; run the tests with `./run_tests`"
             " (pytest's arguments allowed). Then `git add` the files and `git commit --no-edit`. Do not change the tests."
             " Reply with one short sentence when you are done.")
@@ -325,6 +325,9 @@ def integrate_prompt(lib, how):
             " can be fixed. `./run_tests` (with pytest's arguments) is the only command you may run. Do not change the tests."
             " Do not commit. Reply with one short sentence when you are done.")
 
+# The branch of a part in `worktree` (a part may be named like `main`).
+BRANCH = "part/"
+
 HOW = {"one": "by one person", "worktree": "in three parts by three people, and merged",
        "kiri": "in three parts by three people at once", "shared": "in three parts by three people at once"}
 
@@ -333,7 +336,7 @@ HOW = {"one": "by one person", "worktree": "in three parts by three people, and 
 def merge(opts, d, lib, repo):
     merges, figures, t, before = [], {}, time.time(), []
     for part in lib.parts:
-        r = subprocess.run(["git", "merge", "--no-edit", "-q", part], cwd=repo, capture_output=True, text=True)
+        r = subprocess.run(["git", "merge", "--no-edit", "-q", BRANCH + part], cwd=repo, capture_output=True, text=True)
         files = pc.git(repo, "diff", "--name-only", "--diff-filter=U").split()
         m = {"branch": part, "clean": r.returncode == 0, "files": files, "hunks": pc.markers(repo, files)}
         if r.returncode:
@@ -371,7 +374,7 @@ def run_arm(opts, lib, arm, d):
     elif arm == "worktree":
         trees = {p: os.path.join(d, f"wt-{p}") for p in lib.parts}
         for p, w in trees.items():
-            pc.git(repo, "worktree", "add", "-q", "-b", p, w)
+            pc.git(repo, "worktree", "add", "-q", "-b", BRANCH + p, w)
             lib.runner(w)
         phases["work"] = pc.agents(opts, d, [(p, work_prompt(lib, p, "worktree"), trees[p], "standard", None, [TESTS]) for p in lib.parts])
         for p, w in trees.items():
