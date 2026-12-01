@@ -420,7 +420,7 @@ Opens the window of the hub (kiri's pages in the browser) for this kiri, startin
 
 ### `:Fog` `:FogOfWar`
 
-`:Fog` sinks in fog everything but the cursor's line and 5 lines above and below it (`:Fog 3`: 3 lines; `:Fog paragraph`: the cursor's paragraph; `:Fog indent`: the block of the same indent; `:'<,'>Fog`: the selected lines; what it keeps without an argument is `'fogfocus'`); typed again, the fog lifts. `:FogOfWar` sinks the lines not yet shown on screen and clears those you have seen. [fog.md](fog.md)
+`:Fog` sinks in fog everything but the cursor's line and 5 lines above and below it (`:Fog 3`: 3 lines; `:Fog paragraph`: the cursor's paragraph; `:Fog indent`: the block of the same indent; `:'<,'>Fog`: the selected lines; what it keeps without an argument is `'fogfocus'`); typed again, the fog lifts. `:FogOfWar` sinks the lines not seen yet and clears those the cursor comes near (as far as `'fogfocus'` says). [fog.md](fog.md)
 
 ### `:Gaslight`
 

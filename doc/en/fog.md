@@ -38,9 +38,13 @@ more.
 
 ### `:FogOfWar`
 
-Puts in fog the lines you have not seen on the screen yet. A line comes out
-when it is shown after something you did (a key, a scroll); a line an agent
-changes goes back into the fog until you look again. `:FogOfWar` again lifts
+Puts in fog the lines you have not seen yet. As the fog of war in a game,
+only what the cursor comes near clears: after something you did (a key, a
+scroll), the lines on the screen around the cursor of the active window
+come out (what `:Fog` keeps clear: `'fogfocus'`, 5 lines above and below
+it by default). A line that only scrolled into the window stays in fog
+until the cursor comes near; a line an agent changes goes back into the
+fog until the cursor comes near it again. `:FogOfWar` again lifts
 it and says how much was left unread. Without a screen, nothing is ever
 seen.
 

@@ -265,7 +265,7 @@ On/off, global, on. kiri only. Playful words in the messages of the fog features
 
 ### `'fogfocus'`
 
-Text, global, `5`. kiri only. What `:Fog` without an argument keeps clear: a number N, the cursor's line and N lines above and below it; `paragraph`, the paragraph around the cursor; `indent`, the block of the cursor's indentation. A number below 1 or any other word is `E474`. [fog.md](fog.md)
+Text, global, `5`. kiri only. What `:Fog` without an argument keeps clear, and how near the cursor `:FogOfWar` counts a line as seen: a number N, the cursor's line and N lines above and below it; `paragraph`, the paragraph around the cursor; `indent`, the block of the cursor's indentation. A number below 1 or any other word is `E474`. [fog.md](fog.md)
 
 ### `'fogstyle'`
 
