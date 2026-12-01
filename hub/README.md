@@ -16,7 +16,9 @@ mix phx.server          # http://127.0.0.1:4000（KIRI_HUB_PORT で変えられ�
 
 `mix setup` は `mix deps.get` の後に、`assets/` で `npm ci` と `npm run build` を走らせます（Node.js の版も `mise.toml` にあります）。編集を使わないなら `mix deps.get` だけでよく、窓はそのまま動きます。`assets/node_modules` があれば、`mix phx.server` の間は `assets/` を直すたびに作り直します。
 
-ハブは、このディレクトリ（`KIRI_HUB_DIR` があればそこ）か、その上で動いている `kiri --listen`（または `:Listen`）のセッションにつなぎます。kiri の中から起動したとき（`KIRI_SOCKET` があるとき）は、その kiri につなぎます。その kiri が終わると、同じ所で次の kiri が動くまで 1 秒ごとに探します。
+ハブは、このマシンで動いている `kiri --listen`（または `:Listen`）のセッションに**すべて**つなぎます（[#153](https://github.com/onzuka24/kiri/issues/153)）。kiri が来れば 1 秒以内に足し、終われば外します。ページは、どのセッションを見るかを URL の `s=` で選びます（一覧のページ `/all` の欄のリンクに付いています）。`s=` のないページは、このディレクトリ（`KIRI_HUB_DIR` があればそこ）か、その上で動いている kiri のうち一番近いもの、なければ一番新しいものを見ます。kiri の中から起動したとき（`KIRI_SOCKET` があるとき）はその kiri を先に見ます。
+
+`:Hub` で kiri ごとに起動したハブ（下）は、今までどおりその kiri 1 つだけにつなぎます。
 
 kiri には `viewer` として 1 本だけつなぐので、エージェントの数には入りません。名前は `kiri hub` です。
 
@@ -24,7 +26,7 @@ kiri には `viewer` として 1 本だけつなぐので、エージェント�
 
 `kiri-hub` が、ハブを起動して（もう動いていればそのまま）ブラウザで窓を開きます。URL を写す必要はありません。`kiri-hub` は kiri と一緒に `cargo install --path . --locked` で入り（Rust の小さなバイナリ。`src/bin/kiri-hub.rs`）、ビルドしたリポジトリのこの `hub/` を使います（`KIRI_HUB_HOME` で変えられます。リポジトリを動かしたら、入れ直すかこれを設定します）。kiri からは `:Hub` で呼びます（`'hubprg'` が `kiri-hub`）。Ghostty では下に開く専用の分割で走り、ハブのログがそこに出て、ハブが終わると分割も閉じます。ほかの端末では `kiri-hub --background` を裏で走らせ（ログはソケットの隣のファイル）、窓の URL をメッセージに出します。端末から直に `kiri-hub` を打っても同じです。
 
-- kiri の中から（`KIRI_SOCKET` があるとき）起動したハブは、その kiri のものです。ツールの口は `$TMPDIR/kiri/hub-<kiri のソケットから作った名前>.sock`、ポートは空いているものを OS が選び、その kiri が終わるとハブも終わります。kiri を 2 つ開けばハブも 2 つになります（1 つのハブが kiri をいくつも束ねるのは #153）
+- kiri の中から（`KIRI_SOCKET` があるとき）起動したハブは、その kiri のものです。ツールの口は `$TMPDIR/kiri/hub-<kiri のソケットから作った名前>.sock`、ポートは空いているものを OS が選び、その kiri が終わるとハブも終わります。kiri を 2 つ開けばハブも 2 つになります（いくつもの kiri を 1 つの画面で見るなら、kiri の外から起動したハブの `/all`）
 - kiri の外から起動すると、`mix phx.server` と同じハブ（`$TMPDIR/kiri/hub.sock`、ポート 4000）です
 - 窓の URL（このマシンの人の鍵付き）は、動いているハブにツールの口の `url` で聞きます（鍵はファイルに書きません）
 - 開くのは macOS で `open`、ほかで `xdg-open`（`KIRI_HUB_OPENER` で変えられます）。`--no-open` と ssh の先では URL を出すだけです
@@ -34,7 +36,9 @@ kiri には `viewer` として 1 本だけつなぐので、エージェント�
 
 起動すると、窓の URL を 1 行出します（`kiri hub: the window is at http://127.0.0.1:4000/?t=…`）。`t=` は起動のたびに作る token で、これがない URL には答えません。ページの中身はファイルの中身そのものなので、ほかの人やほかのサイトから読めないようにしています（`127.0.0.1` と `localhost` の Host だけに答え、ページのスクリプトは nonce の付いたものと mermaid.js だけ、URL をほかのサイトに渡さない）。
 
-ページは見るものごとに分かれていて、どのページにも上に同じ並びのリンクがあります（[#172](https://github.com/onzuka24/kiri/issues/172)）: now（今の様子、`/`）、fog（霧のページ、`/fog`）、docs（文書、`/doc`）、files（編集、`/edit`）、chat（チャットの部屋、`/chat`）。リンクにはそのページを開いた人の鍵が付きます。
+ページは見るものごとに分かれていて、どのページにも上に同じ並びのリンクがあります（[#172](https://github.com/onzuka24/kiri/issues/172)）: now（今の様子、`/`）、fog（霧のページ、`/fog`）、docs（文書、`/doc`）、files（編集、`/edit`）、chat（チャットの部屋、`/chat`）、all（ハブがつないでいる kiri の一覧、`/all`）。リンクにはそのページを開いた人の鍵と、そのページが見ているセッション（`s=`）が付きます。
+
+一覧（`/all`、[#153](https://github.com/onzuka24/kiri/issues/153)）は、kiri ごとの欄に、作業ディレクトリ、人を待っているもの（許可を待つ Claude Code、返事を待つ Claude Code、`:Toggles` の知らせ）、エージェントとその状態、深い霧、見張りの報告の数を出します。人を待っている欄は先頭に並び、左の線が黄色になります。欄のリンク（now、fog、files、docs）は、そのセッションのページを開きます。1 つの kiri だけを見る `kiri --status` は変わりません。
 
 今の様子（`/`）に出るもの:
 
@@ -93,7 +97,7 @@ kiri には `viewer` として 1 本だけつなぐので、エージェント�
 ハブは `$TMPDIR/kiri/hub.sock`（`KIRI_HUB_SOCKET` で変えられる）で、kiri と同じ 1 行 1 つの JSON を受けます。Python の標準ライブラリだけで書けます。ツールが何個つないでも、kiri への接続は 1 本で、霧の差分を聞くのは 2 秒に 1 回までです。
 
 - `subscribe`: 今の様子（`state` `agents` `fog`）を答え、その後に知らせを送ります。`changed`（kiri の状態）、`saved`（`path`。kiri は保存を知らせないので、ハブが見つけます）、`fog`、`agents_changed`、`toggled`、`gone`（kiri が終わった）。どの知らせにも `socket` が付きます
-- `sessions`: ハブが追っているセッション
+- `sessions`: ハブが追っているセッションと、`socket` のない要求が行くセッション（`current`）。`info` に、それぞれの `socket`、`key`（ページの `s=`）、`cwd`、`started`
 - `url`: このマシンの人の鍵付きの窓の URL、ポート、追っているセッション（`kiri-hub` が、動いているハブの窓を開くのに使う。#182）
 - 読むだけの要求（`state` `get_lines` `get_text` `search` `registers` `help` `agents` `toggles`、フラグのない `fog`、言語サーバーの `lsp_*`）は kiri に渡して答えを返します。それ以外（`ex` `keys` や編集）は 403 で断ります。kiri のソケットに届けば、`:!` で何でも走らせられるためです
 

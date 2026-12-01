@@ -48,5 +48,7 @@ defmodule KiriHubWeb.Router do
     pipe_through :window
 
     live "/fog", FogLive
+    # Every kiri the hub follows (#153).
+    live "/all", AllLive
   end
 end

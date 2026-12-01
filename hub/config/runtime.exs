@@ -16,9 +16,14 @@ config :kiri_hub,
 # when a kiri answers there, else the session working in KIRI_HUB_DIR (the
 # hub's working directory if not given) or in a directory above it. The
 # tools' socket: KIRI_HUB_SOCKET, else $TMPDIR/kiri/hub.sock. KIRI_HUB_ONCE=1
-# (kiri-hub, #182): the hub ends when the kiri it follows ends.
+# (kiri-hub, #182): the hub ends when the kiri it follows ends. Any other
+# hub follows every kiri session too (#153), and the pages show the one above
+# unless they name another (`?s=`).
+once = System.get_env("KIRI_HUB_ONCE") == "1"
+
 config :kiri_hub, :kiri,
   cwd: System.get_env("KIRI_HUB_DIR"),
   socket: System.get_env("KIRI_SOCKET"),
   tool_socket: System.get_env("KIRI_HUB_SOCKET"),
-  once: System.get_env("KIRI_HUB_ONCE") == "1"
+  once: once,
+  all: not once

@@ -33,7 +33,7 @@ defmodule KiriHub.Application do
 
     if conf[:watch] do
       [
-        {KiriHub.Kiri.Watcher, cwd: conf[:cwd], socket: conf[:socket], once: conf[:once]},
+        {KiriHub.Kiri.Watcher, cwd: conf[:cwd], socket: conf[:socket], once: conf[:once], all: conf[:all]},
         {KiriHub.ToolSocket, path: conf[:tool_socket]}
       ]
     else

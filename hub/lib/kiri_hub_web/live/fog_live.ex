@@ -14,6 +14,7 @@ defmodule KiriHubWeb.FogLive do
   - the agents and people, on the file they touched last (#81: a file,
     never a line), and the lookouts' reports, as marks at their lines
 
+  The session is the one the page names (`?s=`, #153, `KiriHubWeb.Pick`).
   It takes its materials from the session's `KiriHub.View` (`watch/1`):
   however many pages, they are made once. Nothing is kept of the past
   (#81).
@@ -21,14 +22,17 @@ defmodule KiriHubWeb.FogLive do
 
   use KiriHubWeb, :live_view
 
-  alias KiriHub.Kiri.Watcher
   alias KiriHub.View
+  alias KiriHubWeb.Pick
 
   @impl true
   def mount(params, _session, socket) do
+    {pick, sock} = Pick.session(params)
+
     socket =
       assign(socket,
         token: params["t"],
+        pick: pick,
         state: :connecting,
         sock: nil,
         cwd: "",
@@ -53,11 +57,9 @@ defmodule KiriHubWeb.FogLive do
         socket = assign(socket, token: get_connect_params(socket)["t"])
         Phoenix.PubSub.subscribe(KiriHub.PubSub, "kiri:sessions")
         :timer.send_interval(1_000, :tick)
-        {:ok, follow(socket, Watcher.current(watcher()))}
+        {:ok, follow(socket, sock)}
     end
   end
-
-  defp watcher, do: Application.get_env(:kiri_hub, :watcher, Watcher)
 
   defp follow(socket, nil), do: assign(socket, state: :none, sock: nil)
 
@@ -97,9 +99,9 @@ defmodule KiriHubWeb.FogLive do
   def handle_info({:view, _, _}, socket), do: {:noreply, socket}
 
   def handle_info({:session, :up, sock}, socket) do
-    if socket.assigns.sock == sock and socket.assigns.state == :live,
-      do: {:noreply, socket},
-      else: {:noreply, follow(socket, sock)}
+    if socket.assigns.state != :live and Pick.mine?(socket.assigns.pick, sock),
+      do: {:noreply, follow(socket, sock)},
+      else: {:noreply, socket}
   end
 
   def handle_info({:session, :down, sock}, %{assigns: %{sock: sock}} = socket),
@@ -124,7 +126,7 @@ defmodule KiriHubWeb.FogLive do
   def render(assigns) do
     ~H"""
     <header>
-      <.nav token={@token} here={:fog} />
+      <.nav token={@token} pick={@pick} here={:fog} />
       <span id="cwd" class="idle">{@cwd}</span>
       <div id="fogstat">{fog_stat(@fog, @fog_lines, @since, @now)}</div>
       <div id="status">{status(@state)}</div>
@@ -132,7 +134,7 @@ defmodule KiriHubWeb.FogLive do
     <div id="fogpage">
       <div :for={path <- @order} :if={@files[path]} class="fogpanel" id={"fp-" <> key(path)}>
         <div class="fphead">
-          <a href={"/edit?" <> URI.encode_query(t: @token, path: path)}>{path}</a>
+          <a href={Pick.url("/edit", @token, @pick, path: path)}>{path}</a>
           <span :for={who <- who_at(@agents, path, @cwd)} class="fpwho">{who}</span>
         </div>
         <canvas

@@ -10,7 +10,9 @@ defmodule KiriHub.ToolSocket do
     the answer is what there is now (`state`, `agents`, `fog`), then the
     notifications `changed` (kiri's state), `saved` (`path`), `fog`,
     `agents_changed` (`agents`), `toggled` and `gone`, each with `socket`
-  - `sessions`: the sessions the hub follows, and the current one
+  - `sessions`: the sessions the hub follows, and the current one (the one
+    a request naming none goes to); `info` has each one's `socket`, `key`
+    (the pages' `?s=`), `cwd` and `started` (#153)
   - `url`: the window's URL with the key of the person at this machine,
     the port, and the session followed now: how `kiri-hub` opens
     the window of a hub already running (#182; the key is written nowhere)
@@ -153,7 +155,8 @@ defmodule KiriHub.ToolSocket.Client do
     # The sessions are the keys that are sockets' paths; the registry also
     # holds the views' `{:view, socket}` and the docs' `{:doc, socket, path}`.
     sessions = Registry.select(KiriHub.Kiri.Registry, [{{:"$1", :_, :_}, [{:is_binary, :"$1"}], [:"$1"]}])
-    {%{result: %{sessions: sessions, current: Watcher.current(s.watcher)}}, s}
+    info = Watcher.sessions(s.watcher)
+    {%{result: %{sessions: sessions, current: Watcher.current(s.watcher), info: info}}, s}
   end
 
   defp handle("invite", params, s) do

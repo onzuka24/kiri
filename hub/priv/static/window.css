@@ -86,3 +86,18 @@ button.switch:disabled { cursor: default; opacity: .5; }
 .fphead { width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #9aa3b2; }
 .fpwho { margin-left: 6px; color: #e5c07b; }
 .fogpanel canvas { display: block; border-radius: 2px; }
+
+/* Every kiri the hub follows (#153): a panel a session, those waiting for the person marked. */
+#sessions { display: flex; flex-wrap: wrap; gap: 12px; padding: 12px; align-items: flex-start; }
+.session { flex: 1 1 320px; max-width: 520px; padding: 8px 10px; background: #1a1e24; border: 1px solid #2c313a; border-left: 4px solid #2c313a; border-radius: 3px; }
+.session.waits { border-left-color: #e5c07b; }
+.session > div { margin: 2px 0; }
+.shead a { margin-left: 8px; }
+.scwd { overflow-wrap: anywhere; }
+.swaiting .waiting, .swaiting .notice { margin-left: 8px; }
+.swaiting .notice { color: #e5c07b; }
+.session .badge { padding: 1px 6px; border-radius: 3px; background: #2c313a; }
+.session .badge.on { background: #8a93a6; color: #15181d; }
+.sagents > span { display: block; }
+.sagents > .agent { padding-left: 1em; }
+.slookout .found { color: #e07b7b; }

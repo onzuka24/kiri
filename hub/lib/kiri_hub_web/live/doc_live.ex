@@ -18,15 +18,20 @@ defmodule KiriHubWeb.DocLive do
   use KiriHubWeb, :live_view
 
   alias KiriHub.Docs
-  alias KiriHub.Kiri.{Session, Watcher}
+  alias KiriHub.Kiri.Session
+  alias KiriHubWeb.Pick
 
   @list_max 5_000
 
   @impl true
   def mount(params, _session, socket) do
+    # The kiri the page names (`?s=`, #153), else the one the hub puts first.
+    {pick, sock} = Pick.session(params)
+
     socket =
       assign(socket,
         token: params["t"],
+        pick: pick,
         state: :connecting,
         sock: nil,
         session: nil,
@@ -45,14 +50,12 @@ defmodule KiriHubWeb.DocLive do
 
       case KiriHub.Invites.find(t) do
         nil -> {:ok, assign(socket, state: :refused)}
-        _who -> {:ok, socket |> assign(token: t) |> open(Watcher.current(watcher()))}
+        _who -> {:ok, socket |> assign(token: t) |> open(sock)}
       end
     else
       {:ok, socket}
     end
   end
-
-  defp watcher, do: Application.get_env(:kiri_hub, :watcher, Watcher)
 
   defp open(socket, nil), do: assign(socket, state: :none)
 
@@ -173,10 +176,10 @@ defmodule KiriHubWeb.DocLive do
   def render(assigns) do
     ~H"""
     <header>
-      <.nav token={@token} here={:docs} />
+      <.nav token={@token} pick={@pick} here={:docs} />
       <span :if={@path}>
         · <b id="docpath">{@path}</b>
-        <a href={"/edit?" <> URI.encode_query(t: @token || "", path: @path)}>edit</a>
+        <a href={Pick.url("/edit", @token, @pick, path: @path)}>edit</a>
       </span>
       <div id="status">{@why || status(@state)}</div>
     </header>
@@ -199,7 +202,7 @@ defmodule KiriHubWeb.DocLive do
       <div :if={@docs == []} class="none">no Markdown or Mermaid files</div>
       <ul>
         <li :for={f <- shown_docs(@docs, @filter)}>
-          <a href={"/doc?" <> URI.encode_query(t: @token, path: f)}>{f}</a>
+          <a href={Pick.url("/doc", @token, @pick, path: f)}>{f}</a>
         </li>
       </ul>
     </div>

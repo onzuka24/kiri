@@ -1,9 +1,9 @@
 defmodule KiriHubWeb.EditLive do
   @moduledoc """
   The editor in the browser (#146, #159), for people who do not use Vim:
-  `/edit?path=…` edits one file of the kiri the hub follows, `/edit`
-  lists the files to pick from (the buffers open in kiri, then `git
-  ls-files`).
+  `/edit?path=…` edits one file of the kiri the page names (`?s=`, #153,
+  `KiriHubWeb.Pick`; else the one the hub puts first), `/edit` lists the
+  files to pick from (the buffers open in kiri, then `git ls-files`).
 
   The page's hook (assets/js/editor.js, CodeMirror 6) keeps in step with
   the file's `KiriHub.Doc` through this LiveView: it asks for the text
@@ -30,15 +30,19 @@ defmodule KiriHubWeb.EditLive do
   use KiriHubWeb, :live_view
 
   alias KiriHub.Doc
-  alias KiriHub.Kiri.{Resident, Session, Watcher}
+  alias KiriHub.Kiri.{Resident, Session}
+  alias KiriHubWeb.Pick
 
   @list_max 5_000
 
   @impl true
   def mount(params, _session, socket) do
+    {pick, sock} = Pick.session(params)
+
     socket =
       assign(socket,
         editor: true,
+        pick: pick,
         state: :connecting,
         sock: nil,
         cwd: "",
@@ -73,7 +77,7 @@ defmodule KiriHubWeb.EditLive do
 
       case KiriHub.Invites.find(t) do
         nil -> {:ok, assign(socket, state: :refused)}
-        who -> {:ok, socket |> assign(token: t, invite: who) |> open(Watcher.current(watcher()))}
+        who -> {:ok, socket |> assign(token: t, invite: who) |> open(sock)}
       end
     else
       {:ok, socket}
@@ -84,8 +88,6 @@ defmodule KiriHubWeb.EditLive do
   defp may_write?(socket) do
     match?(%{write: true}, socket.assigns.invite && KiriHub.Invites.find(socket.assigns.token))
   end
-
-  defp watcher, do: Application.get_env(:kiri_hub, :watcher, Watcher)
 
   defp line(text) when is_binary(text) do
     case Integer.parse(text) do
@@ -311,7 +313,7 @@ defmodule KiriHubWeb.EditLive do
   def render(assigns) do
     ~H"""
     <header>
-      <.nav token={@token} here={if @path, do: nil, else: :files} />
+      <.nav token={@token} pick={@pick} here={if @path, do: nil, else: :files} />
       <span :if={@path}>
         · <b id="editpath">{@path}</b>
         <span :if={@modified} id="modified" class="waiting">modified</span>
@@ -352,7 +354,7 @@ defmodule KiriHubWeb.EditLive do
       </form>
       <ul>
         <li :for={f <- shown_files(@files, @filter)}>
-          <a href={"/edit?" <> URI.encode_query(t: @token, path: f)}>{f}</a>
+          <a href={Pick.url("/edit", @token, @pick, path: f)}>{f}</a>
         </li>
       </ul>
     </div>

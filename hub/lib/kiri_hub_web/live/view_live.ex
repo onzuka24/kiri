@@ -10,8 +10,8 @@ defmodule KiriHubWeb.ViewLive do
   (`KiriHubWeb.FogLive`, #173) and the diagrams the documents' page
   (`KiriHubWeb.DocLive`); `KiriHubWeb.Nav` links them all.
 
-  It shows the kiri the hub follows (`KiriHub.Kiri.Watcher`), and the next
-  one when that one ends. What it shows comes made from `KiriHub.View`,
+  It shows the kiri the page names (`?s=`, #153), else the one the hub puts
+  first (`KiriHubWeb.Pick`), and the next one when that one ends. What it shows comes made from `KiriHub.View`,
   one for every page, so more pages cost kiri nothing more. Files' contents
   go into the page as text only.
 
@@ -24,15 +24,19 @@ defmodule KiriHubWeb.ViewLive do
 
   use KiriHubWeb, :live_view
 
-  alias KiriHub.Kiri.{Session, Watcher}
+  alias KiriHub.Kiri.Session
   alias KiriHub.View
+  alias KiriHubWeb.Pick
 
   @impl true
   def mount(params, _session, socket) do
+    {pick, sock} = Pick.session(params)
+
     socket =
       assign(socket,
         # The page's own key, for its links (#161: never this machine's).
         token: params["t"],
+        pick: pick,
         state: :connecting,
         sock: nil,
         cwd: "",
@@ -61,14 +65,12 @@ defmodule KiriHubWeb.ViewLive do
         socket = if local?(socket), do: keys(socket), else: socket
         Phoenix.PubSub.subscribe(KiriHub.PubSub, "kiri:sessions")
         :timer.send_interval(1_000, :tick)
-        {:ok, follow(socket, Watcher.current(watcher()))}
+        {:ok, follow(socket, sock)}
     end
   end
 
   # The person at this machine's key, or one it gave (#154).
   defp token?(t), do: KiriHub.Invites.find(t) != nil
-
-  defp watcher, do: Application.get_env(:kiri_hub, :watcher, Watcher)
 
   # The page of the person at this machine, who gives the keys (asked
   # again at each event: never from what the page sends).
@@ -123,10 +125,12 @@ defmodule KiriHubWeb.ViewLive do
 
   def handle_info({:view, _, _}, socket), do: {:noreply, socket}
 
+  # A kiri that has come: followed when the page shows none now and it is
+  # the page's (another kiri coming does not take a page away, #153).
   def handle_info({:session, :up, sock}, socket) do
-    if socket.assigns.sock == sock and socket.assigns.state == :live,
-      do: {:noreply, socket},
-      else: {:noreply, follow(socket, sock)}
+    if socket.assigns.state != :live and Pick.mine?(socket.assigns.pick, sock),
+      do: {:noreply, follow(socket, sock)},
+      else: {:noreply, socket}
   end
 
   def handle_info({:session, :down, sock}, %{assigns: %{sock: sock}} = socket),
@@ -208,10 +212,10 @@ defmodule KiriHubWeb.ViewLive do
   end
 
   # The editor's page (#159) for one file, with the page's own key.
-  defp edit_url(token, path), do: "/edit?" <> URI.encode_query(t: token, path: path)
+  defp edit_url(token, pick, path), do: Pick.url("/edit", token, pick, path: path)
 
   # At a line (from 1, #160): a line of a diff opens the editor there.
-  defp edit_url(token, path, line), do: "/edit?" <> URI.encode_query(t: token, path: path, line: line)
+  defp edit_url(token, pick, path, line), do: Pick.url("/edit", token, pick, path: path, line: line)
 
   defp key(name), do: Base.url_encode64(:crypto.hash(:sha256, name), padding: false) |> binary_part(0, 16)
 
@@ -260,7 +264,7 @@ defmodule KiriHubWeb.ViewLive do
   def render(assigns) do
     ~H"""
     <header>
-      <.nav token={@token} here={:window} />
+      <.nav token={@token} pick={@pick} here={:window} />
       <span id="cwd" class="idle">{@cwd}</span>
       <div id="status">{status(@state)}</div>
     </header>
@@ -276,14 +280,14 @@ defmodule KiriHubWeb.ViewLive do
         deep fog <span id="fogbadge" class={@fog["deepfog"] && "on"}>{if @fog["deepfog"], do: "on", else: "off"}</span>
         <span id="fogfiles">
           <span :for={f <- fog_files(@fog)}>
-            <a href={edit_url(@token, f["path"])}>{f["path"]}</a> +{f["added"]} −{f["removed"]}
+            <a href={edit_url(@token, @pick, f["path"])}>{f["path"]}</a> +{f["added"]} −{f["removed"]}
           </span>
         </span>
       </div>
       <div id="agents">
         <span>{agents_head(@agents)}</span>
         <span :for={a <- Enum.filter(@agents, &(&1["role"] == "agent"))} class="agent">
-          {who(a)}{if a["fog"], do: " [fog]"} <a :if={a["file"]} href={edit_url(@token, a["file"])}>{a["shown"]}</a><span
+          {who(a)}{if a["fog"], do: " [fog]"} <a :if={a["file"]} href={edit_url(@token, @pick, a["file"])}>{a["shown"]}</a><span
             :if={a["idle_s"]}
             class="idle"
           > {idle(a, @agents_at, @now)}s</span><span :if={a["state"] == "working"} class="idle"> at work</span><span :if={
@@ -332,12 +336,12 @@ defmodule KiriHubWeb.ViewLive do
       >
         <summary>
           {f.path} <span class="add">+{f.added}</span> <span class="del">−{f.removed}</span>
-          <a href={edit_url(@token, f.path)}>edit</a>
+          <a href={edit_url(@token, @pick, f.path)}>edit</a>
         </summary>
         <pre><%= for {class, line, at} <- f.diff_lines do %><a
           :if={at}
           class={class}
-          href={edit_url(@token, f.path, at)}
+          href={edit_url(@token, @pick, f.path, at)}
         >{line}</a><span :if={!at} class={class}>{line}</span><% end %></pre>
       </details>
     </div>
