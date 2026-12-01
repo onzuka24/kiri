@@ -8,6 +8,7 @@ defmodule KiriHubWeb.AllLiveTest do
   alias KiriHub.Test.Raw
 
   @endpoint KiriHubWeb.Endpoint
+  @png <<0x89, "PNG\r\n", 0x1A, "\n", 0::64>>
 
   # Two kiri, and a hub that follows every kiri (#153).
   setup do
@@ -74,7 +75,9 @@ defmodule KiriHubWeb.AllLiveTest do
     assert render(view) =~ ~s(id="s-#{key(three)}")
   end
 
-  test "a page that names a session shows that one, and its links carry it on", %{one: one, two: two} do
+  test "a page that names a session shows that one, and its links carry it on", %{dir: dir, one: one, two: two} do
+    File.write!(Path.join(dir, "d.md"), "# other\n\n[b](b.md) ![p](p.png)\n")
+    File.write!(Path.join(dir, "p.png"), @png)
     hello(one, "alice")
     hello(two, "bob")
     s = key(two)
@@ -89,6 +92,21 @@ defmodule KiriHubWeb.AllLiveTest do
     files = open("/edit?t=#{KiriHub.token()}&s=#{s}")
     shows(files, "a.txt")
     assert render(files) =~ ~s(href="/edit?t=#{KiriHub.token()}&amp;s=#{s}&amp;path=a.txt")
+
+    # A document's links and images (#179) carry it on too, and /file reads that kiri's directory.
+    s_q = "s=#{s}"
+    docs = open("/doc?t=#{KiriHub.token()}&#{s_q}&path=d.md")
+    shows(docs, "other")
+    html = render(docs)
+    assert html =~ ~s(href="/doc?t=#{KiriHub.token()}&amp;#{s_q}&amp;path=b.md")
+    assert html =~ ~s(src="/file?t=#{KiriHub.token()}&amp;#{s_q}&amp;path=p.png")
+
+    get_file = fn s ->
+      build_conn() |> Map.put(:host, "127.0.0.1") |> get("/file?t=#{KiriHub.token()}&s=#{s}&path=p.png")
+    end
+
+    assert response(get_file.(s), 200) == @png
+    assert response(get_file.("nosuchkey0"), 404) =~ "no kiri session"
 
     # A session that is not there: the page waits for it, and another kiri does not take it.
     gone = open("/?t=#{KiriHub.token()}&s=nosuchkey0")

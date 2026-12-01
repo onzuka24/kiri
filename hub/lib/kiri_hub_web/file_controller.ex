@@ -3,7 +3,8 @@ defmodule KiriHubWeb.FileController do
   `/file?t=…&path=…` (#179): an image of kiri's working tree, for the
   documents' page (`KiriHubWeb.DocLive`), as it is on the disk. The router
   has checked the key (`KiriHubWeb.Guard.token/2`); here, `path` must be
-  under the directory of the kiri the hub follows (symbolic links
+  under the directory of the kiri the URL names (`s`, #153,
+  `KiriHubWeb.Pick`; else the one the hub puts first) (symbolic links
   followed, `:filelib.safe_relative_path/2`), a file of at most
   `#{10 * 1024 * 1024}` bytes, and an image by its first bytes, not its
   name: PNG, JPEG, GIF, WebP or SVG.
@@ -15,14 +16,14 @@ defmodule KiriHubWeb.FileController do
 
   import Plug.Conn
 
-  alias KiriHub.Kiri.{Session, Watcher}
+  alias KiriHub.Kiri.Session
 
   @max 10 * 1024 * 1024
 
   def init(opts), do: opts
 
   def call(conn, _opts) do
-    with {:ok, cwd} <- cwd(),
+    with {:ok, cwd} <- cwd(conn.query_params),
          {:ok, file} <- under(conn.query_params["path"], cwd),
          {:ok, bytes} <- read(file),
          {:ok, type} <- kind(bytes) do
@@ -41,8 +42,8 @@ defmodule KiriHubWeb.FileController do
     end
   end
 
-  defp cwd do
-    with sock when is_binary(sock) <- Watcher.current(Application.get_env(:kiri_hub, :watcher, Watcher)),
+  defp cwd(params) do
+    with {_, sock} when is_binary(sock) <- KiriHubWeb.Pick.session(params),
          [{session, _}] <- Registry.lookup(KiriHub.Kiri.Registry, sock),
          cwd when is_binary(cwd) and cwd != "" <- Session.snapshot(session).state["cwd"] do
       {:ok, cwd}

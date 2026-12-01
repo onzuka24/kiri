@@ -109,15 +109,18 @@ defmodule KiriHubWeb.DocLive do
   # page for it, with this page's key; anything else as it is.
   defp link(socket, href) do
     with {rel, frag} <- local(socket, href) do
-      page = if Docs.doc?(rel), do: "/doc?", else: "/edit?"
-      page <> URI.encode_query(t: socket.assigns.token, path: rel) <> if(page == "/doc?", do: frag, else: "")
+      %{token: token, pick: pick} = socket.assigns
+
+      if Docs.doc?(rel),
+        do: Pick.url("/doc", token, pick, path: rel) <> frag,
+        else: Pick.url("/edit", token, pick, path: rel)
     end
   end
 
   # A document's image under kiri's directory: from the disk, with this
   # page's key.
   defp image(socket, src) do
-    with {rel, _} <- local(socket, src), do: "/file?" <> URI.encode_query(t: socket.assigns.token, path: rel)
+    with {rel, _} <- local(socket, src), do: Pick.url("/file", socket.assigns.token, socket.assigns.pick, path: rel)
   end
 
   # A relative link's file under kiri's directory (relative to it) and its
