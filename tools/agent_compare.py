@@ -63,7 +63,7 @@ Each run is checked by a test the agents do not see. What is recorded: wall
 time, turns, cost, tokens, tool calls and failed tool calls (for kiri, the
 conflicts the bridge reports), and whether the result is right.
 """
-import argparse, json, os, pty, select, shutil, subprocess, sys, textwrap, threading, time
+import argparse, json, os, pty, select, shutil, signal, subprocess, sys, tempfile, textwrap, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BRIDGE = os.path.join(os.path.dirname(HERE), "plugin", "kiri_mcp.py")
@@ -691,12 +691,43 @@ def run_agent(prompt, cwd, tools, out, model, mcp=None, commands=(), extra=()):
     # No bytecode files: two writes of the same size in the same second
     # would let Python run a stale one.
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **LOCAL_ENV}
-    with open(out, "w") as f:
-        try:
-            p = subprocess.run(cmd, cwd=cwd, stdout=f, stderr=subprocess.PIPE, text=True, timeout=AGENT_TIMEOUT, env=env)
-        except subprocess.TimeoutExpired as e:
-            p = subprocess.CompletedProcess(cmd, -9, stderr=f"no end in {e.timeout}s")
-    wall = time.time() - t
+    answered, stderr = None, ""
+    with open(out, "w") as f, tempfile.TemporaryFile("w+") as err:
+        # Its own process group, to stop whatever it started too.
+        p = subprocess.Popen(cmd, cwd=cwd, stdout=f, stderr=err, text=True, env=env, start_new_session=True)
+        seen = 0
+        while p.poll() is None:
+            time.sleep(0.5)
+            now = time.time()
+            if answered is None:
+                with open(out) as r:
+                    r.seek(seen)
+                    for line in iter(r.readline, ""):
+                        if not line.endswith("\n"):
+                            break
+                        seen += len(line.encode())
+                        try:
+                            if json.loads(line).get("type") == "result":
+                                answered = now
+                        except ValueError:
+                            pass
+            # Once it has answered, it is done: a `claude` that has not ended
+            # 15 s later is waiting on something it started (once, 15 minutes).
+            late = answered is not None and now - answered > 15
+            if late or now - t > AGENT_TIMEOUT:
+                if not late:
+                    stderr = f"no end in {AGENT_TIMEOUT}s"
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                p.wait()
+                break
+        err.seek(0)
+        stderr = stderr or err.read()
+    returncode = -9 if stderr.startswith("no end") else 0 if answered is not None else p.returncode
+    p = subprocess.CompletedProcess(cmd, returncode, stderr=stderr)
+    wall = (answered or time.time()) - t
     calls, errors, result = {}, 0, {}
     for line in open(out):
         try:

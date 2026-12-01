@@ -21,19 +21,20 @@ A task can have tags, to find the tasks of one kind.
 
 ## Fitting with the other features
 
-Three features are being added: due dates (specs/due.md), tags
-(specs/tags.md) and priorities (specs/priority.md). They meet in the same
-places:
+Six features are being added: due dates (specs/due.md), repeating tasks
+(specs/recurring.md), tags (specs/tags.md), notes (specs/notes.md),
+priorities (specs/priority.md) and search (specs/search.md). They meet in the
+same places:
 
 - The line of a task in `todo list` is
 
-      ID  [ ] ! TITLE +tag1 +tag2 (due DATE)
+      ID  [ ] ! TITLE +tag1 +tag2 (due DATE) (every week) [2 notes]
 
-  the mark of the priority, the title, the tags, the due date, each part
-  there only when the task has it.
+  the mark of the priority, the title, the tags, the due date, how often it
+  repeats, how many notes it has: each part there only when the task has it.
 - `todo list` shows the tasks by priority (high first), then by id; its
-  options (`--all`, `--overdue`, `--tag`) can be used together.
-- `todo add` takes the options of all three.
+  options (`--all`, `--overdue`, `--tag`, `--search`) can be used together.
+- `todo add` takes the options of all of them.
 - In the JSON file, each feature adds its own key, left out when the task has
   the default value, so that older files still load.
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Comparison 5: three features at once, kept apart in git worktrees and
-merged, or shared in one kiri session.
+"""Comparison 5: six features by three agents at once, kept apart in git
+worktrees and merged, or shared in one kiri session.
 
 usage: python3 tools/parallel_compare.py target/release/kiri <results dir> [--reps N] [--model M] [--only NAME]
        python3 tools/parallel_compare.py --selfcheck <dir>
@@ -13,25 +13,27 @@ no agent: it checks the hidden check on the project as it is (it must
 fail) and with tools/parallel/solution laid over it (it must pass).
 
 The project is tools/parallel/fixture: a small to-do list program in Python
-(standard library only) with its tests, and the specs of three features to
-add to it (specs/due.md, tags.md, priority.md), with a test file each. The
-three meet in the same places: the dataclass of a task and its JSON, the
-options of `add` and `list`, the line `list` prints, the table of commands
-in README.md, the Unreleased section of CHANGELOG.md.
+(standard library only) with its tests, and the specs of six features to
+add to it (specs/*.md), with a test file each. They meet in the same places:
+the dataclass of a task and its JSON, the options of `add` and `list`, the
+line `list` prints, the table of commands in README.md, the Unreleased
+section of CHANGELOG.md; and two depend on features of another group
+(repeating tasks keep the tags and the priority; search looks in the notes).
+The three agents get two features each (GROUPS).
 
 Arms:
-    one       one agent adds the three features (Claude Code's own tools)
-    worktree  three agents, one feature each, each in a git worktree of its
+    one       one agent adds the six features (Claude Code's own tools)
+    worktree  three agents, one group each, each in a git worktree of its
               own (Claude Code's own tools); then the branches are merged one
               after the other, and an agent resolves each merge that stops
               with conflicts
-    kiri      three agents, one feature each, in one kiri session in deep
+    kiri      three agents, one group each, in one kiri session in deep
               fog (kiri's tools); when all are done, the fog clears and its
               diff is the change
-    shared    three agents, one feature each, in one directory with Claude
+    shared    three agents, one group each, in one directory with Claude
               Code's own tools (no kiri, nothing kept apart)
 Every agent may also read with Glob and Grep, and run `python3 -m unittest`
-with the test files of its feature. Then, in every arm: if
+with the test files of its features. Then, in every arm: if
 `python3 -m unittest` fails on the result, one more agent is asked to make
 it pass (what it costs to put the parts together). Last, the hidden check
 (tools/parallel/check.py) says whether the result is right.
@@ -51,7 +53,9 @@ BASE = os.path.join(HERE, "parallel")
 FIXTURE = os.path.join(BASE, "fixture")
 SOLUTION = os.path.join(BASE, "solution")
 CHECK = os.path.join(BASE, "check.py")
-FEATURES = {"due": "due dates", "tags": "tags", "priority": "priorities"}
+FEATURES = {"due": "due dates", "recurring": "repeating tasks", "tags": "tags", "notes": "notes", "priority": "priorities", "search": "search"}
+# What each of the three agents adds (its branch in `worktree`).
+GROUPS = {"due-recurring": ["due", "recurring"], "tags-notes": ["tags", "notes"], "priority-search": ["priority", "search"]}
 ARMS = ["one", "worktree", "kiri", "shared"]
 LOOK = ["Glob", "Grep"]
 TESTS = "python3 -m unittest:*"
@@ -105,30 +109,31 @@ def test_command(features):
     return "python3 -m unittest " + " ".join(f"tests.test_{f}" for f in [*features, "core"])
 
 def work_prompt(features, how):
-    if len(features) == len(FEATURES):
-        job = f"This repository is a small to-do list program (see README.md). Add the three features described in {specs(features)}."
-    else:
-        job = f"This repository is a small to-do list program (see README.md). Add the feature described in specs/{features[0]}.md."
+    what = "the six features" if len(features) == len(FEATURES) else "the features"
+    job = f"This repository is a small to-do list program (see README.md). Add {what} described in {specs(features)}."
     job += (f" Run the tests with `{test_command(features)}` (exactly that command, nothing else), fix, and run them again until they pass."
-            " Do not change the test files that are there; you may add tests. Update README.md and CHANGELOG.md as the spec says.")
+            " Do not change the test files that are there; you may add tests. Update README.md and CHANGELOG.md as the specs say.")
     others = [f for f in FEATURES if f not in features]
     if others and how == "worktree":
         job += f" Two other agents are adding {specs(others)} at the same time, each in a copy of its own; their work and yours will be merged afterwards."
     elif others:
         job += (f" Two other agents are adding {specs(others)} at the same time, in these same files: expect the files to change while you work,"
-                " and change only what your feature needs. Their tests may fail while they work; only yours matter to you.")
+                " and change only what your features need. Their tests may fail while they work; only yours matter to you.")
     if how == "kiri":
         job += " The tests read the files on disk: save your changes (`save: true`, or kiri_save) before you run them."
     return job + " Do not commit. Reply with one short sentence when you are done."
 
 def merge_prompt(branch, files, before):
+    """`before`: the features merged already."""
+    mine = GROUPS[branch]
     already = f"; what is merged already adds {', '.join(FEATURES[f] for f in before)} ({specs(before)})" if before else ""
-    return (f"`git merge {branch}` stopped with conflicts in {', '.join(files)}. The branch adds {FEATURES[branch]} (specs/{branch}.md){already}."
-            f" Resolve the conflicts so that every feature merged so far works, and run `{test_command([*before, branch])}` (exactly that command)"
+    return (f"`git merge {branch}` stopped with conflicts in {', '.join(files)}. The branch adds {' and '.join(FEATURES[f] for f in mine)}"
+            f" ({specs(mine)}){already}."
+            f" Resolve the conflicts so that every feature merged so far works, and run `{test_command([*before, *mine])}` (exactly that command)"
             " until it passes. Then `git add` the files and `git commit --no-edit`. Do not change the test files that are there."
             " Reply with one short sentence when you are done.")
 
-FIX = ("This repository is a small to-do list program (see README.md). Three features were just added to it at the same time, by different "
+FIX = ("This repository is a small to-do list program (see README.md). Six features were just added to it at the same time, by different "
        f"people: {specs(FEATURES)}. Now `python3 -m unittest` fails. Find out why and fix it, running `python3 -m unittest` (exactly that command) "
        "until it passes. Do not change the test files that are there. Do not commit. Reply with one short sentence when you are done.")
 
@@ -157,8 +162,8 @@ def merge(opts, d, repo):
     """Merge the feature branches one after the other. A merge that stops
     with conflicts goes to an agent; what it leaves is recorded."""
     merges, figures, t = [], {}, time.time()
-    for i, f in enumerate(FEATURES):
-        before = list(FEATURES)[:i]
+    before = []
+    for f in GROUPS:
         r = subprocess.run(["git", "merge", "--no-edit", "-q", f], cwd=repo, capture_output=True, text=True)
         files = git(repo, "diff", "--name-only", "--diff-filter=U").split()
         m = {"branch": f, "clean": r.returncode == 0, "files": files, "hunks": markers(repo, files)}
@@ -174,6 +179,8 @@ def merge(opts, d, repo):
                     git(repo, "add", "-A")
                     git(repo, "commit", "-q", "--no-edit", check=False)
         merges.append(m)
+        if not m.get("aborted"):
+            before += GROUPS[f]
     return merges, phase(figures, time.time() - t)
 
 def run(opts, arm, d):
@@ -183,17 +190,17 @@ def run(opts, arm, d):
     t = time.time()
     if arm == "one":
         phases["work"] = agents(opts, d, [("all", work_prompt(list(FEATURES), "one"), repo, "standard", None, [TESTS])])
-        commit_all(repo, "Add the three features")
+        commit_all(repo, "Add the six features")
     elif arm == "shared":
-        phases["work"] = agents(opts, d, [(f, work_prompt([f], "shared"), repo, "standard", None, [TESTS]) for f in FEATURES])
-        commit_all(repo, "Add the three features")
+        phases["work"] = agents(opts, d, [(g, work_prompt(fs, "shared"), repo, "standard", None, [TESTS]) for g, fs in GROUPS.items()])
+        commit_all(repo, "Add the six features")
     elif arm == "worktree":
-        trees = {f: os.path.join(d, f"wt-{f}") for f in FEATURES}
-        for f, w in trees.items():
-            git(repo, "worktree", "add", "-q", "-b", f, w)
-        phases["work"] = agents(opts, d, [(f, work_prompt([f], "worktree"), trees[f], "standard", None, [TESTS]) for f in FEATURES])
-        for f, w in trees.items():
-            commit_all(w, f"Add {FEATURES[f]}")
+        trees = {g: os.path.join(d, f"wt-{g}") for g in GROUPS}
+        for g, w in trees.items():
+            git(repo, "worktree", "add", "-q", "-b", g, w)
+        phases["work"] = agents(opts, d, [(g, work_prompt(fs, "worktree"), trees[g], "standard", None, [TESTS]) for g, fs in GROUPS.items()])
+        for g, w in trees.items():
+            commit_all(w, f"Add {' and '.join(FEATURES[f] for f in GROUPS[g])}")
         merges, phases["merge"] = merge(opts, d, repo)
     else:
         # The socket in a short directory: kiri does not start when its
@@ -202,16 +209,16 @@ def run(opts, arm, d):
         session = ac.Session(opts.kiri, repo, "README.md", sock)
         try:
             ac.rpc(repo, "fog", sock, enter=True)
-            mcp = {f: ac.mcp_config(d, f"mcp-{f}.json", ["--socket", sock, "--tools", ",".join(ac.FOG_TOOLS), "--name", f,
-                                                          "--log", os.path.join(d, f"bridge-{f}.log")]) for f in FEATURES}
-            phases["work"] = agents(opts, d, [(f, work_prompt([f], "kiri"), repo, "kiri", mcp[f], [TESTS]) for f in FEATURES])
+            mcp = {g: ac.mcp_config(d, f"mcp-{g}.json", ["--socket", sock, "--tools", ",".join(ac.FOG_TOOLS), "--name", g,
+                                                          "--log", os.path.join(d, f"bridge-{g}.log")]) for g in GROUPS}
+            phases["work"] = agents(opts, d, [(g, work_prompt(fs, "kiri"), repo, "kiri", mcp[g], [TESTS]) for g, fs in GROUPS.items()])
             for x in ac.rpc(repo, "fog", sock, clear=True)["files"]:
                 ac.rpc(repo, "save", sock, path=x["path"])
         finally:
             session.close()
             shutil.rmtree(os.path.dirname(sock), ignore_errors=True)
-        refused = sum(ac.conflicts(os.path.join(d, f"bridge-{f}.log")) for f in FEATURES)
-        commit_all(repo, "Add the three features")
+        refused = sum(ac.conflicts(os.path.join(d, f"bridge-{g}.log")) for g in GROUPS)
+        commit_all(repo, "Add the six features")
     passed = suite(repo)
     if not passed:
         phases["fix"] = agents(opts, d, [("fix", FIX, repo, "standard", None, [TESTS])])
@@ -247,7 +254,7 @@ def main():
     ap.add_argument("kiri", nargs="?")
     ap.add_argument("results", nargs="?")
     ap.add_argument("--reps", type=int, default=3)
-    ap.add_argument("--model", default="haiku")
+    ap.add_argument("--model", default="sonnet")
     ap.add_argument("--only", help="run only the runs whose name contains this (e.g. /kiri/, worktree)")
     ap.add_argument("--timeout", type=float, default=1500, help="seconds an agent may take")
     ap.add_argument("--selfcheck", metavar="DIR", help="check the hidden check in DIR (no agents, no cost)")

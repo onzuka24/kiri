@@ -1,5 +1,6 @@
 """The command line: python3 -m todo COMMAND [OPTIONS]."""
 import argparse
+import calendar
 import datetime
 import os
 import re
@@ -53,16 +54,36 @@ def tag_name(word):
 
 
 MARKS = {"high": "! ", "normal": "", "low": "~ "}
+PERIODS = ("day", "week", "month")
+
+
+def after(date, period):
+    """The date one period after `date`."""
+    if period == "day":
+        return date + datetime.timedelta(days=1)
+    if period == "week":
+        return date + datetime.timedelta(days=7)
+    year, month = (date.year + 1, 1) if date.month == 12 else (date.year, date.month + 1)
+    return datetime.date(year, month, min(date.day, calendar.monthrange(year, month)[1]))
+
+
+def found(t, text):
+    text = text.lower()
+    return text in t.title.lower() or any(text in n.lower() for n in t.notes)
 
 
 def format_line(t):
     """One line of `list`: the id, whether the task is done, the priority,
-    the title, the tags, the due date."""
+    the title, the tags, the due date, the period, the notes."""
     mark = "x" if t.done else " "
     line = f"{t.id:>3}  [{mark}] {MARKS[t.priority]}{t.title}"
     line += "".join(f" +{n}" for n in sorted(t.tags))
     if t.due:
         line += f" ({'overdue' if overdue(t) else 'due'} {t.due.isoformat()})"
+    if t.every:
+        line += f" (every {t.every})"
+    if t.notes:
+        line += f" [{len(t.notes)} note{'s' if len(t.notes) > 1 else ''}]"
     return line
 
 
@@ -70,7 +91,10 @@ def cmd_add(args, tasks):
     tags = sorted({tag_name(w) for w in args.title if w.startswith("+")})
     title = title_of(w for w in args.title if not w.startswith("+"))
     due = parse_date(args.due) if args.due else None
-    t = Task(id=store.next_id(tasks), title=title, due=due, tags=tags, priority=args.priority)
+    if args.every and not due:
+        due = today()
+    t = Task(id=store.next_id(tasks), title=title, due=due, tags=tags, priority=args.priority,
+             notes=[args.note] if args.note else [], every=args.every)
     tasks.append(t)
     print(f"added {t.id}")
     return True
@@ -83,16 +107,35 @@ def cmd_list(args, tasks):
     if args.tag:
         name = tag_name(args.tag)
         shown = [t for t in shown if name in t.tags]
+    if args.search:
+        shown = [t for t in shown if found(t, args.search)]
+    show(shown)
+    return False
+
+
+def show(shown):
     shown.sort(key=lambda t: (LEVELS.index(t.priority), t.id))
     for t in shown:
         print(format_line(t))
     if not shown:
         print("nothing to do")
+
+
+def cmd_find(args, tasks):
+    text = " ".join(args.text)
+    show([t for t in tasks if found(t, text)])
     return False
 
 
 def cmd_done(args, tasks):
-    find(tasks, args.id).done = True
+    t = find(tasks, args.id)
+    t.done = True
+    if t.every:
+        new = Task(id=store.next_id(tasks), title=t.title, due=after(t.due, t.every), tags=list(t.tags),
+                   priority=t.priority, every=t.every)
+        t.every = None
+        tasks.append(new)
+        print(f"added {new.id}")
     return True
 
 
@@ -147,6 +190,32 @@ def cmd_prio(args, tasks):
     return True
 
 
+def cmd_note(args, tasks):
+    t = find(tasks, args.id)
+    text = " ".join(args.text).strip()
+    if not text:
+        raise Error("a note needs some text")
+    t.notes.append(text)
+    return True
+
+
+def cmd_notes(args, tasks):
+    t = find(tasks, args.id)
+    for i, n in enumerate(t.notes, 1):
+        print(f"{i}. {n}")
+    if not t.notes:
+        print("no notes")
+    return False
+
+
+def cmd_every(args, tasks):
+    t = find(tasks, args.id)
+    t.every = None if args.period == "none" else args.period
+    if t.every and not t.due:
+        t.due = today()
+    return True
+
+
 # Each command returns whether it changed the list (then the list is saved).
 COMMANDS = {
     "add": cmd_add,
@@ -160,6 +229,10 @@ COMMANDS = {
     "untag": cmd_untag,
     "tags": cmd_tags,
     "prio": cmd_prio,
+    "note": cmd_note,
+    "notes": cmd_notes,
+    "find": cmd_find,
+    "every": cmd_every,
 }
 
 
@@ -172,11 +245,14 @@ def parser():
     add.add_argument("title", nargs="+")
     add.add_argument("--due", help="the date it is due by, YYYY-MM-DD")
     add.add_argument("-p", "--priority", choices=LEVELS, default="normal")
+    add.add_argument("--note", help="a note about the task")
+    add.add_argument("--every", choices=PERIODS, help="repeat the task")
 
     ls = sub.add_parser("list", help="list the tasks")
     ls.add_argument("--all", action="store_true", help="the done tasks too")
     ls.add_argument("--overdue", action="store_true", help="only the overdue tasks")
     ls.add_argument("--tag", help="only the tasks with this tag")
+    ls.add_argument("--search", help="only the tasks whose title or notes contain this")
 
     for name, what in (("done", "mark a task done"), ("reopen", "mark a task not done"), ("rm", "remove a task")):
         s = sub.add_parser(name, help=what)
@@ -200,6 +276,20 @@ def parser():
     prio = sub.add_parser("prio", help="change the priority of a task")
     prio.add_argument("id", type=int)
     prio.add_argument("level", choices=LEVELS)
+
+    note = sub.add_parser("note", help="add a note to a task")
+    note.add_argument("id", type=int)
+    note.add_argument("text", nargs="+")
+
+    notes = sub.add_parser("notes", help="the notes of a task")
+    notes.add_argument("id", type=int)
+
+    find_ = sub.add_parser("find", help="the tasks, done or not, whose title or notes contain the words")
+    find_.add_argument("text", nargs="+")
+
+    every = sub.add_parser("every", help="make a task repeat (none: stop)")
+    every.add_argument("id", type=int)
+    every.add_argument("period", choices=(*PERIODS, "none"))
     return p
 
 

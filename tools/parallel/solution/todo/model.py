@@ -13,6 +13,8 @@ class Task:
     due: datetime.date | None = None
     tags: list = field(default_factory=list)
     priority: str = "normal"
+    notes: list = field(default_factory=list)
+    every: str | None = None
 
     def to_dict(self):
         """The task as it is saved. A key whose value is the default is left
@@ -26,6 +28,10 @@ class Task:
             d["tags"] = sorted(self.tags)
         if self.priority != "normal":
             d["priority"] = self.priority
+        if self.notes:
+            d["notes"] = list(self.notes)
+        if self.every:
+            d["every"] = self.every
         return d
 
     @classmethod
@@ -33,4 +39,5 @@ class Task:
         due = d.get("due")
         return cls(id=d["id"], title=d["title"], done=d.get("done", False),
                    due=datetime.date.fromisoformat(due) if due else None,
-                   tags=list(d.get("tags", [])), priority=d.get("priority", "normal"))
+                   tags=list(d.get("tags", [])), priority=d.get("priority", "normal"),
+                   notes=list(d.get("notes", [])), every=d.get("every"))
