@@ -75,6 +75,8 @@ DONE = "The task is done when the file on disk holds the change. Do not run anyt
 # an agent may take.
 LOCAL_ENV = {}
 AGENT_TIMEOUT = 1500
+# The most one agent may spend, in dollars (Claude Code stops it there).
+BUDGET = 3
 
 # ---- the tasks ---------------------------------------------------------
 
@@ -679,7 +681,7 @@ def run_agent(prompt, cwd, tools, out, model, mcp=None, commands=(), extra=()):
     Code's tools it may use (Glob, Grep). Returns its figures."""
     # On Ollama nothing is paid: Claude Code's guess of the cost would stop it.
     cmd = ["claude", "-p", prompt, "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence",
-           "--strict-mcp-config", "--setting-sources", "", "--max-budget-usd", "1000" if LOCAL_ENV else "3"]
+           "--strict-mcp-config", "--setting-sources", "", "--max-budget-usd", "1000" if LOCAL_ENV else str(BUDGET)]
     shell = [f"Bash({c})" for c in commands]
     if tools == "standard":
         cmd += ["--tools", ",".join(["Read", "Edit", "Write", *extra, *(["Bash"] if shell else [])]),
