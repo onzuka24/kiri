@@ -20,7 +20,8 @@ permissions:
 # A newer push to a pull request stops the run of the one before (agents push
 # at every kiri_commit). Runs on main and of a release are never stopped.
 concurrency:
-  group: hub-${{ github.ref }}
+  # github.workflow: see ci.yml.
+  group: hub-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
