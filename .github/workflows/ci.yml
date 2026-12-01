@@ -7,7 +7,11 @@ on:
   push:
     branches: [main]
     paths-ignore: [docs/**, hub/**, tools/tla/**, .github/workflows/hub.yml, .github/workflows/tla.yml, .github/workflows/release.yml]
+  # Not while a pull request is a draft (the jobs' `if`): agents push to their
+  # draft at every kiri_commit. It runs when the pull request is made ready,
+  # and at every push after that.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore: [docs/**, hub/**, tools/tla/**, .github/workflows/hub.yml, .github/workflows/tla.yml, .github/workflows/release.yml]
   # Called by release.yml (#180).
   workflow_call:
@@ -32,6 +36,7 @@ env:
 
 jobs:
   test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -66,6 +71,7 @@ jobs:
   # change. The exhaustive tests are in `cargo test` above.
 
   compat:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
