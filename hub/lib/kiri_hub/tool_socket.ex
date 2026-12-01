@@ -18,7 +18,7 @@ defmodule KiriHub.ToolSocket do
     (`name`): the keys of the people who may open the pages from another
     machine (#154, `KiriHub.Invites`). Only this machine's user reaches
     this socket, so this is where keys are given.
-  - the requests that only read (`@relayed`, as `ghost_may` in kiri's
+  - the requests that only read (`@relayed`, as `lookout_may` in kiri's
     `server.rs`): passed on to kiri, and its answer back. Anything else is
     refused (403): whoever reaches kiri's socket can run anything with `:!`.
 

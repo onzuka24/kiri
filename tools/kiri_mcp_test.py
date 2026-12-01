@@ -106,11 +106,11 @@ check("initialize", (r["result"]["protocolVersion"], r["result"]["serverInfo"]["
 check("initialized is a notification", c.send("notifications/initialized", notify=True), None)
 check("ping", c.send("ping")["result"], {})
 tools = c.send("tools/list")["result"]["tools"]
-check("tools/list", [t["name"] for t in tools], ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_search", "kiri_write", "kiri_save", "kiri_commit", "kiri_agents", "kiri_fog", "kiri_wait_changes", "kiri_help", "kiri_ghosts", "kiri_diagnostics", "kiri_lsp"])
+check("tools/list", [t["name"] for t in tools], ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_search", "kiri_write", "kiri_save", "kiri_commit", "kiri_agents", "kiri_fog", "kiri_wait_changes", "kiri_help", "kiri_lookouts", "kiri_diagnostics", "kiri_lsp"])
 check("every tool has a schema", all(t["inputSchema"]["type"] == "object" and t["description"] for t in tools), True)
 check("unknown method", c.send("nope")["error"]["code"], -32601)
 check("unknown tool", c.send("tools/call", {"name": "rm", "arguments": {}})["error"]["code"], -32602)
-check("kiri_ghosts: none in a private editor", c.tool("kiri_ghosts")[0], "no ghosts: this editor is private to you (--embed)")
+check("kiri_lookouts: none in a private editor", c.tool("kiri_lookouts")[0], "no lookouts: this editor is private to you (--embed)")
 
 open("a.py", "w").write("def add(a, b):\n    return a + b\n\nprint(add(1, 2))\n")
 text, err = c.tool("kiri_read", path="a.py")
@@ -307,44 +307,45 @@ check("the screen still shows s.py", a.tool("kiri_list_buffers")[0].splitlines()
 a.tool("kiri_save", path="s.py"); a.tool("kiri_save", path="other.txt")
 check("the session's file", open("s.py").read(), "alpha = 10\nbeta = 200\ngamma = 30\n")
 check("the other file", open("other.txt").read(), "hello\n")
-# A ghost's bridge (#102, KIRI_ROLE=ghost as the plugin's gets it): the
+# A lookout's bridge (#102, KIRI_ROLE=lookout as the plugin's gets it): the
 # tools that read and kiri_report; kiri refuses its writes anyway.
-g = Client("--socket", "k.sock", env=dict(os.environ, KIRI_ROLE="ghost"))
+g = Client("--socket", "k.sock", env=dict(os.environ, KIRI_ROLE="lookout"))
 r = g.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
-check("ghost: told it is one", "You are a ghost" in r["result"]["instructions"], True)
-check("ghost: its tools", sorted(t["name"] for t in g.send("tools/list")["result"]["tools"]),
-      ["kiri_agents", "kiri_diagnostics", "kiri_ghosts", "kiri_help", "kiri_list_buffers", "kiri_lsp", "kiri_read", "kiri_report", "kiri_search", "kiri_wait_changes"])
-check("ghost: no kiri_report for an agent", "kiri_report" in [t["name"] for t in a.send("tools/list")["result"]["tools"]], False)
-check("ghost: reads", g.tool("kiri_read", path="s.py")[0].splitlines()[0], "     1\talpha = 10")
-check("kiri_ghosts: a ghost that found nothing yet", a.tool("kiri_ghosts")[0], f"ghost-{g.p.pid}: no problems")
-check("ghost: cannot replace", g.send("tools/call", {"name": "kiri_replace", "arguments": {}})["error"]["code"], -32602)
+check("lookout: told it is one", "You are a lookout" in r["result"]["instructions"], True)
+check("lookout: its tools", sorted(t["name"] for t in g.send("tools/list")["result"]["tools"]),
+      ["kiri_agents", "kiri_diagnostics", "kiri_help", "kiri_list_buffers", "kiri_lookouts", "kiri_lsp", "kiri_read", "kiri_report", "kiri_search", "kiri_wait_changes"])
+check("lookout: no kiri_report for an agent", "kiri_report" in [t["name"] for t in a.send("tools/list")["result"]["tools"]], False)
+check("lookout: reads", g.tool("kiri_read", path="s.py")[0].splitlines()[0], "     1\talpha = 10")
+check("kiri_lookouts: a lookout that found nothing yet", a.tool("kiri_lookouts")[0], f"lookout-{g.p.pid}: no problems")
+check("lookout: cannot replace", g.send("tools/call", {"name": "kiri_replace", "arguments": {}})["error"]["code"], -32602)
 text, err = g.tool("kiri_report", items=[{"path": os.path.realpath("s.py"), "line": 2, "severity": "warning", "text": "beta is stale"},
                                           {"text": "no file"}])
-check("ghost: reports", (text, err), ("reported 2 problems", False))
+check("lookout: reports", (text, err), ("reported 2 problems", False))
 rows = a.tool("kiri_agents")[0].splitlines()
-check("ghost: not an agent, but in the list", (rows[0], [r for r in rows[1:] if "(a ghost)" in r and r.startswith("ghost-")][0].split("\t")[1]),
-      ("2 agent(s) connected now:", "2 problems reported (kiri_ghosts reads them)"))
-# The agents read what the ghosts found (kiri_ghosts): all of it, or about one file.
-text = a.tool("kiri_ghosts")[0].splitlines()
-check("kiri_ghosts: all", (text[0], text[1].startswith("  /"), text[1].endswith("/s.py:2: warning: beta is stale"), text[2:]),
-      (f"ghost-{g.p.pid}: 2 problems", True, True, ["  -: error: no file"]))
-check("kiri_ghosts: one file", b.tool("kiri_ghosts", path="s.py")[0].splitlines(), [f"ghost-{g.p.pid}: 1 problem in s.py", text[1]])
-check("kiri_ghosts: nothing about this file", a.tool("kiri_ghosts", path="other.txt")[0], f"ghost-{g.p.pid}: no problems in other.txt")
+check("lookout: not an agent, but in the list", (rows[0], [r for r in rows[1:] if "(a lookout)" in r and r.startswith("lookout-")][0].split("\t")[1]),
+      ("2 agent(s) connected now:", "2 problems reported (kiri_lookouts reads them)"))
+# The agents read what the lookouts found (kiri_lookouts): all of it, or about one file.
+text = a.tool("kiri_lookouts")[0].splitlines()
+check("kiri_lookouts: all", (text[0], text[1].startswith("  /"), text[1].endswith("/s.py:2: warning: beta is stale"), text[2:]),
+      (f"lookout-{g.p.pid}: 2 problems", True, True, ["  -: error: no file"]))
+check("kiri_lookouts: one file", b.tool("kiri_lookouts", path="s.py")[0].splitlines(), [f"lookout-{g.p.pid}: 1 problem in s.py", text[1]])
+check("kiri_lookouts: nothing about this file", a.tool("kiri_lookouts", path="other.txt")[0], f"lookout-{g.p.pid}: no problems in other.txt")
 obs = socket.socket(socket.AF_UNIX); obs.connect("k.sock")
 obs_r, obs_w = obs.makefile("r", encoding="utf-8"), obs.makefile("w", encoding="utf-8")
 obs_w.write(json.dumps({"id": 1, "method": "hello", "params": {"name": "o", "role": "viewer"}}) + "\n")
 obs_w.write(json.dumps({"id": 2, "method": "agents"}) + "\n"); obs_w.flush()
 obs_r.readline()
-ghosts = [x for x in json.loads(obs_r.readline())["result"]["agents"] if x["role"] == "ghost"]
-check("ghost: its report, the path from the session's directory", [x["report"] for x in ghosts],
+lookouts = [x for x in json.loads(obs_r.readline())["result"]["agents"] if x["role"] == "lookout"]
+check("lookout: its report, the path from the session's directory", [x["report"] for x in lookouts],
       [[{"path": "s.py", "line": 2, "col": None, "severity": "warning", "text": "beta is stale"},
         {"path": None, "line": None, "col": None, "severity": "error", "text": "no file"}]])
 obs.shutdown(socket.SHUT_RDWR)
 g.close()
+# `ghost`, the lookout's name of before #188, is still one.
 lonely = subprocess.run([sys.executable, BRIDGE, "--role", "ghost"], cwd="/", capture_output=True, text=True,
                         env={k: v for k, v in os.environ.items() if k != "KIRI_SOCKET"},
                         input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "kiri_list_buffers", "arguments": {}}}) + "\n")
-check("ghost: no kiri of its own", "a ghost looks at a shared kiri" in lonely.stdout, True)
+check("lookout: no kiri of its own", "a lookout looks at a shared kiri" in lonely.stdout, True)
 a.close(); b.close()
 os.write(fd, b":qa!\r")
 for _ in range(50):

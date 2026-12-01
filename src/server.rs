@@ -315,7 +315,7 @@ pub struct Conn {
     pub name: Option<String>,
     /// From `hello`; an agent if it never said one.
     pub role: Role,
-    /// A ghost's problems now (`report`), replaced whole each time.
+    /// A lookout's problems now (`report`), replaced whole each time.
     pub report: Vec<Value>,
     /// When it came (seconds since the epoch).
     pub since: u64,
@@ -338,9 +338,9 @@ pub enum Role {
     Agent,
     /// A window that only looks (#71, `kiri --status`): not counted.
     Viewer,
-    /// A ghost (#102): not counted, and the hub refuses its writes. It
-    /// stays one until it goes.
-    Ghost,
+    /// A lookout (#102; a ghost until #188): not counted, and the hub
+    /// refuses its writes. It stays one until it goes.
+    Lookout,
     /// A person at a screen of their own, not kiri's (the hub's editor in a
     /// browser, #146): writes as an agent does, and is not counted as one
     /// (#157).
@@ -348,19 +348,22 @@ pub enum Role {
 }
 
 impl Role {
-    const ALL: [Role; 4] = [Role::Agent, Role::Viewer, Role::Ghost, Role::Resident];
+    const ALL: [Role; 4] = [Role::Agent, Role::Viewer, Role::Lookout, Role::Resident];
 
     /// Its name in `hello` and in `agents`.
     pub fn name(self) -> &'static str {
         match self {
             Role::Agent => "agent",
             Role::Viewer => "viewer",
-            Role::Ghost => "ghost",
+            Role::Lookout => "lookout",
             Role::Resident => "resident",
         }
     }
 
+    /// `ghost` is the lookout's name of before #188: the bridges and
+    /// hooks of sessions running now still say it.
     fn from_name(name: &str) -> Option<Role> {
+        let name = if name == "ghost" { "lookout" } else { name };
         Role::ALL.into_iter().find(|r| r.name() == name)
     }
 }
@@ -551,25 +554,25 @@ impl Hub {
 
     /// `hello`, `agents`, `report` (#102) and `fog` with `join` / `leave`
     /// (#88) are about the connections, which only the hub knows; the rest
-    /// goes to `rpc`, noting the file a request is about. A ghost's
+    /// goes to `rpc`, noting the file a request is about. A lookout's
     /// requests that could change anything are refused here (403), so no
-    /// ghost writes whatever the program behind it does.
+    /// lookout writes whatever the program behind it does.
     fn request(&mut self, ed: &mut Editor, conn: usize, line: &str) -> Option<String> {
-        let ghost = self.conns.get(&conn).is_some_and(|c| c.role == Role::Ghost);
+        let lookout = self.conns.get(&conn).is_some_and(|c| c.role == Role::Lookout);
         let Ok(req) = serde_json::from_str::<Value>(line) else {
-            return if ghost { None } else { rpc::handle_line(ed, line) };
+            return if lookout { None } else { rpc::handle_line(ed, line) };
         };
         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
         let params = req.get("params").cloned().unwrap_or(json!({}));
         let id = req.get("id").cloned();
-        if ghost && !ghost_may(method, &params) {
-            let m = format!("a ghost only reads: {method} is refused");
+        if lookout && !lookout_may(method, &params) {
+            let m = format!("a lookout only reads: {method} is refused");
             return Some(json!({"id": id?, "error": {"code": 403, "message": m}}).to_string());
         }
         if let Some(c) = self.conns.get_mut(&conn) {
             c.last = Instant::now();
-            // A ghost reads every file it checks: that is not where it is.
-            if let Some(p) = params.get("path").and_then(Value::as_str).filter(|_| c.role != Role::Ghost) {
+            // A lookout reads every file it checks: that is not where it is.
+            if let Some(p) = params.get("path").and_then(Value::as_str).filter(|_| c.role != Role::Lookout) {
                 if c.file.as_deref() != Some(p) {
                     c.file = Some(p.to_string());
                     self.conns_changed = true;
@@ -580,8 +583,8 @@ impl Hub {
             "hello" => {
                 let name = params.get("role").and_then(Value::as_str).unwrap_or("agent");
                 match Role::from_name(name) {
-                    None => Err(format!("role is agent, viewer, ghost or resident, not {name}")),
-                    Some(r) if ghost && r != Role::Ghost => Err("a ghost stays a ghost until it goes".to_string()),
+                    None => Err(format!("role is agent, viewer, lookout or resident, not {name}")),
+                    Some(r) if lookout && r != Role::Lookout => Err("a lookout stays a lookout until it goes".to_string()),
                     Some(role) => {
                         if let Some(c) = self.conns.get_mut(&conn) {
                             c.name = params.get("name").and_then(Value::as_str).map(str::to_string);
@@ -606,7 +609,7 @@ impl Hub {
                 }
                 self.agent_state(ed, &params)
             }
-            "report" if !ghost => Err("report is for a ghost (hello with role ghost)".to_string()),
+            "report" if !lookout => Err("report is for a lookout (hello with role lookout)".to_string()),
             "report" => report_items(&params).map(|items| {
                 let n = items.len();
                 if let Some(c) = self.conns.get_mut(&conn).filter(|c| c.report != items) {
@@ -629,8 +632,8 @@ impl Hub {
         .to_string())
     }
 
-    /// The connections now: agents, viewers, ghosts and residents, with how long each
-    /// has been quiet and whether it is in the deep fog; a ghost also with
+    /// The connections now: agents, viewers, lookouts and residents, with how long each
+    /// has been quiet and whether it is in the deep fog; a lookout also with
     /// its problems now (`report`). A bridge that said its `agent_pid`
     /// carries its session's state (#104); a session whose bridge has not
     /// connected is a row of its own, with no connection. The rows of
@@ -654,7 +657,7 @@ impl Hub {
             .map(|(n, c)| {
                 let mut v = json!({"connection": n, "name": c.name, "role": c.role.name(), "since": c.since,
                        "idle_s": secs(c.last), "file": c.file, "fog": ed.in_fog(*n)});
-                if c.role == Role::Ghost {
+                if c.role == Role::Lookout {
                     v["report"] = json!(c.report);
                 }
                 with_state(v, c.agent_pid, c.agent.as_ref(), c.cell.as_ref())
@@ -703,8 +706,8 @@ impl Hub {
     }
 }
 
-/// What a ghost (#102) may ask: what reads, and its own report.
-fn ghost_may(method: &str, params: &Value) -> bool {
+/// What a lookout (#102) may ask: what reads, and its own report.
+fn lookout_may(method: &str, params: &Value) -> bool {
     let flag = |k: &str| params.get(k).and_then(Value::as_bool).unwrap_or(false);
     match method {
         "state" | "subscribe" | "get_lines" | "get_text" | "search" | "registers" | "help" | "agents" | "hello" | "report" | "toggles" => true,
@@ -1169,11 +1172,11 @@ mod tests {
         assert_eq!(ask(&mut hub, &mut ed, 1, "fog", json!({"leave": true}))["deepfog"], true);
     }
 
-    /// A ghost (#102): not counted, reads and subscribes, every write is
+    /// A lookout (#102): not counted, reads and subscribes, every write is
     /// refused by the hub, and its report is one list that a new report
     /// replaces and that goes with it.
     #[test]
-    fn ghost() {
+    fn lookout() {
         let mut ed = Editor::new();
         ed.bufs[0] = Buffer::from_text("a\nb");
         let mut hub = Hub::default();
@@ -1181,8 +1184,8 @@ mod tests {
         hub.handle(&mut ed, Request::Open(2));
         let (tx, rx) = mpsc::channel();
         hub.handle(&mut ed, Request::Subscribe(2, tx));
-        ask(&mut hub, &mut ed, 1, "hello", json!({"name": "check", "role": "ghost"}));
-        assert_eq!(ed.agents, 1, "a ghost is not an agent");
+        ask(&mut hub, &mut ed, 1, "hello", json!({"name": "check", "role": "lookout"}));
+        assert_eq!(ed.agents, 1, "a lookout is not an agent");
         for (m, p) in [
             ("set_lines", json!({"start": 0, "end": 1, "lines": ["A"]})),
             ("edit", json!({"start": {"line": 0, "col": 0}, "end": {"line": 0, "col": 1}, "text": "A"})),
@@ -1191,7 +1194,7 @@ mod tests {
             ("keys", json!({"keys": "dd"})),
             ("ex", json!({"cmd": "%d"})),
             ("save", json!({})),
-            ("open", json!({"path": "/tmp/kiri-ghost-x.txt"})),
+            ("open", json!({"path": "/tmp/kiri-lookout-x.txt"})),
             ("set_cursor", json!({"at": {"line": 1, "col": 0}})),
             ("undo", json!({})),
             ("redo", json!({})),
@@ -1209,7 +1212,7 @@ mod tests {
         assert!(ask(&mut hub, &mut ed, 1, "subscribe", json!({}))["buffers"].is_array());
         assert_eq!(ask(&mut hub, &mut ed, 1, "fog", json!({}))["deepfog"], false);
         assert_eq!(ask(&mut hub, &mut ed, 1, "hello", json!({"role": "agent"}))["error"]["code"], 400);
-        // Only a ghost reports; bad items are refused whole.
+        // Only a lookout reports; bad items are refused whole.
         let items = json!([{"path": "src/a.rs", "line": 3, "col": 5, "severity": "error", "text": "E0308: mismatched types"},
                            {"text": "the build failed"}]);
         assert_eq!(ask(&mut hub, &mut ed, 2, "report", json!({"items": items}))["error"]["code"], 400);
@@ -1223,10 +1226,10 @@ mod tests {
         assert_eq!(heard["method"], "agents_changed");
         let list = ask(&mut hub, &mut ed, 2, "agents", json!({}));
         let g = &list["agents"][0];
-        assert_eq!((g["role"].clone(), g["name"].clone()), (json!("ghost"), json!("check")));
+        assert_eq!((g["role"].clone(), g["name"].clone()), (json!("lookout"), json!("check")));
         assert_eq!(g["report"][0], json!({"path": "src/a.rs", "line": 3, "col": 5, "severity": "error", "text": "E0308: mismatched types"}));
         assert_eq!(g["report"][1], json!({"path": null, "line": null, "col": null, "severity": "error", "text": "the build failed"}));
-        assert!(list["agents"][1].get("report").is_none(), "only ghosts report");
+        assert!(list["agents"][1].get("report").is_none(), "only lookouts report");
         // The same report again says nothing; an empty one replaces it.
         ask(&mut hub, &mut ed, 1, "report", json!({"items": items}));
         hub.notify(&ed);
@@ -1241,7 +1244,7 @@ mod tests {
 
     /// A resident (#157): a person at a screen of their own (the hub's
     /// editor, #146). Listed with its role, not counted as an agent, and
-    /// writes as an agent does; a ghost cannot become one.
+    /// writes as an agent does; a lookout cannot become one.
     #[test]
     fn resident() {
         let mut ed = Editor::new();
@@ -1261,10 +1264,12 @@ mod tests {
         assert_eq!((r["role"].clone(), r["name"].clone()), (json!("resident"), json!("hana")));
         assert!(r.get("report").is_none());
         assert_eq!(list["agents"][1]["role"], "agent");
-        // Back to an agent, and a ghost stays a ghost.
+        // Back to an agent, and a lookout stays a lookout.
         ask(&mut hub, &mut ed, 1, "hello", json!({"role": "agent"}));
         assert_eq!(ed.agents, 2);
+        // `ghost`, the name of before #188, is still a lookout.
         ask(&mut hub, &mut ed, 2, "hello", json!({"role": "ghost"}));
+        assert_eq!(ask(&mut hub, &mut ed, 1, "agents", json!({}))["agents"][1]["role"], "lookout");
         assert_eq!(ask(&mut hub, &mut ed, 2, "hello", json!({"role": "resident"}))["error"]["code"], 400);
     }
 

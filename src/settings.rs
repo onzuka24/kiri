@@ -131,7 +131,8 @@ pub struct Settings {
     pub helplang: String,
     /// The cells of the Ghostty grid (#103, `builtin::grid`): rows split by
     /// `/`, `c` an agent ('gridagents', or a shell), `k` this kiri, `s` the
-    /// status, `g` the ghost. kiri only; `cccc/kksg`.
+    /// status, `l` the lookout (`g` too, its letter of before #188). kiri
+    /// only; `cccc/kksl`.
     pub ghosttygrid: String,
     /// The commands of the agents' cells of the Ghostty grid, in turn and
     /// the last again for the rest, split by `,` (#166, `builtin::grid`);
@@ -332,7 +333,7 @@ impl Default for Settings {
             hubprg: "kiri-hub".into(),
             imageprotocol: "auto".into(),
             helplang: helplang_default(),
-            ghosttygrid: "cccc/kksg".into(),
+            ghosttygrid: "cccc/kksl".into(),
             gridagents: "claude".into(),
             lsp: false,
             lspservers: "rust:rust-analyzer".into(),

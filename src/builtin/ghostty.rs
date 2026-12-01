@@ -128,7 +128,7 @@ pub(crate) fn find(prop: &str, value: &str) -> String {
 /// What a new split is made with, after `split … direction …`: when this
 /// kiri listens on `sock`, `KIRI_SOCKET` in the split's environment (#108),
 /// so that what runs there (Claude Code's bridge and hooks, `kiri
-/// --status`, the ghost) works with this kiri rather than looking for one
+/// --status`, the lookout) works with this kiri rather than looking for one
 /// by directory.
 pub(crate) fn configured(sock: Option<&Path>) -> String {
     match sock {

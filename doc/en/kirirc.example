@@ -149,7 +149,7 @@ silent! set imeauto
 " silent! set imageprotocol=none
 " Draw Mermaid diagrams as text in the Markdown preview (the source on its stdin)
 " silent! set diagramtext=mermaid-ascii
-" The cells laid out in Ghostty (c: agent, k: this kiri, s: status, g: ghost)
+" The cells laid out in Ghostty (c: agent, k: this kiri, s: status, l: lookout)
 " silent! set ghosttygrid=cc/kk
 " What the agents' cells start (in turn, the last again for the rest)
 " silent! set gridagents=claude,agy

@@ -1,8 +1,8 @@
-"""Tests for tools/kiri_ghost.py, the ghosts (#102).
+"""Tests for tools/kiri_lookout.py, the lookouts (#102).
 
-usage: python3 tools/kiri_ghost_test.py target/release/kiri
+usage: python3 tools/kiri_lookout_test.py target/release/kiri
 Makes a git repository in a temporary directory, starts kiri there with a
-screen (a PTY) and `--listen`, and two ghosts on it:
+screen (a PTY) and `--listen`, and two lookouts on it:
 
 - `check`, with a small checker (check.py, which finds the lines with
   BROKEN) for `--cmd`: it finds what is broken in unsaved buffers, in
@@ -15,15 +15,16 @@ screen (a PTY) and `--listen`, and two ghosts on it:
   finds a problem when the change adds a STALE line): it does not look
   while the check fails nor for a change smaller than `--min-lines`, it
   runs in its worktree with only the reading tools and without the
-  session's KIRI_SOCKET, a problem goes when its file changes, and the
-  budget caps one look and then stops the looks.
+  session's KIRI_SOCKET, its prompt has what the project's
+  .kiri/lookout.md asks (#188), a problem goes when its file changes, and
+  the budget caps one look and then stops the looks.
 
 Exits 1 if a check fails. A few seconds.
 """
 import json, os, pty, select, shutil, socket, subprocess, sys, tempfile, threading, time
 
 KIRI = os.path.abspath(shutil.which(sys.argv[1]) or sys.argv[1])
-GHOST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kiri_ghost.py")
+LOOKOUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kiri_lookout.py")
 failures = []
 
 
@@ -54,20 +55,20 @@ class Agent:
                 return msg["result"]
 
 
-class Ghost:
-    """A ghost's process; its output is read on a thread."""
+class Lookout:
+    """A lookout's process; its output is read on a thread."""
     def __init__(self, *args):
-        self.p = subprocess.Popen([sys.executable, GHOST, *args, "--socket", "k.sock"], stdout=subprocess.PIPE,
+        self.p = subprocess.Popen([sys.executable, LOOKOUT, *args, "--socket", "k.sock"], stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, text=True)
         self.out = []
         threading.Thread(target=lambda: [self.out.append(x) for x in self.p.stdout], daemon=True).start()
 
 
 def report(obs, name, pred, timeout=8):
-    """The report of ghost `name` once `pred` holds for it (else the last)."""
+    """The report of lookout `name` once `pred` holds for it (else the last)."""
     end, items = time.time() + timeout, None
     while time.time() < end:
-        rows = [a for a in obs.call("agents")["agents"] if a.get("role") == "ghost" and a.get("name") == name]
+        rows = [a for a in obs.call("agents")["agents"] if a.get("role") == "lookout" and a.get("name") == name]
         if rows:
             items = rows[0].get("report")
             if pred(items):
@@ -84,11 +85,14 @@ def git(*args):
     return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout
 
 
-work = os.path.realpath(tempfile.mkdtemp(prefix="kghost-"))   # the socket is named relative to it
+work = os.path.realpath(tempfile.mkdtemp(prefix="klookout-"))   # the socket is named relative to it
 os.chdir(work)
 os.environ["XDG_STATE_HOME"] = os.path.join(work, "state")
 os.environ.pop("KIRI_SOCKET", None)   # given by a kiri this runs under (#108): not ours
-open(".gitignore", "w").write("k.sock\nstate/\n")
+open(".gitignore", "w").write("k.sock\nstate/\n.kiri/\n")
+# What this project asks its lookouts for besides (#188); ignored, as most projects ignore .kiri/.
+os.makedirs(".kiri")
+open(".kiri/lookout.md", "w").write("Look at the pairs of a.txt and b.txt.\n")
 open("check.py", "w").write(f"""import os, sys
 t = os.environ.get("CARGO_TARGET_DIR", "")
 if not t or os.path.realpath(t).startswith({work!r} + os.sep):
@@ -130,11 +134,11 @@ obs = Agent("observer", "viewer")
 alice = Agent("alice")
 
 # ---- check: what is on disk and not committed ------------------------------
-ghost = Ghost("check", "--quiet", "0.3", "--cmd", f"{sys.executable} check.py")
+lookout = Lookout("check", "--quiet", "0.3", "--cmd", f"{sys.executable} check.py")
 got = report(obs, "check", lambda r: r is not None and len(r) == 2)
 check("check: the uncommitted and the untracked file", where(got), [("b.txt", 3, 1), ("u.txt", 1, 3)])
 check("check: the item", got and got[0], {"path": "b.txt", "line": 3, "col": 1, "severity": "error", "text": "a broken line"})
-check("a ghost is not an agent", sum(a["role"] == "agent" for a in obs.call("agents")["agents"]), 1)
+check("a lookout is not an agent", sum(a["role"] == "agent" for a in obs.call("agents")["agents"]), 1)
 
 # ---- check: an unsaved buffer ----------------------------------------------
 alice.call("set_lines", path="a.txt", start=0, end=1, lines=["fine", "BROKEN in kiri"])
@@ -156,17 +160,17 @@ alice.call("set_lines", path="a.txt", start=0, end=1, lines=["BROKEN again"])
 got = report(obs, "check", lambda r: any(i["path"] == "a.txt" for i in r or []))
 check("check: after a commit", where(got), [("a.txt", 1, 1)])
 
-# ---- a ghost cannot write ----------------------------------------------------
-g = Agent("intruder", "ghost")
+# ---- a lookout cannot write --------------------------------------------------
+g = Agent("intruder", "lookout")
 try:
     g.call("set_lines", path="a.txt", start=0, end=1, lines=["x"])
-    check("a ghost's write", "went in", "refused")
+    check("a lookout's write", "went in", "refused")
 except RuntimeError as e:
-    check("a ghost's write", str(e), "a ghost only reads: set_lines is refused")
+    check("a lookout's write", str(e), "a lookout only reads: set_lines is refused")
 g.s.shutdown(socket.SHUT_RDWR)   # close() alone leaves the files of makefile open
 
 # ---- watch -------------------------------------------------------------------
-watch = Ghost("watch", "--idle", "0.5", "--every", "0.2")
+watch = Lookout("watch", "--idle", "0.5", "--every", "0.2")
 bob = Agent("bob")
 bob.call("get_lines", path="a.txt", start=0, end=1)
 alice.call("get_lines", path="a.txt", start=0, end=1)
@@ -181,14 +185,15 @@ got = report(obs, "watch", lambda r: any("nobody" in i["text"] for i in r or [])
 check("watch: a fog left with nobody", any("nobody in it" in i["text"] for i in got or []), True)
 
 # ---- review: Claude Code looks once the check passes -------------------------
-aside = tempfile.mkdtemp(prefix="kghost-claude-")   # out of the repository: not part of the change
+aside = tempfile.mkdtemp(prefix="klookout-claude-")   # out of the repository: not part of the change
 fake, calls = os.path.join(aside, "claude"), os.path.join(aside, "calls")
 open(fake, "w").write(f"""#!{sys.executable}
 import json, os, sys
 prompt = sys.stdin.read()
 stale = "\\n+STALE" in prompt
 with open({calls!r}, "a") as f:
-    f.write(json.dumps({{"args": sys.argv[1:], "cwd": os.getcwd(), "socket": "KIRI_SOCKET" in os.environ, "stale": stale}}) + "\\n")
+    f.write(json.dumps({{"args": sys.argv[1:], "cwd": os.getcwd(), "socket": "KIRI_SOCKET" in os.environ, "stale": stale,
+                        "project": "Look at the pairs of a.txt and b.txt." in prompt}}) + "\\n")
 items = [{{"path": "a.txt", "line": 2, "severity": "warning", "text": "the doc is stale"}}] if stale else []
 print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "total_cost_usd": 0.4,
                   "structured_output": {{"items": items}}}}))
@@ -207,9 +212,9 @@ def until(pred, timeout=8):
     return pred()
 
 
-os.environ["KIRI_SOCKET"] = os.path.join(work, "k.sock")   # as a ghost in a Ghostty cell has it
-review = Ghost("review", "--quiet", "0.3", "--cmd", f"{sys.executable} check.py", "--claude", fake,
-               "--min-lines", "3", "--max-usd", "0.5", "--budget", "0.6")
+os.environ["KIRI_SOCKET"] = os.path.join(work, "k.sock")   # as a lookout in a Ghostty cell has it
+review = Lookout("review", "--quiet", "0.3", "--cmd", f"{sys.executable} check.py", "--claude", fake,
+                 "--min-lines", "3", "--max-usd", "0.5", "--budget", "0.6")
 del os.environ["KIRI_SOCKET"]
 got = report(obs, "review", lambda r: r is not None and len(r) == 1)
 check("review: the check fails first", where(got), [("a.txt", 1, 1)])
@@ -225,6 +230,7 @@ if seen:
     a = seen[0]["args"]
     check("review: in its worktree", os.path.realpath(seen[0]["cwd"]), os.path.realpath(tree))
     check("review: not as the session's", seen[0]["socket"], False)
+    check("review: with what .kiri/lookout.md asks", seen[0]["project"], True)
     check("review: only the reading tools", a[a.index("--tools") + 1], "Read,Grep,Glob")
     check("review: the cap of one look", a[a.index("--max-budget-usd") + 1], "0.50")
     check("review: the answer's shape", "--json-schema" in a and "-p" in a, True)
@@ -247,23 +253,23 @@ check("review: says the budget is spent", until(lambda: any("budget" in x and "s
 check("review: no look after the budget", len(looks()), 2)
 shutil.rmtree(aside, ignore_errors=True)
 
-# ---- the session ends: the ghosts go, and the worktree with them -------------
+# ---- the session ends: the lookouts go, and the worktree with them -----------
 try:
     alice.call("quit", force=True)
 except ValueError:
     pass   # gone before it answered
-for name, p in (("check", ghost), ("watch", watch), ("review", review)):
+for name, p in (("check", lookout), ("watch", watch), ("review", review)):
     try:
         p.p.wait(timeout=5)
     except subprocess.TimeoutExpired:
         check(f"{name}: ends with the session", "still running", "ended")
         p.p.kill()
 time.sleep(0.1)
-tree = next((x.split(" at ", 1)[1].strip() for x in ghost.out if " a worktree of its own at " in x), None)
+tree = next((x.split(" at ", 1)[1].strip() for x in lookout.out if " a worktree of its own at " in x), None)
 check("check: said where its worktree was", tree is not None, True)
 check("check: its worktree is gone", tree and os.path.exists(tree), False)
 check("check: git knows one worktree", git("worktree", "list").count("\n"), 1)
-check("check: its output is shown", any(x.strip() == "checked" for x in ghost.out), True)
+check("check: its output is shown", any(x.strip() == "checked" for x in lookout.out), True)
 try:
     os.waitpid(pid, 0)
 except ChildProcessError:
@@ -271,7 +277,7 @@ except ChildProcessError:
 os.chdir("/")
 shutil.rmtree(work, ignore_errors=True)
 if failures:
-    print("".join(ghost.out[-40:]))
+    print("".join(lookout.out[-40:]))
     print(f"{len(failures)} failed")
     sys.exit(1)
 print("ok")

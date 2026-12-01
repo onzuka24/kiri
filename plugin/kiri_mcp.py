@@ -37,12 +37,12 @@ kiri as equals, with no one to run the others (#88): kiri_fog offers only
 brings the fog) and leaves when it is done; the last to leave gets the diff
 of everything and checks and commits it.
 
-`--role ghost` (or `KIRI_ROLE=ghost` in the environment, for the plugin's
-bridge: `KIRI_ROLE=ghost claude --agent kiri:kiri-ghost`) makes the bridge a
-ghost (#102): it says `hello` with the role `ghost`, so that kiri refuses
+`--role lookout` (or `KIRI_ROLE=lookout` in the environment, for the plugin's
+bridge: `KIRI_ROLE=lookout claude --agent kiri:kiri-lookout`) makes the bridge a
+lookout (#102): it says `hello` with the role `lookout`, so that kiri refuses
 all it could change, it offers only the tools that read, and kiri_report,
-which puts what the ghost finds on its list (`kiri --status`, kiri view,
-and kiri_ghosts for the agents). A ghost needs a shared session: it does
+which puts what the lookout finds on its list (`kiri --status`, kiri view,
+and kiri_lookouts for the agents). A lookout needs a shared session: it does
 not start a kiri of its own.
 
 The tools (lines are numbered from 1, as editors show them):
@@ -62,8 +62,8 @@ The tools (lines are numbered from 1, as editors show them):
     kiri_agents         the agents connected to the session now, and the file each was last at
     kiri_wait_changes   wait until someone changes a file (--socket only)
     kiri_help           kiri's help: a key, an Ex command, an option, deep fog, these tools
-    kiri_ghosts         what the ghosts of the session find now (all of it, or about one file)
-    kiri_report         (a ghost's only) the problems the ghost finds now, replacing the ones before
+    kiri_lookouts       what the lookouts of the session find now (all of it, or about one file)
+    kiri_report         (a lookout's only) the problems the lookout finds now, replacing the ones before
 
 In a shared session the bridge says who it is (`hello`, the name from
 `--name`, else `agent-<pid>`), so that the person at the screen and the
@@ -344,11 +344,11 @@ TOOLS = [
         },
     },
     {
-        "name": "kiri_ghosts",
+        "name": "kiri_lookouts",
         "description": (
-            "What the ghosts of this session find now: programs and read-only Claude Code sessions that watch the edits, "
+            "What the lookouts of this session find now: programs and read-only Claude Code sessions that watch the edits, "
             "unsaved ones included, and tell what is broken or stale (a build error, a caller, test or doc still saying the old "
-            "thing) without changing anything. Each ghost's list is what it finds now, not a history. Look before you say you "
+            "thing) without changing anything. Each lookout's list is what it finds now, not a history. Look before you say you "
             "are done or commit; with `path`, only what they say about that file. Others' half-done work can show up too (in a "
             "deep fog, that is normal): fix what is about your own changes."
         ),
@@ -405,7 +405,7 @@ TOOLS = [
     {
         "name": "kiri_report",
         "description": (
-            "Tell the person what you, a ghost, find now: the list replaces the one you reported before, so give all the "
+            "Tell the person what you, a lookout, find now: the list replaces the one you reported before, so give all the "
             "problems each time, and an empty list once nothing is wrong. The person sees it in kiri --status and kiri view; "
             "it goes when you do. Each problem: the file (`path`), the line (from 1), `severity` (error: wrong or broken; "
             "warning: stale or misleading; info: worth a look) and `text`, one sentence."
@@ -435,8 +435,10 @@ TOOLS = [
     },
 ]
 
-# The tools a ghost has (`--role ghost`, #102): those that read, and its report.
-GHOST_TOOLS = {"kiri_list_buffers", "kiri_read", "kiri_search", "kiri_agents", "kiri_wait_changes", "kiri_help", "kiri_ghosts", "kiri_report", "kiri_diagnostics", "kiri_lsp"}
+# The tools a lookout has (`--role lookout`, #102): those that read, and its report.
+# The role in `agents`: `ghost` from a kiri of before #188.
+LOOKOUT_ROLES = ("lookout", "ghost")
+LOOKOUT_TOOLS = {"kiri_list_buffers", "kiri_read", "kiri_search", "kiri_agents", "kiri_wait_changes", "kiri_help", "kiri_lookouts", "kiri_report", "kiri_diagnostics", "kiri_lsp"}
 
 # The fog's branch and pull request (#123).
 FOG_PR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kiri_fog_pr.py")
@@ -619,8 +621,8 @@ class Kiri:
         if self.sock_path or self.embed:
             return
         self.sock_path = find_session(here())
-        if not self.sock_path and self.role == "ghost":
-            raise ToolError("a ghost looks at a shared kiri, and there is no `kiri --listen` session for this directory "
+        if not self.sock_path and self.role == "lookout":
+            raise ToolError("a lookout looks at a shared kiri, and there is no `kiri --listen` session for this directory "
                             "(start one, or :Listen in the kiri you use)")
         if not self.sock_path:
             self.private = here()
@@ -657,13 +659,18 @@ class Kiri:
             # Say who this is (a kiri from before #81 does not know `hello`),
             # and which agent runs it: its hooks say its state (#104, #167).
             who = {"name": self.name or f"{self.role}-{os.getpid()}", "role": self.role}
-            if self.role in ("agent", "ghost"):
+            if self.role in ("agent", "lookout"):
                 pid, kind = agent_pid()
                 who.update(agent_pid=pid, agent=kind, cell=os.environ.get("KIRI_CELL"))
             try:
                 self.call("hello", **who)
             except ToolError:
-                pass
+                # A kiri from before #188 calls the lookout a ghost.
+                if self.role == "lookout":
+                    try:
+                        self.call("hello", **dict(who, role="ghost"))
+                    except ToolError:
+                        pass
 
     @staticmethod
     def _read(r, q):
@@ -741,14 +748,14 @@ class Bridge:
         # kiri_commit on the local HEAD even on a shared editor (#141), for
         # experiments in a repository of their own (tools/agent_dogfood.py).
         self.commit_head = commit_head
-        self.name = name or (f"ghost-{os.getpid()}" if role == "ghost" else None)
+        self.name = name or (f"lookout-{os.getpid()}" if role == "lookout" else None)
         self.role = role
         self.kiri = Kiri(sock_path, embed, self.name, role, kiri_bin=kiri_bin)
         # The tools offered (`--tools`); None: all of them. With `--fog
-        # peer`, kiri_fog only joins, leaves and tells. A ghost has the
+        # peer`, kiri_fog only joins, leaves and tells. A lookout has the
         # tools that read and kiri_report; nobody else has kiri_report.
         self.fog = fog
-        mine = GHOST_TOOLS if role == "ghost" else {t["name"] for t in TOOLS} - {"kiri_report"}
+        mine = LOOKOUT_TOOLS if role == "lookout" else {t["name"] for t in TOOLS} - {"kiri_report"}
         self.tools = [PEER_FOG if fog == "peer" and t["name"] == "kiri_fog" else t for t in TOOLS
                       if t["name"] in mine and (tools is None or t["name"] in tools)]
         self.log = log          # file to note each tool call in (for experiments)
@@ -1573,14 +1580,14 @@ class Bridge:
     def kiri_agents(self, args):
         if not self.shared():
             return "only you: this editor is private to you (--embed)"
-        rows, ghosts = [], []
+        rows, lookouts = [], []
         for a in self.kiri.call("agents")["agents"]:
             if a["role"] == "viewer":
                 continue
-            if a["role"] == "ghost":   # not an agent: it only looks (#102)
+            if a["role"] in LOOKOUT_ROLES:   # not an agent: it only looks (#102)
                 n = len(a.get("report") or [])
-                ghosts.append(f"{a['name'] or a['connection']} (a ghost)\t{n or 'no'} problem{'' if n == 1 else 's'} reported"
-                              + (" (kiri_ghosts reads them)" if n else ""))
+                lookouts.append(f"{a['name'] or a['connection']} (a lookout)\t{n or 'no'} problem{'' if n == 1 else 's'} reported"
+                                + (" (kiri_lookouts reads them)" if n else ""))
                 continue
             if a.get("connection") is None:   # an agent's session whose bridge has not connected (#104)
                 name, quiet = agent_label(a), "not connected yet"
@@ -1590,7 +1597,7 @@ class Bridge:
             fog = "\tin the deep fog" if a.get("fog") else ""
             state = f"\t{CLAUDE_STATES[a['state']]}" if a.get("state") in CLAUDE_STATES else ""
             rows.append(f"{name}{me}\t{quiet}\t{a['file'] or '-'}{fog}{state}")
-        return f"{len(rows)} agent(s) connected now:\n" + "\n".join(rows + ghosts)
+        return f"{len(rows)} agent(s) connected now:\n" + "\n".join(rows + lookouts)
 
     def kiri_help(self, args):
         params = {k: args[k] for k in ("topic", "lang") if args.get(k)}
@@ -1600,14 +1607,14 @@ class Bridge:
             return f"{len(rows)} topics match; ask for one by a name:\n" + "\n".join(rows)
         return r["text"]
 
-    def kiri_ghosts(self, args):
+    def kiri_lookouts(self, args):
         if not self.shared():
-            return "no ghosts: this editor is private to you (--embed)"
+            return "no lookouts: this editor is private to you (--embed)"
         st = self.kiri.call("state")
         want = os.path.realpath(self.path(args)) if args.get("path") else None
         out = []
         for a in self.kiri.call("agents")["agents"]:
-            if a["role"] != "ghost":
+            if a["role"] not in LOOKOUT_ROLES:
                 continue
             items = []
             for it in a.get("report") or []:
@@ -1621,7 +1628,7 @@ class Bridge:
             n = len(items)
             about = f" in {args['path']}" if want else ""
             out += [f"{name}{state}: {n or 'no'} problem{'' if n == 1 else 's'}{about}"] + items
-        return "\n".join(out) if out else "no ghost is in this session"
+        return "\n".join(out) if out else "no lookout is in this session"
 
     # ---- the language servers (#143) ----------------------------------
 
@@ -1777,9 +1784,9 @@ class Bridge:
                 "serverInfo": {"name": "kiri", "version": "0.1.0"},
                 "instructions": (
                     "These tools read files through a kiri editor session that a person and agents are editing now, unsaved "
-                    "changes included. You are a ghost: you change nothing (kiri refuses it), and tell what you find with "
+                    "changes included. You are a lookout: you change nothing (kiri refuses it), and tell what you find with "
                     "kiri_report, the whole list each time."
-                ) if self.role == "ghost" else (
+                ) if self.role == "lookout" else (
                     "These tools read and edit files through a kiri editor session that other agents and a person may be using at the "
                     "same time. Read with kiri_read. Change with kiri_replace (several changes in one call with `edits`) or "
                     "kiri_substitute (every match of a regular expression: renames, the same change in many places); kiri_edit and "
@@ -1839,9 +1846,14 @@ def main():
     ap.add_argument("--name", help="the name this agent goes by in the session (default: agent-<pid>)")
     ap.add_argument("--fog", choices=["peer"], help="peer: a session working as an equal of others (kiri_fog only joins, leaves and tells)")
     ap.add_argument("--commit-head", action="store_true", help="kiri_commit on the local HEAD even on a shared editor (not on the shared branch of the remote)")
-    ap.add_argument("--role", choices=["agent", "ghost"], default=os.environ.get("KIRI_ROLE") if os.environ.get("KIRI_ROLE") == "ghost" else "agent",
-                    help="ghost: only read, and tell what it finds with kiri_report (#102; default: agent, or KIRI_ROLE)")
+    # `ghost` is the lookout's name of before #188 (cells and scripts that
+    # say it still work).
+    role = {"ghost": "lookout"}.get(os.environ.get("KIRI_ROLE"), os.environ.get("KIRI_ROLE"))
+    ap.add_argument("--role", choices=["agent", "lookout", "ghost"], default=role if role == "lookout" else "agent",
+                    help="lookout: only read, and tell what it finds with kiri_report (#102; ghost: the same, its name of before #188; default: agent, or KIRI_ROLE)")
     opts = ap.parse_args()
+    if opts.role == "ghost":
+        opts.role = "lookout"
     tools = None
     if opts.tools:
         tools = {t.strip() for t in opts.tools.split(",") if t.strip()}

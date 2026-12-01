@@ -12,7 +12,7 @@ defmodule KiriHubWeb.FogLive do
     lines changed
   - the lines changed lately, lit and fading in 30 seconds (as the window)
   - the agents and people, on the file they touched last (#81: a file,
-    never a line), and the ghosts' reports, as marks at their lines
+    never a line), and the lookouts' reports, as marks at their lines
 
   It takes its materials from the session's `KiriHub.View` (`watch/1`):
   however many pages, they are made once. Nothing is kept of the past
@@ -166,10 +166,10 @@ defmodule KiriHubWeb.FogLive do
   end
 
   @doc false
-  # The ghosts' reports at `path`: [line from 0, severity].
+  # The lookouts' reports at `path`: [line from 0, severity].
   def marks_at(agents, path, cwd) do
     for g <- agents,
-        g["role"] == "ghost",
+        KiriHub.lookout?(g),
         it <- g["report"] || [],
         is_binary(it["path"]) and is_integer(it["line"]),
         shown(cwd, it["path"]) == path,

@@ -102,7 +102,7 @@ Ghostty の分割と並べたマスは、それを開いたタブページのも
 
 ## マスを並べる
 
-キー 1 つで、Ghostty の窓をマスに分けて並べる（`'ghosttygrid'`）。上の段に AI のエージェント（`'gridagents'`。設定しなければ Claude Code）かシェルが並び、それぞれのすぐ下に専用の入力欄があり、下の段に kiri の編集領域、管理用のマス、ゴーストのマスがある。入力欄はそれぞれが小さな kiri で、フォーカスは kiri にだけ移り、プログラムの分割には移らない。kiri がまだ聞いていなければ、先に聞き始める（`:Listen`。マスの kiri がそこにつなぐ）。kirirc では次のように書く。
+キー 1 つで、Ghostty の窓をマスに分けて並べる（`'ghosttygrid'`）。上の段に AI のエージェント（`'gridagents'`。設定しなければ Claude Code）かシェルが並び、それぞれのすぐ下に専用の入力欄があり、下の段に kiri の編集領域、管理用のマス、見張りのマスがある。入力欄はそれぞれが小さな kiri で、フォーカスは kiri にだけ移り、プログラムの分割には移らない。kiri がまだ聞いていなければ、先に聞き始める（`:Listen`。マスの kiri がそこにつなぐ）。kirirc では次のように書く。
 
 ```vim
 nmap <leader>fc <Plug>(kiri-grid-agents)
@@ -111,15 +111,15 @@ nmap <leader>ft <Plug>(kiri-grid-shell)
 
 ### `'ghosttygrid'`
 
-文字列、全体、`cccc/kksg`。kiri だけのオプション。マスを段ごとに並べ、段は `/` で区切る。`c` はエージェント（`'gridagents'` かシェル）で、読む順に 1、2、… と番号が付く。`k` はこの kiri の端末（必ず要る）、`s` は管理用のマス（`kiri --status`）、`g` はゴースト（読むだけの Claude Code。`kiri:kiri-ghost`）。`k`、`s`、`g` は、1 つの長方形になるなら何文字にわたってもよく、`s` と `g` はそれぞれ 1 つまで。Ghostty は分割を半分に分けてマスを作るので、どの切れ目も、ある部分をマスを横切らずに半分に分けるものでなければならない。`cccc/kksg` や `cc/kk` は作れるが、`ccc/kkk` は作れず、設定したときにエラーになる。既定は、上の段にエージェントが 4 つ、下の段の左半分が kiri、その右に管理用のマスとゴーストのマス。
+文字列、全体、`cccc/kksl`。kiri だけのオプション。マスを段ごとに並べ、段は `/` で区切る。`c` はエージェント（`'gridagents'` かシェル）で、読む順に 1、2、… と番号が付く。`k` はこの kiri の端末（必ず要る）、`s` は管理用のマス（`kiri --status`）、`l` は見張り（読むだけの Claude Code。`kiri:kiri-lookout`。ゴーストから名前を変える前の `g` も使える）。`k`、`s`、`l` は、1 つの長方形になるなら何文字にわたってもよく、`s` と `l` はそれぞれ 1 つまで。Ghostty は分割を半分に分けてマスを作るので、どの切れ目も、ある部分をマスを横切らずに半分に分けるものでなければならない。`cccc/kksl` や `cc/kk` は作れるが、`ccc/kkk` は作れず、設定したときにエラーになる。既定は、上の段にエージェントが 4 つ、下の段の左半分が kiri、その右に管理用のマスと見張りのマス。
 
 ### `'gridagents'`
 
-文字列、全体、`claude`。kiri だけのオプション。エージェントのマス（`c`）で起動するコマンドを `,` で区切って並べる。1 つ目をマス 1 で、2 つ目をマス 2 で、と順に使い、足りなければ最後のものを繰り返す。1 つのコマンドはシェルに打つ行で、引数も書ける（`,` は書けない）。`set gridagents=claude,agy` なら、マス 1 が Claude Code、ほかが Antigravity。ゴーストのマスはどれでも Claude Code。空のコマンドは、設定したときにエラーになる。1 つ目は、コマンドを省いた `:Agent` でも使う。
+文字列、全体、`claude`。kiri だけのオプション。エージェントのマス（`c`）で起動するコマンドを `,` で区切って並べる。1 つ目をマス 1 で、2 つ目をマス 2 で、と順に使い、足りなければ最後のものを繰り返す。1 つのコマンドはシェルに打つ行で、引数も書ける（`,` は書けない）。`set gridagents=claude,agy` なら、マス 1 が Claude Code、ほかが Antigravity。見張りのマスはどれでも Claude Code。空のコマンドは、設定したときにエラーになる。1 つ目は、コマンドを省いた `:Agent` でも使う。
 
 ### `<Plug>(kiri-grid-agents)` `<Plug>(kiri-grid-shell)` `<Plug>(kiri-grid-claude)`
 
-kiri の Ghostty の窓に、すべてのマスを一度に作る。kiri の端末は `k` の位置になり、フォーカスは kiri に残る。エージェントのマスとゴーストのマスは、プログラムの分割と、その下の入力欄の小さな分割（5 行ほど）の組。エージェントは `KIRI_CELL={番号} KIRI_AGENT={種類} {コマンド}`（`KIRI_CELL=1 KIRI_AGENT=claude claude`）で起動し、フックと kiri の道具がどのマスかを kiri に伝える。`<Plug>(kiri-grid-claude)` は `<Plug>(kiri-grid-agents)` の前の名前で、同じことをする。ゴーストのマスでは、Claude Code を kiri のプラグインのゴーストとして起動する（`KIRI_CELL=G KIRI_ROLE=ghost claude --agent kiri:kiri-ghost`。kiri は書き込みを断る）。プラグインがあればどのプロジェクトでも動く。ゴーストは何も頼まれていない間は何もしないので、入力欄から見てほしいことを頼む。見つけたものは管理用のマスに出る。`<Plug>(kiri-grid-shell)` では、エージェントとゴーストのマスはシェルのまま。並んでいれば、最後にいた入力欄へ移る。既定のキーはない。
+kiri の Ghostty の窓に、すべてのマスを一度に作る。kiri の端末は `k` の位置になり、フォーカスは kiri に残る。エージェントのマスと見張りのマスは、プログラムの分割と、その下の入力欄の小さな分割（5 行ほど）の組。エージェントは `KIRI_CELL={番号} KIRI_AGENT={種類} {コマンド}`（`KIRI_CELL=1 KIRI_AGENT=claude claude`）で起動し、フックと kiri の道具がどのマスかを kiri に伝える。`<Plug>(kiri-grid-claude)` は `<Plug>(kiri-grid-agents)` の前の名前で、同じことをする。見張りのマスでは、Claude Code を kiri のプラグインの見張りとして起動する（`KIRI_CELL=L KIRI_ROLE=lookout claude --agent kiri:kiri-lookout`。kiri は書き込みを断る）。プラグインがあればどのプロジェクトでも動く。見張りは何も頼まれていない間は何もしないので、入力欄から見てほしいことを頼む。見つけたものは管理用のマスに出る。`<Plug>(kiri-grid-shell)` では、エージェントと見張りのマスはシェルのまま。並んでいれば、最後にいた入力欄へ移る。既定のキーはない。
 
 ### `:GhosttyGridClose`
 
@@ -135,7 +135,7 @@ kiri の窓の端で `<C-w>h` `<C-w>j` `<C-w>k` `<C-w>l`（とそれに割り当
 
 ### `rpc-grid`
 
-RPC の `grid` は並べたマスを返す: `{"open": true, "agents": ["claude", …], "cells": [{"cell": "1", "kind": "agent", "split": id, "input": id}, …]}`（`agents` はエージェントのマスのコマンドで、シェルなら `[]`。`kind` は `agent`、`kiri`、`status`、`ghost`。id は Ghostty のもの）。並べていなければ `{"open": false, "cells": []}`。`move`（`h` `j` `k` `l`）、`from`（マスの分割の id）、`x` `y`（カーソルの位置を端末の幅と高さに対する割合で）を付けると、Ghostty のフォーカスを隣のマスへ移し、`{"to": "2"}` を返す（端なら `{"to": null}`）。`ex`（Ex コマンド）と `from` を付けると、そのコマンドをこの kiri で実行し、Ghostty のフォーカスをこの kiri の端末へ移し、そのマスの入力欄を `<Plug>(kiri-grid-agents)` で戻る先にして、`{}` を返す（コマンドが失敗すればエラー）。
+RPC の `grid` は並べたマスを返す: `{"open": true, "agents": ["claude", …], "cells": [{"cell": "1", "kind": "agent", "split": id, "input": id}, …]}`（`agents` はエージェントのマスのコマンドで、シェルなら `[]`。`kind` は `agent`、`kiri`、`status`、`lookout`。id は Ghostty のもの）。並べていなければ `{"open": false, "cells": []}`。`move`（`h` `j` `k` `l`）、`from`（マスの分割の id）、`x` `y`（カーソルの位置を端末の幅と高さに対する割合で）を付けると、Ghostty のフォーカスを隣のマスへ移し、`{"to": "2"}` を返す（端なら `{"to": null}`）。`ex`（Ex コマンド）と `from` を付けると、そのコマンドをこの kiri で実行し、Ghostty のフォーカスをこの kiri の端末へ移し、そのマスの入力欄を `<Plug>(kiri-grid-agents)` で戻る先にして、`{}` を返す（コマンドが失敗すればエラー）。
 
 ## 管理用のマス
 
@@ -147,7 +147,7 @@ RPC の `grid` は並べたマスを返す: `{"open": true, "agents": ["claude",
 
 - エージェントごと（並べたマスの番号の順、次にそれ以外）に、名前、Claude Code のフックで知った今の状態（作業中、許可を待っている、返事を待っている）、最後に触ったファイル、黙っている秒数。人を待っているものはエラーの色で描き、1 行目にその数（`!2`）を出す
 - 深い霧: `[fog]`（セッションが加わってからは `[fog 3]`）と、霧の中で変わったファイル（足した行と消した行の数）
-- ゴーストごとの、今見つかっている問題とその場所
+- 見張りごとの、今見つかっている問題とその場所
 
 マスに収まらない分は `… N more` にまとめる。
 

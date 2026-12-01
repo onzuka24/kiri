@@ -25,7 +25,7 @@ const USAGE: &str = "usage: kiri [options] [+N] [file ...]
   --embed           no UI: JSON-lines RPC on stdin/stdout
   -l, --listen <sock>  interactive UI plus JSON-lines RPC on a Unix socket
                     (made there; a file at that path is never replaced)
-  --status          show the agents, the fog and the ghosts of a session
+  --status          show the agents, the fog and the lookouts of a session
   --socket <sock>   the session for --status and --input-for
                     (default: $KIRI_SOCKET, else the one for this directory)
   --input-for <id>  be the input line of a Ghostty grid's cell, sending to split <id>

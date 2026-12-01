@@ -71,7 +71,7 @@
   // fog drawn here and drifting. What kiri's windows show is clear, and the
   // fog thickens away from it; in a deep fog the lines changed since it
   // came are under a whiter fog; lines changed lately are lit and fade;
-  // the ghosts' reports are marks at their lines. The density and the
+  // the lookouts' reports are marks at their lines. The density and the
   // noise are those of tools/fog_demo.py (#171), on cells of CELL pixels.
   const CELL = 6;
   const FOG = [172, 182, 198], DEEP = [236, 240, 246];

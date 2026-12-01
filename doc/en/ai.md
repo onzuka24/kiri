@@ -30,7 +30,7 @@ socket only if it is still the one it made.
 
 What kiri starts (`:!`, `:make`, Ghostty's splits) gets the socket's full
 path in `KIRI_SOCKET`, and uses that session rather than looking for one by
-directory: Claude Code's kiri plugin, `kiri --status`, the ghost. A kiri
+directory: Claude Code's kiri plugin, `kiri --status`, the lookout. A kiri
 that does not listen passes on no `KIRI_SOCKET`, not even the one it was
 given.
 
@@ -158,14 +158,15 @@ after each change.
 ### `rpc-hello` `rpc-agents`
 
 `hello` tells the session who is connected (`name`, `role`: `agent`,
-`viewer` for a window that only looks, `ghost`, or `resident` for a
+`viewer` for a window that only looks, `lookout` (`ghost`, its name before
+#188, is taken as `lookout`), or `resident` for a
 person editing on a screen other than kiri's, such as the hub's editor in a
 browser: it writes as an agent does and is not counted as one). A bridge also
 says which AI agent runs it: `agent_pid` (the pid of its process) and `agent`
 (its kind, the name of its program: `claude`, `agy`, `codex`); `claude_pid`,
 which bridges sent before, is taken as Claude Code's `agent_pid`. `agents`
 lists the connections now: name, `role`, seconds since its last request, the
-file it was last at, `agent_pid` and `agent`; a ghost's row also has its
+file it was last at, `agent_pid` and `agent`; a lookout's row also has its
 report now (`report`). kiri keeps no record of who changed what.
 
 ### `rpc-agent_state`
@@ -191,17 +192,17 @@ again (one undo step; a cursor on its last line goes to the last line).
 
 ### `rpc-report`
 
-A ghost (a connection whose `hello` said `role` `ghost`) replaces its list
+A lookout (a connection whose `hello` said `role` `lookout`) replaces its list
 of the problems it finds now: `{"items": [{"path": "src/a.rs", "line": 3,
 "col": 5, "severity": "error", "text": "…"}]}`. `line` and `col` count from 1,
 as compilers print them, and may be left out; so may `path`. `severity` is
 `error` (the default), `warning` or `info`. At most 1000 items. The list goes
 when the connection does; nothing of it is kept. A change of the list sends
-`agents_changed`. A ghost's requests that would change something (`edit`,
+`agents_changed`. A lookout's requests that would change something (`edit`,
 `set_lines`, `keys`, `ex`, `save`, `open`, `fog` that brings, clears, joins
 or leaves, …) are refused with 403; what reads (`state`, `get_text`,
-`search`, `agents`, a bare `fog`, …) and `subscribe` are answered. A ghost
-stays a ghost.
+`search`, `agents`, a bare `fog`, …) and `subscribe` are answered. A lookout
+stays a lookout.
 
 ### `rpc-fog`
 
@@ -349,45 +350,46 @@ Who is connected now; wait until someone changes a file.
 This help: a topic by name (`gc`, `:s`, `'deepfog'`, `kiri_fog`) or a word.
 English unless `lang` is `ja`.
 
-### `kiri_ghosts`
+### `kiri_lookouts`
 
-What the ghosts of the session find now, ghost by ghost: `file:line:col:
+What the lookouts of the session find now, lookout by lookout: `file:line:col:
 severity: text`, with the file as a full path. With `path`, only what is
-about that file. The lists are what each ghost finds now (they replace
-the ones before, and go with the ghost), not a history. For the agents:
+about that file. The lists are what each lookout finds now (they replace
+the ones before, and go with the lookout), not a history. For the agents:
 look before you say you are done or commit, and fix what is about your own
-changes. A ghost has it too (to not tell what another already tells).
+changes. A lookout has it too (to not tell what another already tells).
 
 ### `kiri_report`
 
-A ghost's only (a bridge started with `--role ghost`, or `KIRI_ROLE=ghost`):
-replace the list of problems the ghost tells of now (`rpc-report`), the
-whole list each time. A ghost's bridge offers only the tools that read, and
+A lookout's only (a bridge started with `--role lookout`, or `KIRI_ROLE=lookout`):
+replace the list of problems the lookout tells of now (`rpc-report`), the
+whole list each time. A lookout's bridge offers only the tools that read, and
 this one.
 
 ### `kiri_diagnostics`
 
-The problems the language servers find now, as `file:line:column: severity: text [source]` (lines and columns from 1), in the text as it is in the editor, unsaved changes included. With `path`, only that file, whose server starts if it is not running. Waits up to `wait_seconds` (20 by default) for the servers to be done with the latest text, and says so when it could not wait that long. In a kiri the bridge started for itself, it turns `'lsp'` on; in a shared kiri where it is off, it fails until the person turns it on (`:lsp enable`). Ghosts have it too.
+The problems the language servers find now, as `file:line:column: severity: text [source]` (lines and columns from 1), in the text as it is in the editor, unsaved changes included. With `path`, only that file, whose server starts if it is not running. Waits up to `wait_seconds` (20 by default) for the servers to be done with the latest text, and says so when it could not wait that long. In a kiri the bridge started for itself, it turns `'lsp'` on; in a shared kiri where it is off, it fails until the person turns it on (`:lsp enable`). Lookouts have it too.
 
 ### `kiri_lsp`
 
 Asks the language server about a name in a file: its definition (`definition`, the default), the definition of its type (`type_definition`), its implementations (`implementation`), every place that uses it (`references`) or its type and documentation (`hover`, in Markdown). The place is the line (`line`, from 1) and the name as written on it (`symbol`; `occurrence` for its 2nd, 3rd ... on the line). The answer lists `file:line:column: the line`. It answers for the text with its unsaved changes, so it is more exact than a text search, for callers for one.
 
-## Ghosts
+## Lookouts
 
-A ghost is a program that lives in a session with one purpose
-(`tools/kiri_ghost.py`). It writes nothing; it tells what it finds with
+A lookout is a program that lives in a session with one purpose
+(`tools/kiri_lookout.py`). It writes nothing; it tells what it finds with
 `report`. The window in the browser (the hub, `hub/`) shows each
-ghost's list at its top.
+lookout's list at its top. Lookouts were called ghosts before #188; `role`
+`ghost`, `--role ghost` and `KIRI_ROLE=ghost` still mean a lookout.
 
-- `python3 tools/kiri_ghost.py check`: when editing has been quiet for 5
+- `python3 tools/kiri_lookout.py check`: when editing has been quiet for 5
   seconds (`--quiet`), it brings a git worktree of its own to what the working
   tree is now (uncommitted changes, untracked files) with kiri's unsaved
   buffers on top, and runs `--cmd` there (`cargo check --message-format
   short`). The lines `file:line:col: …` of the output are the problems. It
   touches neither the working tree nor the buffers, and builds into a
-  directory of its own. The worktree goes when the ghost ends
-- `python3 tools/kiri_ghost.py review`: does what `check` does, and when
+  directory of its own. The worktree goes when the lookout ends
+- `python3 tools/kiri_lookout.py review`: does what `check` does, and when
   the check passes and 20 lines (`--min-lines`) or more changed since its
   last look, has Claude Code (`claude -p`, sonnet by `--model`) read the
   change and the files around it in the worktree, with Read, Grep and Glob
@@ -395,13 +397,21 @@ ghost's list at its top.
   still saying the old thing, a name renamed in one place only. One look may
   spend $1 (`--max-usd`); after $5 (`--budget`) it looks no more. A problem
   it found goes once its file changes
-- `python3 tools/kiri_ghost.py watch`: tells of an agent that has sent
+- `python3 tools/kiri_lookout.py watch`: tells of an agent that has sent
   nothing for 2 minutes (`--idle`) in the deep fog, of a fog left with nobody
   in it (`[fog 0]`), and of two or more agents at one file
-- `KIRI_ROLE=ghost claude --agent kiri:kiri-ghost`: Claude Code as a ghost
-  you can talk to. Its bridge says it is a ghost, so kiri refuses its
+- `KIRI_ROLE=lookout claude --agent kiri:kiri-lookout`: Claude Code as a lookout
+  you can talk to. Its bridge says it is a lookout, so kiri refuses its
   writes; it reads with the kiri tools and tells what it finds with
-  `kiri_report`. The ghost's cell of a Ghostty grid (`'ghosttygrid'`)
+  `kiri_report`. The lookout's cell of a Ghostty grid (`'ghosttygrid'`)
   starts this one
 
-The agents read what the ghosts find with `kiri_ghosts`.
+The agents read what the lookouts find with `kiri_lookouts`.
+
+What a lookout looks for can be set for each project in `.kiri/lookout.md`
+(from the session's directory): what to look for besides, such as two files
+that must say the same, or what not to. `review` puts it in what it asks
+Claude Code (read from the disk at each look), and `kiri:kiri-lookout` reads
+it before it looks; where it differs from the lookout's own rules, it comes
+first. Most projects ignore `.kiri/` in git: to share the file, ignore
+`/.kiri/*` and add `!/.kiri/lookout.md`.

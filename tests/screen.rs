@@ -1289,7 +1289,7 @@ fn help() {
 /// The status cell of the Ghostty grid (#103, `kiri --status`): the agents
 /// by cell (not the viewers), those waiting for the person in the error
 /// colour and counted as `!N`; the fog with its members and files; a
-/// ghost's problems (#102); a resident (#157) listed, not counted. Paths
+/// lookout's problems (#102); a resident (#157) listed, not counted. Paths
 /// under kiri's directory are relative.
 #[cfg(feature = "ghostty")]
 #[test]
@@ -1302,7 +1302,7 @@ fn status_cell() {
             json!({"connection": 3, "name": "work-2", "agent": "agy", "role": "agent", "cell": 2, "state": "working", "file": "/w/src/ex.rs", "idle_s": 3.2}),
             json!({"connection": 2, "name": "worker-1", "role": "agent", "cell": "1", "state": "permission", "file": "/w/src/editor.rs", "idle_s": 12.0}),
             json!({"connection": 5, "name": "kiri status", "role": "viewer", "idle_s": 0.0}),
-            json!({"connection": 6, "name": "check", "role": "ghost", "idle_s": 1.0, "report": [
+            json!({"connection": 6, "name": "check", "role": "lookout", "idle_s": 1.0, "report": [
                 {"path": "/w/src/ex.rs", "line": 12, "col": 5, "severity": "error", "text": "mismatched types"},
                 {"path": null, "line": null, "col": null, "severity": "warning", "text": "slow"},
             ]}),
@@ -1322,7 +1322,7 @@ fn status_cell() {
             "agents 4  !2  [fog 2]",
             " 1 worker-1    permission src/editor.rs  12s",
             " 2 work-2 agy  working    src/ex.rs       3s",
-            " - check       ghost                      1s",
+            " - check       lookout                    1s",
             " - #7          -          …ath/notes.md   1m",
             " - hana        resident   README.md       2s",
             " - claude 4242 reply                     30s",

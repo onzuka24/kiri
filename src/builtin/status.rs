@@ -2,7 +2,7 @@
 //! kiri with no buffer and no kirirc: it connects to the editing kiri's
 //! socket as a `viewer` and draws, as text, the agents by cell (with the
 //! state Claude Code's hooks tell, #104), the deep fog (#75, #88) and the
-//! ghosts' problems (#102). It only reads. It draws again when
+//! lookouts' problems (#102). It only reads. It draws again when
 //! `agents_changed` or `changed` comes, and once a second for the idle
 //! seconds (only the rows that changed reach the terminal).
 
@@ -53,7 +53,7 @@ pub fn waits(state: &str) -> bool {
 type Line = Vec<(String, Hl)>;
 
 impl Status {
-    /// The agents to show, with the ghosts and residents (not the
+    /// The agents to show, with the lookouts and residents (not the
     /// viewers): by cell, then the rest as they came.
     fn rows(&self) -> Vec<&Value> {
         let mut rows: Vec<&Value> = self.agents.iter().filter(|a| a["role"] != "viewer").collect();
@@ -97,11 +97,11 @@ impl Status {
             out.push(vec![("no agents".into(), Hl::Comment)]);
         }
         // `cell name state file idle`, the file taking what is left.
-        // A ghost and a resident (a person in the hub's editor, #157) say
+        // A lookout and a resident (a person in the hub's editor, #157) say
         // what they are: neither is counted among the agents.
         let state = |a: &Value| {
             a["state"].as_str().map(str::to_string).unwrap_or_else(|| match a["role"].as_str() {
-                Some(r @ ("ghost" | "resident")) => r.into(),
+                Some(r @ ("lookout" | "resident")) => r.into(),
                 _ => "-".into(),
             })
         };
@@ -137,7 +137,7 @@ impl Status {
                 out.push(vec![("  ".into(), Hl::Normal), (add, Hl::Added), (" ".into(), Hl::Normal), (del, Hl::Removed), (" ".into(), Hl::Normal), (fit_left(path, room), Hl::Normal)]);
             }
         }
-        for g in rows.iter().filter(|a| a["role"] == "ghost") {
+        for g in rows.iter().filter(|a| a["role"] == "lookout") {
             let items = g["report"].as_array().map_or(&[][..], |r| r.as_slice());
             out.push(Vec::new());
             let n = items.len();
