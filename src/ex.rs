@@ -585,15 +585,23 @@ impl Editor {
                 })
                 .collect();
             self.info(list.join("\n") + "\nPress ENTER to continue");
-        } else if is("buffer", 1) && arg == "#" {
-            let i = self.alt_buffer()?;
-            self.switch_buffer(i);
         } else if is("buffer", 1) {
-            let n: usize = arg.parse().map_err(|_| format!("E86: Buffer {arg} does not exist"))?;
-            if n == 0 || n > self.bufs.len() {
-                return Err(format!("E86: Buffer {n} does not exist"));
+            // A number, `#`, `%` or nothing (the current one), else a name.
+            let i = match arg.as_str() {
+                "" | "%" => self.cur,
+                "#" => self.alt_buffer()?,
+                a if a.bytes().all(|c| c.is_ascii_digit()) => {
+                    let n: usize = a.parse().map_err(|_| format!("E86: Buffer {a} does not exist"))?;
+                    if n == 0 || n > self.bufs.len() {
+                        return Err(format!("E86: Buffer {n} does not exist"));
+                    }
+                    n - 1
+                }
+                a => self.buffer_named(a)?,
+            };
+            if i != self.cur {
+                self.switch_buffer(i);
             }
-            self.switch_buffer(n - 1);
         } else if is("set", 2) {
             self.ex_set(&raw, Scope::Both)?;
         } else if is("setlocal", 4) {
@@ -1521,6 +1529,65 @@ mod tests {
         e.exec_ex("syntax off").unwrap();
         assert!(!e.set.syntax);
         assert!(err(&mut e, "syntax sync fromstart").starts_with("E410"));
+    }
+
+    /// `:b {name}`: as Neovim 0.12 picked among the same names (anywhere,
+    /// then at the start, at the end, the whole name; one match only).
+    #[test]
+    fn buffer_by_name() {
+        let mut e = ed(TEXT);
+        for (i, p) in ["a.txt", "ba.txt", "dir/a.txt", "abc.txt", "2x.txt"].into_iter().enumerate() {
+            let mut b = Buffer::from_text("x");
+            b.set_path(p.into());
+            if i == 0 {
+                e.bufs[0] = b;
+            } else {
+                e.bufs.push(b);
+            }
+        }
+        let mut input = Buffer::from_text("");
+        input.scratch_name = Some("[ghostty input]".into());
+        e.bufs.push(input);
+        let shown = |e: &Editor| e.buf().display_name();
+        let cases = [
+            ("a.txt", "a.txt"),
+            ("ba", "ba.txt"),
+            ("abc", "abc.txt"),
+            ("dir/a", "dir/a.txt"),
+            ("dir", "dir/a.txt"),
+            ("2x", "2x.txt"),
+            ("2", "ba.txt"),
+            ("a.t", "a.txt"),
+            ("x.t", "2x.txt"),
+            ("b", "ba.txt"),
+            ("bc", "abc.txt"),
+            ("c.txt", "abc.txt"),
+            ("dir/a.txt", "dir/a.txt"),
+            ("*c.t?t", "abc.txt"),
+            ("input", "[ghostty input]"),
+            ("[ghostty", "[ghostty input]"),
+            ("%", "[ghostty input]"),
+            ("", "[ghostty input]"),
+            ("#", "abc.txt"),
+        ];
+        for (name, want) in cases {
+            e.exec_ex(&format!("b {name}")).unwrap_or_else(|m| panic!(":b {name}: {m}"));
+            assert_eq!(shown(&e), want, ":b {name}");
+        }
+        assert_eq!(err(&mut e, "b a"), "E93: More than one match for a");
+        assert_eq!(err(&mut e, "b .txt"), "E93: More than one match for .txt");
+        assert_eq!(err(&mut e, "b zzz"), "E94: No matching buffer for zzz");
+        assert_eq!(err(&mut e, "b 99"), "E86: Buffer 99 does not exist");
+        // The full path counts too: what the files share is no choice.
+        let dir = std::env::current_dir().unwrap().display().to_string();
+        assert!(err(&mut e, &format!("b {dir}")).starts_with("E93"));
+        // Case: ignored on macOS (Neovim's 'fileignorecase').
+        if cfg!(target_os = "macos") {
+            e.exec_ex("b A.TXT").unwrap();
+            assert_eq!(shown(&e), "a.txt");
+        } else {
+            assert_eq!(err(&mut e, "b A.TXT"), "E94: No matching buffer for A.TXT");
+        }
     }
 
     #[test]

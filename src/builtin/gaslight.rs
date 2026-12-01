@@ -213,20 +213,21 @@ pub fn ex(ed: &mut Editor, name: &str, arg: &str) -> Option<Result<(), String>> 
     })
 }
 
-/// `:checktime [N]`: every buffer, or buffer N (a number or a name).
+/// `:checktime [N]`: every buffer, or buffer N (a number or a name, as
+/// `:b` picks it).
 fn checktime(ed: &mut Editor, arg: &str) -> Result<(), String> {
     if arg.is_empty() {
         (0..ed.bufs.len()).for_each(|i| check(ed, i));
         return Ok(());
     }
-    let i = match arg.parse::<usize>() {
-        Ok(n) => n.checked_sub(1).filter(|&i| i < ed.bufs.len()),
-        Err(_) => ed.bufs.iter().position(|b| b.display_name() == arg),
-    };
-    match (i, arg.parse::<usize>()) {
-        (Some(i), _) => check(ed, i),
-        (None, Ok(_)) => {} // as Neovim: no such buffer, nothing to say
-        (None, Err(_)) => return Err(format!("E94: No matching buffer for {arg}")),
+    match arg.parse::<usize>() {
+        // As Neovim: no such buffer, nothing to say.
+        Ok(n) => {
+            if let Some(i) = n.checked_sub(1).filter(|&i| i < ed.bufs.len()) {
+                check(ed, i)
+            }
+        }
+        Err(_) => check(ed, ed.buffer_named(arg)?),
     }
     Ok(())
 }

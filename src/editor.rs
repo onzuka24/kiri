@@ -613,6 +613,47 @@ impl Editor {
         }
     }
 
+    /// The buffer a name picks (`:b {name}`, `:checktime {name}`), as
+    /// Neovim's `buflist_findpat`: the name may be any part of the buffer's
+    /// name as shown or of its full path, `*` and `?` as wildcards (any
+    /// other character as itself: `[` too, for kiri's `[ghostty input]`).
+    /// Tried in this order, the first that matches one buffer only wins:
+    /// anywhere, at the start, at the end, the whole name. Case is ignored
+    /// on macOS and Windows, as Neovim's 'fileignorecase'.
+    pub(crate) fn buffer_named(&self, name: &str) -> Result<usize, String> {
+        let pat: String = name
+            .chars()
+            .map(|c| match c {
+                '*' => ".*".to_string(),
+                '?' => ".".to_string(),
+                c => regex::escape(c.encode_utf8(&mut [0; 4])),
+            })
+            .collect();
+        let fold = if cfg!(any(target_os = "macos", windows)) { "(?i)" } else { "" };
+        let names: Vec<Vec<String>> = self
+            .bufs
+            .iter()
+            .map(|b| {
+                let mut n = vec![b.display_name()];
+                if let Some(full) = b.path.as_deref().and_then(|p| std::path::absolute(p).ok()) {
+                    n.push(full.display().to_string());
+                }
+                n
+            })
+            .collect();
+        let mut many = false;
+        for (start, end) in [("", ""), ("^", ""), ("", "$"), ("^", "$")] {
+            let re = Regex::new(&format!("{fold}{start}(?:{pat}){end}")).map_err(|e| e.to_string())?;
+            let hits: Vec<usize> = (0..names.len()).filter(|&i| names[i].iter().any(|n| re.is_match(n))).collect();
+            match hits[..] {
+                [i] => return Ok(i),
+                [] => {}
+                _ => many = true,
+            }
+        }
+        Err(if many { format!("E93: More than one match for {name}") } else { format!("E94: No matching buffer for {name}") })
+    }
+
     /// Show buffer `i` in the active window: a jump (`:b`, `:e #`, ...).
     pub fn switch_buffer(&mut self, i: usize) {
         if i < self.bufs.len() && i != self.cur {

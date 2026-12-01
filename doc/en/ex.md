@@ -72,7 +72,7 @@ Lists the buffers: number, `%a` for this one, `+` when changed, name, cursor lin
 
 ### `:b[uffer]`
 
-`:b N` goes to buffer N, `:b #` to the alternate one. kiri picks buffers by number only, not by name.
+`:b N` goes to buffer N, `:b #` to the alternate one. `:b {name}` picks a buffer by a part of its name (`:b main` for `src/main.rs`): anywhere in the name shown or in the full path. When several match, the one matching at the start, then at the end, then the whole name is picked, wherever only one does; else `E93`, and `E94` when none matches. `*` (any characters) and `?` (one) are wildcards; any other character is itself (`:b input` or `:b [ghostty` for `[ghostty input]`). Case does not count on macOS (as in Neovim).
 
 ### `:bn[ext]` `:bp[revious]` `:bN[ext]`
 
@@ -380,7 +380,7 @@ Opens this help in a split above. `:help {name}` goes to that topic (`:help :s`,
 
 ### `:checkt[ime]`
 
-Looks whether the open files were changed outside (`:checktime N`: buffer N only). A changed file is read again when its buffer has no changes and 'autoread' is on; otherwise Vim's W11, W12 or W13 warning is shown. Nothing is said when the text is the same (only `touch`ed; Neovim gives W11). Gaslight in [fog.md](fog.md).
+Looks whether the open files were changed outside (`:checktime N`: buffer N only; a name picks it as `:b` does). A changed file is read again when its buffer has no changes and 'autoread' is on; otherwise Vim's W11, W12 or W13 warning is shown. Nothing is said when the text is the same (only `touch`ed; Neovim gives W11). Gaslight in [fog.md](fog.md).
 
 ## kiri's features
 
