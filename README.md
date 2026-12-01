@@ -423,6 +423,7 @@ kiri の中からは `:Hub`（#182）で起動できます。その kiri のハ�
 kiri の外から起動したハブは、このマシンで動いているセッションにすべてつなぎ、一覧のページ（`/all`、#153）に kiri ごとの欄を並べます（人を待っている欄が先頭）。ほかのページは、URL の `s=` で選んだセッションか、なければ `hub/` かその上（`KIRI_HUB_DIR` があればそこ）で動いているセッションを見ます（`:Hub` で起動したハブは、その kiri だけ）。起動すると窓の URL を 1 行出すので、それを開きます。どのページにも、上に同じ並びのリンク（now、fog、docs、files、chat、all）があります（#172）。
 
 - **今の様子**（`/`）: 人を待っているもの（許可を待つ Claude Code、返事を待つ Claude Code、保存していないバッファ、外で変わったファイル）を先頭に、深い霧（deep fog）の有無とその中で変わったファイル、つながっているエージェント（名前、最後に触ったファイル、黙っている秒数）、見張り（下）ごとの今の報告を出します。その下に、最後に保存してから変わったファイルを、足した行と消した行の数と一緒に並べます（開くと unified 形式の差分。`:Gaslight` と同じ見方）。窓自身は `viewer` として名乗るので、エージェントの数には入りません
+- **パネルの机**（`/desk`、#192）: Ghostty に並べるマスと同じ 7 枚（AI 4 つ、ファイルの編集、管理用のマス、見張り）を、1 つのページの中のパネルとして並べます。パネルはドラッグで動かし、角で大きさを変え、ドックにしまい、机いっぱいに広げられ、上のボタンで AI、編集、シェルなどを足せます。AI などのパネルは本物の端末（ハブが `kiri-hub pty` で起動したシェル）で、ページを閉じても動き続けます。開けるのはこのマシンの人の鍵だけです
 - **文書**（`/doc`）: Markdown をハブで HTML にして見せます（生の HTML は描かず、`javascript:` などのリンクは外します）。```` ```mermaid ```` のブロックと `.mmd` のファイルは、その場所に図として描きます。中身は kiri のバッファのもので、保存していなくても編集についていきます。文書の中のリンクは、ほかの文書ならこのページ、ほかのファイルなら編集のページで開きます。mermaid.js は、描く図があるときにだけ CDN から（版は固定）読みます。`KIRI_HUB_MERMAID` に手元の `mermaid.min.js` のパスを入れると、そちらを使います。文書の中の画像は、まだ出しません
 - 起動のたびに作る合言葉（token）が URL に入っていて、それがない要求と、Host が `127.0.0.1` / `localhost` でない要求には答えません（ファイルの中身を流すため）。ほかのマシンの人には、その人だけの鍵を渡し、`ssh -L` で見てもらいます（#154。やり方は [hub/README.md](hub/README.md) の「ほかのマシンから見る」）
 
@@ -579,4 +580,4 @@ kiri は独自に書いた実装で、Vim / Neovim のソースコード、ヘ�
 | mdex（文書のページ。Markdown を HTML にする。そのネイティブの部分 mdex_native は MIT、それを取ってくる rustler_precompiled と nimble_options、nimble_parsec は Apache-2.0） | MIT |
 | lazy_html（テストだけ） | Apache-2.0 |
 
-ブラウザの編集の部品（`hub/assets/`、#159）が使う npm のパッケージは、まとめるための esbuild も含めて 16 個（esbuild のプラットフォームごとのバイナリは、手元の 1 つを数えた）で、どれも MIT です（2026-11-27 に確かめた）。直接使っているのは、@codemirror/state、@codemirror/view、@codemirror/commands、@codemirror/search、@codemirror/collab と esbuild です。
+ブラウザの編集の部品（`hub/assets/`、#159）が使う npm のパッケージは、まとめるための esbuild も含めて 18 個（esbuild のプラットフォームごとのバイナリは、手元の 1 つを数えた）で、どれも MIT です（2026-12-01 に確かめた）。直接使っているのは、@codemirror/state、@codemirror/view、@codemirror/commands、@codemirror/search、@codemirror/collab、パネルの机（#192）の端末の @xterm/xterm と @xterm/addon-fit、esbuild です。

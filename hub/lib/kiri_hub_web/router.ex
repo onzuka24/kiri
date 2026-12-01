@@ -48,6 +48,8 @@ defmodule KiriHubWeb.Router do
     pipe_through :window
 
     live "/fog", FogLive
+    # The desk of panels (#192).
+    live "/desk", DeskLive
     # Every kiri the hub follows (#153).
     live "/all", AllLive
   end

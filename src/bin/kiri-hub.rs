@@ -19,6 +19,10 @@
 //! and the window opens once it answers: with `open` (macOS) or `xdg-open`, or
 //! `KIRI_HUB_OPENER`; not with `--no-open`, nor over ssh (the URL is printed).
 //!
+//! `kiri-hub pty` runs a command on a pseudo-terminal for the hub's terminal
+//! panels (the desk's windows, #192): the hub has no pty of its own, so it
+//! starts this as a port (`KiriHub.Term`, `KIRI_HUB_PTY` names this binary).
+//!
 //! Only std and serde_json (a dependency of kiri's already): nothing of kiri
 //! itself, whose binary does not change.
 
@@ -31,10 +35,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: kiri-hub [--background] [--no-open]\n\
+const USAGE: &str = "usage: kiri-hub [--background] [--no-open]\n       \
+kiri-hub pty [--cols N] [--rows N] -- COMMAND [ARG...]\n\
 Open the kiri hub's window, starting the hub if it is not running.\n  \
 --background  start the hub in a session of its own, its log in a file\n  \
---no-open     print the URL only";
+--no-open     print the URL only\n\
+pty: run COMMAND on a pseudo-terminal for the hub, framed on stdin and stdout";
 
 /// The first start compiles the hub.
 const WAIT: Duration = Duration::from_secs(300);
@@ -118,8 +124,12 @@ extern "C" {
 }
 
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("pty") {
+        return pty::main(&args[1..]);
+    }
     let (mut background, mut opening) = (false, env("SSH_CONNECTION").is_none());
-    for a in std::env::args().skip(1) {
+    for a in args {
         match a.as_str() {
             "--background" => background = true,
             "--no-open" => opening = false,
@@ -156,6 +166,10 @@ fn main() -> ExitCode {
 
     let mut cmd = Command::new("mix");
     cmd.arg("phx.server").current_dir(&hub).env("KIRI_HUB_SOCKET", &path);
+    // The desk's terminals run on this binary's `pty` (#192).
+    if let Ok(me) = std::env::current_exe() {
+        cmd.env("KIRI_HUB_PTY", me);
+    }
     if env("KIRI_HUB_DIR").is_none() {
         if let Ok(cwd) = std::env::current_dir() {
             cmd.env("KIRI_HUB_DIR", cwd);
@@ -211,5 +225,167 @@ fn main() -> ExitCode {
     match child.wait() {
         Ok(s) => ExitCode::from(s.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1)),
         Err(e) => fail(format!("mix: {e}")),
+    }
+}
+
+/// `kiri-hub pty` (#192): a command on a pseudo-terminal, for the hub's
+/// terminal panels. Both ways the bytes go in frames of a 4-byte big-endian
+/// length (Erlang's `{:packet, 4}`). From the hub, a frame's first byte says
+/// what it is: 0, what is typed (the rest); 1, the size (columns and rows,
+/// two 16-bit numbers). To the hub, what the terminal shows. It ends with the
+/// command, with its exit code (128 + the signal, as a shell says); when the
+/// hub goes (its end of stdin closes), the command's session is hung up.
+mod pty {
+    use std::ffi::{c_char, c_int, c_ulong, c_void, CString};
+    use std::fs::File;
+    use std::io::{Read, Write};
+    use std::os::fd::FromRawFd;
+    use std::process::ExitCode;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[repr(C)]
+    struct Winsize {
+        rows: u16,
+        cols: u16,
+        xpixel: u16,
+        ypixel: u16,
+    }
+
+    #[cfg(target_os = "macos")]
+    const TIOCSWINSZ: c_ulong = 0x8008_7467;
+    #[cfg(not(target_os = "macos"))]
+    const TIOCSWINSZ: c_ulong = 0x5414;
+    const SIGHUP: c_int = 1;
+
+    #[cfg_attr(target_os = "linux", link(name = "util"))]
+    extern "C" {
+        fn forkpty(master: *mut c_int, name: *mut c_char, termp: *const u8, winp: *const Winsize) -> c_int;
+        fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
+        fn execvp(file: *const c_char, argv: *const *const c_char) -> c_int;
+        fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+        fn kill(pid: c_int, sig: c_int) -> c_int;
+        fn dup(fd: c_int) -> c_int;
+        fn write(fd: c_int, buf: *const c_void, n: usize) -> isize;
+        fn _exit(code: c_int) -> !;
+    }
+
+    fn size(fd: c_int, cols: u16, rows: u16) {
+        let ws = Winsize { rows, cols, xpixel: 0, ypixel: 0 };
+        // SAFETY: fd is the master of the pty; ws lives through the call.
+        unsafe { ioctl(fd, TIOCSWINSZ, &ws as *const Winsize) };
+    }
+
+    fn frame(out: &mut impl Write, data: &[u8]) -> std::io::Result<()> {
+        out.write_all(&(data.len() as u32).to_be_bytes())?;
+        out.write_all(data)?;
+        out.flush()
+    }
+
+    pub fn main(args: &[String]) -> ExitCode {
+        let (mut cols, mut rows, mut i) = (80u16, 24u16, 0);
+        while i < args.len() {
+            match args[i].as_str() {
+                "--cols" | "--rows" if i + 1 < args.len() => {
+                    let Ok(n) = args[i + 1].parse::<u16>() else {
+                        eprintln!("kiri-hub pty: {} takes a number", args[i]);
+                        return ExitCode::from(2);
+                    };
+                    if args[i] == "--cols" {
+                        cols = n;
+                    } else {
+                        rows = n;
+                    }
+                    i += 2;
+                }
+                "--" => {
+                    i += 1;
+                    break;
+                }
+                _ => break,
+            }
+        }
+        let words = &args[i..];
+        if words.is_empty() {
+            eprintln!("kiri-hub pty: no command\n{}", super::USAGE);
+            return ExitCode::from(2);
+        }
+        let Ok(argv) = words.iter().map(|w| CString::new(w.as_str())).collect::<Result<Vec<_>, _>>() else {
+            eprintln!("kiri-hub pty: a NUL in the command");
+            return ExitCode::from(2);
+        };
+        let mut ptrs: Vec<*const c_char> = argv.iter().map(|a| a.as_ptr()).collect();
+        ptrs.push(std::ptr::null());
+
+        let mut master: c_int = -1;
+        let ws = Winsize { rows, cols, xpixel: 0, ypixel: 0 };
+        // SAFETY: forkpty writes the master's fd; the child only calls
+        // async-signal-safe functions (execvp, write, _exit) before exec.
+        let pid = unsafe { forkpty(&mut master, std::ptr::null_mut(), std::ptr::null(), &ws) };
+        if pid < 0 {
+            eprintln!("kiri-hub pty: forkpty: {}", std::io::Error::last_os_error());
+            return ExitCode::FAILURE;
+        }
+        if pid == 0 {
+            // SAFETY: in the child, before exec: argv lives until execvp.
+            unsafe {
+                execvp(ptrs[0], ptrs.as_ptr());
+                let msg = b"kiri-hub pty: cannot run the command\r\n";
+                write(2, msg.as_ptr().cast(), msg.len());
+                _exit(127);
+            }
+        }
+
+        // SAFETY: master is ours; the duplicate is for the reading thread.
+        let (mut to_term, mut from_term) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(dup(master))) };
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let mut buf = vec![0u8; 65536];
+            let mut out = std::io::stdout().lock();
+            // The read fails (EIO) once the command's side is closed.
+            while let Ok(n) = from_term.read(&mut buf) {
+                if n == 0 || frame(&mut out, &buf[..n]).is_err() {
+                    break;
+                }
+            }
+            let _ = done_tx.send(());
+        });
+        std::thread::spawn(move || {
+            let mut input = std::io::stdin().lock();
+            let mut len = [0u8; 4];
+            while input.read_exact(&mut len).is_ok() {
+                let mut data = vec![0u8; u32::from_be_bytes(len) as usize];
+                if input.read_exact(&mut data).is_err() {
+                    break;
+                }
+                match data.split_first() {
+                    Some((0, typed)) => {
+                        if to_term.write_all(typed).is_err() {
+                            break;
+                        }
+                    }
+                    Some((1, s)) if s.len() == 4 => size(master, u16::from_be_bytes([s[0], s[1]]), u16::from_be_bytes([s[2], s[3]])),
+                    _ => {}
+                }
+            }
+            // The hub is gone: hang up the command's session.
+            // SAFETY: plain signals to the child and its process group.
+            unsafe {
+                kill(-pid, SIGHUP);
+                kill(pid, SIGHUP);
+            }
+        });
+
+        let mut status: c_int = 0;
+        // SAFETY: pid is our child.
+        while unsafe { waitpid(pid, &mut status, 0) } < 0 {
+            if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                return ExitCode::FAILURE;
+            }
+        }
+        // What it printed last, before going.
+        let _ = done_rx.recv_timeout(Duration::from_secs(1));
+        let code = if status & 0x7f == 0 { (status >> 8) & 0xff } else { 128 + (status & 0x7f) };
+        ExitCode::from(code as u8)
     }
 }

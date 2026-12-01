@@ -1,18 +1,20 @@
 {
   "name": "kiri-hub-assets",
   "private": true,
-  "description": "The hub's editor in the browser (#159): CodeMirror 6, bundled by esbuild into priv/static/editor.js.",
+  "description": "The hub's editor in the browser (#159): CodeMirror 6, bundled by esbuild into priv/static/editor.js; the desk's terminals (#192): xterm.js, into priv/static/desk.js.",
   "license": "MIT",
   "scripts": {
-    "build": "esbuild js/editor.js --bundle --minify --format=iife --target=es2020 --outfile=../priv/static/editor.js",
-    "watch": "esbuild js/editor.js --bundle --format=iife --target=es2020 --outfile=../priv/static/editor.js --watch=forever"
+    "build": "esbuild js/editor.js js/desk.js --bundle --minify --format=iife --target=es2020 --loader:.css=text --outdir=../priv/static",
+    "watch": "esbuild js/editor.js js/desk.js --bundle --format=iife --target=es2020 --loader:.css=text --outdir=../priv/static --watch=forever"
   },
   "dependencies": {
     "@codemirror/collab": "6.1.1",
     "@codemirror/commands": "6.11.1",
     "@codemirror/search": "6.7.2",
     "@codemirror/state": "6.7.6",
-    "@codemirror/view": "6.43.15"
+    "@codemirror/view": "6.43.15",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0"
   },
   "devDependencies": {
     "esbuild": "0.28.2"

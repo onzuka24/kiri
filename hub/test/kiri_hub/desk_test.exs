@@ -1,0 +1,129 @@
+defmodule KiriHub.DeskTest do
+  # The desk (#192) of a real kiri, its terminals on kiri-hub's pty (see
+  # term_test.exs). The shell is /bin/sh, or a stand-in that only shows what
+  # is typed into it (so that the grid's `claude` lines start nothing).
+  use KiriHub.KiriCase, async: false
+
+  alias KiriHub.{Desk, Term}
+  alias KiriHub.Kiri.Session
+
+  setup do
+    unless File.exists?(Term.program()) do
+      if System.get_env("CI"), do: flunk("no kiri-hub at #{Term.program()}: cargo build --release")
+    end
+
+    dir = tmp_dir!()
+    File.write!(Path.join(dir, "a.txt"), "alpha\n")
+    shown = Path.join(dir, "shown")
+    File.write!(shown, "#!/bin/sh\nexec cat\n")
+    File.chmod!(shown, 0o755)
+    kiri = start_kiri(dir)
+    start_supervised!({Session, socket: kiri.socket})
+    on_exit(fn -> Application.delete_env(:kiri_hub, :desk) end)
+    {:ok, kiri: kiri, dir: dir, shown: shown, pty: File.exists?(Term.program())}
+  end
+
+  defp desk(c, conf) do
+    Application.put_env(:kiri_hub, :desk, conf)
+    Phoenix.PubSub.subscribe(KiriHub.PubSub, Desk.topic(c.kiri.socket))
+    panels = Desk.join(c.kiri.socket)
+    on_exit(fn -> stop(c.kiri.socket) end)
+    panels
+  end
+
+  defp stop(socket) do
+    case Registry.lookup(KiriHub.Kiri.Registry, {:desk, socket}) do
+      [{pid, _}] -> GenServer.stop(pid)
+      [] -> :ok
+    end
+  end
+
+  # What terminal `id` has shown, once `text` is in it.
+  defp shown(c, id, text) do
+    out = fn ->
+      case Term.attach(c.kiri.socket, id) do
+        {:ok, out, _, _} -> out
+        nil -> ""
+      end
+    end
+
+    wait_until(fn -> String.contains?(out.(), text) end, 5_000)
+    out.()
+  end
+
+  test "at first, the grid's seven cells, typed as the grid types them", c do
+    if c.pty do
+      panels = desk(c, agents: "claude, agy --x", shell: c.shown)
+
+      assert Enum.map(panels, &{&1.kind, &1.title}) == [
+               {"agent", "1 claude"},
+               {"agent", "2 agy"},
+               {"agent", "3 agy"},
+               {"agent", "4 agy"},
+               {"editor", "edit a.txt"},
+               {"status", "S status"},
+               {"lookout", "L lookout"}
+             ]
+
+      [p1, p2 | _] = panels
+      shown(c, p1.id, "KIRI_CELL=1 KIRI_AGENT=claude claude")
+      shown(c, p2.id, "KIRI_CELL=2 KIRI_AGENT=agy agy --x")
+      shown(c, Enum.at(panels, 5).id, "exec kiri --status --socket '#{c.kiri.socket}'")
+      shown(c, Enum.at(panels, 6).id, "KIRI_CELL=L KIRI_ROLE=lookout claude --agent kiri:kiri-lookout")
+      # Side by side, above and below, within the desk.
+      assert Enum.all?(panels, &(&1.x >= 0 and &1.x + &1.w <= 1 and &1.y >= 0 and &1.y + &1.h <= 1))
+    end
+  end
+
+  test "panels added, moved, hidden, filled, closed; a terminal is this kiri's", c do
+    if c.pty do
+      assert desk(c, layout: :none, shell: "/bin/sh") == []
+      sock = c.kiri.socket
+
+      {:ok, a} = Desk.add(sock, "agent", cmd: "echo \"at=$KIRI_SOCKET\"")
+      assert_receive {:desk, [%{id: ^a, kind: "agent", cell: "1", title: "1 echo"}]}
+      shown(c, a, "at=#{sock}")
+
+      {:ok, e} = Desk.add(sock, "editor")
+      assert_receive {:desk, [_, %{id: ^e, path: nil, title: "edit"}]}
+      :ok = Desk.open(sock, e, "a.txt")
+      assert_receive {:desk, [_, %{id: ^e, path: "a.txt", title: "edit a.txt"}]}
+
+      :ok = Desk.place(sock, a, %{"x" => 0.1, "y" => 0.2, "w" => 0.3, "h" => 0.01})
+      assert_receive {:desk, [%{x: 0.1, y: 0.2, w: 0.3, h: 0.05} | _]}
+      assert {:error, _} = Desk.place(sock, a, %{"x" => "far"})
+
+      :ok = Desk.set(sock, a, %{"min" => true})
+      assert_receive {:desk, [%{min: true} | _]}
+      :ok = Desk.set(sock, a, %{"max" => true})
+      assert_receive {:desk, [%{min: false, max: true, z: z} | _]}
+      :ok = Desk.front(sock, e)
+      assert_receive {:desk, [_, %{z: ze}]}
+      assert ze > z
+
+      {:ok, s} = Desk.add(sock, "shell")
+      assert_receive {:desk, [_, _, %{id: ^s, title: "shell 1", cell: nil}]}
+      Term.input(sock, s, "echo shell-$((40+2))\r")
+      shown(c, s, "shell-42")
+
+      :ok = Desk.close(sock, a)
+      assert_receive {:desk, [%{id: ^e}, %{id: ^s}]}
+      Process.sleep(100)
+      assert Term.attach(sock, a) == nil
+      assert {:error, _} = Desk.close(sock, a)
+    end
+  end
+
+  test "the desk goes with its kiri, and its terminals with it", c do
+    if c.pty do
+      desk(c, layout: :none, shell: "/bin/sh")
+      {:ok, s} = Desk.add(c.kiri.socket, "shell")
+      [{desk, _}] = Registry.lookup(KiriHub.Kiri.Registry, {:desk, c.kiri.socket})
+      ref = Process.monitor(desk)
+      stop_kiri(c.kiri)
+      assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
+      Process.sleep(100)
+      assert Term.attach(c.kiri.socket, s) == nil
+    end
+  end
+end

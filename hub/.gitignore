@@ -12,3 +12,5 @@ kiri_hub-*.tar
 # The editor (#159), built from assets/ by `mix assets.build`.
 /assets/node_modules/
 /priv/static/editor.js
+# The desk's terminals (#192), the same way.
+/priv/static/desk.js

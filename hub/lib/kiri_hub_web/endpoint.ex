@@ -23,7 +23,7 @@ defmodule KiriHubWeb.Endpoint do
   # one built from assets/ (`mix assets.build`).
   plug Plug.Static, at: "/assets", from: {:phoenix, "priv/static"}, only: ~w(phoenix.min.js)
   plug Plug.Static, at: "/assets", from: {:phoenix_live_view, "priv/static"}, only: ~w(phoenix_live_view.min.js)
-  plug Plug.Static, at: "/assets", from: :kiri_hub, only: ~w(window.js window.css editor.js chat.js chat.css)
+  plug Plug.Static, at: "/assets", from: :kiri_hub, only: ~w(window.js window.css editor.js chat.js chat.css desk.js)
   plug :mermaid
 
   if code_reloading? do

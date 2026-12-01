@@ -1,8 +1,9 @@
 defmodule KiriHubWeb.Nav do
   @moduledoc """
   The hub's pages, in the same row at the top of each (#172): the window
-  (what is going on now), the fog, the documents, the files to edit and the
-  chat rooms, and the page of every kiri the hub follows (#153). Every link
+  (what is going on now), the fog, the documents, the files to edit, the
+  chat rooms and the desk of panels (#192), and the page of every kiri the
+  hub follows (#153). Every link
   carries the page's own key (`token`), never this machine's (#161), and
   the session the page shows (`pick`, `KiriHubWeb.Pick`).
   """
@@ -14,7 +15,8 @@ defmodule KiriHubWeb.Nav do
     {:fog, "fog", "/fog"},
     {:docs, "docs", "/doc"},
     {:files, "files", "/edit"},
-    {:chat, "chat", "/chat"}
+    {:chat, "chat", "/chat"},
+    {:desk, "desk", "/desk"}
   ]
 
   attr :token, :string, required: true

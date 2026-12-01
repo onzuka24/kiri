@@ -20,7 +20,7 @@ import json, os, socket, sys
 assert sys.argv[1:] == ["phx.server"], sys.argv
 d = os.environ["FAKE_DIR"]
 with open(os.path.join(d, "starts"), "a") as f:
-    f.write(json.dumps({k: os.environ.get(k) for k in ("KIRI_HUB_SOCKET", "KIRI_HUB_PORT", "KIRI_HUB_ONCE", "KIRI_HUB_DIR")} | {"cwd": os.getcwd()}) + "\n")
+    f.write(json.dumps({k: os.environ.get(k) for k in ("KIRI_HUB_SOCKET", "KIRI_HUB_PORT", "KIRI_HUB_ONCE", "KIRI_HUB_DIR", "KIRI_HUB_PTY")} | {"cwd": os.getcwd()}) + "\n")
 print("fake hub log", flush=True)
 s = socket.socket(socket.AF_UNIX)
 s.bind(os.environ["KIRI_HUB_SOCKET"])
@@ -93,7 +93,46 @@ def kill_hubs(t):
     subprocess.run(["pkill", "-f", os.path.join(t["dir"], "path", "mix")], check=False)
 
 
+def pty(binary):
+    """`kiri-hub pty` (#192): a command on a pseudo-terminal, framed both
+    ways; the size changes, the typed bytes go in, the exit code comes out;
+    and the command is hung up when the hub's end closes."""
+    def frames(p):
+        out = b""
+        while len(head := p.stdout.read(4)) == 4:
+            out += p.stdout.read(int.from_bytes(head, "big"))
+        return out
+
+    def send(p, data):
+        p.stdin.write(len(data).to_bytes(4, "big") + data)
+        p.stdin.flush()
+
+    p = subprocess.Popen([binary, "pty", "--cols", "100", "--rows", "30", "--", "/bin/sh", "-c",
+                          "stty size; read x; stty size; echo got $x; exit 3"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    time.sleep(0.5)
+    send(p, b"\x01" + (120).to_bytes(2, "big") + (40).to_bytes(2, "big"))
+    time.sleep(0.1)
+    send(p, b"\x00hello\r")
+    out = frames(p)
+    assert p.wait(timeout=5) == 3, out
+    assert b"30 100" in out and b"40 120" in out and b"got hello" in out, out
+    # The hub goes: the command is hung up (no `exit` of its own).
+    p = subprocess.Popen([binary, "pty", "--", "/bin/sh", "-c", "echo up; sleep 30"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    time.sleep(0.3)
+    p.stdin.close()
+    assert p.wait(timeout=5) == 128 + 1, "hung up"
+    assert b"up" in frames(p)
+    # (stdin kept open: its end would hang the command up first.)
+    p = subprocess.Popen([binary, "pty", "--", "/nowhere/at/all"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    assert p.wait(timeout=5) == 127 and b"cannot run" in frames(p)
+    p.stdin.close()
+    r = subprocess.run([binary, "pty"], capture_output=True, text=True)
+    assert r.returncode == 2 and "no command" in r.stderr, r
+    print("kiri-hub pty: ok")
+
+
 def main():
+    pty(sys.argv[1] if len(sys.argv) > 1 else "target/release/kiri-hub")
     t = setup(sys.argv[1] if len(sys.argv) > 1 else "target/release/kiri-hub")
     try:
         kiri = os.path.join(t["dir"], "kiri.sock")
@@ -108,6 +147,7 @@ def main():
         assert opened(t) == URL
         [s] = starts(t)
         assert s["KIRI_HUB_SOCKET"] == own and s["KIRI_HUB_PORT"] == "0" and s["KIRI_HUB_ONCE"] == "1", s
+        assert os.path.realpath(s["KIRI_HUB_PTY"]) == os.path.realpath(t["bin"]), s
         assert os.path.realpath(s["cwd"]) == os.path.realpath(t["hub"]), s
         assert os.path.realpath(s["KIRI_HUB_DIR"]) == os.path.realpath(t["dir"]), s
         with open(own[:-5] + ".log") as f:

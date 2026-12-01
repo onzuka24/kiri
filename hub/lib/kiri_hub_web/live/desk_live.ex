@@ -1,0 +1,182 @@
+defmodule KiriHubWeb.DeskLive do
+  @moduledoc """
+  The desk (#192, `/desk`): the panels of a kiri's `KiriHub.Desk` on one
+  page, as the Ghostty grid's cells are panels in Ghostty's window (#103):
+  AI agents, the status, the lookout and shells are terminals
+  (`KiriHubWeb.TermLive` in the panel), an editor is the editor's page
+  (`KiriHubWeb.EditLive` in the panel). A panel moves by its bar and is
+  sized by its corner (the page's hook, assets/js/desk.js), comes to the
+  front when touched, hides in the dock and fills the desk; the bar above
+  adds panels. Where the panels are is the desk's, so another page of the
+  same kiri shows the same desk.
+
+  Only the person at this machine (the hub's own key, `local`) has the
+  desk: its terminals run anything.
+  """
+
+  use KiriHubWeb, :live_view
+
+  alias KiriHub.Desk
+  alias KiriHubWeb.Pick
+
+  @impl true
+  def mount(params, _session, socket) do
+    {pick, sock} = Pick.session(params)
+
+    socket =
+      assign(socket,
+        editor: true,
+        desk: true,
+        pick: pick,
+        sock: sock,
+        token: params["t"],
+        name: nil,
+        panels: [],
+        state: :connecting,
+        said: nil
+      )
+
+    if connected?(socket) do
+      t = get_connect_params(socket)["t"]
+      name = get_connect_params(socket)["name"]
+      socket = assign(socket, token: t, name: if(is_binary(name) and name != "", do: name, else: "browser"))
+
+      cond do
+        not match?(%{name: "local"}, KiriHub.Invites.find(t)) -> {:ok, assign(socket, state: :refused)}
+        sock == nil -> {:ok, assign(socket, state: :none)}
+        true -> {:ok, open(socket, sock)}
+      end
+    else
+      {:ok, socket}
+    end
+  end
+
+  defp open(socket, sock) do
+    Phoenix.PubSub.subscribe(KiriHub.PubSub, Desk.topic(sock))
+
+    case Desk.join(sock) do
+      nil -> assign(socket, state: :none)
+      panels -> assign(socket, panels: panels, state: :live)
+    end
+  end
+
+  @impl true
+  def handle_event("add", %{"kind" => kind}, %{assigns: %{state: :live, sock: sock}} = socket)
+      when kind in ~w(agent shell editor lookout status) do
+    case Desk.add(sock, kind) do
+      {:ok, _} -> {:noreply, assign(socket, said: nil)}
+      {:error, e} -> {:noreply, assign(socket, said: e)}
+    end
+  end
+
+  def handle_event(what, %{"id" => id} = params, %{assigns: %{state: :live, sock: sock}} = socket) do
+    p = Enum.find(socket.assigns.panels, &(&1.id == id))
+
+    case {what, p} do
+      {_, nil} -> :ok
+      {"front", _} -> Desk.front(sock, id)
+      {"min", _} -> Desk.set(sock, id, %{"min" => true})
+      {"restore", _} -> Desk.set(sock, id, %{"min" => false})
+      {"max", p} -> Desk.set(sock, id, %{"max" => not p.max})
+      {"close", _} -> Desk.close(sock, id)
+      {"place", _} -> Desk.place(sock, id, params)
+      _ -> :ok
+    end
+
+    {:noreply, socket}
+  end
+
+  def handle_event(_, _, socket), do: {:noreply, socket}
+
+  @impl true
+  def handle_info({:desk, panels}, socket), do: {:noreply, assign(socket, panels: panels)}
+  def handle_info(_, socket), do: {:noreply, socket}
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <div class="deskpage">
+      <header>
+        <.nav token={@token} pick={@pick} here={:desk} />
+        <span :if={@state == :live} id="adds">
+          add:
+          <button
+            :for={{kind, label} <- [{"agent", "AI"}, {"editor", "editor"}, {"shell", "shell"}, {"lookout", "lookout"}, {"status", "status"}]}
+            id={"add-" <> kind}
+            class="switch"
+            phx-click="add"
+            phx-value-kind={kind}
+          >
+            + {label}
+          </button>
+        </span>
+        <span :if={@said} class="waiting">{@said}</span>
+        <span :if={@state != :live} id="status">{status(@state)}</span>
+      </header>
+      <div id="desk" class="desk" phx-hook="Desk">
+        <section
+          :for={p <- @panels}
+          id={"panel-" <> p.id}
+          class={["panel", "panel-" <> p.kind, p.min && "min", p.max && "max"]}
+          style={place(p)}
+          data-id={p.id}
+          data-z={p.z}
+        >
+          <div class="panelbar" data-drag>
+            <span class="ptitle">{p.title}</span>
+            <span class="pbuttons">
+              <button phx-click="min" phx-value-id={p.id} title="hide in the dock">_</button>
+              <button phx-click="max" phx-value-id={p.id} title={if p.max, do: "back", else: "fill the desk"}>
+                {if p.max, do: "❐", else: "□"}
+              </button>
+              <button
+                phx-click="close"
+                phx-value-id={p.id}
+                title="close"
+                data-confirm={if p.kind != "editor", do: "Close #{p.title}? Its terminal stops."}
+              >
+                ×
+              </button>
+            </span>
+          </div>
+          <div class="panelbody">
+            {body(assigns, p)}
+          </div>
+          <div class="grip" data-resize></div>
+        </section>
+      </div>
+      <footer class="dock">
+        <button :for={p <- Enum.filter(@panels, & &1.min)} class="switch" phx-click="restore" phx-value-id={p.id}>
+          {p.title}
+        </button>
+      </footer>
+    </div>
+    """
+  end
+
+  defp body(assigns, %{kind: "editor"} = p) do
+    session = %{
+      "embed" => p.id,
+      "path" => p.path,
+      "token" => assigns.token,
+      "pick" => assigns.pick,
+      "name" => assigns.name
+    }
+
+    live_render(assigns.socket, KiriHubWeb.EditLive, id: "live-#{p.id}-#{:erlang.phash2(p.path)}", session: session)
+  end
+
+  defp body(assigns, p) do
+    session = %{"socket" => assigns.sock, "id" => p.id, "token" => assigns.token}
+    live_render(assigns.socket, KiriHubWeb.TermLive, id: "live-" <> p.id, session: session)
+  end
+
+  defp place(p) do
+    pc = &"#{Float.round(&1 * 100, 3)}%"
+    "left: #{pc.(p.x)}; top: #{pc.(p.y)}; width: #{pc.(p.w)}; height: #{pc.(p.h)}; z-index: #{p.z}"
+  end
+
+  defp status(:connecting), do: "connecting…"
+  defp status(:refused), do: "the desk is for the person at this machine: open it with the URL the hub printed"
+  defp status(:none), do: "no kiri session (kiri --listen, or :Listen in kiri)"
+end

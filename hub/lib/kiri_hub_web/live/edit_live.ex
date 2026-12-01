@@ -35,12 +35,23 @@ defmodule KiriHubWeb.EditLive do
 
   @list_max 5_000
 
+  # In a panel of the desk (#192, `live_render`): the desk gives the file,
+  # the key, the kiri and the person's name; the panel's ids are its own
+  # (several editors on one page), and a file picked opens in the panel.
   @impl true
+  def mount(:not_mounted_at_router, %{"embed" => id} = session, socket) do
+    params = %{"path" => session["path"], "t" => session["token"], "s" => session["pick"]}
+    mount(params, session, assign(socket, embed: id, dom: "panel-#{id}-", given_name: session["name"]))
+  end
+
   def mount(params, _session, socket) do
     {pick, sock} = Pick.session(params)
 
     socket =
       assign(socket,
+        embed: socket.assigns[:embed],
+        dom: socket.assigns[:dom] || "",
+        given_name: socket.assigns[:given_name],
         editor: true,
         pick: pick,
         state: :connecting,
@@ -73,7 +84,7 @@ defmodule KiriHubWeb.EditLive do
       )
 
     if connected?(socket) do
-      t = get_connect_params(socket)["t"]
+      t = if socket.assigns.embed, do: params["t"], else: get_connect_params(socket)["t"]
 
       case KiriHub.Invites.find(t) do
         nil -> {:ok, assign(socket, state: :refused)}
@@ -153,7 +164,7 @@ defmodule KiriHubWeb.EditLive do
   # The person at this machine names themself on the page; anyone else is
   # the name of their key.
   defp name(%{assigns: %{invite: %{name: "local"}}} = socket) do
-    name = get_connect_params(socket)["name"]
+    name = if socket.assigns.embed, do: socket.assigns.given_name, else: get_connect_params(socket)["name"]
     name = if is_binary(name), do: name |> String.trim() |> String.slice(0, 40), else: ""
     if name == "", do: "browser", else: name
   end
@@ -267,17 +278,25 @@ defmodule KiriHubWeb.EditLive do
 
   def handle_event("filter", %{"q" => q}, socket), do: {:noreply, assign(socket, filter: q)}
 
+  # A file picked in a desk's panel: the desk opens it there (a new editor
+  # in the panel, and this one goes).
+  def handle_event("open", %{"path" => path}, %{assigns: %{embed: id, sock: sock}} = socket)
+      when is_binary(id) and is_binary(path) do
+    KiriHub.Desk.open(sock, id, path)
+    {:noreply, socket}
+  end
+
   @impl true
   def handle_info({:doc, _, {:updates, from, ups}}, %{assigns: %{ready: true}} = socket),
-    do: {:noreply, push_event(socket, "updates", %{from: from, updates: ups})}
+    do: {:noreply, push_event(socket, "updates" <> events(socket), %{from: from, updates: ups})}
 
   def handle_info({:doc, _, {:meta, %{modified: m}}}, socket), do: {:noreply, assign(socket, modified: m)}
 
   def handle_info({:doc, _, {:fog_lines, lines}}, %{assigns: %{ready: true}} = socket),
-    do: {:noreply, push_event(socket, "fogmarks", %{lines: lines})}
+    do: {:noreply, push_event(socket, "fogmarks" <> events(socket), %{lines: lines})}
 
   def handle_info({:doc, _, :gone}, socket),
-    do: {:noreply, socket |> assign(state: :gone) |> push_event("gone", %{why: status(:gone)})}
+    do: {:noreply, socket |> assign(state: :gone) |> push_event("gone" <> events(socket), %{why: status(:gone)})}
 
   def handle_info({:doc, _, _}, socket), do: {:noreply, socket}
   def handle_info({:kiri, _, {:fog, fog}}, socket), do: {:noreply, assign(socket, fog: fog["deepfog"] || false)}
@@ -285,7 +304,7 @@ defmodule KiriHubWeb.EditLive do
   def handle_info({:kiri, _, {:agents, agents}}, socket), do: {:noreply, socket |> assign(agents: agents) |> here()}
 
   def handle_info({:kiri, _, :gone}, socket),
-    do: {:noreply, socket |> assign(state: :gone) |> push_event("gone", %{why: status(:gone)})}
+    do: {:noreply, socket |> assign(state: :gone) |> push_event("gone" <> events(socket), %{why: status(:gone)})}
 
   def handle_info({:kiri, _, _}, socket), do: {:noreply, socket}
 
@@ -305,11 +324,54 @@ defmodule KiriHubWeb.EditLive do
     end
   end
 
+  # What is pushed to the hook, named for the desk's panel when in one: a
+  # page's pushed events go to every hook of the page (#192).
+  defp events(%{assigns: %{embed: id}}) when is_binary(id), do: ":" <> id
+  defp events(_), do: ""
+
   defp message(%{"message" => m}), do: m
   defp message(m) when is_binary(m), do: m
   defp message(m), do: inspect(m)
 
   @impl true
+  def render(%{embed: id} = assigns) when is_binary(id) do
+    ~H"""
+    <div class="embedded">
+      <div class="ebar">
+        <span :if={@modified} class="waiting">modified</span>
+        <span :if={@state == :live and @path != nil and not @writable} class="idle">read only</span>
+        <span :if={@fog} class="on">deep fog</span>
+        <span :if={@here != []}>
+          here: <span :for={a <- @here}>{a.name}<span :if={a.state} class="idle"> {a.state}</span> </span>
+        </span>
+        <span :if={@state != :live}>{status(@state)}</span>
+      </div>
+      <div
+        :if={@abs}
+        id={@dom <> "editor"}
+        class="eeditor"
+        phx-hook="Editor"
+        phx-update="ignore"
+        data-path={@path}
+        data-line={@line}
+        data-embed="1"
+        data-events={":" <> @embed}
+      >
+      </div>
+      <div :if={@state == :live and @path == nil} class="efiles">
+        <form id={@dom <> "filter"} phx-change="filter" phx-submit="filter">
+          <input name="q" value={@filter} placeholder="a file to edit" autocomplete="off" phx-debounce="100" />
+        </form>
+        <ul>
+          <li :for={f <- shown_files(@files, @filter)}>
+            <a href="#" phx-click="open" phx-value-path={f}>{f}</a>
+          </li>
+        </ul>
+      </div>
+    </div>
+    """
+  end
+
   def render(assigns) do
     ~H"""
     <header>
