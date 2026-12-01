@@ -40,7 +40,7 @@ defmodule KiriHubWeb.EditLive do
   # (several editors on one page), and a file picked opens in the panel.
   @impl true
   def mount(:not_mounted_at_router, %{"embed" => id} = session, socket) do
-    params = %{"path" => session["path"], "t" => session["token"], "s" => session["pick"]}
+    params = %{"path" => session["path"], "line" => session["line"], "t" => session["token"], "s" => session["pick"]}
     mount(params, session, assign(socket, embed: id, dom: "panel-#{id}-", given_name: session["name"]))
   end
 

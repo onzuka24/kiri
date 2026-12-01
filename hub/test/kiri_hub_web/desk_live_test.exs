@@ -11,6 +11,7 @@ defmodule KiriHubWeb.DeskLiveTest do
 
   alias KiriHub.Kiri.Watcher
   alias KiriHub.Term
+  alias KiriHub.Test.Raw
 
   @endpoint KiriHubWeb.Endpoint
 
@@ -87,8 +88,33 @@ defmodule KiriHubWeb.DeskLiveTest do
       wait_until(fn -> shown.() =~ "typed here" end, 5_000)
       render_hook(term, "resize", %{"cols" => 100, "rows" => 30})
       # The editor's panel is the editor, in the panel.
-      editor = find_live_child(view, "live-p5-#{:erlang.phash2("a.txt")}")
+      editor = find_live_child(view, "live-p5-#{:erlang.phash2({"a.txt", nil})}")
       assert has_element?(editor, "[phx-hook=Editor][data-events=':p5']")
+    end
+  end
+
+  test "the status panel: the hub's page; an agent brings up its panel, a file its editor", c do
+    if c.pty do
+      agent = Raw.start!(c.kiri.socket)
+      {:ok, _} = Raw.call(agent, "hello", %{name: "ann", role: "agent", cell: "2"})
+      {:ok, _} = Raw.call(agent, "get_lines", %{path: "a.txt", start: 0, end: 1})
+      {view, _} = open()
+      status = find_live_child(view, "live-p6")
+      wait_until(fn -> has_element?(status, "button.goto[phx-value-cell='2']", "ann") end, 5_000)
+      render_click(view, "min", %{"id" => "p2"})
+      assert has_element?(view, "#panel-p2.min")
+
+      status |> element("button.goto[phx-value-cell='2']", "ann") |> render_click()
+      wait_until(fn -> not has_element?(view, "#panel-p2.min") end, 2_000)
+      assert_push_event(view, "desk-focus", %{id: "p2"})
+
+      # Its file: the editor's panel of a.txt (p5) to the front.
+      status |> element("button.goto[phx-click='edit']", "a.txt") |> render_click()
+      assert_push_event(view, "desk-focus", %{id: "p5"})
+      assert length(Enum.filter(KiriHub.Desk.join(Watcher.current()), &(&1.kind == "editor"))) == 1
+      # No bar, no keys: the page in the panel.
+      refute has_element?(status, "nav")
+      refute has_element?(status, "#keys")
     end
   end
 

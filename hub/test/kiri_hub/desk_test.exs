@@ -68,7 +68,9 @@ defmodule KiriHub.DeskTest do
       [p1, p2 | _] = panels
       shown(c, p1.id, "KIRI_CELL=1 KIRI_AGENT=claude claude")
       shown(c, p2.id, "KIRI_CELL=2 KIRI_AGENT=agy agy --x")
-      shown(c, Enum.at(panels, 5).id, "exec kiri --status --socket '#{c.kiri.socket}'")
+      # The status is the hub's page, no terminal.
+      assert %{cell: "S"} = status = Enum.at(panels, 5)
+      assert Term.attach(c.kiri.socket, status.id) == nil
       shown(c, Enum.at(panels, 6).id, "KIRI_CELL=L KIRI_ROLE=lookout claude --agent kiri:kiri-lookout")
       # Side by side, above and below, within the desk.
       assert Enum.all?(panels, &(&1.x >= 0 and &1.x + &1.w <= 1 and &1.y >= 0 and &1.y + &1.h <= 1))
@@ -111,6 +113,48 @@ defmodule KiriHub.DeskTest do
       Process.sleep(100)
       assert Term.attach(sock, a) == nil
       assert {:error, _} = Desk.close(sock, a)
+    end
+  end
+
+  test "the status brings a cell's panel up, out of the dock; a file opens in an editor's panel", c do
+    if c.pty do
+      desk(c, layout: :none, shell: c.shown)
+      sock = c.kiri.socket
+      {:ok, a1} = Desk.add(sock, "agent")
+      {:ok, _a2} = Desk.add(sock, "agent")
+      {:ok, l} = Desk.add(sock, "lookout")
+      :ok = Desk.set(sock, a1, %{"min" => true})
+      flush()
+
+      assert {:ok, ^a1} = Desk.goto(sock, "1")
+      assert_receive {:desk, panels}
+      assert_receive {:desk_focus, ^a1}
+      [p1, p2, _] = panels
+      assert p1.min == false and p1.z > p2.z
+      assert {:ok, ^l} = Desk.goto(sock, "L")
+      assert {:error, _} = Desk.goto(sock, "9")
+
+      # A file: a new editor's panel at the line; again: the same panel, at another line.
+      assert {:ok, e} = Desk.edit(sock, "a.txt", 3)
+      assert_receive {:desk_focus, ^e}
+      assert %{kind: "editor", path: "a.txt", line: 3} = Enum.find(Desk.join(sock), &(&1.id == e))
+      assert {:ok, ^e} = Desk.edit(sock, "a.txt", 7)
+      assert %{line: 7} = Enum.find(Desk.join(sock), &(&1.id == e))
+      assert {:ok, ^e} = Desk.edit(sock, "a.txt")
+      assert %{line: 7} = Enum.find(Desk.join(sock), &(&1.id == e))
+
+      # A status of its own: no terminal, closed without one.
+      {:ok, s} = Desk.add(sock, "status")
+      assert %{cell: "S", title: "S status"} = Enum.find(Desk.join(sock), &(&1.id == s))
+      assert :ok = Desk.close(sock, s)
+    end
+  end
+
+  defp flush do
+    receive do
+      _ -> flush()
+    after
+      0 -> :ok
     end
   end
 

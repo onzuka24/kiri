@@ -2,9 +2,11 @@ defmodule KiriHubWeb.DeskLive do
   @moduledoc """
   The desk (#192, `/desk`): the panels of a kiri's `KiriHub.Desk` on one
   page, as the Ghostty grid's cells are panels in Ghostty's window (#103):
-  AI agents, the status, the lookout and shells are terminals
-  (`KiriHubWeb.TermLive` in the panel), an editor is the editor's page
-  (`KiriHubWeb.EditLive` in the panel). A panel moves by its bar and is
+  AI agents, the lookout and shells are terminals (`KiriHubWeb.TermLive`
+  in the panel), an editor is the editor's page (`KiriHubWeb.EditLive` in
+  the panel), the status is the hub's top page (`KiriHubWeb.ViewLive` in
+  the panel: its agents bring their panels to the front, its files open in
+  an editor's panel). A panel brought to the front so lights up a moment. A panel moves by its bar and is
   sized by its corner (the page's hook, assets/js/desk.js), comes to the
   front when touched, hides in the dock and fills the desk; the bar above
   adds panels. Where the panels are is the desk's, so another page of the
@@ -90,6 +92,7 @@ defmodule KiriHubWeb.DeskLive do
 
   @impl true
   def handle_info({:desk, panels}, socket), do: {:noreply, assign(socket, panels: panels)}
+  def handle_info({:desk_focus, id}, socket), do: {:noreply, push_event(socket, "desk-focus", %{id: id})}
   def handle_info(_, socket), do: {:noreply, socket}
 
   @impl true
@@ -133,7 +136,7 @@ defmodule KiriHubWeb.DeskLive do
                 phx-click="close"
                 phx-value-id={p.id}
                 title="close"
-                data-confirm={if p.kind != "editor", do: "Close #{p.title}? Its terminal stops."}
+                data-confirm={if p.kind not in ["editor", "status"], do: "Close #{p.title}? Its terminal stops."}
               >
                 ×
               </button>
@@ -154,16 +157,24 @@ defmodule KiriHubWeb.DeskLive do
     """
   end
 
+  defp body(assigns, %{kind: "status"} = p) do
+    session = %{"embed" => p.id, "token" => assigns.token, "pick" => assigns.pick}
+    live_render(assigns.socket, KiriHubWeb.ViewLive, id: "live-" <> p.id, session: session)
+  end
+
   defp body(assigns, %{kind: "editor"} = p) do
     session = %{
       "embed" => p.id,
       "path" => p.path,
+      "line" => p.line && to_string(p.line),
       "token" => assigns.token,
       "pick" => assigns.pick,
       "name" => assigns.name
     }
 
-    live_render(assigns.socket, KiriHubWeb.EditLive, id: "live-#{p.id}-#{:erlang.phash2(p.path)}", session: session)
+    # Another file, or another line to go to: an editor made again.
+    id = "live-#{p.id}-#{:erlang.phash2({p.path, p.line})}"
+    live_render(assigns.socket, KiriHubWeb.EditLive, id: id, session: session)
   end
 
   defp body(assigns, p) do

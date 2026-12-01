@@ -70,9 +70,18 @@ const Term = {
 };
 
 // The desk: drag a panel by its bar, size it by its corner, bring it to
-// the front by touching it, double-click its bar to fill the desk.
+// the front by touching it, double-click its bar to fill the desk. A panel
+// the status brought to the front lights up a moment.
 const Desk = {
   mounted() {
+    this.handleEvent("desk-focus", ({ id }) => {
+      const panel = document.getElementById("panel-" + id);
+      if (!panel) return;
+      panel.classList.remove("lit");
+      void panel.offsetWidth;   // again, if it is lit already
+      panel.classList.add("lit");
+      setTimeout(() => panel.classList.remove("lit"), 1200);
+    });
     this.el.addEventListener("pointerdown", (ev) => this.down(ev));
     this.el.addEventListener("dblclick", (ev) => {
       const bar = ev.target.closest("[data-drag]");

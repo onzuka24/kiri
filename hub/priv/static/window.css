@@ -136,3 +136,28 @@ button.switch:disabled { cursor: default; opacity: .5; }
 .efiles ul { list-style: none; padding: 0; margin: 6px 0; }
 .efiles input { font: inherit; color: #c8ccd4; background: #15181d; border: 1px solid #2c313a; padding: 1px 4px; width: 90%; }
 .dock { flex: none; padding: 3px 12px; background: #1d2128; border-top: 1px solid #2c313a; min-height: 1.6em; }
+.panel.lit { box-shadow: 0 0 0 2px #e5c07b, 0 4px 16px rgba(0, 0, 0, .45); transition: box-shadow .2s; }
+/* The status panel: the top page in the panel; names bring their panels up. */
+.vpanel { height: 100%; overflow: auto; }
+.vnow { padding: 6px 10px; border-bottom: 1px solid #2c313a; }
+.vnow > div { margin: 2px 0; }
+.vwaiting .waiting, .vwaiting .notice { margin-left: 8px; }
+.vwaiting .notice { color: #e5c07b; }
+.vagents > span { display: block; }
+.vagents > .agent { padding-left: 1em; }
+.vagents .cell { color: #61afef; }
+.vlookouts div { margin-top: 2px; }
+.vlookouts div div { margin: 0 0 0 2em; white-space: pre-wrap; }
+.vlookouts .error { color: #e07b7b; }
+.vlookouts .warning { color: #d9b45f; }
+.vlookouts .info { color: #6cb6d9; }
+.fogbadge { padding: 1px 6px; border-radius: 3px; background: #2c313a; }
+.fogbadge.on { background: #8a93a6; color: #15181d; }
+.vpanel h2 { margin: 10px 10px 4px; }
+.vdiffs details { margin: 0 10px; }
+.vdiffs pre { margin: 4px 0; white-space: pre-wrap; }
+button.goto { font: inherit; color: inherit; background: none; border: none; padding: 0; cursor: pointer; text-align: left; }
+button.goto:hover, span.goto:hover { text-decoration: underline; text-decoration-color: #61afef; cursor: pointer; }
+.vnow button.goto { color: #61afef; }
+.vnow button.goto.idle { color: #6b7280; }
+.vpanel button.goto.waiting { color: #15181d; background: #e5c07b; padding: 0 4px; border-radius: 3px; }

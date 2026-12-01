@@ -2,12 +2,15 @@ defmodule KiriHub.Desk do
   @moduledoc """
   The desk of a kiri (#192): the panels of the desk's page
   (`KiriHubWeb.DeskLive`), and where each is. A panel is a terminal
-  (`KiriHub.Term`: an AI agent, the lookout, the status, a shell) or an
-  editor of one file (`KiriHubWeb.EditLive` in the panel).
+  (`KiriHub.Term`: an AI agent, the lookout, a shell), an editor of one
+  file (`KiriHubWeb.EditLive` in the panel), or the status: the hub's top
+  page (`KiriHubWeb.ViewLive` in the panel), whose agents and lookouts
+  bring their panels to the front (`goto/2`, by the cell), and whose files
+  open in an editor's panel (`edit/3`).
 
   At first the desk is the Ghostty grid's seven cells (#103, `cccc/kksl`):
-  four agents above; below, an editor of kiri's file, the status
-  (`kiri --status`) and the lookout. A terminal is a login shell
+  four agents above; below, an editor of kiri's file, the status and the
+  lookout. A terminal is a login shell
   (`$SHELL -l`, for the person's PATH) with the cell's line typed into it,
   as the grid types it: `KIRI_CELL=1 KIRI_AGENT=claude claude`, and
   KIRI_SOCKET this kiri's. The agents' commands are those of
@@ -18,7 +21,8 @@ defmodule KiriHub.Desk do
   hide it in the dock and fill the desk with it; `z` is its order. The
   panels and the terminals stay while the hub follows the kiri (one page,
   many pages or none): they go with that kiri's session. Every change goes
-  to the pages on `topic/1` as `{:desk, panels}`.
+  to the pages on `topic/1` as `{:desk, panels}`, and a panel brought to
+  the front by `goto` or `edit` as `{:desk_focus, id}` too.
   """
 
   use GenServer, restart: :temporary
@@ -61,6 +65,15 @@ defmodule KiriHub.Desk do
 
   @doc "The file of an editor's panel."
   def open(socket, id, path), do: call(socket, {:open, id, path})
+
+  @doc "Brings the panel of `cell` (an agent's `1`, the lookout's `L`) to the front, out of the dock: `{:ok, id}`."
+  def goto(socket, cell), do: call(socket, {:goto, cell})
+
+  @doc """
+  `path` in an editor's panel, at `line` (from 1, or nil): the panel of
+  that file brought to the front, else a new one. `{:ok, id}`.
+  """
+  def edit(socket, path, line \\ nil), do: call(socket, {:edit, path, line})
 
   defp call(socket, msg) do
     GenServer.call(via(socket), msg, 15_000)
@@ -133,7 +146,7 @@ defmodule KiriHub.Desk do
         {:reply, {:error, "no such panel"}, s}
 
       p ->
-        if p.kind != "editor", do: Term.stop(s.socket, id)
+        if term?(p), do: Term.stop(s.socket, id)
         {:reply, :ok, tell(%{s | panels: Enum.reject(s.panels, &(&1.id == id))})}
     end
   end
@@ -159,7 +172,38 @@ defmodule KiriHub.Desk do
   end
 
   def handle_call({:open, id, path}, _, s) when is_binary(path) do
-    update(s, id, fn p -> if p.kind == "editor", do: %{p | path: path, title: "edit " <> path}, else: p end)
+    update(s, id, fn p -> if p.kind == "editor", do: %{p | path: path, line: nil, title: "edit " <> path}, else: p end)
+  end
+
+  def handle_call({:goto, cell}, _, s) do
+    case Enum.find(s.panels, &(&1.cell != nil and &1.cell == cell)) do
+      nil -> {:reply, {:error, "no panel of cell #{cell}"}, s}
+      p -> focus(s, p.id, & &1)
+    end
+  end
+
+  def handle_call({:edit, path, line}, _, s) when is_binary(path) do
+    line = if is_integer(line) and line >= 1, do: line
+
+    case Enum.find(s.panels, &(&1.kind == "editor" and &1.path == path)) do
+      nil ->
+        case make(s, "editor", path: path, line: line) do
+          {:ok, id, s} -> focus(s, id, & &1)
+          {:error, _} = e -> {:reply, e, s}
+        end
+
+      p ->
+        focus(s, p.id, &if(line, do: %{&1 | line: line}, else: &1))
+    end
+  end
+
+  # Out of the dock and in front, and the pages told to show it.
+  defp focus(s, id, fun) do
+    s = %{s | z: s.z + 1}
+    panels = Enum.map(s.panels, fn p -> if p.id == id, do: %{fun.(p) | min: false, z: s.z}, else: p end)
+    s = tell(%{s | panels: panels})
+    Phoenix.PubSub.broadcast(KiriHub.PubSub, topic(s.socket), {:desk_focus, id})
+    {:reply, {:ok, id}, s}
   end
 
   @impl true
@@ -168,9 +212,11 @@ defmodule KiriHub.Desk do
 
   @impl true
   def terminate(_, s) do
-    for p <- s.panels, p.kind != "editor", do: Term.stop(s.socket, p.id)
+    for p <- s.panels, term?(p), do: Term.stop(s.socket, p.id)
     :ok
   end
+
+  defp term?(p), do: p.kind not in ["editor", "status"]
 
   defp update(s, id, fun, more \\ []) do
     case find(s, id) do
@@ -200,12 +246,17 @@ defmodule KiriHub.Desk do
     id = "p#{s.next}"
     n = length(Enum.filter(s.panels, &(&1.kind == kind)))
     at = opts[:at] || %{x: 0.12 + 0.03 * rem(s.next, 8), y: 0.08 + 0.03 * rem(s.next, 8), w: 0.42, h: 0.46}
-    panel = Map.merge(at, %{id: id, kind: kind, z: s.z + 1, min: false, max: false, path: nil, cell: nil, title: kind})
+    blank = %{min: false, max: false, path: nil, line: nil, cell: nil, title: kind}
+    panel = Map.merge(at, Map.merge(blank, %{id: id, kind: kind, z: s.z + 1}))
 
     result =
       case kind do
         "editor" ->
-          {:ok, %{panel | path: opts[:path], title: if(opts[:path], do: "edit " <> opts[:path], else: "edit")}}
+          title = if opts[:path], do: "edit " <> opts[:path], else: "edit"
+          {:ok, %{panel | path: opts[:path], line: opts[:line], title: title}}
+
+        "status" ->
+          {:ok, %{panel | cell: "S", title: "S status"}}
 
         _ ->
           {cell, title, line} = line(s, kind, n, opts)
@@ -234,7 +285,6 @@ defmodule KiriHub.Desk do
   defp line(_, "lookout", _, _),
     do: {"L", "L lookout", "KIRI_CELL=L KIRI_ROLE=lookout claude --agent kiri:kiri-lookout\r"}
 
-  defp line(s, "status", _, _), do: {"S", "S status", "exec kiri --status --socket #{sh_quote(s.socket)}\r"}
   defp line(_, "shell", n, _), do: {nil, "shell #{n + 1}", nil}
 
   defp n({n, ""}), do: n
@@ -261,6 +311,4 @@ defmodule KiriHub.Desk do
                   TERM_PROGRAM_VERSION GHOSTTY_RESOURCES_DIR GHOSTTY_BIN_DIR TERM_SESSION_ID MIX_ENV),
           do: {k, false}
   end
-
-  defp sh_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
 end
