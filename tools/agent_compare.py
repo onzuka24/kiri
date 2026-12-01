@@ -673,17 +673,20 @@ def toolkit_prompt(groups, others, commit):
 
 # ---- running agents ----------------------------------------------------
 
-def run_agent(prompt, cwd, tools, out, model, mcp=None, commands=()):
+def run_agent(prompt, cwd, tools, out, model, mcp=None, commands=(), extra=()):
     """One `claude -p`. `tools`: "standard" or "kiri". `commands`: shell
-    commands the agent may run (exactly these). Returns its figures."""
+    commands the agent may run (exactly these). `extra`: more of Claude
+    Code's tools it may use (Glob, Grep). Returns its figures."""
     # On Ollama nothing is paid: Claude Code's guess of the cost would stop it.
     cmd = ["claude", "-p", prompt, "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence",
            "--strict-mcp-config", "--setting-sources", "", "--max-budget-usd", "1000" if LOCAL_ENV else "3"]
     shell = [f"Bash({c})" for c in commands]
     if tools == "standard":
-        cmd += ["--tools", "Read,Edit,Write" + (",Bash" if shell else ""), "--allowedTools", ",".join(["Read", "Edit", "Write", *shell]), "--permission-mode", "acceptEdits"]
+        cmd += ["--tools", ",".join(["Read", "Edit", "Write", *extra, *(["Bash"] if shell else [])]),
+                "--allowedTools", ",".join(["Read", "Edit", "Write", *extra, *shell]), "--permission-mode", "acceptEdits"]
     else:
-        cmd += ["--tools", "Bash" if shell else "", "--mcp-config", mcp, "--allowedTools", ",".join([*(f"mcp__kiri__{t}" for t in KIRI_TOOLS), *shell])]
+        cmd += ["--tools", ",".join([*extra, *(["Bash"] if shell else [])]), "--mcp-config", mcp,
+                "--allowedTools", ",".join([*(f"mcp__kiri__{t}" for t in KIRI_TOOLS), *extra, *shell])]
     t = time.time()
     # No bytecode files: two writes of the same size in the same second
     # would let Python run a stale one.
@@ -729,15 +732,17 @@ def mcp_config(d, name, args):
     return path
 
 class Session:
-    """A kiri with a screen (in a PTY) that agents join over a socket."""
-    def __init__(self, kiri, d, file):
+    """A kiri with a screen (in a PTY) that agents join over a socket:
+    `sock`, relative to `d` or absolute (kiri does not start when the full
+    path of the socket is longer than 100 bytes)."""
+    def __init__(self, kiri, d, file, sock="k.sock"):
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(d); os.environ["TERM"] = "xterm"
-            os.execv(kiri, [kiri, "--clean", "--listen", "k.sock", file])
+            os.execv(kiri, [kiri, "--clean", "--listen", sock, file])
         threading.Thread(target=self._drain, daemon=True).start()
         for _ in range(100):
-            if os.path.exists(os.path.join(d, "k.sock")):
+            if os.path.exists(os.path.join(d, sock)):
                 return
             time.sleep(0.05)
         raise RuntimeError("kiri did not open its socket")
@@ -759,14 +764,15 @@ class Session:
             time.sleep(0.05)
         os.kill(self.pid, 9); os.waitpid(self.pid, 0)
 
-def rpc(d, method, **params):
+def rpc(d, method, sock="k.sock", **params):
     """One call to the RPC of the session in `d` (for the deep fog arm)."""
     import socket
     s = socket.socket(socket.AF_UNIX)
     here = os.getcwd()
-    os.chdir(d)   # a socket path is short only when relative
+    path = os.path.join(d, sock)
+    os.chdir(os.path.dirname(path))   # a socket path is short only when relative
     try:
-        s.connect("k.sock")
+        s.connect(os.path.basename(path))
     finally:
         os.chdir(here)
     f = s.makefile("rw", encoding="utf-8")
