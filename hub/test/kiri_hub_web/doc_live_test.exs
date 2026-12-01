@@ -2,12 +2,15 @@ defmodule KiriHubWeb.DocLiveTest do
   use KiriHub.KiriCase, async: false
 
   import Phoenix.ConnTest
+  import Plug.Conn, only: [get_resp_header: 2]
   import Phoenix.LiveViewTest
 
   alias KiriHub.Kiri.Watcher
   alias KiriHub.Test.Raw
 
   @endpoint KiriHubWeb.Endpoint
+
+  @png <<0x89, "PNG\r\n", 0x1A, "\n", 0::64>>
 
   setup do
     dir = tmp_dir!()
@@ -27,6 +30,24 @@ defmodule KiriHubWeb.DocLiveTest do
     """)
 
     File.write!(Path.join(dir, "docs/b.md"), "# B\n\n## More\n")
+
+    File.write!(Path.join(dir, "docs/pics.md"), """
+    ![p](../img/a%20p.png) ![e](https://example.com/e.png) ![o](../../o.png)
+    """)
+
+    File.mkdir_p!(Path.join(dir, "img"))
+    File.write!(Path.join(dir, "img/a p.png"), @png)
+
+    File.write!(
+      Path.join(dir, "img/s.svg"),
+      ~s(<?xml version="1.0"?>\n<!-- x -->\n<svg xmlns="http://www.w3.org/2000/svg"/>)
+    )
+
+    File.write!(Path.join(dir, "img/fake.png"), "not an image\n")
+    File.write!(Path.join(dir, "img/big.png"), @png <> :binary.copy(<<0>>, 10 * 1024 * 1024))
+    secret = Path.join(tmp_dir!(), "secret.png")
+    File.write!(secret, @png)
+    File.ln_s!(secret, Path.join(dir, "img/link.png"))
     File.write!(Path.join(dir, "flow.mmd"), "graph LR\n  X-->Y\n")
     File.write!(Path.join(dir, "notes.txt"), "not a document\n")
     System.cmd("git", ["init", "-q"], cd: dir)
@@ -89,5 +110,49 @@ defmodule KiriHubWeb.DocLiveTest do
 
   test "only the files under kiri's directory" do
     assert render(open(path: "../elsewhere.md")) =~ "only the files under kiri"
+  end
+
+  test "images under kiri's directory come from /file, another site's are links" do
+    html = render(open(path: "docs/pics.md"))
+    assert html =~ ~s(<img src="/file?t=#{KiriHub.token()}&amp;path=img%2Fa+p.png" alt="p")
+    assert html =~ ~s(<a href="https://example.com/e.png" class="elsewhere">e</a>)
+    # Outside it, as the document has it (the page's CSP loads nothing from there).
+    assert html =~ ~s(<img src="../../o.png" alt="o")
+  end
+
+  defp file(query, token \\ KiriHub.token()) do
+    build_conn() |> Map.put(:host, "127.0.0.1") |> get("/file?" <> URI.encode_query([t: token] ++ query))
+  end
+
+  test "/file: the images under kiri's directory, by their first bytes" do
+    conn = file(path: "img/a p.png")
+    assert response(conn, 200) == @png
+    assert get_resp_header(conn, "content-type") == ["image/png"]
+    assert get_resp_header(conn, "x-content-type-options") == ["nosniff"]
+    assert get_resp_header(conn, "cache-control") == ["no-store"]
+
+    # An SVG's scripts do not run, even when it is opened by itself.
+    conn = file(path: "img/s.svg")
+    assert response(conn, 200) =~ "<svg"
+    assert get_resp_header(conn, "content-type") == ["image/svg+xml"]
+    [csp] = get_resp_header(conn, "content-security-policy")
+    assert csp =~ "default-src 'none'"
+    assert csp =~ "sandbox"
+  end
+
+  test "/file refuses: no key, outside kiri's directory, not an image, too large" do
+    assert file([path: "img/a p.png"], "wrong") |> response(403) =~ "token"
+    assert build_conn() |> Map.put(:host, "127.0.0.1") |> get("/file?path=img/a.png") |> response(403)
+    assert file(path: "../a.md") |> response(403) =~ "only the files under kiri"
+    assert file(path: "/etc/hosts") |> response(403) =~ "only the files under kiri"
+    # A symbolic link to a file outside it.
+    assert file(path: "img/link.png") |> response(403) =~ "only the files under kiri"
+    # The name says PNG, the bytes do not.
+    assert file(path: "img/fake.png") |> response(415) =~ "not an image"
+    assert file(path: "a.md") |> response(415)
+    assert file(path: "img/big.png") |> response(413)
+    assert file(path: "img/none.png") |> response(404)
+    assert file(path: "img") |> response(404)
+    assert file([]) |> response(400)
   end
 end

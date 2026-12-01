@@ -14,6 +14,11 @@ defmodule KiriHubWeb.Router do
     plug :put_root_layout, html: {KiriHubWeb.Layouts, :root}
   end
 
+  # The images of the documents' page (#179): the key too.
+  pipeline :file do
+    plug :token
+  end
+
   pipeline :api do
     plug :accepts, ["json"]
   end
@@ -26,6 +31,12 @@ defmodule KiriHubWeb.Router do
     live "/chat", ChatLive
     live "/game", GameLive
     live "/doc", DocLive
+  end
+
+  scope "/", KiriHubWeb do
+    pipe_through :file
+
+    get "/file", FileController, :show
   end
 
   scope "/api", KiriHubWeb do

@@ -52,6 +52,9 @@ nav.pages b.here { color: #e5c07b; }
 .doc th, .doc td { border: 1px solid #2c313a; padding: 3px 8px; }
 .doc blockquote { margin: .6em 0; padding: 0 1em; border-left: 3px solid #3a4250; color: #9aa3b2; }
 .doc .diagram { margin: .8em 0; }
+.doc img { max-width: 100%; height: auto; }
+/* Another site's image, as a link to it (#179). */
+.doc a.elsewhere::before { content: "🖼 "; }
 
 /* The editor (#159). */
 header .name { float: right; color: #6b7280; }

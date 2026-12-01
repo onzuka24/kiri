@@ -9,8 +9,10 @@ defmodule KiriHubWeb.DocLive do
   What it shows is the buffer in kiri, unsaved changes included: when the
   session says the buffer's version moved, it is read again (`get_text`)
   and made again. The links in a document go to the hub's pages: another
-  document here, any other file under kiri's directory in the editor. The
-  page only reads.
+  document here, any other file under kiri's directory in the editor. Its
+  images under kiri's directory come from `/file` (#179,
+  `KiriHubWeb.FileController`), as they are on the disk. The page only
+  reads.
   """
 
   use KiriHubWeb, :live_view
@@ -84,7 +86,8 @@ defmodule KiriHubWeb.DocLive do
 
     case Session.call(session, "get_text", %{path: abs}) do
       {:ok, %{"text" => text, "version" => v}} ->
-        assign(socket, parts: keyed(Docs.parts(abs, text, &link(socket, &1))), version: v, why: nil)
+        parts = Docs.parts(abs, text, &link(socket, &1), &image(socket, &1))
+        assign(socket, parts: keyed(parts), version: v, why: nil)
 
       {:error, e} ->
         assign(socket, why: e["message"] || "kiri could not open it")
@@ -102,7 +105,22 @@ defmodule KiriHubWeb.DocLive do
   # A document's link: to another file under kiri's directory, the hub's
   # page for it, with this page's key; anything else as it is.
   defp link(socket, href) do
-    %{abs: abs, cwd: cwd, token: token} = socket.assigns
+    with {rel, frag} <- local(socket, href) do
+      page = if Docs.doc?(rel), do: "/doc?", else: "/edit?"
+      page <> URI.encode_query(t: socket.assigns.token, path: rel) <> if(page == "/doc?", do: frag, else: "")
+    end
+  end
+
+  # A document's image under kiri's directory: from the disk, with this
+  # page's key.
+  defp image(socket, src) do
+    with {rel, _} <- local(socket, src), do: "/file?" <> URI.encode_query(t: socket.assigns.token, path: rel)
+  end
+
+  # A relative link's file under kiri's directory (relative to it) and its
+  # fragment, or nil.
+  defp local(socket, href) do
+    %{abs: abs, cwd: cwd} = socket.assigns
 
     if href == "" or String.starts_with?(href, ["#", "/"]) or Regex.match?(~r/^[a-z][a-z0-9+.-]*:/i, href) do
       nil
@@ -114,12 +132,7 @@ defmodule KiriHubWeb.DocLive do
         end
 
       target = file |> URI.decode() |> Path.expand(Path.dirname(abs))
-
-      if inside?(target, cwd) do
-        rel = Path.relative_to(target, cwd)
-        page = if Docs.doc?(rel), do: "/doc?", else: "/edit?"
-        page <> URI.encode_query(t: token, path: rel) <> if(page == "/doc?", do: frag, else: "")
-      end
+      if inside?(target, cwd), do: {Path.relative_to(target, cwd), frag}
     end
   end
 

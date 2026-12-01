@@ -17,8 +17,9 @@ defmodule KiriHubWeb.Guard do
     may write is the key's (`write`, #161).
   - `headers/2` (the page): a Content-Security-Policy that runs only the
     page's own scripts (by a nonce made for each page, `@nonce`) and
-    mermaid.js, `Referrer-Policy: no-referrer` (the token is in the URL),
-    no caching, no framing.
+    mermaid.js, and loads images from the hub alone (`/file`, #179),
+    `Referrer-Policy: no-referrer` (the token is in the URL), no caching,
+    no framing.
   """
 
   import Plug.Conn
@@ -50,7 +51,8 @@ defmodule KiriHubWeb.Guard do
           "script-src 'nonce-#{nonce}' #{mermaid_source()}",
           # mermaid's SVG carries its own <style>.
           "style-src 'self' 'unsafe-inline'",
-          "img-src data:",
+          # The documents' images come from /file (#179).
+          "img-src 'self' data:",
           "font-src data:",
           "connect-src 'self' #{ws}",
           "base-uri 'none'",

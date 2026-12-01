@@ -45,4 +45,26 @@ defmodule KiriHub.DocsTest do
     assert html =~ ~s(<a href="/doc?path=docs/b.md&amp;t=k#s">b</a>)
     assert html =~ ~s(<a href="https://example.com">w</a>)
   end
+
+  test "images come where `image` says; another site's become links, data: ones stay" do
+    image = fn
+      "p.png" -> "/file?t=k&path=p.png"
+      _ -> nil
+    end
+
+    md = """
+    ![P](p.png "t") ![o](../o.png) ![e](https://e.com/e.png) ![](//e.com/n.png)
+    [![in](https://e.com/in.png)](https://e.com) ![d](data:image/png;base64,AA)
+    """
+
+    [{:html, html}] = Docs.parts("a.md", md, fn _ -> nil end, image)
+    assert html =~ ~s(<img src="/file?t=k&amp;path=p.png" alt="P" title="t" />)
+    assert html =~ ~s(<img src="../o.png" alt="o" />)
+    assert html =~ ~s(<a href="https://e.com/e.png" class="elsewhere">e</a>)
+    assert html =~ ~s(<a href="//e.com/n.png" class="elsewhere">//e.com/n.png</a>)
+    # Inside a link, the alt text alone (no link in a link).
+    assert html =~ ~s(<a href="https://e.com">in</a>)
+    assert html =~ ~s(<img src="data:image/png;base64,AA" alt="d" />)
+    refute html =~ "e.com/e.png\" alt"
+  end
 end
