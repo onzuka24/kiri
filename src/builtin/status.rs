@@ -49,6 +49,13 @@ pub fn waits(state: &str) -> bool {
     matches!(state, "permission" | "reply")
 }
 
+/// Whether a row of `agents` is a lookout's (#102). A kiri started before
+/// #188 and still running says `ghost`: this one may be newer than the
+/// session it watches.
+fn is_lookout(a: &Value) -> bool {
+    matches!(a["role"].as_str(), Some("lookout" | "ghost"))
+}
+
 /// One part of a line, drawn with a group.
 type Line = Vec<(String, Hl)>;
 
@@ -101,7 +108,8 @@ impl Status {
         // what they are: neither is counted among the agents.
         let state = |a: &Value| {
             a["state"].as_str().map(str::to_string).unwrap_or_else(|| match a["role"].as_str() {
-                Some(r @ ("lookout" | "resident")) => r.into(),
+                _ if is_lookout(a) => "lookout".into(),
+                Some("resident") => "resident".into(),
                 _ => "-".into(),
             })
         };
@@ -137,7 +145,7 @@ impl Status {
                 out.push(vec![("  ".into(), Hl::Normal), (add, Hl::Added), (" ".into(), Hl::Normal), (del, Hl::Removed), (" ".into(), Hl::Normal), (fit_left(path, room), Hl::Normal)]);
             }
         }
-        for g in rows.iter().filter(|a| a["role"] == "lookout") {
+        for g in rows.iter().filter(|a| is_lookout(a)) {
             let items = g["report"].as_array().map_or(&[][..], |r| r.as_slice());
             out.push(Vec::new());
             let n = items.len();
@@ -594,5 +602,12 @@ mod tests {
         assert_eq!(fit("abc", 3), "abc");
         assert_eq!((ago(5.4), ago(61.0), ago(7300.0)), ("5s".to_string(), "1m".to_string(), "2h".to_string()));
         assert_eq!(pad("ab", 4), "ab  ");
+    }
+
+    /// A lookout's row, and a ghost's from a kiri of before #188 (#102).
+    #[test]
+    fn lookouts() {
+        assert!(is_lookout(&json!({"role": "lookout"})) && is_lookout(&json!({"role": "ghost"})));
+        assert!(!is_lookout(&json!({"role": "agent"})) && !is_lookout(&json!({})));
     }
 }
