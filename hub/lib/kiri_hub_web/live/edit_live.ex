@@ -34,6 +34,7 @@ defmodule KiriHubWeb.EditLive do
   alias KiriHubWeb.Pick
 
   @list_max 5_000
+  @shown_max 2_000
 
   # In a panel of the desk (#192, `live_render`): the desk gives the file,
   # the key, the kiri and the person's name; the panel's ids are its own
@@ -68,6 +69,8 @@ defmodule KiriHubWeb.EditLive do
         me: nil,
         files: [],
         filter: "",
+        shown: [],
+        more: 0,
         modified: false,
         fog: false,
         resident: nil,
@@ -135,7 +138,7 @@ defmodule KiriHubWeb.EditLive do
           end
 
         case socket.assigns.path do
-          nil -> assign(socket, files: files(snap.state, cwd))
+          nil -> socket |> assign(files: files(snap.state, cwd)) |> listed()
           path -> edit(socket, path)
         end
 
@@ -276,7 +279,7 @@ defmodule KiriHubWeb.EditLive do
 
   def handle_event("switch", _, socket), do: {:noreply, assign(socket, said: "read only")}
 
-  def handle_event("filter", %{"q" => q}, socket), do: {:noreply, assign(socket, filter: q)}
+  def handle_event("filter", %{"q" => q}, socket), do: {:noreply, socket |> assign(filter: q) |> listed()}
 
   # A file picked in a desk's panel: the desk opens it there (a new editor
   # in the panel, and this one goes).
@@ -363,9 +366,10 @@ defmodule KiriHubWeb.EditLive do
           <input name="q" value={@filter} placeholder="a file to edit" autocomplete="off" phx-debounce="100" />
         </form>
         <ul>
-          <li :for={f <- shown_files(@files, @filter)}>
+          <li :for={f <- @shown}>
             <a href="#" phx-click="open" phx-value-path={f}>{f}</a>
           </li>
+          <li :if={@more > 0} class="idle">{more(@more)}</li>
         </ul>
       </div>
     </div>
@@ -415,9 +419,10 @@ defmodule KiriHubWeb.EditLive do
         <input name="q" value={@filter} placeholder="filter" autocomplete="off" phx-debounce="100" />
       </form>
       <ul>
-        <li :for={f <- shown_files(@files, @filter)}>
+        <li :for={f <- @shown}>
           <a href={Pick.url("/edit", @token, @pick, path: f)}>{f}</a>
         </li>
+        <li :if={@more > 0} id="more" class="idle">{more(@more)}</li>
       </ul>
     </div>
     """
@@ -464,12 +469,18 @@ defmodule KiriHubWeb.EditLive do
   defp switch_title("fog"), do: "kiri's :Fog: fog on kiri's screen, around its cursor"
   defp switch_title("fog-of-war"), do: "kiri's :FogOfWar: fog on kiri's screen over the lines not seen there"
 
-  defp shown_files(files, ""), do: Enum.take(files, 500)
-
-  defp shown_files(files, q) do
+  # The files to pick from as listed: the first @shown_max of those the
+  # filter takes, and how many more there are (said, not dropped unsaid: a
+  # project of 920 files once lost its last ones, the long paths deep in
+  # `workflows/`, which looked like a limit on a path's length).
+  defp listed(%{assigns: %{files: files, filter: q}} = socket) do
     q = String.downcase(q)
-    files |> Enum.filter(&String.contains?(String.downcase(&1), q)) |> Enum.take(500)
+    taken = if q == "", do: files, else: Enum.filter(files, &String.contains?(String.downcase(&1), q))
+    {shown, rest} = Enum.split(taken, @shown_max)
+    assign(socket, shown: shown, more: length(rest))
   end
+
+  defp more(n), do: "#{n} more: type to narrow the list"
 
   defp status(:connecting), do: "connecting…"
 
