@@ -118,7 +118,7 @@ flowchart LR
     fk --> b2["image::guard、help::guard、inputline::unmodified、tabzoom::follow_tab（タブページ。既定のビルドにない）、lint_echo（quickfix）、lsp::echo"]
     wr --> b3["lint_written、gaslight::written、diagram_written、lsp::written"]
     sb --> b4["gaslight::entered"]
-    ee --> b5["git::ex、gaslight::ex、ghostty::ex、help::ex、toggles::ex、claude::ex、lsp::ex、grid::elsewhere（マスの入力欄のタブページのコマンド。gt gT からも）、builtin::missing（外した機能）"]
+    ee --> b5["hub::ex（:Hub）、git::ex、gaslight::ex、ghostty::ex、help::ex、toggles::ex、claude::ex、lsp::ex、grid::elsewhere（マスの入力欄のタブページのコマンド。gt gT からも）、builtin::missing（外した機能）"]
     rb --> b6["highlight（Palette）、fogofwar::shade、preview::doc、inputline::label"]
     loop --> b7["preview::refresh、picture::prepare、fogofwar::seen、gaslight::focus、ime、claude::after、claude::quit、lsp::after、lsp::quit"]
     wc --> b10["grid::edge（Ghostty の隣のマス）"]
