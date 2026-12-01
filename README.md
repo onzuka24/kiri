@@ -316,6 +316,35 @@ agy plugin install /path/to/kiri/plugin     # 消すときは agy plugin uninsta
 - MCP の道具は、既定では呼ぶたびに許可を聞かれます（Antigravity の設定で変えられます）
 - ブリッジは `agy` のプロセスをたどって名乗るので、`kiri --status` などには名前の後に `agy` と出ます（Ghostty に並べるときは `set gridagents=claude,agy`）
 
+#### 手元のモデル（Ollama）で使う
+
+Ollama は Claude Code の話す形（Anthropic の Messages API）にそのまま答えるので、Claude Code を手元のモデルで動かせます（#74）。kiri の側は何も変わらず、プラグイン（道具、フック、スキル）、Ghostty のマス、`kiri --status`、`kiri_commit` がそのまま使えます。2026-11-27 に Ollama 0.40.18 と `gemma4:12b`（Apple M3 24GB）で確かめました。
+
+`~/.zshrc` に関数を置きます。引数はモデルの名前（省くと `gemma4:12b`）で、残りは `claude` に渡します。
+
+```sh
+claude-local() {
+  local m=${1:-gemma4:12b}; shift
+  ANTHROPIC_BASE_URL=http://localhost:11434 ANTHROPIC_AUTH_TOKEN=ollama ANTHROPIC_API_KEY= \
+  ANTHROPIC_MODEL=$m ANTHROPIC_DEFAULT_HAIKU_MODEL=$m ANTHROPIC_DEFAULT_SONNET_MODEL=$m ANTHROPIC_DEFAULT_OPUS_MODEL=$m \
+  ENABLE_TOOL_SEARCH=false claude "$@"
+}
+```
+
+```sh
+claude-local                     # gemma4:12b で起動する
+claude-local <モデル>            # ollama list にあるほかのモデルで
+```
+
+kiri の中からは `:Agent claude-local`、Ghostty に並べるときは `set gridagents=claude,claude-local`（マス 1 はいつもの Claude Code、ほかが手元のモデル）です。マスは、そのシェルに関数の名前を打ちます。
+
+- **Ollama の文脈を長くします**。Ollama が読み込むモデルの文脈は既定で 4096 で、Claude Code の指示より短く、頭が切られます。サーバーを `OLLAMA_CONTEXT_LENGTH=32768` で起動します（確かめたのは `OLLAMA_CONTEXT_LENGTH=32768 ollama serve`。Ollama.app を使っているなら、その設定で文脈の長さを変えます）。長くするほどメモリを使い、遅くなります（`gemma4:12b` を 32768 で約 12GB）
+- **道具の検索を切ります**（関数の `ENABLE_TOOL_SEARCH=false`）。Claude Code は MCP の道具を道具の検索の後ろに置くので、小さいモデルは kiri の道具を見つけられませんでした
+- 小さな修正（1 か所の書き間違い、名前の変更）は直せました。同じ行がいくつもある編集では、断られた呼び出しを同じ形でくり返して止まらないことがあり、長い作業（テストを回しながら直す）は 1 往復に数分かかります。人が見ているときに使い、詰まったら止めます
+- 道具の呼び方が Claude Code と合わないモデルもあります（`qwen3:8b` は小さな修正もできませんでした）
+- 知らないモデルの名前だと Claude Code は警告を出しますが、動きます。表示される費用は Claude Code の見積もりで、何も払いません。ほかの認証を渡すので、claude.ai のコネクタは切れます
+- `kiri --status` などには Claude Code として出ます（クラウドのものと区別しません）
+
 | 道具 | 内容 |
 |---|---|
 | `kiri_list_buffers` | 開いているファイルと、それぞれの版 |
