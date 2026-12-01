@@ -210,7 +210,11 @@ CASES = [
       "3G:e b.txt<CR>:e #<CR><C-o><C-o>x", "3GmA:e b.txt<CR>'Ax", "3GllmA:e b.txt<CR>`Ax", "3GmA:e b.txt<CR>'A<C-o><C-o>x",
       "4G:e b.txt<CR>:bd<CR><C-o>x", "5G:enew<CR><C-o>x", "3GmA:e b.txt<CR>d'A:e #<CR>x",
       "5G10G<C-w>s<C-o><C-w>w<C-o><C-o>x", "5G10G<C-w>v<C-o><C-o><C-w>wx",
-      "3G:e b.txt<CR><C-^>x", "3G:e b.txt<CR>:b#<CR>x", "<C-^>x", ":e #<CR>x", "3G:e b.txt<CR><C-^><C-^><C-^>x"]],
+      "3G:e b.txt<CR><C-^>x", "3G:e b.txt<CR>:b#<CR>x", "<C-^>x", ":e #<CR>x", "3G:e b.txt<CR><C-^><C-^><C-^>x",
+      # `:b {name}`: the case's file is N-n.txt in Neovim and N-k.txt in kiri, so a wildcard names it.
+      "3G:e b.txt<CR>:b -?.txt<CR>x", "3G:e b.txt<CR>:e ab.txt<CR>:b -?.txt<CR>x", "3G:e b.txt<CR>:b *-?.t?t<CR>x",
+      "3G:e b.txt<CR>:b txt<CR>:b -?.txt<CR>x", "3G:e b.txt<CR>:b zz<CR>:b -?.txt<CR>x",
+      "3G:e b.txt<CR>:b -?.TXT<CR>:b -?.txt<CR>x", "3G:b<CR>x", "3G:b %<CR>x"]],
   # `:delmarks`: a deleted mark fails as a motion, so the keys after it still run (#28).
   *[("one\ntwo\nthree\nfour\nfive\n", k) for k in [
       "jmajjmb:delmarks a<CR>'ax'bx", "jmajmbjmc:delm a-b<CR>'ax'cx'bx", "jmajmbjmc:delm a c<CR>'ax'bx'cx",

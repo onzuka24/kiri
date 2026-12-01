@@ -171,18 +171,6 @@ pub fn send_all_script(to: &[(String, Vec<Act>)]) -> String {
     s
 }
 
-/// Split the terminal on `tty` (kiri's) downwards, give the focus back to
-/// it, and type `text` as a line in the new one: a split of its own, not
-/// the one `:GhosttyRun` and the input line send to (`:Hub`, #182).
-pub fn split_run_script(tty: &str, sock: Option<&Path>, text: &str) -> String {
-    let mut s = format!("tell application \"Ghostty\"\n{}\tset made to split t direction down{}\n\tfocus t\n", find("tty", tty), configured(sock));
-    for a in line(text) {
-        s.push_str(&act(&a, "made"));
-    }
-    s.push_str("end tell\n");
-    s
-}
-
 /// Close the terminal `id` (the split).
 pub fn close_script(id: &str) -> String {
     format!("tell application \"Ghostty\"\n{}\tclose t\nend tell\n", find("id", id))

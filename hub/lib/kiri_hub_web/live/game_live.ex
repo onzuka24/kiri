@@ -15,17 +15,21 @@ defmodule KiriHubWeb.GameLive do
   use KiriHubWeb, :live_view
 
   alias KiriHub.Chat
-  alias KiriHub.Kiri.{Session, Watcher}
-  alias KiriHubWeb.ChatLive
+  alias KiriHub.Kiri.Session
+  alias KiriHubWeb.{ChatLive, Pick}
 
   @rooms [{"day", "day"}, {"wolves", "werewolves"}, {"gm", "the GM's record"}]
   @tick 1_000
 
   @impl true
   def mount(params, _session, socket) do
+    # The kiri the page names (`?s=`, #153), else the one the hub puts first.
+    {pick, sock} = Pick.session(params)
+
     socket =
       assign(socket,
         chat: true,
+        pick: pick,
         state: :connecting,
         name: params["name"],
         token: params["t"],
@@ -42,14 +46,12 @@ defmodule KiriHubWeb.GameLive do
     if connected?(socket) do
       case KiriHub.Invites.find(get_connect_params(socket)["t"]) do
         nil -> {:ok, assign(socket, state: :refused)}
-        _ -> {:ok, socket |> assign(token: get_connect_params(socket)["t"]) |> open(Watcher.current(watcher()))}
+        _ -> {:ok, socket |> assign(token: get_connect_params(socket)["t"]) |> open(sock)}
       end
     else
       {:ok, socket}
     end
   end
-
-  defp watcher, do: Application.get_env(:kiri_hub, :watcher, Watcher)
 
   defp open(socket, nil), do: assign(socket, state: :none)
 
@@ -161,8 +163,8 @@ defmodule KiriHubWeb.GameLive do
     ~H"""
     <header>
       <b>kiri hub</b>
-      <a href={"/?" <> URI.encode_query(t: @token)}>window</a>
-      · <a href={"/chat?" <> URI.encode_query(t: @token)}>rooms</a>
+      <a href={Pick.url("/", @token, @pick)}>window</a>
+      · <a href={Pick.url("/chat", @token, @pick)}>rooms</a>
       <span :if={@game}>
         · <b id="game">{@name}</b> <span id="phase" class={phase_class(@game)}>{phase(@game)}</span>
       </span>

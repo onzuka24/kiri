@@ -263,26 +263,40 @@ fn fog() {
     assert_eq!(styles(&f, 2), "cc.c".to_string() + &".".repeat(36));
 }
 
+/// Twelve lines of Rust under `:Fog 1`, drawn as 'fogstyle' says.
+#[cfg(feature = "fogofwar")]
+fn fog_of_style(style: &str) -> Editor {
+    let text: String = (0..12).map(|i| format!("fn f{i}() {{ let x = {i}; }}\n")).collect();
+    let mut e = ed(text.trim_end(), 40, 14, &format!(":set nonu fogstyle={style}<CR>:Fog 1<CR>"));
+    e.bufs[0].set_filetype("rust");
+    e
+}
+
 /// How the fog looks (#171, 'fogstyle'). `cells`: the fog's colour, and
 /// its background in spots where it is thick (not on the lines next to
-/// the clear ones). `image`: the text keeps its colours, and the frame
-/// carries the fog for a picture over the window's text area, with holes
-/// at a search match and the cursor; the terminal gets the picture in the
-/// frame's synchronized update, and loses it when the fog lifts.
+/// the clear ones).
 #[cfg(feature = "fogofwar")]
 #[test]
 fn fog_styles() {
-    use kiri::mist::{byte, Kind};
-    let text: String = (0..12).map(|i| format!("fn f{i}() {{ let x = {i}; }}\n")).collect();
-    let mut e = ed(text.trim_end(), 40, 14, ":set nonu fogstyle=cells<CR>:Fog 1<CR>");
-    e.bufs[0].set_filetype("rust");
+    let e = fog_of_style("cells");
     let f = build(&e, 40, 14);
     let spots = |f: &Frame, y: usize| f.cells[y * f.w..(y + 1) * f.w].iter().filter(|c| c.style.bg == Some(Color::AnsiValue(237))).count();
     assert_eq!((spots(&f, 0), spots(&f, 2)), (0, 0));
     assert!(spots(&f, 8) > 0);
     assert!(styles(&f, 2).starts_with("ff") && styles(&f, 8).starts_with("ff"));
     assert!(f.fog.is_none());
+}
 
+/// `image` (#171, the pictures of the feature `image`): the text keeps its
+/// colours, and the frame carries the fog for a picture over the window's
+/// text area, with holes at a search match and the cursor; the terminal
+/// gets the picture in the frame's synchronized update, and loses it when
+/// the fog lifts.
+#[cfg(all(feature = "fogofwar", feature = "image"))]
+#[test]
+fn fog_image() {
+    use kiri::mist::{byte, Kind};
+    let mut e = fog_of_style("cells");
     e.has_screen = true;
     e.feed_str(":set imageprotocol=kitty fogstyle=image<CR>/let<CR>");
     let f = build(&e, 40, 14);

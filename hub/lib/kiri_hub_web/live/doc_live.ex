@@ -9,22 +9,29 @@ defmodule KiriHubWeb.DocLive do
   What it shows is the buffer in kiri, unsaved changes included: when the
   session says the buffer's version moved, it is read again (`get_text`)
   and made again. The links in a document go to the hub's pages: another
-  document here, any other file under kiri's directory in the editor. The
-  page only reads.
+  document here, any other file under kiri's directory in the editor. Its
+  images under kiri's directory come from `/file` (#179,
+  `KiriHubWeb.FileController`), as they are on the disk. The page only
+  reads.
   """
 
   use KiriHubWeb, :live_view
 
   alias KiriHub.Docs
-  alias KiriHub.Kiri.{Session, Watcher}
+  alias KiriHub.Kiri.Session
+  alias KiriHubWeb.Pick
 
   @list_max 5_000
 
   @impl true
   def mount(params, _session, socket) do
+    # The kiri the page names (`?s=`, #153), else the one the hub puts first.
+    {pick, sock} = Pick.session(params)
+
     socket =
       assign(socket,
         token: params["t"],
+        pick: pick,
         state: :connecting,
         sock: nil,
         session: nil,
@@ -43,14 +50,12 @@ defmodule KiriHubWeb.DocLive do
 
       case KiriHub.Invites.find(t) do
         nil -> {:ok, assign(socket, state: :refused)}
-        _who -> {:ok, socket |> assign(token: t) |> open(Watcher.current(watcher()))}
+        _who -> {:ok, socket |> assign(token: t) |> open(sock)}
       end
     else
       {:ok, socket}
     end
   end
-
-  defp watcher, do: Application.get_env(:kiri_hub, :watcher, Watcher)
 
   defp open(socket, nil), do: assign(socket, state: :none)
 
@@ -84,7 +89,8 @@ defmodule KiriHubWeb.DocLive do
 
     case Session.call(session, "get_text", %{path: abs}) do
       {:ok, %{"text" => text, "version" => v}} ->
-        assign(socket, parts: keyed(Docs.parts(abs, text, &link(socket, &1))), version: v, why: nil)
+        parts = Docs.parts(abs, text, &link(socket, &1), &image(socket, &1))
+        assign(socket, parts: keyed(parts), version: v, why: nil)
 
       {:error, e} ->
         assign(socket, why: e["message"] || "kiri could not open it")
@@ -102,7 +108,25 @@ defmodule KiriHubWeb.DocLive do
   # A document's link: to another file under kiri's directory, the hub's
   # page for it, with this page's key; anything else as it is.
   defp link(socket, href) do
-    %{abs: abs, cwd: cwd, token: token} = socket.assigns
+    with {rel, frag} <- local(socket, href) do
+      %{token: token, pick: pick} = socket.assigns
+
+      if Docs.doc?(rel),
+        do: Pick.url("/doc", token, pick, path: rel) <> frag,
+        else: Pick.url("/edit", token, pick, path: rel)
+    end
+  end
+
+  # A document's image under kiri's directory: from the disk, with this
+  # page's key.
+  defp image(socket, src) do
+    with {rel, _} <- local(socket, src), do: Pick.url("/file", socket.assigns.token, socket.assigns.pick, path: rel)
+  end
+
+  # A relative link's file under kiri's directory (relative to it) and its
+  # fragment, or nil.
+  defp local(socket, href) do
+    %{abs: abs, cwd: cwd} = socket.assigns
 
     if href == "" or String.starts_with?(href, ["#", "/"]) or Regex.match?(~r/^[a-z][a-z0-9+.-]*:/i, href) do
       nil
@@ -114,12 +138,7 @@ defmodule KiriHubWeb.DocLive do
         end
 
       target = file |> URI.decode() |> Path.expand(Path.dirname(abs))
-
-      if inside?(target, cwd) do
-        rel = Path.relative_to(target, cwd)
-        page = if Docs.doc?(rel), do: "/doc?", else: "/edit?"
-        page <> URI.encode_query(t: token, path: rel) <> if(page == "/doc?", do: frag, else: "")
-      end
+      if inside?(target, cwd), do: {Path.relative_to(target, cwd), frag}
     end
   end
 
@@ -160,10 +179,10 @@ defmodule KiriHubWeb.DocLive do
   def render(assigns) do
     ~H"""
     <header>
-      <.nav token={@token} here={:docs} />
+      <.nav token={@token} pick={@pick} here={:docs} />
       <span :if={@path}>
         · <b id="docpath">{@path}</b>
-        <a href={"/edit?" <> URI.encode_query(t: @token || "", path: @path)}>edit</a>
+        <a href={Pick.url("/edit", @token, @pick, path: @path)}>edit</a>
       </span>
       <div id="status">{@why || status(@state)}</div>
     </header>
@@ -186,7 +205,7 @@ defmodule KiriHubWeb.DocLive do
       <div :if={@docs == []} class="none">no Markdown or Mermaid files</div>
       <ul>
         <li :for={f <- shown_docs(@docs, @filter)}>
-          <a href={"/doc?" <> URI.encode_query(t: @token, path: f)}>{f}</a>
+          <a href={Pick.url("/doc", @token, @pick, path: f)}>{f}</a>
         </li>
       </ul>
     </div>

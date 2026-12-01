@@ -31,11 +31,14 @@ defmodule KiriHub.Application do
   defp kiri do
     conf = Application.get_env(:kiri_hub, :kiri, [])
 
+    # The hub of every kiri also starts kiri in a directory (#195).
+    projects = if conf[:all], do: [KiriHub.Projects], else: []
+
     if conf[:watch] do
       [
-        {KiriHub.Kiri.Watcher, cwd: conf[:cwd], socket: conf[:socket], once: conf[:once]},
+        {KiriHub.Kiri.Watcher, cwd: conf[:cwd], socket: conf[:socket], once: conf[:once], all: conf[:all]},
         {KiriHub.ToolSocket, path: conf[:tool_socket]}
-      ]
+      ] ++ projects
     else
       []
     end

@@ -2,11 +2,13 @@
 //! `kiri-hub`, which `cargo install` puts next to kiri), which starts the
 //! hub of this kiri, or finds it running, and opens its window in the
 //! browser. kiri listens first (`:Listen`, #108), for the hub to follow this
-//! kiri. In Ghostty the program runs in a split of its own (`exec`, its log
-//! there: the split closes when the hub ends, and the hub ends with this
-//! kiri); elsewhere in the background (`--background`), on a thread of its
-//! own, and what it said comes back as a message. Nothing runs before
-//! `:Hub`: kiri knows nothing of the hub but the command to run (#7).
+//! kiri. The program runs in the background (`--background`: the hub in a
+//! session of its own, its log in a file next to its socket, and it ends
+//! with this kiri), on a thread of its own, and what it said comes back as
+//! a message; in Ghostty too (it ran in a split until 2026-12-01, which took
+//! room for a log nobody read: `:GhosttyRun kiri-hub` still shows it).
+//! Nothing runs before `:Hub`: kiri knows nothing of the hub but the
+//! command to run (#7).
 
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -31,7 +33,7 @@ pub fn ex(ed: &mut Editor, name: &str, arg: &str) -> Option<Result<(), String>> 
     (name == "Hub").then(|| if arg.trim().is_empty() { open(ed) } else { Err("Hub: takes no argument".into()) })
 }
 
-/// Run 'hubprg': in a Ghostty split, or in the background.
+/// Run 'hubprg' in the background.
 pub fn open(ed: &mut Editor) -> Result<(), String> {
     let prg = ed.set.hubprg.trim().to_string();
     if prg.is_empty() {
@@ -39,14 +41,6 @@ pub fn open(ed: &mut Editor) -> Result<(), String> {
     }
     if ed.socket.is_none() && ed.listener.is_some() {
         ed.listen(None)?;
-    }
-    #[cfg(feature = "ghostty")]
-    if let Ok(tty) = crate::builtin::ghostty::ready(ed) {
-        use crate::builtin::{ghostty, grid::Step};
-        let s = ghostty::split_run_script(&tty, ed.socket.as_deref(), &format!("exec {prg}"));
-        ghostty::submit(ed, ghostty::Job::Grid(s, Step::Focus));
-        ed.info(format!("the hub: {prg} in a Ghostty split"));
-        return Ok(());
     }
     background(ed, &prg);
     Ok(())
@@ -116,31 +110,38 @@ mod tests {
         d
     }
 
-    /// An editor outside Ghostty whose 'hubprg' is `script`.
-    fn ed(dir: &Path, script: &str) -> Editor {
+    /// An editor whose 'hubprg' is `script`; in Ghostty when `ghostty`.
+    fn ed(dir: &Path, script: &str, ghostty: bool) -> Editor {
         let prg = dir.join("hub");
         std::fs::write(&prg, script).unwrap();
         let mut e = Editor::new();
         #[cfg(feature = "ghostty")]
         {
-            e.ghostty.term = Some("Apple_Terminal".into());
+            // The unit tests' osascript is none: asking Ghostty would fail.
+            e.ghostty.term = Some(if ghostty { "ghostty" } else { "Apple_Terminal" }.into());
         }
+        #[cfg(not(feature = "ghostty"))]
+        let _ = ghostty;
         e.set.hubprg = format!("sh {}", prg.display());
         e
     }
 
-    /// Outside Ghostty: `--background`, its last line the message (without
-    /// a screen it is waited for); what fails says why.
+    /// `--background`, its last line the message (without a screen it is
+    /// waited for); what fails says why.
     #[test]
     fn background() {
         let dir = tmp("bg");
-        let mut e = ed(&dir, &format!("echo \"$@\" > {}/args\necho starting\necho 'kiri hub: the window is at http://127.0.0.1:1/?t=k'\n", dir.display()));
-        assert_eq!(e.exec_ex("Hub"), Ok(()));
-        assert_eq!(std::fs::read_to_string(dir.join("args")).unwrap(), "--background\n");
-        assert_eq!(e.msg, Some(("kiri hub: the window is at http://127.0.0.1:1/?t=k".into(), false)));
-        assert!(e.hub.done.is_none());
+        // In Ghostty too: no split (its Ghostty is never asked).
+        for ghostty in [false, true] {
+            let mut e = ed(&dir, &format!("echo \"$@\" > {}/args\necho starting\necho 'kiri hub: the window is at http://127.0.0.1:1/?t=k'\n", dir.display()), ghostty);
+            assert_eq!(e.exec_ex("Hub"), Ok(()));
+            assert_eq!(std::fs::read_to_string(dir.join("args")).unwrap(), "--background\n");
+            assert_eq!(e.msg, Some(("kiri hub: the window is at http://127.0.0.1:1/?t=k".into(), false)));
+            assert!(e.hub.done.is_none());
+            std::fs::remove_file(dir.join("args")).unwrap();
+        }
 
-        let mut e = ed(&dir, "echo 'kiri-hub: mix (Elixir) is not found' >&2\nexit 1\n");
+        let mut e = ed(&dir, "echo 'kiri-hub: mix (Elixir) is not found' >&2\nexit 1\n", false);
         assert_eq!(e.exec_ex("Hub"), Ok(()));
         assert_eq!(e.msg, Some(("kiri-hub: mix (Elixir) is not found".into(), true)));
 
@@ -159,7 +160,7 @@ mod tests {
     #[test]
     fn woken() {
         let dir = tmp("woken");
-        let mut e = ed(&dir, "sleep 0.2\necho 'kiri hub: the window is at http://x'\n");
+        let mut e = ed(&dir, "sleep 0.2\necho 'kiri hub: the window is at http://x'\n", false);
         let (tx, rx) = mpsc::channel();
         e.waker = Some(std::sync::Arc::new(move || {
             let _ = tx.send(());
@@ -170,17 +171,5 @@ mod tests {
         e.take_background();
         assert_eq!(e.msg, Some(("kiri hub: the window is at http://x".into(), false)));
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// In Ghostty: a split of its own, below kiri's terminal, with this
-    /// kiri's socket in its environment and the program typed with `exec`.
-    #[cfg(feature = "ghostty")]
-    #[test]
-    fn ghostty_split() {
-        let s = crate::builtin::ghostty::split_run_script("/dev/ttys9", Some(Path::new("/t/k.sock")), "exec kiri-hub");
-        assert!(s.contains("first terminal whose tty is \"/dev/ttys9\""), "{s}");
-        assert!(s.contains("set made to split t direction down with configuration {environment variables:{\"KIRI_SOCKET=/t/k.sock\"}}"), "{s}");
-        assert!(s.contains("\tinput text \"exec kiri-hub\" to made\n\tsend key \"enter\" to made\n"), "{s}");
-        assert!(s.find("focus t").unwrap() < s.find("input text").unwrap(), "{s}");
     }
 }

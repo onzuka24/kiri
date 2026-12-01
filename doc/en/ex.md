@@ -72,7 +72,7 @@ Lists the buffers: number, `%a` for this one, `+` when changed, name, cursor lin
 
 ### `:b[uffer]`
 
-`:b N` goes to buffer N, `:b #` to the alternate one. kiri picks buffers by number only, not by name.
+`:b N` goes to buffer N, `:b #` to the alternate one. `:b {name}` picks a buffer by a part of its name (`:b main` for `src/main.rs`): anywhere in the name shown or in the full path. When several match, the one matching at the start, then at the end, then the whole name is picked, wherever only one does; else `E93`, and `E94` when none matches. `*` (any characters) and `?` (one) are wildcards; any other character is itself (`:b input` or `:b [ghostty` for `[ghostty input]`). Case does not count on macOS (as in Neovim).
 
 ### `:bn[ext]` `:bp[revious]` `:bN[ext]`
 
@@ -380,7 +380,7 @@ Opens this help in a split above. `:help {name}` goes to that topic (`:help :s`,
 
 ### `:checkt[ime]`
 
-Looks whether the open files were changed outside (`:checktime N`: buffer N only). A changed file is read again when its buffer has no changes and 'autoread' is on; otherwise Vim's W11, W12 or W13 warning is shown. Nothing is said when the text is the same (only `touch`ed; Neovim gives W11). Gaslight in [fog.md](fog.md).
+Looks whether the open files were changed outside (`:checktime N`: buffer N only; a name picks it as `:b` does). A changed file is read again when its buffer has no changes and 'autoread' is on; otherwise Vim's W11, W12 or W13 warning is shown. Nothing is said when the text is the same (only `touch`ed; Neovim gives W11). Gaslight in [fog.md](fog.md).
 
 ## kiri's features
 
@@ -416,11 +416,11 @@ Draws a `.mmd` file, or the ```` ```mermaid ```` block under the cursor in Markd
 
 ### `:Hub`
 
-Opens the window of the hub (kiri's pages in the browser) for this kiri, starting the hub if it is not running: runs 'hubprg' (`kiri-hub`, installed with kiri). kiri listens first (`:Listen`). In Ghostty it runs in a split of its own, below, with the hub's log; the split closes when the hub ends, and the hub ends with this kiri. Elsewhere it runs in the background, and the window's URL is shown as a message. The hub needs Erlang and Elixir, and `mix setup` in the `hub/` of kiri's repository.
+Opens the window of the hub (kiri's pages in the browser) for this kiri, starting the hub if it is not running: runs 'hubprg' (`kiri-hub`, installed with kiri). kiri listens first (`:Listen`). When the hub of every kiri runs (`kiri-hub` started outside kiri), it opens this kiri's desk there instead. It runs in the background in any terminal, and the window's URL is shown as a message. The hub ends with this kiri; its log is kept in the `.log` next to the hub's socket (to watch it in a Ghostty split, `:GhosttyRun kiri-hub`). The hub needs Erlang and Elixir, and `mix setup` in the `hub/` of kiri's repository.
 
 ### `:Fog` `:FogOfWar`
 
-`:Fog` sinks in fog everything but the cursor's line and 5 lines above and below it (`:Fog 3`: 3 lines; `:Fog paragraph`: the cursor's paragraph; `:Fog indent`: the block of the same indent; `:'<,'>Fog`: the selected lines; what it keeps without an argument is `'fogfocus'`); typed again, the fog lifts. `:FogOfWar` sinks the lines not yet shown on screen and clears those you have seen. [fog.md](fog.md)
+`:Fog` sinks in fog everything but the cursor's line and 5 lines above and below it (`:Fog 3`: 3 lines; `:Fog paragraph`: the cursor's paragraph; `:Fog indent`: the block of the same indent; `:'<,'>Fog`: the selected lines; what it keeps without an argument is `'fogfocus'`); typed again, the fog lifts. `:FogOfWar` sinks the lines not seen yet and clears those the cursor comes near (as far as `'fogfocus'` says). [fog.md](fog.md)
 
 ### `:Gaslight`
 

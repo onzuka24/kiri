@@ -72,9 +72,12 @@ const Editor = {
     this.host.className = "edithost";
     this.el.replaceChildren(this.bar, this.host);
     this.say("opening…");
-    this.handleEvent("updates", (m) => this.receive(m));
-    this.handleEvent("gone", (m) => this.close(m.why || "the document is closed: reload the page"));
-    this.handleEvent("fogmarks", (m) => this.view && this.view.dispatch({ effects: setMarks.of(m.lines) }));
+    // In a panel of the desk (#192) the events are named for the panel:
+    // what is pushed goes to every hook of the page.
+    const ev = (name) => name + (this.el.dataset.events || "");
+    this.handleEvent(ev("updates"), (m) => this.receive(m));
+    this.handleEvent(ev("gone"), (m) => this.close(m.why || "the document is closed: reload the page"));
+    this.handleEvent(ev("fogmarks"), (m) => this.view && this.view.dispatch({ effects: setMarks.of(m.lines) }));
     this.pushEvent("doc", {}, (r) => this.open(r));
   },
 
@@ -120,7 +123,8 @@ const Editor = {
       const pos = this.view.state.doc.line(Math.min(at, this.view.state.doc.lines)).from;
       this.view.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: "center" }) });
     }
-    this.view.focus();
+    // In a panel of the desk (#192), not: the person is elsewhere.
+    if (!this.el.dataset.embed) this.view.focus();
   },
 
   unsent() { return this.view && sendableUpdates(this.view.state).length > 0; },

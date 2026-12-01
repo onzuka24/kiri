@@ -1,0 +1,499 @@
+#!/usr/bin/env python3
+"""Comparison 5 on Commit0-Lite: Python libraries rebuilt from their stubs
+by one agent, or by three at once (git worktrees and a merge, kiri, one
+directory).
+
+usage: python3 tools/commit0_compare.py target/release/kiri <results dir> [--repos tinydb,simpy] [--reps N] [--model M] [--only NAME]
+       python3 tools/commit0_compare.py --selfcheck [--repos ...]
+
+Commit0 (https://github.com/commit-0/commit0) takes Python libraries,
+replaces the bodies of their functions with `pass`, and asks for the
+library again: the score is the share of its tests that pass. Commit0-Lite
+is 16 of them; CAID and STORM (see tools/parallel/README.md) measure on it.
+This runs four of them (SPLITS), each split into three parts by files of
+about the same size in the original, and puts the arms of
+tools/parallel_compare.py on them:
+
+    one       one agent rebuilds the whole library (Claude Code's own tools)
+    worktree  three agents, one part each, each in a git worktree of its own;
+              then the branches are merged one after the other, and an agent
+              resolves each merge that stops with conflicts
+    kiri      three agents, one part each, in one kiri session in deep fog
+              (kiri's tools); when all are done, the fog clears
+    shared    three agents, one part each, in one directory with Claude Code's
+              own tools
+
+Then, in every arm, if any test that passes on the original fails, one more
+agent is asked to make the library pass them all (`integrate`). The score is
+taken before and after it, so what putting the parts together costs shows
+apart from the work.
+
+The agents get a repository with one commit (the stubs, no history: the
+original is the parent of the stubbed commit) and an ignored `./run_tests`,
+the only command they may run: pytest with this tree's sources first on the
+path (each worktree tests its own code) in a virtual environment shared by
+the runs. The tests are put back as they were before each score.
+
+Kept in ~/.cache/kiri/commit0 (KIRI_COMMIT0_CACHE): the dataset's rows, a
+clone of each library, the stubbed and the original trees, the virtual
+environments (uv) and the tests that pass on the original. `--selfcheck`
+builds them, and checks that the stubs score low, that the original scores 1,
+and that the parts cover every stubbed file. Recorded per run: wall time and
+cost of each phase, the score after the work and at the end, the merge
+conflicts, the edits kiri refused (409), whether the tests were changed.
+"""
+import argparse, ast, json, os, shutil, stat, subprocess, sys, tempfile, time, urllib.request
+import xml.etree.ElementTree as ET
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import agent_compare as ac   # noqa: E402
+import parallel_compare as pc   # noqa: E402
+
+CACHE = os.environ.get("KIRI_COMMIT0_CACHE") or os.path.expanduser("~/.cache/kiri/commit0")
+DATASET = ("https://datasets-server.huggingface.co/rows?dataset=wentingzhao/commit0_combined"
+           "&config=default&split=test&offset=0&length=100")
+ARMS = ["one", "worktree", "kiri", "shared"]
+TESTS = "./run_tests:*"
+# Each library in three parts: files under its src_dir, of about the same
+# number of lines in the original (measured on 2026-12-01).
+SPLITS = {
+    "tinydb": {
+        "table": ["table.py"],
+        "queries": ["queries.py", "operations.py", "utils.py"],
+        "storage": ["database.py", "storages.py", "middlewares.py", "mypy_plugin.py"],
+    },
+    "simpy": {
+        "events": ["events.py", "exceptions.py"],
+        "core": ["core.py", "rt.py", "util.py"],
+        "resources": ["resources/base.py", "resources/container.py", "resources/resource.py", "resources/store.py"],
+    },
+    "marshmallow": {
+        "fields": ["fields.py"],
+        "schema": ["schema.py", "decorators.py", "class_registry.py"],
+        "utils": ["utils.py", "validate.py", "error_store.py", "base.py", "orderedset.py", "exceptions.py", "types.py", "warnings.py"],
+    },
+    "cookiecutter": {
+        "generate": ["generate.py", "hooks.py", "environment.py", "extensions.py", "find.py"],
+        "prompt": ["prompt.py", "cli.py", "config.py", "log.py"],
+        "main": ["main.py", "repository.py", "vcs.py", "zipfile.py", "replay.py", "utils.py", "exceptions.py"],
+    },
+}
+
+# Or in three parts by tests: each agent makes some test files pass and may
+# change any file of the library, so their changes meet in the same files,
+# as the features of tools/parallel_compare.py do. Paths are under the test
+# directory; REST is every test file not named in another part.
+REST = "*"
+TEST_SPLITS = {
+    "tinydb": {
+        "database": ["test_tinydb.py"],
+        "queries": ["test_queries.py", "test_operations.py", "test_utils.py"],
+        "tables": [REST],
+    },
+    "simpy": {
+        "resources": ["test_resources.py"],
+        "events": ["test_condition.py", "test_event.py", "test_process.py", "test_timeout.py", "test_interrupts.py"],
+        "environment": [REST],
+    },
+    "marshmallow": {
+        "loading": ["test_deserialization.py", "test_registry.py", "test_exceptions.py", "test_version_attributes.py"],
+        "schema": ["test_schema.py", "test_serialization.py", "test_decorators.py", "test_options.py", "test_error_store.py"],
+        "fields": [REST],
+    },
+    "cookiecutter": {
+        "generate": ["test_generate_files.py", "test_generate_context.py", "test_generate_file.py", "test_generate_hooks.py",
+                     "test_generate_copy_without_render.py", "test_generate_copy_without_render_override.py", "test_hooks.py",
+                     "test_abort_generate_on_hook_error.py", "test_custom_extensions_in_hooks.py", "test_default_extensions.py",
+                     "test_time_extension.py", "test_environment.py", "test_templates.py", "test_output_folder.py",
+                     "test_pre_prompt_hooks.py"],
+        "prompt": ["test_prompt.py", "test_cli.py", "test_read_user_dict.py", "test_read_user_choice.py", "test_read_user_variable.py",
+                   "test_read_user_yes_no.py", "test_read_repo_password.py"],
+        "repository": [REST],
+    },
+}
+SPLIT_KINDS = ["files", "tests"]
+
+def run(cmd, cwd=None, check=True, **kw):
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, **kw)
+    if check and r.returncode:
+        raise RuntimeError(f"{' '.join(cmd)}: {(r.stderr or r.stdout).strip()[-500:]}")
+    return r
+
+# ---- the libraries -------------------------------------------------------
+
+def dataset():
+    path = os.path.join(CACHE, "commit0_combined.json")
+    if not os.path.exists(path):
+        os.makedirs(CACHE, exist_ok=True)
+        with urllib.request.urlopen(DATASET, timeout=60) as r:
+            rows = {x["row"]["repo"].split("/")[1]: x["row"] for x in json.load(r)["rows"]}
+        with open(path, "w") as f:
+            json.dump(rows, f, indent=1)
+    return json.load(open(path))
+
+class Library:
+    """One library of Commit0, made ready once: its trees, its virtual
+    environment, and the tests that pass on the original."""
+    def __init__(self, name, row):
+        self.name, self.row = name, row
+        self.clone = os.path.join(CACHE, "repos", name)
+        self.base = os.path.join(CACHE, "base", name)
+        self.ref = os.path.join(CACHE, "reference", name)
+        self.env = os.path.join(CACHE, "envs", name)
+        self.src = row["src_dir"].rstrip("/")
+        self.tests = row["test"]["test_dir"].rstrip("/") or "."
+        self.split = "files"
+
+    @property
+    def parts(self):
+        """The three parts, by the split of the run (`self.split`)."""
+        return (SPLITS if self.split == "files" else TEST_SPLITS)[self.name]
+
+    def ready(self):
+        if not os.path.isdir(self.clone):
+            os.makedirs(os.path.dirname(self.clone), exist_ok=True)
+            run(["git", "clone", "-q", "--filter=blob:none", f"https://github.com/{self.row['repo']}", self.clone])
+        for tree, commit in ((self.base, self.row["base_commit"]), (self.ref, self.row["reference_commit"])):
+            if not os.path.isdir(tree):
+                os.makedirs(tree)
+                archive = subprocess.run(["git", "archive", commit], cwd=self.clone, capture_output=True, check=True).stdout
+                subprocess.run(["tar", "-x", "-C", tree], input=archive, check=True)
+        if not os.path.exists(os.path.join(self.env, ".ready")):
+            self.make_env()
+        return self
+
+    def make_env(self):
+        s = self.row["setup"]
+        shutil.rmtree(self.env, ignore_errors=True)
+        run(["uv", "venv", "-q", "-p", s["python"], self.env])
+        env = {**os.environ, "VIRTUAL_ENV": self.env}
+        want = [x for f in s["packages"] or [] for x in ("-r", os.path.join(self.ref, f))] + (s["pip_packages"] or [])
+        if want:
+            run(["uv", "pip", "install", "-q", *want], self.ref, env=env)
+        # The library itself (for its dependencies and entry points) from the
+        # stubbed tree: an editable install there reveals nothing. Some do
+        # not build under uv; their dependencies came with the packages.
+        install = s["install"].split()
+        if install[:2] == ["pip", "install"]:
+            r = run(["uv", "pip", "install", "-q", *install[2:]], self.base, check=False, env=env)
+            if r.returncode:
+                print(f"  {self.name}: `{s['install']}` failed under uv; going on without it", flush=True)
+        run(["uv", "pip", "install", "-q", "pytest"], env=env)
+        open(os.path.join(self.env, ".ready"), "w").close()
+
+    def runner(self, tree):
+        """The tree's ./run_tests: pytest on this tree's code."""
+        root = os.path.dirname(self.src) or "."
+        extra = self.row["test"]["test_cmd"].split()[1:]
+        path = os.path.join(tree, "run_tests")
+        with open(path, "w") as f:
+            f.write(f"""#!/bin/sh
+# The tests of this tree, on this tree's code: ./run_tests [pytest arguments]
+here=$(cd "$(dirname "$0")" && pwd)
+cd "$here" || exit 1
+export PYTHONPATH="$here/{root}" PYTHONDONTWRITEBYTECODE=1
+[ $# -eq 0 ] && set -- {self.tests}
+exec "{self.env}/bin/python" -m pytest -p no:cacheprovider {' '.join(extra)} "$@"
+""")
+        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    def passing(self, tree):
+        """The ids of the tests that pass in `tree`."""
+        self.runner(tree)
+        with tempfile.TemporaryDirectory() as t:
+            xml = os.path.join(t, "junit.xml")
+            subprocess.run([os.path.join(tree, "run_tests"), self.tests, "-q", f"--junitxml={xml}"],
+                           cwd=tree, capture_output=True, timeout=1800)
+            if not os.path.exists(xml):
+                return set()
+            ok = set()
+            for case in ET.parse(xml).iter("testcase"):
+                if not any(c.tag in ("failure", "error", "skipped") for c in case):
+                    ok.add(f"{case.get('classname')}::{case.get('name')}")
+            return ok
+
+    def reference(self):
+        """The tests that pass on the original: what a score counts."""
+        path = os.path.join(CACHE, "reference", f"{self.name}.passing.json")
+        if not os.path.exists(path):
+            with tempfile.TemporaryDirectory() as t:
+                tree = os.path.join(t, self.name)
+                shutil.copytree(self.ref, tree)
+                ids = sorted(self.passing(tree))
+            json.dump(ids, open(path, "w"), indent=0)
+        return set(json.load(open(path)))
+
+    def score(self, tree):
+        want = self.reference()
+        return round(len(self.passing(tree) & want) / len(want), 4)
+
+    def files(self, part=None):
+        """The source files of a part of the files split (all of them: None)."""
+        parts = SPLITS[self.name]
+        names = [f for p in parts.values() for f in p] if part is None else parts[part]
+        return [os.path.join(self.src, f) for f in names]
+
+    def test_files(self, part):
+        """The test files of a part of the tests split."""
+        top = os.path.join(self.base, self.tests)
+        every = sorted(os.path.relpath(os.path.join(r, f), top) for r, _, fs in os.walk(top) for f in fs
+                       if f.startswith("test") and f.endswith(".py"))
+        named = {f for p in TEST_SPLITS[self.name].values() for f in p if f != REST}
+        want = TEST_SPLITS[self.name][part]
+        mine = [f for f in every if f in want or (REST in want and f not in named)]
+        return [os.path.join(self.tests, f) for f in mine]
+
+    def part_paths(self, part):
+        return self.files(part) if self.split == "files" else self.test_files(part)
+
+    def stubbed_files(self):
+        """The files of the stubbed tree with a function that is only `pass`."""
+        out = []
+        top = os.path.join(self.base, self.src)
+        for root, _, fs in os.walk(top):
+            for f in fs:
+                if f.endswith(".py"):
+                    tree = ast.parse(open(os.path.join(root, f)).read())
+                    for n in ast.walk(tree):
+                        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            body = n.body[1:] if n.body and isinstance(n.body[0], ast.Expr) and isinstance(getattr(n.body[0], "value", None), ast.Constant) else n.body
+                            if len(body) == 1 and isinstance(body[0], ast.Pass):
+                                out.append(os.path.relpath(os.path.join(root, f), top))
+                                break
+        return sorted(out)
+
+    def repo(self, d):
+        """A git repository of the stubs, with one commit; its hash."""
+        shutil.copytree(self.base, d)
+        pc.git(d, "init", "-q", "-b", "main")
+        pc.git(d, "config", "user.name", "comparison")
+        pc.git(d, "config", "user.email", "comparison@example.invalid")
+        with open(os.path.join(d, ".git", "info", "exclude"), "a") as f:
+            f.write("/run_tests\n")
+        pc.git(d, "add", "-A")
+        pc.git(d, "commit", "-q", "-m", f"{self.row['original_repo']}, stubbed")
+        self.runner(d)
+        return pc.git(d, "rev-parse", "HEAD").strip()
+
+# ---- what the agents are told ---------------------------------------------
+
+def about(lib):
+    return (f"This repository is the Python library {lib.row['original_repo']} with the bodies of its functions taken out (they are "
+            f"`pass`). Its tests are in {lib.tests}/; what each function does is in its docstring, the tests and the documentation.")
+
+def the_part(lib, part):
+    """What one part is, for the prompts."""
+    if lib.split == "files":
+        return f"the code of {', '.join(lib.part_paths(part))}"
+    return f"what makes {', '.join(lib.part_paths(part))} pass"
+
+def work_prompt(lib, part, how):
+    if part is None:
+        job = f"{about(lib)} Implement the library again, so that its tests pass."
+    elif lib.split == "files":
+        job = f"{about(lib)} Implement again the code of these files: {', '.join(lib.part_paths(part))}."
+    else:
+        job = (f"{about(lib)} Implement again what makes these tests pass: {', '.join(lib.part_paths(part))}. You may change any"
+               f" file of the library under {lib.src}/.")
+    job += (" Run the tests with `./run_tests` (all of them) or `./run_tests ARGS` (pytest's arguments, for instance one test file),"
+            " and no other command. Do not change the tests.")
+    if part is not None:
+        others = "; ".join(the_part(lib, p) for p in lib.parts if p != part)
+        mind = (" Change other files only where your part needs it." if lib.split == "files"
+                else " They may change the same files as you.")
+        if how == "worktree":
+            job += (f" Two other agents implement the rest ({others}) at the same time, each in a copy of its own;"
+                    f" their work and yours will be merged afterwards.{mind}")
+        else:
+            job += (f" Two other agents implement the rest ({others}) at the same time, in this same directory:"
+                    f" expect files to change while you work.{mind} Tests that need their code may fail until they are done.")
+        if how == "kiri":
+            job += " The tests read the files on disk: save your changes (`save: true`, or kiri_save) before you run them."
+    return job + " Do not commit. Reply with one short sentence when you are done."
+
+def merge_prompt(lib, branch, files, before):
+    done = f"; what is merged already implements {'; '.join(the_part(lib, p) for p in before)}" if before else ""
+    return (f"{about(lib)} `git merge {BRANCH}{branch}` stopped with conflicts in {', '.join(files)}. The branch implements"
+            f" {the_part(lib, branch)}{done}. Resolve the conflicts so that all of it works; run the tests with `./run_tests`"
+            " (pytest's arguments allowed). Then `git add` the files and `git commit --no-edit`. Do not change the tests."
+            " Reply with one short sentence when you are done.")
+
+def integrate_prompt(lib, how):
+    return (f"{about(lib)} The library has just been implemented again, {how}, but some tests still fail. Run `./run_tests`,"
+            " find out why each failure happens and fix the library, running the tests again until they pass or nothing more"
+            " can be fixed. `./run_tests` (with pytest's arguments) is the only command you may run. Do not change the tests."
+            " Do not commit. Reply with one short sentence when you are done.")
+
+# The branch of a part in `worktree` (a part may be named like `main`).
+BRANCH = "part/"
+
+HOW = {"one": "by one person", "worktree": "in three parts by three people, and merged",
+       "kiri": "in three parts by three people at once", "shared": "in three parts by three people at once"}
+
+# ---- running ------------------------------------------------------------
+
+def merge(opts, d, lib, repo):
+    merges, figures, t, before = [], {}, time.time(), []
+    for part in lib.parts:
+        r = subprocess.run(["git", "merge", "--no-edit", "-q", BRANCH + part], cwd=repo, capture_output=True, text=True)
+        files = pc.git(repo, "diff", "--name-only", "--diff-filter=U").split()
+        m = {"branch": part, "clean": r.returncode == 0, "files": files, "hunks": pc.markers(repo, files)}
+        if r.returncode:
+            tag = f"merge-{part}"
+            figures[tag] = pc.agents(opts, d, [(tag, merge_prompt(lib, part, files, before), repo, "standard", None, [TESTS, *pc.GIT])])["agents"][tag]
+            if os.path.exists(os.path.join(repo, ".git", "MERGE_HEAD")):
+                m["agent_committed"] = False
+                left = [p for p in files if os.path.exists(os.path.join(repo, p)) and pc.markers(repo, [p])]
+                if left:
+                    pc.git(repo, "merge", "--abort", check=False)
+                    m["aborted"] = left
+                else:
+                    pc.git(repo, "add", "-A")
+                    pc.git(repo, "commit", "-q", "--no-edit", check=False)
+        merges.append(m)
+        if not m.get("aborted"):
+            before.append(part)
+    return merges, pc.phase(figures, time.time() - t)
+
+def writable(path):
+    """Some tests take the write permission away from their fixtures and,
+    when stopped, leave it so."""
+    if os.path.exists(path):
+        subprocess.run(["chmod", "-R", "u+rwX", path], capture_output=True)
+
+def put_tests_back(lib, repo, base):
+    """Whether a given test file was changed or removed; after, the tests are
+    as they were given. Files added under them go: test runs leave some (a
+    cookiecutter test writes a hook into its fixtures), and a worktree commits
+    them."""
+    writable(os.path.join(repo, lib.tests))
+    changed = bool(pc.git(repo, "diff", "--name-only", "--diff-filter=MD", base, "--", lib.tests).strip())
+    pc.git(repo, "checkout", base, "--", lib.tests)
+    for f in pc.git(repo, "diff", "--name-only", "--diff-filter=A", base, "--", lib.tests).split():
+        pc.git(repo, "rm", "-q", "-f", "--", f)
+    pc.git(repo, "clean", "-q", "-f", "-d", "--", lib.tests)
+    return changed
+
+def run_arm(opts, lib, arm, d):
+    repo = os.path.join(d, "repo")
+    base = lib.repo(repo)
+    phases, merges, refused = {}, None, None
+    t = time.time()
+    if arm == "one":
+        phases["work"] = pc.agents(opts, d, [("all", work_prompt(lib, None, "one"), repo, "standard", None, [TESTS])])
+    elif arm == "shared":
+        phases["work"] = pc.agents(opts, d, [(p, work_prompt(lib, p, "shared"), repo, "standard", None, [TESTS]) for p in lib.parts])
+    elif arm == "worktree":
+        trees = {p: os.path.join(d, f"wt-{p}") for p in lib.parts}
+        for p, w in trees.items():
+            pc.git(repo, "worktree", "add", "-q", "-b", BRANCH + p, w)
+            lib.runner(w)
+        phases["work"] = pc.agents(opts, d, [(p, work_prompt(lib, p, "worktree"), trees[p], "standard", None, [TESTS]) for p in lib.parts])
+        for p, w in trees.items():
+            pc.commit_all(w, f"Implement {p}")
+        merges, phases["merge"] = merge(opts, d, lib, repo)
+    else:
+        sock = os.path.join(tempfile.mkdtemp(prefix="kiri-c0-"), "k.sock")
+        session = ac.Session(opts.kiri, repo, lib.files()[0], sock)
+        try:
+            ac.rpc(repo, "fog", sock, enter=True)
+            mcp = {p: ac.mcp_config(d, f"mcp-{p}.json", ["--socket", sock, "--tools", ",".join(ac.FOG_TOOLS), "--name", p,
+                                                         "--log", os.path.join(d, f"bridge-{p}.log")]) for p in lib.parts}
+            phases["work"] = pc.agents(opts, d, [(p, work_prompt(lib, p, "kiri"), repo, "kiri", mcp[p], [TESTS]) for p in lib.parts])
+            for x in ac.rpc(repo, "fog", sock, clear=True)["files"]:
+                ac.rpc(repo, "save", sock, path=x["path"])
+        finally:
+            session.close()
+            shutil.rmtree(os.path.dirname(sock), ignore_errors=True)
+        refused = sum(ac.conflicts(os.path.join(d, f"bridge-{p}.log")) for p in lib.parts)
+    tests_changed = put_tests_back(lib, repo, base)
+    pc.commit_all(repo, "The work")
+    after_work = lib.score(repo)
+    final = after_work
+    if after_work < 1:
+        phases["integrate"] = pc.agents(opts, d, [("integrate", integrate_prompt(lib, HOW[arm]), repo, "standard", None, [TESTS])])
+        tests_changed = put_tests_back(lib, repo, base) or tests_changed
+        pc.commit_all(repo, "Integrate")
+        final = lib.score(repo)
+    return {
+        "repo": lib.name, "arm": arm, "split": None if arm == "one" else lib.split, "model": opts.model, "wall_s": round(time.time() - t, 1),
+        "cost_usd": round(sum(p["cost_usd"] for p in phases.values()), 4), "turns": sum(p["turns"] for p in phases.values()),
+        "tool_errors": sum(p["tool_errors"] for p in phases.values()), "score_after_work": after_work, "score": final,
+        "tests_changed": tests_changed, "merges": merges, "refused_409": refused,
+        "changed": pc.git(repo, "diff", "--shortstat", base, "HEAD").strip(), "phases": phases,
+    }
+
+def selfcheck(libs):
+    bad = False
+    for lib in libs:
+        lib.ready()
+        stubbed = set(lib.stubbed_files())
+        parts = {f for p in SPLITS[lib.name].values() for f in p}
+        missing = sorted(stubbed - parts)
+        absent = sorted(f for f in parts if not os.path.exists(os.path.join(lib.base, lib.src, f)))
+        named = [f for p in TEST_SPLITS[lib.name].values() for f in p if f != REST]
+        absent += [f for f in named if not os.path.exists(os.path.join(lib.base, lib.tests, f))]
+        tests = {p: len(lib.test_files(p)) for p in TEST_SPLITS[lib.name]}
+        want = lib.reference()
+        per = {p: sum(1 for i in want if any(i.startswith(f[:-3].replace("/", ".") + "::") or i.startswith(f[:-3].replace("/", ".") + ".")
+                                              for f in lib.test_files(p))) for p in TEST_SPLITS[lib.name]}
+        with tempfile.TemporaryDirectory() as t:
+            lib.repo(os.path.join(t, "r"))
+            stubs = lib.score(os.path.join(t, "r"))
+        print(f"{lib.name}: {len(want)} tests pass on the original; the stubs score {stubs}; "
+              f"stubbed files outside the parts: {missing or 'none'}; named but absent: {absent or 'none'}; "
+              f"tests split (files / passing tests): {', '.join(f'{p} {tests[p]}/{per[p]}' for p in tests)}", flush=True)
+        bad |= bool(missing or absent) or not want or stubs > 0.7 or not all(tests.values()) or sum(per.values()) != len(want)
+    sys.exit(1 if bad else 0)
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("kiri", nargs="?")
+    ap.add_argument("results", nargs="?")
+    ap.add_argument("--repos", default=",".join(SPLITS), help="the libraries, of " + ", ".join(SPLITS))
+    ap.add_argument("--split", default=",".join(SPLIT_KINDS), help="how the three agents divide the work: files, tests, or both")
+    ap.add_argument("--reps", type=int, default=1)
+    ap.add_argument("--model", default="sonnet")
+    ap.add_argument("--only", help="run only the runs whose name contains this (e.g. /kiri/, tinydb)")
+    ap.add_argument("--timeout", type=float, default=2400, help="seconds an agent may take")
+    ap.add_argument("--budget", type=float, default=20, help="dollars an agent may spend")
+    ap.add_argument("--selfcheck", action="store_true", help="make the libraries ready and check them (no agents, no cost)")
+    opts = ap.parse_args()
+    rows = dataset()
+    libs = [Library(n, rows[n]) for n in opts.repos.split(",")]
+    if opts.selfcheck:
+        return selfcheck(libs)
+    if not opts.results:
+        ap.error("give the kiri to use and a directory for the results")
+    os.environ.pop("KIRI_SOCKET", None)
+    ac.AGENT_TIMEOUT, ac.BUDGET = opts.timeout, opts.budget
+    opts.kiri = os.path.abspath(shutil.which(opts.kiri) or opts.kiri)
+    os.makedirs(opts.results, exist_ok=True)
+    log = os.path.join(opts.results, "results.jsonl")
+    done = {json.loads(l)["name"] for l in open(log)} if os.path.exists(log) else set()
+    for rep in range(1, opts.reps + 1):
+        for lib in libs:
+            lib.ready()
+            # One agent does not split; the others run once per split.
+            runs = [("one", None)] + [(arm, s) for s in opts.split.split(",") for arm in ARMS if arm != "one"]
+            for arm, split in runs:
+                name = f"commit0/{lib.name}/{arm}/{rep}" if split is None else f"commit0/{lib.name}/{split}/{arm}/{rep}"
+                if name in done or (opts.only and opts.only not in name):
+                    continue
+                lib.split = split or "files"
+                d = os.path.join(opts.results, name.replace("/", "-"))
+                writable(d)
+                shutil.rmtree(d, ignore_errors=True)
+                os.makedirs(d)
+                print(f"{time.strftime('%H:%M:%S')} {name} ...", flush=True)
+                r = run_arm(opts, lib, arm, d)
+                r["name"] = name
+                with open(log, "a") as f:
+                    f.write(json.dumps(r, ensure_ascii=False) + "\n")
+                hunks = sum(m["hunks"] for m in r["merges"]) if r["merges"] else "-"
+                print(f"    {r['wall_s']}s  ${r['cost_usd']}  score {r['score_after_work']} -> {r['score']}  merge hunks {hunks}"
+                      f"  409 {r['refused_409'] if r['refused_409'] is not None else '-'}  tests changed {r['tests_changed']}", flush=True)
+
+if __name__ == "__main__":
+    main()

@@ -1,8 +1,8 @@
 defmodule KiriHubWeb.ChatLive do
   @moduledoc """
   The chat rooms of `tools/kiri_chat.py` in the browser (#165): `/chat`
-  lists the rooms of the kiri the hub follows (`.kiri/chat/*.md` in its
-  directory), `/chat?room=…` shows one as a chat: a bubble a message,
+  lists the rooms of the kiri the page names (`?s=`, #153; else the one
+  the hub puts first) (`.kiri/chat/*.md` in its directory), `/chat?room=…` shows one as a chat: a bubble a message,
   each name its colour, the members in the room and who of them is
   typing (a member is named `アキ（入力中）` while it types, #163).
 
@@ -23,15 +23,19 @@ defmodule KiriHubWeb.ChatLive do
   use KiriHubWeb, :live_view
 
   alias KiriHub.Chat
-  alias KiriHub.Kiri.{Resident, Session, Watcher}
+  alias KiriHub.Kiri.{Resident, Session}
+  alias KiriHubWeb.Pick
 
   @tries 20
 
   @impl true
   def mount(params, _session, socket) do
+    {pick, sock} = Pick.session(params)
+
     socket =
       assign(socket,
         chat: true,
+        pick: pick,
         state: :connecting,
         room: params["room"],
         token: params["t"],
@@ -59,14 +63,12 @@ defmodule KiriHubWeb.ChatLive do
 
       case KiriHub.Invites.find(t) do
         nil -> {:ok, assign(socket, state: :refused)}
-        who -> {:ok, socket |> assign(token: t, invite: who) |> open(Watcher.current(watcher()))}
+        who -> {:ok, socket |> assign(token: t, invite: who) |> open(sock)}
       end
     else
       {:ok, socket}
     end
   end
-
-  defp watcher, do: Application.get_env(:kiri_hub, :watcher, Watcher)
 
   # The key may write now (it may have been taken back since the page opened).
   defp may_write?(socket) do
@@ -241,7 +243,7 @@ defmodule KiriHubWeb.ChatLive do
   def render(assigns) do
     ~H"""
     <header>
-      <.nav token={@token} here={if @abs, do: nil, else: :chat} />
+      <.nav token={@token} pick={@pick} here={if @abs, do: nil, else: :chat} show={[:chat]} />
       <span :if={@abs}>
         · <b id="room">{if @title != "", do: @title, else: @room}</b>
         <span :if={@state == :live and not @writable} class="idle">read only</span>
@@ -275,11 +277,11 @@ defmodule KiriHubWeb.ChatLive do
     </main>
     <div :if={@state == :live and @room == nil} id="rooms">
       <ul :if={@rooms != []}>
-        <li :for={r <- @rooms}><a href={"/chat?" <> URI.encode_query(t: @token, room: r.name)}>{r.name}</a></li>
+        <li :for={r <- @rooms}><a href={Pick.url("/chat", @token, @pick, room: r.name)}>{r.name}</a></li>
       </ul>
       <ul :if={@games != []} id="games">
         <li :for={g <- @games}>
-          <a href={"/game?" <> URI.encode_query(t: @token, name: g.name)}>{g.name}</a> <span class="idle">werewolf</span>
+          <a href={Pick.url("/game", @token, @pick, name: g.name)}>{g.name}</a> <span class="idle">werewolf</span>
         </li>
       </ul>
       <p :if={@rooms == [] and @games == []} class="none">

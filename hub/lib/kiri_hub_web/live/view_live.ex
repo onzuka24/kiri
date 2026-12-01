@@ -10,8 +10,8 @@ defmodule KiriHubWeb.ViewLive do
   (`KiriHubWeb.FogLive`, #173) and the diagrams the documents' page
   (`KiriHubWeb.DocLive`); `KiriHubWeb.Nav` links them all.
 
-  It shows the kiri the hub follows (`KiriHub.Kiri.Watcher`), and the next
-  one when that one ends. What it shows comes made from `KiriHub.View`,
+  It shows the kiri the page names (`?s=`, #153), else the one the hub puts
+  first (`KiriHubWeb.Pick`), and the next one when that one ends. What it shows comes made from `KiriHub.View`,
   one for every page, so more pages cost kiri nothing more. Files' contents
   go into the page as text only.
 
@@ -20,19 +20,36 @@ defmodule KiriHubWeb.ViewLive do
   write make a key, whose URL is shown once on that page; the people with a
   key are listed (never their keys) and can be taken back. Anyone else's
   page has none of it, and its events are refused.
+
+  In the desk's status panel (#192, `live_render`, `embed`) it is the same
+  page without its bar and keys: an agent or a lookout, by name or state,
+  brings its own panel to the front (`KiriHub.Desk.goto/2`, by the cell,
+  when the desk has a panel of that cell), and a file, a lookout's report
+  or a line of a diff opens in an editor's panel there (`KiriHub.Desk.edit/3`).
   """
 
   use KiriHubWeb, :live_view
 
-  alias KiriHub.Kiri.{Session, Watcher}
+  alias KiriHub.Kiri.Session
   alias KiriHub.View
+  alias KiriHubWeb.Pick
 
   @impl true
+  def mount(:not_mounted_at_router, %{"embed" => id} = session, socket) do
+    mount(%{"t" => session["token"], "s" => session["pick"]}, session, assign(socket, embed: id))
+  end
+
   def mount(params, _session, socket) do
+    {pick, sock} = Pick.session(params)
+
     socket =
       assign(socket,
+        embed: socket.assigns[:embed],
+        # The cells of the desk's panels, when in one (#192).
+        cells: MapSet.new(),
         # The page's own key, for its links (#161: never this machine's).
         token: params["t"],
+        pick: pick,
         state: :connecting,
         sock: nil,
         cwd: "",
@@ -53,22 +70,24 @@ defmodule KiriHubWeb.ViewLive do
       not connected?(socket) ->
         {:ok, socket}
 
-      not token?(get_connect_params(socket)["t"]) ->
+      not token?(given(socket, params)) ->
         {:ok, assign(socket, state: :refused)}
 
       true ->
-        socket = assign(socket, token: get_connect_params(socket)["t"])
-        socket = if local?(socket), do: keys(socket), else: socket
+        socket = assign(socket, token: given(socket, params))
+        socket = if local?(socket) and !socket.assigns.embed, do: keys(socket), else: socket
         Phoenix.PubSub.subscribe(KiriHub.PubSub, "kiri:sessions")
         :timer.send_interval(1_000, :tick)
-        {:ok, follow(socket, Watcher.current(watcher()))}
+        {:ok, follow(socket, sock)}
     end
   end
 
   # The person at this machine's key, or one it gave (#154).
   defp token?(t), do: KiriHub.Invites.find(t) != nil
 
-  defp watcher, do: Application.get_env(:kiri_hub, :watcher, Watcher)
+  # The key the page came with (a desk's panel: the one the desk gave).
+  defp given(%{assigns: %{embed: id}}, params) when is_binary(id), do: params["t"]
+  defp given(socket, _), do: get_connect_params(socket)["t"]
 
   # The page of the person at this machine, who gives the keys (asked
   # again at each event: never from what the page sends).
@@ -107,8 +126,19 @@ defmodule KiriHubWeb.ViewLive do
         |> assign(state: :live, sock: sock, cwd: snap.cwd, files: %{}, fog: snap.fog)
         |> agents(snap.agents)
         |> files(snap.order, snap.files)
+        |> desk(sock)
     end
   end
+
+  # In a desk's panel: which cells have panels.
+  defp desk(%{assigns: %{embed: id}} = socket, sock) when is_binary(id) do
+    Phoenix.PubSub.subscribe(KiriHub.PubSub, KiriHub.Desk.topic(sock))
+    cells(socket, KiriHub.Desk.join(sock) || [])
+  end
+
+  defp desk(socket, _), do: socket
+
+  defp cells(socket, panels), do: assign(socket, cells: MapSet.new(for p <- panels, p.cell, do: p.cell))
 
   @impl true
   def handle_info({:view, sock, event}, %{assigns: %{sock: sock}} = socket) do
@@ -123,10 +153,12 @@ defmodule KiriHubWeb.ViewLive do
 
   def handle_info({:view, _, _}, socket), do: {:noreply, socket}
 
+  # A kiri that has come: followed when the page shows none now and it is
+  # the page's (another kiri coming does not take a page away, #153).
   def handle_info({:session, :up, sock}, socket) do
-    if socket.assigns.sock == sock and socket.assigns.state == :live,
-      do: {:noreply, socket},
-      else: {:noreply, follow(socket, sock)}
+    if socket.assigns.state != :live and Pick.mine?(socket.assigns.pick, sock),
+      do: {:noreply, follow(socket, sock)},
+      else: {:noreply, socket}
   end
 
   def handle_info({:session, :down, sock}, %{assigns: %{sock: sock}} = socket),
@@ -140,6 +172,29 @@ defmodule KiriHubWeb.ViewLive do
 
   def handle_info({:kiri, _, _}, socket), do: {:noreply, socket}
   def handle_info({:invites, list}, socket), do: {:noreply, assign(socket, people: others(list))}
+  def handle_info({:desk, panels}, socket), do: {:noreply, cells(socket, panels)}
+  def handle_info({:desk_focus, _}, socket), do: {:noreply, socket}
+
+  # In a desk's panel (#192): an agent's or a lookout's panel to the front;
+  # a file in an editor's panel, at a line.
+  @impl true
+  def handle_event("goto", %{"cell" => cell}, %{assigns: %{embed: id, sock: sock}} = socket)
+      when is_binary(id) and is_binary(sock) do
+    KiriHub.Desk.goto(sock, cell)
+    {:noreply, socket}
+  end
+
+  def handle_event("edit", %{"path" => path} = params, %{assigns: %{embed: id, sock: sock}} = socket)
+      when is_binary(id) and is_binary(sock) do
+    line =
+      case Integer.parse(to_string(params["line"])) do
+        {n, ""} -> n
+        _ -> nil
+      end
+
+    KiriHub.Desk.edit(sock, KiriHub.shown(socket.assigns.cwd, path), line)
+    {:noreply, socket}
+  end
 
   @impl true
   def handle_event("invite", %{"name" => name} = params, socket) do
@@ -208,10 +263,10 @@ defmodule KiriHubWeb.ViewLive do
   end
 
   # The editor's page (#159) for one file, with the page's own key.
-  defp edit_url(token, path), do: "/edit?" <> URI.encode_query(t: token, path: path)
+  defp edit_url(token, pick, path), do: Pick.url("/edit", token, pick, path: path)
 
   # At a line (from 1, #160): a line of a diff opens the editor there.
-  defp edit_url(token, path, line), do: "/edit?" <> URI.encode_query(t: token, path: path, line: line)
+  defp edit_url(token, pick, path, line), do: Pick.url("/edit", token, pick, path: path, line: line)
 
   defp key(name), do: Base.url_encode64(:crypto.hash(:sha256, name), padding: false) |> binary_part(0, 16)
 
@@ -256,11 +311,87 @@ defmodule KiriHubWeb.ViewLive do
     end
   end
 
+  # In a desk's panel (#192): the page without its bar and keys; names,
+  # states and files bring their panels to the front.
   @impl true
+  def render(%{embed: id} = assigns) when is_binary(id) do
+    ~H"""
+    <div class="vpanel">
+      <div :if={@state != :live} class="idle">{status(@state)}</div>
+      <section class="vnow">
+        <div :if={waiting(@agents) != [] or open_notices(@notices) != []} class="vwaiting">
+          <b>waiting for you:</b>
+          <.goto :for={a <- waiting(@agents)} cell={a["cell"]} cells={@cells} class="waiting">
+            {who(a)}: {if a["state"] == "permission", do: "allow?", else: "your turn"}
+          </.goto>
+          <span :for={n <- open_notices(@notices)} class="notice">{n["label"]}: {n["count"]}</span>
+        </div>
+        <div>
+          deep fog <span class={["fogbadge", @fog["deepfog"] && "on"]}>{if @fog["deepfog"], do: "on", else: "off"}</span>
+          <span :for={f <- fog_files(@fog)}>
+            <.file path={f["path"]} /> +{f["added"]} −{f["removed"]}
+          </span>
+        </div>
+        <div class="vagents">
+          <span>{agents_head(@agents)}</span>
+          <span :for={a <- by_cell(Enum.filter(@agents, &(&1["role"] == "agent")))} class="agent">
+            <.goto cell={a["cell"]} cells={@cells}>
+              <b :if={a["cell"]} class="cell">{a["cell"]}</b> {who(a)}{if a["fog"], do: " [fog]"}
+            </.goto>
+            <.file :if={a["file"]} path={a["file"]} label={a["shown"]} /><span :if={a["idle_s"]} class="idle"> {idle(
+              a,
+              @agents_at,
+              @now
+            )}s</span>
+            <.goto :if={a["state"]} cell={a["cell"]} cells={@cells} class={state_class(a["state"])}>
+              {state_label(a["state"])}
+            </.goto>
+          </span>
+          <span :if={viewers(@agents) > 0} class="idle">{plural(viewers(@agents), "viewer")}</span>
+        </div>
+        <div class="vlookouts">
+          <div :for={g <- Enum.filter(@agents, &KiriHub.lookout?/1)}>
+            <.goto cell={g["cell"]} cells={@cells}>
+              <b>lookout {g["name"] || "#" <> to_string(g["connection"])}:</b>
+            </.goto>
+            <span class="idle">{found(g["report"])}</span>
+            <div :for={it <- g["report"] || []} class={it["severity"]}>
+              <.file :if={it["path"]} path={it["path"]} line={it["line"]} label={at(it)} />{it["severity"]}: {it["text"]}
+            </div>
+          </div>
+        </div>
+      </section>
+      <h2>changes since saved</h2>
+      <div class="vdiffs">
+        <div :if={Enum.all?(@list, &(&1.diff == ""))} class="none">no changes</div>
+        <details
+          :for={f <- @list}
+          :if={f.diff != ""}
+          :key={f.path}
+          id={"panel-" <> @embed <> "-diff-" <> f.key}
+          phx-mounted={JS.ignore_attributes(["open"])}
+        >
+          <summary>
+            {f.path} <span class="add">+{f.added}</span> <span class="del">−{f.removed}</span>
+            <.file path={f.path} label="edit" />
+          </summary>
+          <pre><%= for {class, line, at} <- f.diff_lines do %><span
+            :if={at}
+            class={["goto", class]}
+            phx-click="edit"
+            phx-value-path={f.path}
+            phx-value-line={at}
+          >{line}</span><span :if={!at} class={class}>{line}</span><% end %></pre>
+        </details>
+      </div>
+    </div>
+    """
+  end
+
   def render(assigns) do
     ~H"""
     <header>
-      <.nav token={@token} here={:window} />
+      <.nav token={@token} pick={@pick} here={:window} />
       <span id="cwd" class="idle">{@cwd}</span>
       <div id="status">{status(@state)}</div>
     </header>
@@ -276,14 +407,14 @@ defmodule KiriHubWeb.ViewLive do
         deep fog <span id="fogbadge" class={@fog["deepfog"] && "on"}>{if @fog["deepfog"], do: "on", else: "off"}</span>
         <span id="fogfiles">
           <span :for={f <- fog_files(@fog)}>
-            <a href={edit_url(@token, f["path"])}>{f["path"]}</a> +{f["added"]} −{f["removed"]}
+            <a href={edit_url(@token, @pick, f["path"])}>{f["path"]}</a> +{f["added"]} −{f["removed"]}
           </span>
         </span>
       </div>
       <div id="agents">
         <span>{agents_head(@agents)}</span>
         <span :for={a <- Enum.filter(@agents, &(&1["role"] == "agent"))} class="agent">
-          {who(a)}{if a["fog"], do: " [fog]"} <a :if={a["file"]} href={edit_url(@token, a["file"])}>{a["shown"]}</a><span
+          {who(a)}{if a["fog"], do: " [fog]"} <a :if={a["file"]} href={edit_url(@token, @pick, a["file"])}>{a["shown"]}</a><span
             :if={a["idle_s"]}
             class="idle"
           > {idle(a, @agents_at, @now)}s</span><span :if={a["state"] == "working"} class="idle"> at work</span><span :if={
@@ -332,17 +463,72 @@ defmodule KiriHubWeb.ViewLive do
       >
         <summary>
           {f.path} <span class="add">+{f.added}</span> <span class="del">−{f.removed}</span>
-          <a href={edit_url(@token, f.path)}>edit</a>
+          <a href={edit_url(@token, @pick, f.path)}>edit</a>
         </summary>
         <pre><%= for {class, line, at} <- f.diff_lines do %><a
           :if={at}
           class={class}
-          href={edit_url(@token, f.path, at)}
+          href={edit_url(@token, @pick, f.path, at)}
         >{line}</a><span :if={!at} class={class}>{line}</span><% end %></pre>
       </details>
     </div>
     """
   end
+
+  attr :cell, :string, default: nil
+  attr :cells, :any, required: true
+  attr :class, :any, default: nil
+  slot :inner_block, required: true
+
+  # A name or a state that brings its panel to the front (#192), when the
+  # desk has a panel of its cell; else only the text.
+  defp goto(assigns) do
+    assigns = assign(assigns, :here, assigns.cell != nil and MapSet.member?(assigns.cells, assigns.cell))
+
+    ~H"""
+    <button
+      :if={@here}
+      type="button"
+      class={["goto", @class]}
+      phx-click="goto"
+      phx-value-cell={@cell}
+      title={"to the panel of " <> @cell}
+    >{render_slot(@inner_block)}</button><span :if={!@here} class={@class}>{render_slot(@inner_block)}</span>
+    """
+  end
+
+  attr :path, :string, required: true
+  attr :line, :any, default: nil
+  attr :label, :string, default: nil
+
+  # A file that opens in an editor's panel (#192), at a line.
+  defp file(assigns) do
+    ~H"""
+    <button type="button" class="goto" phx-click="edit" phx-value-path={@path} phx-value-line={@line}>{@label ||
+        @path}</button>
+    """
+  end
+
+  # In the order of their cells, as the desk has them (a number in its
+  # order, else by name, none last), as `kiri --status` orders them.
+  defp by_cell(agents) do
+    Enum.sort_by(agents, fn a ->
+      cell = a["cell"]
+
+      case is_binary(cell) && Integer.parse(cell) do
+        {n, ""} -> {0, n, ""}
+        _ when is_binary(cell) -> {1, 0, cell}
+        _ -> {2, 0, ""}
+      end
+    end)
+  end
+
+  defp state_label("working"), do: "at work"
+  defp state_label("permission"), do: "allow?"
+  defp state_label(_), do: "your turn"
+
+  defp state_class("working"), do: "idle"
+  defp state_class(_), do: "waiting"
 
   # The Claude Code sessions waiting for the person (#104).
   defp waiting(agents), do: Enum.filter(agents, &(&1["state"] in ["permission", "reply"]))

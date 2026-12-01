@@ -39,6 +39,26 @@ defmodule KiriHub.Kiri.Finder do
     |> Enum.find_value(fn {_, sock} -> Conn.answers?(sock) && sock end)
   end
 
+  @doc """
+  Every session's file in kiri's `sessions` directory (`:state_dir`), alive
+  or not, as `{socket, cwd, started}` (#153: the hub of every kiri).
+  """
+  def listed(opts \\ []) do
+    opts
+    |> Keyword.get_lazy(:state_dir, &state_dir/0)
+    |> Path.join("sessions/*.json")
+    |> Path.wildcard()
+    |> Enum.flat_map(fn file ->
+      with {:ok, text} <- File.read(file),
+           {:ok, %{"cwd" => cwd, "socket" => sock} = info} when is_binary(cwd) and is_binary(sock) <-
+             Jason.decode(text) do
+        [{sock, cwd, info["started"] || 0}]
+      else
+        _ -> []
+      end
+    end)
+  end
+
   defp candidate(file, here) do
     with {:ok, text} <- File.read(file),
          {:ok, %{"cwd" => top, "socket" => sock} = info} when is_binary(top) and is_binary(sock) <-
@@ -51,7 +71,8 @@ defmodule KiriHub.Kiri.Finder do
     end
   end
 
-  defp inside?(here, top), do: here == top or String.starts_with?(here, String.trim_trailing(top, "/") <> "/")
+  @doc "Whether `here` is `top` or under it (both real paths)."
+  def inside?(here, top), do: here == top or String.starts_with?(here, String.trim_trailing(top, "/") <> "/")
 
   @doc "`path` with its symbolic links followed (macOS's `/var` is `/private/var`)."
   def real(path, depth \\ 0)

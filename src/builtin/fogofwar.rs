@@ -1,8 +1,13 @@
 //! Fog (#41): `:Fog` puts all but the lines around the cursor (N above and
 //! below it, its paragraph or the block of its indentation, as 'fogfocus'
 //! says; #106), or the lines selected, in fog; `:FogOfWar`
-//! puts in fog the lines not seen on the screen yet, and brings back the
-//! ones that change after they were seen. `:Fog` draws with `KiriFog`,
+//! puts in fog the lines not seen yet, and brings back the ones that
+//! change after they were seen. A line is seen when the cursor of the
+//! person's window has come near it on the screen (the lines `:Fog` would
+//! leave clear there, as 'fogfocus' says), as a unit's sight clears the
+//! fog of war in a game: what only scrolled into the window stays in fog
+//! (2026-12-01; until then all the window showed was seen at once, so the
+//! fog was never on the screen). `:Fog` draws with `KiriFog`,
 //! `:FogOfWar` with `KiriFogOfWar` (#171, `mist`).
 //!
 //! What has been seen is kept per buffer (`Buffer::war`) as ranges of
@@ -202,33 +207,40 @@ pub fn status(ed: &Editor, b: &Buffer) -> String {
     format!(" [read {}%]", b.war.as_ref().map_or(0, |s| s.percent(b.line_count())))
 }
 
-/// After the person did something (a key, a paste): what the windows show
-/// now has been seen. Called by the screen's loop only, so what agents
-/// change on the screen stays in fog until the person's next key.
+/// After the person did something (a key, a paste): the lines near the
+/// cursor of the active window, on its screen, have been seen (the ones
+/// `:Fog` would leave clear, as 'fogfocus' says: 5 lines above and below
+/// it by default). Called by the screen's loop only, so what agents change
+/// stays in fog until the person's next key, and longer when it is away
+/// from the cursor.
 pub fn seen(ed: &mut Editor) {
     if !ed.fogs.war {
         return;
     }
-    let wrap = ed.set.wrap;
-    for (id, r) in ed.rects() {
-        let (bi, view) = ed.win_state(id);
-        let b = &ed.bufs[bi];
-        let (h, last) = (r.text_h(), b.last_line());
-        let top = view.top.min(last);
-        let mut end = top;
-        if wrap {
-            let tw = r.text_w().saturating_sub(crate::window::gutter_width(b, &ed.set, ed.wins[ed.win_idx(id)].fold_width())).max(2);
-            let mut used = 0;
-            while end <= last && used < h {
-                let rows = crate::wrap::rows(b, end, tw, b.opt.tabstop);
-                used += if end == top { rows.saturating_sub(view.skip).max(1) } else { rows };
-                end += 1;
-            }
-        } else {
-            end = (top + h).min(last + 1);
+    let id = ed.win;
+    let Some(r) = ed.rects().into_iter().find_map(|(w, r)| (w == id).then_some(r)) else { return };
+    let (bi, view) = ed.win_state(id);
+    let b = &ed.bufs[bi];
+    let (h, last) = (r.text_h(), b.last_line());
+    let top = view.top.min(last);
+    let mut end = top;
+    if ed.set.wrap {
+        let tw = r.text_w().saturating_sub(crate::window::gutter_width(b, &ed.set, ed.wins[ed.win_idx(id)].fold_width())).max(2);
+        let mut used = 0;
+        while end <= last && used < h {
+            let rows = crate::wrap::rows(b, end, tw, b.opt.tabstop);
+            used += if end == top { rows.saturating_sub(view.skip).max(1) } else { rows };
+            end += 1;
         }
-        ed.bufs[bi].war.get_or_insert_with(Seen::default).add(top..end);
+    } else {
+        end = (top + h).min(last + 1);
     }
+    // `:set` has checked 'fogfocus'.
+    let focus = parse_focus(&ed.set.fogfocus).unwrap_or(Focus::Around(5));
+    let cur = view.cursor.line.min(last);
+    let (a, z) = clear_lines(b, focus, cur, top.min(cur), end.saturating_sub(1).max(cur));
+    let seen = a.max(top)..(z + 1).min(end);
+    ed.bufs[bi].war.get_or_insert_with(Seen::default).add(seen);
 }
 
 /// What `:Fog {arg}` and 'fogfocus' name: a number of lines (1 or more),
@@ -348,6 +360,33 @@ mod tests {
         e.feed_str(":FogOfWar<CR>");
         assert!(e.buf().war.is_none());
         assert_eq!(e.msg.as_ref().unwrap().0, format!("the fog lifts; still in fog: {left}%"));
+    }
+
+    /// Only what the cursor came near is seen: lines that scroll into the
+    /// window stay in fog until it does ('fogfocus', 5 lines by default).
+    #[test]
+    fn seen_near_the_cursor_only() {
+        let mut e = ed(100);
+        e.resize(30, 24);
+        let has = |e: &Editor, l: usize| e.buf().war.as_ref().is_some_and(|s| s.has(l));
+        e.feed_str(":set nonu<CR>:FogOfWar<CR>");
+        super::seen(&mut e);
+        assert!(has(&e, 0) && has(&e, 5) && !has(&e, 6) && !has(&e, 20));
+        // The cursor goes down: what it passes is seen.
+        e.feed_str("10j");
+        super::seen(&mut e);
+        assert!(has(&e, 15) && !has(&e, 16));
+        // A page down: the cursor near its top, the rest of the page in fog
+        // (22 lines of text: the window's last line is `top + 21`).
+        e.feed_str("<C-f>");
+        super::seen(&mut e);
+        let (top, cur) = (e.buf().top, e.buf().cursor.line);
+        assert!(cur + 6 < top + 21);
+        assert!(has(&e, cur + 5) && !has(&e, cur + 6) && !has(&e, top + 21));
+        // 'fogfocus' sets how far: the paragraph, here the whole window.
+        e.feed_str(":set fogfocus=paragraph<CR>");
+        super::seen(&mut e);
+        assert!(has(&e, top + 21) && !has(&e, top + 22));
     }
 
     #[test]

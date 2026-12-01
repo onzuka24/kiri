@@ -5,7 +5,8 @@ defmodule KiriHubWeb.Layouts do
   is a diagram to draw. The editor (#159, `editor.js`, built from
   `assets/`) is loaded only on the editor's page, before window.js, which
   takes its hook. The chat room's page (#165) has `chat.js` and
-  `chat.css` the same way.
+  `chat.css` the same way, and the desk (#192) `desk.js` (xterm.js, built
+  from `assets/` too) with the editor's.
   """
 
   use KiriHubWeb, :html
@@ -28,6 +29,8 @@ defmodule KiriHubWeb.Layouts do
         <script :if={assigns[:editor]} nonce={@nonce} src="/assets/editor.js" defer>
         </script>
         <script :if={assigns[:chat]} nonce={@nonce} src="/assets/chat.js" defer>
+        </script>
+        <script :if={assigns[:desk]} nonce={@nonce} src="/assets/desk.js" defer>
         </script>
         <script nonce={@nonce} src="/assets/window.js" defer>
         </script>

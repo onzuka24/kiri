@@ -6,11 +6,11 @@ name: Hub
 on:
   push:
     branches: [main]
-    paths: [hub/**, src/rpc.rs, src/server.rs, mise.toml, .github/workflows/hub.yml]
+    paths: [hub/**, src/rpc.rs, src/server.rs, src/bin/kiri-hub.rs, mise.toml, .github/workflows/hub.yml]
   # Not while a pull request is a draft (the job's `if`), as in ci.yml.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths: [hub/**, src/rpc.rs, src/server.rs, mise.toml, .github/workflows/hub.yml]
+    paths: [hub/**, src/rpc.rs, src/server.rs, src/bin/kiri-hub.rs, mise.toml, .github/workflows/hub.yml]
   # Called by release.yml (#180), whatever changed.
   workflow_call:
 
