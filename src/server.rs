@@ -153,11 +153,11 @@ pub fn spawn_listener<T: Send + 'static>(
                     if line.trim().is_empty() {
                         continue;
                     }
-                    let is_sub = line.contains("\"subscribe\"");
+                    // `subscribe` is answered and the subscriber kept in the
+                    // same `Hub::handle`: sent as a second request, it could
+                    // come after others, whose notifications it then missed
+                    // (a busy CI machine paused this thread between the two).
                     if tx.send(wrap(Request::Rpc(conn, line, otx.clone()))).is_err() {
-                        break;
-                    }
-                    if is_sub && tx.send(wrap(Request::Subscribe(conn, otx.clone()))).is_err() {
                         break;
                     }
                 }
@@ -492,6 +492,10 @@ impl Hub {
             Request::Rpc(conn, line, reply) => {
                 if let Some(resp) = self.request(ed, conn, &line) {
                     let _ = reply.send(resp);
+                }
+                // After its answer: what changes from now on comes after it.
+                if line.contains("\"subscribe\"") {
+                    self.subscribers.push((conn, reply));
                 }
             }
             Request::Subscribe(conn, s) => self.subscribers.push((conn, s)),
@@ -1066,6 +1070,25 @@ mod tests {
         } else {
             r["result"].clone()
         }
+    }
+
+    /// `subscribe` keeps the subscriber as it answers: what changes right
+    /// after is heard, after the answer. (It was a second request from the
+    /// connection's thread, which could come after the next connections,
+    /// and `presence` failed on CI when it did.)
+    #[test]
+    fn subscribed_as_answered() {
+        let mut ed = Editor::new();
+        let mut hub = Hub::default();
+        let (tx, rx) = mpsc::channel();
+        hub.handle(&mut ed, Request::Open(1));
+        hub.handle(&mut ed, Request::Rpc(1, r#"{"id":1,"method":"subscribe"}"#.into(), tx));
+        hub.notify(&ed);
+        hub.handle(&mut ed, Request::Open(2));
+        hub.notify(&ed);
+        let got: Vec<Value> = rx.try_iter().map(|l| serde_json::from_str(&l).unwrap()).collect();
+        assert_eq!(got.first().map(|m| m["id"].clone()), Some(json!(1)), "the answer first: {got:?}");
+        assert!(got.iter().any(|m| m["method"] == "agents_changed" && m["params"]["agents"].as_array().is_some_and(|a| a.len() == 2)));
     }
 
     /// A switch turned (#43) by a key, by `:set`, or by another connection's
