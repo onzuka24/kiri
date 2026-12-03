@@ -44,7 +44,7 @@ echo 'export PATH="$HOME/.cargo/bin:$PATH"' >> ~/.bashrc
 
 ```sh
 which kiri        # /Users/<名前>/.cargo/bin/kiri
-kiri --version    # kiri 0.1.0 (8b563ed)
+kiri --version    # kiri 0.2.0 (8b563ed)
 kiri file.rs
 ```
 

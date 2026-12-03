@@ -77,7 +77,7 @@ enum Cli {
     Print(String),
 }
 
-/// `kiri 0.1.0 (8b563ed)`: the commit it was built from, with `-dirty` if
+/// `kiri 0.2.0 (8b563ed)`: the commit it was built from, with `-dirty` if
 /// the sources had changes (#66, `build.rs`). Without git, the version alone.
 fn version() -> String {
     match env!("KIRI_COMMIT") {
