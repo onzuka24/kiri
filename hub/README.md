@@ -34,6 +34,7 @@ kiri-hub ~/work/proj    # そのディレクトリの kiri と机（/desk）を�
 - 机の最初の並びは、ハブが起動した kiri ならマスの 7 枚とドックの `K`、ほかで起動した kiri（Ghostty など）なら編集と管理用のマスだけです（AI は `+ AI` で足す。Ghostty のマスのエージェントと 2 組にならないように）
 - `/all` の上の「open a project」にディレクトリを入れるか、最近のものを押しても開けます（このマシンの人の鍵だけ）。最近のものは kiri の状態のディレクトリの `hub-projects.json` に覚えます。ハブが起動した kiri の欄には `close` があります（保存していない変更があれば断ります）
 - 前景の大元のハブは、Ctrl-C で止めます。ハブが起動した kiri に保存していない変更があれば、どのファイルかを言って止めません。5 秒のうちにもう一度押すと、それでも止めます（保存していない変更は消えます）
+- 裏で動いているハブ（`--background`）は、`kiri-hub --stop` か、一覧のページ（`/all`）の「stop the hub」で止めます（このマシンの人の鍵のページだけに出ます）。どちらも Ctrl-C と同じく、ハブが起動した kiri に保存していない変更があればファイルを言って止めず、`kiri-hub --stop --force` かページの「stop anyway」で、それでも止めます。`kiri-hub --stop` は、`kiri-hub` が開くのと同じハブ（kiri の中からなら、その kiri のハブが動いていればそれ、なければ大元のハブ）を止め、止まるまで待ちます。動いていなければそう言います
 - 使う kiri は `KIRI_HUB_KIRI`、なければ `kiri-hub` と同じ場所の `kiri`、リポジトリの `target/release/kiri`、PATH の順です
 
 kiri には `viewer` として 1 本だけつなぐので、エージェントの数には入りません。名前は `kiri hub` です。
@@ -132,7 +133,7 @@ kiri には `viewer` として 1 本だけつなぐので、エージェント�
 - `url`: このマシンの人の鍵付きの窓の URL、ポート、追っているセッション（`kiri-hub` が、動いているハブの窓を開くのに使う。#182）。`page: "/all"` なら一覧のページの URL
 - `project`（`dir`）: そのディレクトリの kiri の机の URL（`url`）、`socket`、ハブが kiri を起動したか（`started`）。kiri が動いていなければ、ハブが起動する（#195。`kiri-hub <ディレクトリ>` が使う）
 - `desk`（`socket`）: ハブが追っている kiri の机の URL。追っていなければ 404
-- `quit`: ハブを止める。ハブが起動した kiri に保存していない変更があれば 409 で断り、`data.unsaved` にファイルを入れる。`force: true` なら止める（`kiri-hub` の Ctrl-C。2 回目で止める）
+- `quit`: ハブを止める。ハブが起動した kiri に保存していない変更があれば 409 で断り、`data.unsaved` にファイルを入れる。`force: true` なら止める（`kiri-hub` の Ctrl-C。2 回目で止める。`kiri-hub --stop` と、`--force` を付けたとき）
 - `invite` `invites` `revoke`: ほかのマシンの人の鍵（下の「ほかのマシンから見る」）
 - 読むだけの要求（`state` `get_lines` `get_text` `search` `registers` `help` `agents` `toggles`、フラグのない `fog`、言語サーバーの `lsp_*`）は kiri に渡して答えを返します。それ以外（`ex` `keys` や編集）は 403 で断ります。kiri のソケットに届けば、`:!` で何でも走らせられるためです
 

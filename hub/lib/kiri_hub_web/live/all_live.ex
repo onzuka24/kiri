@@ -17,7 +17,9 @@ defmodule KiriHubWeb.AllLive do
   (#195, `KiriHub.Projects`): a directory, typed or one of the recent ones,
   whose kiri (the one working there, else one the hub starts) opens in its
   desk (`/desk?s=…`); a kiri the hub started has `close` (refused while a
-  buffer of it is unsaved).
+  buffer of it is unsaved). They also stop the hub here (`KiriHub.quit`):
+  refused while a kiri the hub started has unsaved buffers, which are
+  named, with a button that stops it anyway.
   """
 
   use KiriHubWeb, :live_view
@@ -29,7 +31,7 @@ defmodule KiriHubWeb.AllLive do
   @impl true
   def mount(params, _session, socket) do
     socket = assign(socket, token: params["t"], state: :connecting, panels: %{}, local: false, recent: [])
-    socket = assign(socket, said: nil, opening: nil)
+    socket = assign(socket, said: nil, opening: nil, stopping: false, unsaved: nil)
 
     cond do
       not connected?(socket) ->
@@ -118,6 +120,18 @@ defmodule KiriHubWeb.AllLive do
     end
   end
 
+  # Stopping the hub: its pages lose it, this one too.
+  def handle_event("quit", params, socket) do
+    if local?(socket.assigns.token) do
+      case KiriHub.quit(params["force"] == "true") do
+        :ok -> {:noreply, assign(socket, stopping: true, unsaved: nil, said: nil)}
+        {:unsaved, paths} -> {:noreply, assign(socket, unsaved: paths)}
+      end
+    else
+      {:noreply, assign(socket, said: "only the person at this machine stops the hub")}
+    end
+  end
+
   def handle_event("close", %{"socket" => sock}, socket) do
     said =
       if local?(socket.assigns.token) do
@@ -200,6 +214,32 @@ defmodule KiriHubWeb.AllLive do
       </div>
       <div :if={@opening} class="idle">opening {home(@opening)}… (kiri starts there if none works there)</div>
       <div :if={@said} id="said" class="waiting">{@said}</div>
+      <div id="stophub">
+        <button
+          :if={not @stopping}
+          id="stop-hub"
+          type="button"
+          class="switch"
+          phx-click="quit"
+          data-confirm="Stop the hub? Its pages close, and the kiri it started end (kiri-hub starts it again)."
+        >
+          stop the hub
+        </button>
+        <span :if={@stopping} class="waiting">the hub is stopping: start it again with kiri-hub</span>
+        <div :if={@unsaved} id="unsaved" class="waiting">
+          not stopped: unsaved in the kiri the hub started: {Enum.join(Enum.map(@unsaved, &home/1), ", ")}
+          <button
+            id="stop-hub-anyway"
+            type="button"
+            class="switch"
+            phx-click="quit"
+            phx-value-force="true"
+            data-confirm="Stop the hub anyway? What is unsaved in those files is lost."
+          >
+            stop anyway
+          </button>
+        </div>
+      </div>
     </div>
     <div id="sessions">
       <section

@@ -4,6 +4,11 @@ defmodule KiriHub.ProjectsTest do
   # it, and the hub's `quit`, which keep every unsaved edit.
   use KiriHub.KiriCase, async: false
 
+  import Phoenix.ConnTest
+  import Phoenix.LiveViewTest
+
+  @endpoint KiriHubWeb.Endpoint
+
   alias KiriHub.{Desk, Projects, Term}
   alias KiriHub.Kiri.Watcher
   alias KiriHub.Test.Raw
@@ -93,6 +98,41 @@ defmodule KiriHub.ProjectsTest do
       assert m =~ "unsaved" and file == Path.join(KiriHub.Kiri.Finder.real(c.proj), "a.txt")
       refute_receive :stopped, 400
       assert {:ok, %{}} = Raw.call(t, "quit", %{force: true})
+      assert_receive :stopped, 1_000
+    end
+  end
+
+  test "/all stops the hub: not while a kiri it started is unsaved, unless told to", c do
+    if c.pty do
+      me = self()
+      Application.put_env(:kiri_hub, :stop, fn -> send(me, :stopped) end)
+      on_exit(fn -> Application.delete_env(:kiri_hub, :stop) end)
+      assert {:ok, sock, true} = Projects.open(c.proj)
+      editor = Raw.start!(sock)
+      {:ok, _} = Raw.call(editor, "open", %{path: "a.txt"})
+      {:ok, _} = Raw.call(editor, "set_lines", %{path: "a.txt", start: 0, end: 1, lines: ["delta"]})
+
+      page = fn key ->
+        {:ok, view, _} =
+          build_conn()
+          |> Map.put(:host, "127.0.0.1")
+          |> put_connect_params(%{"t" => key})
+          |> live("/all?t=" <> key)
+
+        view
+      end
+
+      # Only the person at this machine has the button.
+      {:ok, guest} = KiriHub.Invites.create("stopguest", true)
+      on_exit(fn -> KiriHub.Invites.revoke("stopguest") end)
+      refute has_element?(page.(guest), "#stop-hub")
+
+      view = page.(KiriHub.token())
+      view |> element("#stop-hub") |> render_click()
+      assert has_element?(view, "#unsaved", "a.txt")
+      refute_receive :stopped, 400
+      view |> element("#stop-hub-anyway") |> render_click()
+      assert render(view) =~ "the hub is stopping"
       assert_receive :stopped, 1_000
     end
   end
