@@ -285,7 +285,7 @@ claude --plugin-dir /path/to/kiri/plugin
   ```json
   { "permissions": { "deny": ["Edit", "Write", "NotebookEdit"] } }
   ```
-- **スキル**: `kiri`（往復を減らす使い方、断られたときの直し方）と `deep-fog`（霧を立てる → 子のエージェントに分ける → テスト → 晴らして差分を見る → まとめてコミット）。
+- **スキル**: `kiri`（往復を減らす使い方、断られたときの直し方）と `deep-fog`（霧を立てる → 子のエージェントに分ける → テスト → 晴らして差分を見る → まとめてコミット）と `lookout`（見張りの観点 `.kiri/lookout.md` に足す・直す。下の「見張り」）。
 - **エージェント**: `kiri:kiri-worker`。使える道具は kiri の編集の道具（と Grep、Glob）だけで、`kiri_fog`、`kiri_commit`、`kiri_agents` は持たない。`kiri:kiri-lookout` は読むだけの見張り（下の「見張り」）で、`KIRI_ROLE=lookout claude --agent kiri:kiri-lookout` で起動する。
 - 同じ Claude Code の中のサブエージェントは、ブリッジを 1 つ共有します。そのため、エージェントごとのコミット（`kiri_commit`）が分かれるのは、エージェントを別の `claude -p` として起動したときだけです。サブエージェントで分けるときは deep fog を使います。
 
@@ -456,7 +456,7 @@ python3 tools/kiri_lookout.py watch                       # 止まったエー�
 - **watch**: 霧の中で 2 分（`--idle`）要求を送っていないエージェント、誰もいないのに残った霧（`[fog 0]`）、同じファイルにいる 2 つ以上のエージェントを知らせます。誰がどの行を変えたかは見ません（#49）
 - エージェントは、見張りが見つけたものを MCP の道具 `kiri_lookouts` で読みます（自分から読みに行く形で、作業の途中には届きません）。`kiri:kiri-worker` は、終わる前に自分のファイルのものを見ます
 - deep fog の途中の不整合は問題ではないので、見張りは知らせるだけで、エージェントを止めたり割り込んだりはしません
-- **プロジェクトごとの観点**（#188）: `.kiri/lookout.md` に、ほかに見てほしいもの（同じことを書くべき 2 つのファイルなど）や、見なくてよいものを書くと、`review` は Claude Code への頼みに添え、`kiri:kiri-lookout` は見始める前に読みます（決まった観点より優先）。kiri のリポジトリでは [.kiri/lookout.md](.kiri/lookout.md) です。`.kiri/` を git で無視しているなら、`/.kiri/*` と `!/.kiri/lookout.md` にすると共有できます
+- **プロジェクトごとの観点**（#188）: `.kiri/lookout.md` に、ほかに見てほしいもの（同じことを書くべき 2 つのファイルなど）や、見なくてよいものを書くと、`review` は Claude Code への頼みに添え、`kiri:kiri-lookout` は見始める前に読みます（決まった観点より優先）。kiri のリポジトリでは [.kiri/lookout.md](.kiri/lookout.md) です。サンプルは [plugin/skills/lookout/example.ja.md](plugin/skills/lookout/example.ja.md)（英語は [example.en.md](plugin/skills/lookout/example.en.md)）です。作業中に気になったことは、エージェントに「見張りに〜も見てもらって」と頼めば、プラグインの `lookout` スキルが 1 行ずつ足します（見張り自身は書けないので、足す行を答えます）。`.kiri/` を git で無視しているなら、`/.kiri/*` と `!/.kiri/lookout.md` にすると共有できます
 
 ### AI どうしのチャットルーム
 

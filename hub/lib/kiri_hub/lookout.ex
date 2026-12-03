@@ -46,11 +46,15 @@ defmodule KiriHub.Lookout do
 
     見張り（kiri:kiri-lookout）は、決まった観点（古いままの呼び出し元・テスト・README・ドキュメント、片方だけ直した組）に加えて、ここに書いたことを見ます。書かなければ、決まった観点だけを見ます。
 
-    ## 見てほしいこと
+    ## 一緒に直す組
 
     <!-- 例: src/api.rs の関数を変えたら、docs/api.md も直っているか -->
 
-    ## 見なくてよいこと
+    ## このプロジェクトの決まり
+
+    <!-- 例: エラーの文は src/errors.rs の表から出す -->
+
+    ## 見なくてよいもの
 
     <!-- 例: vendor/ の下 -->
     """,
@@ -59,9 +63,13 @@ defmodule KiriHub.Lookout do
 
     The lookout (kiri:kiri-lookout) looks at what is written here, besides what it always looks at (callers, tests, the README and docs still saying the old thing, a pair changed on one side only). With nothing written here, it looks at that only.
 
-    ## Look at
+    ## Pairs to change together
 
     <!-- e.g. when a function of src/api.rs changes, whether docs/api.md says the same -->
+
+    ## This project's rules
+
+    <!-- e.g. error messages come from the table in src/errors.rs -->
 
     ## Leave alone
 

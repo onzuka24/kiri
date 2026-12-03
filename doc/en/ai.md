@@ -413,5 +413,8 @@ What a lookout looks for can be set for each project in `.kiri/lookout.md`
 that must say the same, or what not to. `review` puts it in what it asks
 Claude Code (read from the disk at each look), and `kiri:kiri-lookout` reads
 it before it looks; where it differs from the lookout's own rules, it comes
-first. Most projects ignore `.kiri/` in git: to share the file, ignore
+first. An example is in the plugin's `skills/lookout/example.en.md`. To add
+what comes to mind while you work, ask an agent: the plugin's `lookout`
+skill adds it (a lookout cannot write, so it answers with the line to add).
+Most projects ignore `.kiri/` in git: to share the file, ignore
 `/.kiri/*` and add `!/.kiri/lookout.md`.
