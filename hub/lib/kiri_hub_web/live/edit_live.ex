@@ -3,7 +3,9 @@ defmodule KiriHubWeb.EditLive do
   The editor in the browser (#146, #159), for people who do not use Vim:
   `/edit?path=…` edits one file of the kiri the page names (`?s=`, #153,
   `KiriHubWeb.Pick`; else the one the hub puts first), `/edit` lists the
-  files to pick from (the buffers open in kiri, then `git ls-files`).
+  files to pick from (the buffers open in kiri, then `git ls-files`): a
+  folder at a time (its folders, then its files; the buffers open in kiri
+  at the top), or, once something is typed, every file whose path has it.
 
   The page's hook (assets/js/editor.js, CodeMirror 6) keeps in step with
   the file's `KiriHub.Doc` through this LiveView: it asks for the text
@@ -68,6 +70,9 @@ defmodule KiriHubWeb.EditLive do
         here: [],
         me: nil,
         files: [],
+        # The buffers open in kiri, and the folder listed ("": kiri's own).
+        opened: [],
+        dir: "",
         filter: "",
         shown: [],
         more: 0,
@@ -138,7 +143,7 @@ defmodule KiriHubWeb.EditLive do
           end
 
         case socket.assigns.path do
-          nil -> socket |> assign(files: files(snap.state, cwd)) |> listed()
+          nil -> socket |> files(snap.state, cwd) |> listed()
           path -> edit(socket, path)
         end
 
@@ -195,8 +200,8 @@ defmodule KiriHubWeb.EditLive do
         do: a["name"] || a["agent"] || "an agent"
   end
 
-  defp files(st, cwd) do
-    open = for %{"path" => p} <- st["buffers"] || [], is_binary(p), do: shown(p, cwd)
+  defp files(socket, st, cwd) do
+    open = Enum.uniq(for %{"path" => p} <- st["buffers"] || [], is_binary(p), do: shown(p, cwd))
 
     tracked =
       case System.cmd("git", ["ls-files"], cd: cwd, stderr_to_stdout: true) do
@@ -204,7 +209,7 @@ defmodule KiriHubWeb.EditLive do
         _ -> []
       end
 
-    Enum.uniq(open ++ tracked)
+    assign(socket, opened: open, files: Enum.uniq(open ++ tracked))
   end
 
   defp shown(path, cwd) do
@@ -280,6 +285,10 @@ defmodule KiriHubWeb.EditLive do
   def handle_event("switch", _, socket), do: {:noreply, assign(socket, said: "read only")}
 
   def handle_event("filter", %{"q" => q}, socket), do: {:noreply, socket |> assign(filter: q) |> listed()}
+
+  # A folder picked (a folder of the list, or one of the path above it).
+  def handle_event("dir", %{"dir" => dir}, socket) when is_binary(dir),
+    do: {:noreply, socket |> assign(dir: String.trim(dir, "/"), filter: "") |> listed()}
 
   # A file picked in a desk's panel: the desk opens it there (a new editor
   # in the panel, and this one goes).
@@ -365,9 +374,13 @@ defmodule KiriHubWeb.EditLive do
         <form id={@dom <> "filter"} phx-change="filter" phx-submit="filter">
           <input name="q" value={@filter} placeholder="a file to edit" autocomplete="off" phx-debounce="100" />
         </form>
+        <div :if={String.trim(@filter) == ""} class="crumbs">
+          <span :for={{label, d} <- crumbs(@dir, @cwd)}><a href="#" phx-click="dir" phx-value-dir={d}>{label}</a> / </span>
+        </div>
         <ul>
-          <li :for={f <- @shown}>
-            <a href="#" phx-click="open" phx-value-path={f}>{f}</a>
+          <li :for={e <- @shown} class={Atom.to_string(e.kind)}>
+            <a :if={e.kind == :dir} href="#" phx-click="dir" phx-value-dir={e.path}>{e.label}</a>
+            <a :if={e.kind != :dir} href="#" phx-click="open" phx-value-path={e.path}>{e.label}</a>
           </li>
           <li :if={@more > 0} class="idle">{more(@more)}</li>
         </ul>
@@ -418,9 +431,13 @@ defmodule KiriHubWeb.EditLive do
       <form id="filter" phx-change="filter" phx-submit="filter">
         <input name="q" value={@filter} placeholder="filter" autocomplete="off" phx-debounce="100" />
       </form>
+      <div :if={String.trim(@filter) == ""} id="crumbs" class="crumbs">
+        <span :for={{label, d} <- crumbs(@dir, @cwd)}><a href="#" phx-click="dir" phx-value-dir={d}>{label}</a> / </span>
+      </div>
       <ul>
-        <li :for={f <- @shown}>
-          <a href={Pick.url("/edit", @token, @pick, path: f)}>{f}</a>
+        <li :for={e <- @shown} class={Atom.to_string(e.kind)}>
+          <a :if={e.kind == :dir} href="#" phx-click="dir" phx-value-dir={e.path}>{e.label}</a>
+          <a :if={e.kind != :dir} href={Pick.url("/edit", @token, @pick, path: e.path)}>{e.label}</a>
         </li>
         <li :if={@more > 0} id="more" class="idle">{more(@more)}</li>
       </ul>
@@ -469,15 +486,49 @@ defmodule KiriHubWeb.EditLive do
   defp switch_title("fog"), do: "kiri's :Fog: fog on kiri's screen, around its cursor"
   defp switch_title("fog-of-war"), do: "kiri's :FogOfWar: fog on kiri's screen over the lines not seen there"
 
-  # The files to pick from as listed: the first @shown_max of those the
-  # filter takes, and how many more there are (said, not dropped unsaid: a
-  # project of 920 files once lost its last ones, the long paths deep in
-  # `workflows/`, which looked like a limit on a path's length).
+  # The files to pick from as listed: the folder's, or with a filter every
+  # file it takes; the first @shown_max, and how many more there are (said,
+  # not dropped unsaid: a project of 920 files once lost its last ones, the
+  # long paths deep in `workflows/`, which looked like a limit on a path's
+  # length). An entry is `%{kind: :open | :dir | :file, label, path}`.
   defp listed(%{assigns: %{files: files, filter: q}} = socket) do
-    q = String.downcase(q)
-    taken = if q == "", do: files, else: Enum.filter(files, &String.contains?(String.downcase(&1), q))
+    q = q |> String.trim() |> String.downcase()
+
+    taken =
+      if q == "",
+        do: folder(socket.assigns),
+        else: for(f <- files, String.contains?(String.downcase(f), q), do: %{kind: :file, label: f, path: f})
+
     {shown, rest} = Enum.split(taken, @shown_max)
     assign(socket, shown: shown, more: length(rest))
+  end
+
+  # A folder: at kiri's own, the buffers open in kiri first; then its
+  # folders and its files, by name. (A buffer outside kiri's directory has
+  # an absolute path: it is at the top only.)
+  defp folder(%{files: files, opened: opened, dir: dir}) do
+    pre = if dir == "", do: "", else: dir <> "/"
+    opened = if dir == "", do: opened, else: []
+
+    under =
+      for f <- files, Path.type(f) == :relative, String.starts_with?(f, pre), f not in opened do
+        String.replace_prefix(f, pre, "")
+      end
+
+    {deeper, here} = Enum.split_with(under, &String.contains?(&1, "/"))
+    dirs = deeper |> Enum.map(&hd(String.split(&1, "/", parts: 2))) |> Enum.uniq() |> Enum.sort()
+
+    for(f <- opened, do: %{kind: :open, label: f, path: f}) ++
+      for(d <- dirs, do: %{kind: :dir, label: d <> "/", path: pre <> d}) ++
+      for(f <- Enum.sort(here), do: %{kind: :file, label: f, path: pre <> f})
+  end
+
+  # The path to the folder, each part a folder to go back to.
+  defp crumbs(dir, cwd) do
+    top = {Path.basename(cwd), ""}
+    parts = if dir == "", do: [], else: String.split(dir, "/")
+
+    [top | for(n <- 1..length(parts)//1, do: {Enum.at(parts, n - 1), Enum.join(Enum.take(parts, n), "/")})]
   end
 
   defp more(n), do: "#{n} more: type to narrow the list"

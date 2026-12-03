@@ -54,11 +54,23 @@ defmodule KiriHubWeb.EditLiveTest do
     agents
   end
 
-  test "lists the files: those open in kiri, then git's" do
+  test "lists the files a folder at a time: those open in kiri on top, then its folders and files", c do
+    File.write!(Path.join(c.dir, "z.txt"), "z\n")
+    System.cmd("git", ["add", "z.txt"], cd: c.dir)
     {view, _} = open([])
     html = render(view)
-    assert html =~ "a.txt"
-    assert html =~ "sub/b.txt"
+    # At the top: a.txt open in kiri, the folder sub/, then z.txt (a.txt not again).
+    assert html =~ ~r/class="open".*path=a\.txt.*class="dir".*sub\/.*class="file".*path=z\.txt/s
+    assert length(String.split(html, "path=a.txt")) == 2
+
+    # In sub/: b.txt, and the path back.
+    html = view |> element("li.dir a", "sub/") |> render_click()
+    assert html =~ ~r/class="file"[^>]*>\s*<a href="[^"]*path=sub%2Fb\.txt"[^>]*>b\.txt</
+    refute html =~ "path=a.txt"
+    html = view |> element("#crumbs a", Path.basename(c.dir)) |> render_click()
+    assert html =~ "path=a.txt"
+
+    # Typed: every file whose path has it.
     assert render_change(view, "filter", %{"q" => "sub"}) =~ "sub/b.txt"
     refute render_change(view, "filter", %{"q" => "sub"}) =~ ~r/path=a\.txt/
   end
@@ -71,12 +83,17 @@ defmodule KiriHubWeb.EditLiveTest do
     for n <- 1..600, do: File.write!(Path.join(many, "f#{String.pad_leading("#{n}", 4, "0")}.md"), "")
     System.cmd("git", ["add", "deep"], cd: dir)
 
-    {view, html} = open([])
-    html = if html =~ "more:", do: html, else: render(view)
-    # a.txt, sub/b.txt and the 600: 500 shown, 102 more.
-    assert html =~ "102 more: type to narrow the list"
+    {view, _} = open([])
+    # At the top: the folders deep/ and sub/, and a.txt.
+    refute render(view) =~ "more:"
+    # In the folder of the 600: 500 shown, 100 more.
+    html = render_click(view, "dir", %{"dir" => "deep/and/long/paths"})
+    assert html =~ "100 more: type to narrow the list"
+    assert html =~ "f0500.md"
     refute html =~ "f0600.md"
 
+    # Typed: the 600, and the same.
+    assert render_change(view, "filter", %{"q" => ".md"}) =~ "100 more: type"
     html = render_change(view, "filter", %{"q" => "f0600"})
     assert html =~ "deep/and/long/paths/f0600.md"
     refute html =~ "more: type"
