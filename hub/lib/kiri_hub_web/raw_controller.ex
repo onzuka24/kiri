@@ -1,8 +1,9 @@
 defmodule KiriHubWeb.RawController do
   @moduledoc """
-  `/raw/<key>/<path>`: an HTML page of kiri's working tree as it is on
-  the disk, by itself in a tab of the browser (the editor's `preview`),
-  with the files it loads by relative paths (its CSS, scripts, images).
+  `/raw/<key>/<path>`: an HTML page, an image or a PDF of kiri's working
+  tree as it is on the disk, by itself in a tab of the browser (the
+  editor's `preview`), with the files it loads by relative paths (its CSS,
+  scripts, images).
 
   The page's scripts run, so they must not reach the person's key: the
   URL carries a key of its own (`url/3`), encrypted (the page could read
@@ -15,6 +16,10 @@ defmodule KiriHubWeb.RawController do
   browser keeps for them. It may still load from other sites and send to
   them, as the page would in any browser; `Referrer-Policy: no-referrer`
   keeps its key out of those requests.
+
+  A PDF is not sandboxed: the browser's PDF viewer does not run in a
+  sandboxed document (Chrome shows nothing). The viewer runs none of the
+  file's scripts but a few of its own (Chrome's: form fields).
   """
 
   import Plug.Conn
@@ -56,7 +61,7 @@ defmodule KiriHubWeb.RawController do
          {:ok, file} <- index(file) do
       conn
       |> put_resp_header("content-type", type(file))
-      |> put_resp_header("content-security-policy", "sandbox allow-scripts allow-popups allow-forms allow-modals")
+      |> sandbox(type(file))
       |> put_resp_header("referrer-policy", "no-referrer")
       |> put_resp_header("x-content-type-options", "nosniff")
       |> put_resp_header("cache-control", "no-store")
@@ -68,6 +73,11 @@ defmodule KiriHubWeb.RawController do
         |> send_resp(status, text <> "\n")
     end
   end
+
+  defp sandbox(conn, "application/pdf"), do: conn
+
+  defp sandbox(conn, _),
+    do: put_resp_header(conn, "content-security-policy", "sandbox allow-scripts allow-popups allow-forms allow-modals")
 
   defp root_of(key) do
     case Phoenix.Token.decrypt(KiriHubWeb.Endpoint, @salt, key, max_age: @age) do

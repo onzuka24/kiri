@@ -148,6 +148,7 @@ li.open a { color: #e5c07b; }
 li.worktree a { color: #c678dd; }
 li.ignored a { color: #7f848e; }
 button.ignored { margin-left: 6px; }
+.still { padding: 12px; }
 a.preview { margin: 0 6px; padding: 0 6px; border: 1px solid #2c313a; border-radius: 3px; text-decoration: none; }
 .dock { flex: none; padding: 3px 12px; background: #1d2128; border-top: 1px solid #2c313a; min-height: 1.6em; }
 /* The projects of the hub of every kiri (#195), on /all. */

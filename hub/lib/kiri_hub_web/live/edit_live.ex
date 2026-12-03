@@ -87,6 +87,8 @@ defmodule KiriHubWeb.EditLive do
         ign_read: [],
         dir: "",
         preview: nil,
+        # An image or a PDF: its preview, no editor.
+        still: false,
         filter: "",
         shown: [],
         more: 0,
@@ -167,22 +169,33 @@ defmodule KiriHubWeb.EditLive do
   end
 
   # One file: its doc, and the person's connection when they may write.
+  # An image or a PDF is not text to edit: only its preview.
   defp edit(socket, path) do
-    %{sock: sock, cwd: cwd} = socket.assigns
+    cwd = socket.assigns.cwd
     abs = Path.expand(path, cwd)
 
-    if inside?(abs, cwd) do
-      Phoenix.PubSub.subscribe(KiriHub.PubSub, Doc.topic(sock, abs))
-      me = if may_write?(socket), do: name(socket)
-      resident = if me, do: resident(sock, me)
+    cond do
+      not inside?(abs, cwd) ->
+        assign(socket, state: :outside)
 
-      socket
-      |> assign(abs: abs, writable: resident != nil, resident: resident, me: resident && me)
-      |> assign(preview: preview(socket, path, abs))
-      |> here()
-    else
-      assign(socket, state: :outside)
+      kind(path) in [:image, :pdf] ->
+        assign(socket, still: true, preview: preview(socket, path, abs))
+
+      true ->
+        text(socket, path, abs)
     end
+  end
+
+  defp text(socket, path, abs) do
+    sock = socket.assigns.sock
+    Phoenix.PubSub.subscribe(KiriHub.PubSub, Doc.topic(sock, abs))
+    me = if may_write?(socket), do: name(socket)
+    resident = if me, do: resident(sock, me)
+
+    socket
+    |> assign(abs: abs, writable: resident != nil, resident: resident, me: resident && me)
+    |> assign(preview: preview(socket, path, abs))
+    |> here()
   end
 
   defp inside?(abs, cwd), do: abs == cwd or String.starts_with?(abs, String.trim_trailing(cwd, "/") <> "/")
@@ -219,13 +232,28 @@ defmodule KiriHubWeb.EditLive do
   end
 
   # Where the file is seen as it shows, in a new tab: a document in the
-  # documents' page (the buffer's text), an HTML page by itself (the disk's).
+  # documents' page (the buffer's text), an HTML page, an image or a PDF by
+  # itself (the disk's).
   defp preview(socket, path, abs) do
     %{token: t, pick: pick, cwd: cwd} = socket.assigns
 
+    case kind(path) do
+      :doc -> Pick.url("/doc", t, pick, path: path)
+      nil -> nil
+      _ -> KiriHubWeb.RawController.url(t, cwd, abs)
+    end
+  end
+
+  @images ~w(.png .jpg .jpeg .gif .webp .svg .avif .bmp .ico)
+
+  defp kind(path) do
+    ext = String.downcase(Path.extname(path))
+
     cond do
-      KiriHub.Docs.doc?(path) -> Pick.url("/doc", t, pick, path: path)
-      String.downcase(Path.extname(path)) in ~w(.html .htm) -> KiriHubWeb.RawController.url(t, cwd, abs)
+      KiriHub.Docs.doc?(path) -> :doc
+      ext in ~w(.html .htm) -> :html
+      ext in @images -> :image
+      ext == ".pdf" -> :pdf
       true -> nil
     end
   end
@@ -431,7 +459,7 @@ defmodule KiriHubWeb.EditLive do
           preview
         </a>
         <span :if={@modified} class="waiting">modified</span>
-        <span :if={@state == :live and @path != nil and not @writable} class="idle">read only</span>
+        <span :if={@state == :live and @path != nil and not @writable and not @still} class="idle">read only</span>
         <span :if={@fog} class="on">deep fog</span>
         <span :if={@here != []}>
           here: <span :for={a <- @here}>{a.name}<span :if={a.state} class="idle"> {a.state}</span> </span>
@@ -450,6 +478,7 @@ defmodule KiriHubWeb.EditLive do
         data-events={":" <> @embed}
       >
       </div>
+      <.still :if={@still} path={@path} preview={@preview} />
       <div :if={@state == :live and @path == nil} class="efiles">
         <form id={@dom <> "filter"} phx-change="filter" phx-submit="filter">
           <input name="q" value={@filter} placeholder="a file to edit" autocomplete="off" phx-debounce="100" />
@@ -477,7 +506,7 @@ defmodule KiriHubWeb.EditLive do
       <span :if={@path}>
         · <b id="editpath">{@path}</b>
         <span :if={@modified} id="modified" class="waiting">modified</span>
-        <span :if={@state == :live and not @writable} class="idle">read only</span>
+        <span :if={@state == :live and not @writable and not @still} class="idle">read only</span>
         <a
           :if={@preview}
           id="preview"
@@ -519,6 +548,7 @@ defmodule KiriHubWeb.EditLive do
       <div id="status">{status(@state)}</div>
     </header>
     <div :if={@abs} id="editor" phx-hook="Editor" phx-update="ignore" data-path={@path} data-line={@line}></div>
+    <.still :if={@still} path={@path} preview={@preview} />
     <div :if={@state == :live and @path == nil} id="files">
       <form id="filter" phx-change="filter" phx-submit="filter">
         <input name="q" value={@filter} placeholder="filter" autocomplete="off" phx-debounce="100" />
@@ -534,6 +564,19 @@ defmodule KiriHubWeb.EditLive do
         </li>
         <li :if={@more > 0} id="more" class="idle">{more(@more)}</li>
       </ul>
+    </div>
+    """
+  end
+
+  attr :path, :string, required: true
+  attr :preview, :string, required: true
+
+  # An image or a PDF: not edited here, seen in a new tab.
+  defp still(assigns) do
+    ~H"""
+    <div class="still">
+      <a href={@preview} target="_blank" rel="noopener" class="preview">open {Path.basename(@path)} in a new tab</a>
+      <span class="idle">an image or a PDF is seen there, not edited here</span>
     </div>
     """
   end

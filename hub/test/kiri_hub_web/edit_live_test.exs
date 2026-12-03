@@ -164,6 +164,37 @@ defmodule KiriHubWeb.EditLiveTest do
     assert (build_conn() |> Map.put(:host, "127.0.0.1") |> get("/raw/made-up/site/index.html")).status == 403
   end
 
+  test "preview: an image or a PDF, by itself, and no editor for it", c do
+    png = <<0x89, "PNG\r\n", 0x1A, "\n", 0::64>>
+    File.write!(Path.join(c.dir, "pic.png"), png)
+    File.write!(Path.join(c.dir, "fig.svg"), ~s(<svg xmlns="http://www.w3.org/2000/svg"/>))
+    File.write!(Path.join(c.dir, "doc.pdf"), "%PDF-1.4\n%%EOF\n")
+
+    for {file, type, sandboxed} <- [
+          {"pic.png", "image/png", true},
+          {"fig.svg", "image/svg+xml", true},
+          {"doc.pdf", "application/pdf", false}
+        ] do
+      {view, _} = open(path: file)
+      html = render(view)
+      refute html =~ ~s(id="editor")
+      refute html =~ "read only"
+      assert html =~ "open #{file} in a new tab"
+      [_, url] = Regex.run(~r/id="preview"[^>]*href="([^"]+)"/, html)
+      assert url =~ ~r"^/raw/[^/?]+/#{Regex.escape(file)}$"
+
+      conn = build_conn() |> Map.put(:host, "127.0.0.1") |> get(url)
+      assert conn.status == 200 and get_resp_header(conn, "content-type") == [type]
+      csp = conn |> get_resp_header("content-security-policy") |> Enum.join()
+      assert String.contains?(csp, "sandbox") == sandboxed
+      assert get_resp_header(conn, "referrer-policy") == ["no-referrer"]
+    end
+
+    # Not opened in kiri either (a PDF would be a buffer of bytes).
+    {:ok, st} = Raw.call(c.alice, "state")
+    refute Enum.any?(st["buffers"], &(&1["path"] =~ ~r/\.(png|svg|pdf)$/))
+  end
+
   test "preview of a key taken back opens no more", c do
     on_exit(fn -> KiriHub.Invites.revoke("bob") end)
     {:ok, key} = KiriHub.Invites.create("bob", false)
