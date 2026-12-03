@@ -145,6 +145,8 @@ button.switch:disabled { cursor: default; opacity: .5; }
 .crumbs { margin-top: 6px; color: #6b7280; }
 li.dir a { color: #61afef; }
 li.open a { color: #e5c07b; }
+li.worktree a { color: #c678dd; }
+a.preview { margin: 0 6px; padding: 0 6px; border: 1px solid #2c313a; border-radius: 3px; text-decoration: none; }
 .dock { flex: none; padding: 3px 12px; background: #1d2128; border-top: 1px solid #2c313a; min-height: 1.6em; }
 /* The projects of the hub of every kiri (#195), on /all. */
 #projects { padding: 8px 12px; border-bottom: 1px solid #2c313a; }

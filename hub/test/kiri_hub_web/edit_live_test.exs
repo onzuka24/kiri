@@ -2,6 +2,7 @@ defmodule KiriHubWeb.EditLiveTest do
   use KiriHub.KiriCase, async: false
 
   import Phoenix.ConnTest
+  import Plug.Conn, only: [get_resp_header: 2]
   import Phoenix.LiveViewTest
 
   alias KiriHub.Kiri.Watcher
@@ -73,6 +74,77 @@ defmodule KiriHubWeb.EditLiveTest do
     # Typed: every file whose path has it.
     assert render_change(view, "filter", %{"q" => "sub"}) =~ "sub/b.txt"
     refute render_change(view, "filter", %{"q" => "sub"}) =~ ~r/path=a\.txt/
+  end
+
+  defp git(dir, args), do: System.cmd("git", ["-c", "user.name=t", "-c", "user.email=t@t" | args], cd: dir)
+
+  test "files not added yet, and the git worktrees under kiri's directory, listed by their own git", c do
+    File.write!(Path.join(c.dir, "new.txt"), "n\n")
+    git(c.dir, ["commit", "-qm", "first"])
+    {_, 0} = git(c.dir, ["worktree", "add", "-q", "-b", "w1", ".claude/worktrees/w1"])
+    wt = Path.join(c.dir, ".claude/worktrees/w1")
+    File.write!(Path.join(wt, "made.md"), "# made\n")
+
+    {view, _} = open([])
+    html = render(view)
+    assert html =~ "path=new.txt"
+    # The worktree, by its branch (its own files not in kiri's list yet).
+    assert html =~
+             ~r/class="worktree"[^>]*>\s*<a[^>]*phx-value-dir="\.claude\/worktrees\/w1"[^>]*>\.claude\/worktrees\/w1 \(w1\)/
+
+    refute html =~ "made.md"
+
+    html = view |> element("li.worktree a") |> render_click()
+    assert html =~ "path=.claude%2Fworktrees%2Fw1%2Fmade.md"
+    assert html =~ "path=.claude%2Fworktrees%2Fw1%2Fa.txt"
+    assert html =~ ~s(phx-value-dir=".claude/worktrees/w1/sub")
+    # And by the way of its folders too.
+    html = render_click(view, "dir", %{"dir" => ".claude/worktrees"})
+    assert html =~ ~s(phx-value-dir=".claude/worktrees/w1")
+  end
+
+  test "preview: a document in the documents' page, an HTML page by itself in its own sandbox", c do
+    File.write!(Path.join(c.dir, "notes.md"), "# notes\n")
+    {_, html} = open(path: "notes.md")
+    assert html =~ ~r/id="preview"[^>]*href="\/doc\?[^"]*path=notes\.md"/
+    {_, html} = open(path: "a.txt")
+    refute html =~ ~s(id="preview")
+
+    site = Path.join(c.dir, "site")
+    File.mkdir_p!(Path.join(site, "css"))
+    File.write!(Path.join(site, "index.html"), ~s(<link rel="stylesheet" href="css/s.css"><script>1</script>))
+    File.write!(Path.join(site, "css/s.css"), "body { color: red }")
+    {view, _} = open(path: "site/index.html")
+    [_, url] = Regex.run(~r/id="preview"[^>]*href="([^"]+)"/, render(view))
+    url = String.replace(url, "&amp;", "&")
+    assert url =~ ~r"^/raw/[^/?]+/site/index\.html$"
+    refute url =~ KiriHub.token()
+
+    conn = build_conn() |> Map.put(:host, "127.0.0.1") |> get(url)
+    assert conn.status == 200 and conn.resp_body =~ "<script>1</script>"
+    assert get_resp_header(conn, "content-type") == ["text/html; charset=utf-8"]
+    [csp] = get_resp_header(conn, "content-security-policy")
+    assert csp =~ "sandbox allow-scripts" and not (csp =~ "allow-same-origin")
+    assert get_resp_header(conn, "referrer-policy") == ["no-referrer"]
+
+    # Its CSS by the relative path; nothing above the directory; a key made up.
+    base = String.replace_suffix(url, "site/index.html", "")
+    css = build_conn() |> Map.put(:host, "127.0.0.1") |> get(base <> "site/css/s.css")
+    assert css.status == 200 and css.resp_body =~ "color: red"
+    assert (build_conn() |> Map.put(:host, "127.0.0.1") |> get(base <> "..%2F..%2Fetc%2Fhosts")).status in [403, 404]
+    assert (build_conn() |> Map.put(:host, "127.0.0.1") |> get(base <> "site/../../x")).status in [403, 404]
+    assert (build_conn() |> Map.put(:host, "127.0.0.1") |> get("/raw/made-up/site/index.html")).status == 403
+  end
+
+  test "preview of a key taken back opens no more", c do
+    on_exit(fn -> KiriHub.Invites.revoke("bob") end)
+    {:ok, key} = KiriHub.Invites.create("bob", false)
+    File.write!(Path.join(c.dir, "p.html"), "<p>hi</p>")
+    {view, _} = open([path: "p.html"], nil, key)
+    [_, url] = Regex.run(~r/id="preview"[^>]*href="([^"]+)"/, render(view))
+    assert (build_conn() |> Map.put(:host, "127.0.0.1") |> get(url)).status == 200
+    KiriHub.Invites.revoke("bob")
+    assert (build_conn() |> Map.put(:host, "127.0.0.1") |> get(url)).status == 403
   end
 
   # A project of more files than the list shows: the rest is said, and the
