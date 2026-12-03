@@ -319,6 +319,18 @@ and the commit starts a new branch. On a kiri of your own (`--embed`), in a
 repository with no remote, or with the bridge's `--commit-head`, it goes on
 the `HEAD` of the branch checked out, with no push and no pull request.
 
+A repository can have its own rules for this in `.kiri/git.json` at its top
+(#201): `branch` (the name of the branch made on the default branch, with
+`{date}` `{time}` `{day}` `{agent}` filled in), `fog_branch` (the same for
+the deep fog's `kiri_fog_pr.py start`), `push` (`false`: commit on the
+checkout only, on a new `branch` when one is given, with no push and no pull
+request) and `pr` (`draft`, and `title`). What it does not give is as above.
+The description starts from the repository's
+`.github/pull_request_template.md` when it has one. A file not as it should
+be stops the commit and says what is wrong.
+
+    {"branch": "feature/{date}-{agent}", "push": true, "pr": {"draft": false, "title": "{agent}: {day}"}}
+
 ### `kiri_fog`
 
 The deep fog, for whoever runs the agents: `enter`, `status`, `clear`; for

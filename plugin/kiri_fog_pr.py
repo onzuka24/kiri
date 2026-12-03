@@ -54,6 +54,23 @@ what is committed no longer shows as a change in the working tree.
 The fog's commit is made with a temporary index from its diff, so what was
 in the working tree before the fog does not go in: it stays a change.
 
+A repository may have its own rules for this (#201), in `.kiri/git.json`
+at its top (committed, for everyone), read from the disk each time:
+
+    {"branch": "feature/{date}-{agent}", "fog_branch": "fog/{date}",
+     "push": true, "pr": {"draft": true, "title": "kiri: {day}"}}
+
+`branch` and `fog_branch` name the branch made on the default branch (by
+kiri_commit and by `start`), with `{date}` (20261203), `{time}` (100103),
+`{day}` (2026-12-03) and `{agent}` (the bridge's name; `fog` for `start`)
+filled in. `push: false`: kiri_commit commits on the checkout (on the
+default branch, on a new `branch` when one is given) and pushes nothing,
+and `start` opens no pull request. `pr.draft` and `pr.title`: whether the
+pull request opens as a draft, and kiri_commit's title for it. Whatever
+is not given is as above, kiri's own. The description starts from the
+repository's pull request template (`.github/pull_request_template.md`)
+when it has one.
+
 The draft is a file outside the working tree (`<git dir>/kiri/pr/`), which
 the members edit through kiri like any other file: an edit is refused when
 the text it replaces has changed, so nobody's part is lost, and the file
@@ -64,20 +81,22 @@ PATH and logged in.
 
 import argparse, fcntl, json, os, re, subprocess, sys, tempfile, time
 
-TEMPLATE = """<!-- kiri (#123, #145): the draft pull request of this branch. Each agent's kiri_commit adds its part under "Parts".
+NOTE = """<!-- kiri (#123, #145): the draft pull request of this branch. Each agent's kiri_commit adds its part under "Parts".
 In a deep fog, everyone who changes something, whatever their task, writes their own part there through kiri (kiri_replace
 with save: true: replace the "parts end" line with your part followed by that line, with `Closes #N` for an issue it
 settles) and keeps the others' parts. The person writes the summary and the title before it is ready.
-`kiri_fog_pr.py note` puts this file on the pull request. -->
+`kiri_fog_pr.py note` puts this file on the pull request. -->"""
+END = "<!-- parts end: add yours above this line -->"
+TEMPLATE = f"{NOTE}\n\n## Summary\n\n(to write before it is ready)\n\n## Parts\n\n{END}\n"
 
-## Summary
-
-(to write before it is ready)
-
-## Parts
-
-<!-- parts end: add yours above this line -->
-"""
+# The repository's own rules (#201): `.kiri/git.json`, over these.
+CONFIG = ".kiri/git.json"
+DEFAULTS = {"branch": "kiri/{date}-{time}", "fog_branch": "fog/{date}-{time}", "push": True,
+            "pr": {"draft": True, "title": "kiri: {day}"}}
+FILLED = ("date", "time", "day", "agent")
+# Where GitHub looks for a pull request template.
+PR_TEMPLATES = (".github/pull_request_template.md", ".github/PULL_REQUEST_TEMPLATE.md", "pull_request_template.md",
+                "PULL_REQUEST_TEMPLATE.md", "docs/pull_request_template.md", "docs/PULL_REQUEST_TEMPLATE.md")
 
 BUSY = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG")
 
@@ -153,6 +172,81 @@ def remote_of(repo, branch):
 def default_branch(repo, remote="origin"):
     p = repo.g("symbolic-ref", "--short", f"refs/remotes/{remote}/HEAD", check=False)
     return p.stdout.strip().split("/", 1)[1] if p.returncode == 0 and "/" in p.stdout else "main"
+
+
+def settings(repo):
+    """The repository's rules for branches and pull requests (#201):
+    `.kiri/git.json` at its top, on the disk, over DEFAULTS, with `given`
+    (the keys it gives). Fail when it is not as it should be: what is
+    wrong, and nothing is done."""
+    path = os.path.join(repo.top, CONFIG)
+    try:
+        with open(path) as f:
+            got = json.load(f)
+    except FileNotFoundError:
+        got = {}
+    except (OSError, ValueError) as e:
+        raise Fail(f"{CONFIG} cannot be read: {e}")
+    wrong = []
+    if not isinstance(got, dict):
+        raise Fail(f"{CONFIG} is not a JSON object")
+    kinds = {"branch": str, "fog_branch": str, "push": bool, "pr": dict}
+    for k, v in got.items():
+        if k not in kinds:
+            wrong.append(f"{k}: not a setting (there are {', '.join(kinds)})")
+        elif not isinstance(v, kinds[k]):
+            wrong.append(f"{k}: should be a {kinds[k].__name__}")
+    pr = got.get("pr") if isinstance(got.get("pr"), dict) else {}
+    for k, v in pr.items():
+        if k not in ("draft", "title"):
+            wrong.append(f"pr.{k}: not a setting (there are draft, title)")
+        elif not isinstance(v, bool if k == "draft" else str):
+            wrong.append(f"pr.{k}: should be a {'bool' if k == 'draft' else 'str'}")
+    for k, v in [("branch", got.get("branch")), ("fog_branch", got.get("fog_branch")), ("pr.title", pr.get("title"))]:
+        if isinstance(v, str):
+            unknown = set(re.findall(r"\{(\w*)\}", v)) - set(FILLED)
+            if unknown or not v.strip():
+                wrong.append(f"{k}: " + (f"{{{', '.join(sorted(unknown))}}} is not filled in (there are {{{'}, {'.join(FILLED)}}})"
+                                         if unknown else "empty"))
+    if wrong:
+        raise Fail(f"{CONFIG} is not right: " + "; ".join(wrong))
+    out = {**DEFAULTS, **{k: v for k, v in got.items() if k != "pr"}, "pr": {**DEFAULTS["pr"], **pr}}
+    out["given"] = set(got)
+    return out
+
+
+def settings_at(cwd):
+    """`settings` of the repository at `cwd`, or None (for the bridge's
+    hints: it never fails)."""
+    try:
+        return settings(Repo(cwd))
+    except (Fail, OSError):
+        return None
+
+
+def fill(pattern, agent=""):
+    """`pattern` with its `{date}` `{time}` `{day}` and `{agent}` filled in
+    (the agent's name as a branch may have it)."""
+    now = time.localtime()
+    agent = re.sub(r"[^A-Za-z0-9._-]+", "-", agent or "").strip("-.") or "agent"
+    values = {"date": time.strftime("%Y%m%d", now), "time": time.strftime("%H%M%S", now),
+              "day": time.strftime("%Y-%m-%d", now), "agent": agent}
+    return re.sub(r"\{(\w+)\}", lambda m: values.get(m.group(1), m.group(0)), pattern)
+
+
+def template(repo):
+    """The first text of a branch's description: the repository's pull
+    request template (#201) under kiri's note, then the parts; else kiri's
+    own."""
+    for rel in PR_TEMPLATES:
+        try:
+            with open(os.path.join(repo.top, rel)) as f:
+                own = f.read().strip()
+        except OSError:
+            continue
+        if own:
+            return f"{NOTE}\n\n{own}\n\n## Parts\n\n{END}\n"
+    return TEMPLATE
 
 
 def pr_of(repo, branch):
@@ -357,22 +451,28 @@ def sync_log(repo, said):
         f.writelines(lines)
 
 
-def branch_for(repo, prefix, name=None):
+def branch_for(repo, pattern, name=None, agent="", remote_too=True):
     """The branch to commit on (#145): the checkout's, after `sync`. On the
-    remote's default branch, a new one (`name`, or `<prefix><date>`) is
-    made there and checked out (the same commit: no file changes).
-    (branch, base, remote, what sync did or None)."""
-    said = sync_first(repo)
+    remote's default branch, a new one (`name`, or `pattern` filled in,
+    #201) is made there and checked out (the same commit: no file
+    changes). `remote_too` false: no `sync`, and the name is only checked
+    against the branches here (nothing is pushed). (branch, base, remote,
+    what sync did or None)."""
+    said = sync_first(repo) if remote_too else None
     branch = branch_of(repo)
     if not branch:
         raise Fail("HEAD is detached: check out a branch first")
     remote = remote_of(repo, branch)
     base = default_branch(repo, remote)
     if branch == base:
-        new = name or time.strftime(f"{prefix}%Y%m%d-%H%M%S")
+        if "{" not in pattern:   # a prefix, as before #201 (a bridge started before it)
+            pattern += "{date}-{time}"
+        new = name or fill(pattern, agent)
+        if repo.g("check-ref-format", "--branch", new, check=False).returncode:
+            raise Fail(f"{new} is not a branch name git takes (the branch of {CONFIG}?)")
         made, n = new, 1
         while (repo.g("show-ref", "-q", "--verify", f"refs/heads/{made}", check=False).returncode == 0
-               or repo.g("ls-remote", "--exit-code", "--heads", remote, f"refs/heads/{made}", check=False).returncode == 0):
+               or remote_too and repo.g("ls-remote", "--exit-code", "--heads", remote, f"refs/heads/{made}", check=False).returncode == 0):
             if name:
                 raise Fail(f"there is a branch {name} already")
             n += 1
@@ -387,7 +487,11 @@ def branch_for(repo, prefix, name=None):
 def start(repo, a):
     if (pr := repo.current()):
         raise Fail(f"this repository has a fog pull request already (`drop` forgets it):\n{describe(pr)}")
-    branch, base, remote, said = branch_for(repo, "fog/", a.branch)
+    rules = settings(repo)
+    if not rules["push"]:
+        raise Fail(f"this repository opens no pull requests ({CONFIG} says push: false): when the fog clears, commit its "
+                   "diff with git (the files in it only)")
+    branch, base, remote, said = branch_for(repo, rules["fog_branch"], a.branch, "fog")
     if said:
         print(f"sync: {said}")
     base = a.base or base
@@ -396,7 +500,7 @@ def start(repo, a):
     os.makedirs(repo.dir, exist_ok=True)
     if not os.path.exists(draft):
         with open(draft, "w") as f:
-            f.write(TEMPLATE)
+            f.write(template(repo))
     url, state = pr_of(repo, branch)
     if state and state != "OPEN":
         raise Fail(f"the pull request of {branch}, {url}, is {state.lower()}: switch to {base} for a new branch")
@@ -415,8 +519,8 @@ def start(repo, a):
                 repo.g("update-ref", "HEAD", head, empty, check=False)
             raise Fail(f"could not push {branch}: {(p.stderr or p.stdout).strip()}")
         track(repo, remote, branch)
-        p = run(["gh", "pr", "create", "--draft", "--base", base, "--head", branch, "--title", title, "--body-file", draft],
-                repo.top, check=False)
+        p = run(["gh", "pr", "create", *(["--draft"] if rules["pr"]["draft"] else []), "--base", base, "--head", branch,
+                 "--title", title, "--body-file", draft], repo.top, check=False)
         if p.returncode != 0:
             if empty:
                 repo.g("push", "-q", remote, f":refs/heads/{branch}", check=False)
@@ -569,7 +673,8 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("start", help="the checkout's branch and its draft pull request")
     s.add_argument("--title", help="default: deep fog <date>; the fog's pull request gets its title at finish")
-    s.add_argument("--branch", help="the new branch, when on the default branch (default: fog/<date>-<time>)")
+    s.add_argument("--branch", help="the new branch, when on the default branch (default: fog/<date>-<time>, or fog_branch "
+                   "of .kiri/git.json)")
     s.add_argument("--base", help="the branch to merge into (default: the remote's default branch)")
     sub.add_parser("show", help="the fog's pull request and draft file")
     sub.add_parser("note", help="put the draft on the pull request")

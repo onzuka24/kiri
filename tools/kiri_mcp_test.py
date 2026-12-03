@@ -552,6 +552,43 @@ text, err = p.tool("kiri_commit", message="P: twenty-three")
 branch2 = git("branch", "--show-current").strip()
 check("once it is merged, a new branch and pull request", (err, "pull/10" in text, branch2 != branch, git("ls-remote", remote3, f"refs/heads/{branch2}") != ""), (False, True, True, True))
 check("from main as merged, and the merged branch is gone here", (git("rev-parse", "HEAD^").strip(), git("rev-parse", "main").strip(), git("branch", "--list", branch), "was merged; on main" in text), (tip2, tip2, "", True))
+# The repository's own rules (#201): .kiri/git.json and its pull request
+# template.
+def merged(b):
+    prs = json.load(open(os.path.join(work, "gh3.log.prs")))
+    prs[b][1] = "MERGED"
+    json.dump(prs, open(os.path.join(work, "gh3.log.prs"), "w"))
+    subprocess.run(["git", "-C", remote3, "update-ref", "refs/heads/main", git("ls-remote", remote3, f"refs/heads/{b}").split()[0]])
+merged(branch2)
+os.makedirs(".kiri", exist_ok=True); os.makedirs(".github", exist_ok=True)
+json.dump({"branch": "feature/{agent}-{date}", "pr": {"draft": False, "title": "{agent}: {day}"}}, open(".kiri/git.json", "w"))
+open(".github/pull_request_template.md", "w").write("## What\n\n## Checks\n")
+p.tool("kiri_insert", path="n2.txt", line=1, text="two")
+text, err = p.tool("kiri_commit", message="P: n2")
+branch3 = git("branch", "--show-current").strip()
+create = [c for c in gh3() if c["args"][:2] == ["pr", "create"]][-1]["args"]
+body = [c for c in gh3() if c["args"][:2] == ["pr", "create"]][-1]["body"]
+check("the repository's branch name, title and template, not a draft",
+      (err, branch3.startswith(f"feature/p-{time.strftime('%Y%m%d')}"), "--draft" in create, create[create.index("--title") + 1],
+       "## What\n\n## Checks\n\n## Parts\n\n### p: P: n2" in body, "Opened the shared pull request" in text),
+      (False, True, False, f"p: {time.strftime('%Y-%m-%d')}", True, True))
+merged(branch3)
+git("fetch", "-q", "origin"); git("switch", "-q", "main"); git("merge", "-q", "--ff-only", "origin/main")
+json.dump({"push": False, "branch": "local/{agent}"}, open(".kiri/git.json", "w"))
+creates = len([c for c in gh3() if c["args"][:2] == ["pr", "create"]])
+p.tool("kiri_insert", path="n3.txt", line=1, text="three")
+text, err = p.tool("kiri_commit", message="P: n3")
+check("push false: on a new branch here, nothing pushed and no pull request",
+      (err, git("branch", "--show-current").strip(), git("show", "HEAD:n3.txt"), git("ls-remote", remote3, "refs/heads/local/p"),
+       len([c for c in gh3() if c["args"][:2] == ["pr", "create"]]), "pushed" in text),
+      (False, "local/p", "three\n", "", creates, False))
+json.dump({"brnch": "x", "push": "no"}, open(".kiri/git.json", "w"))
+head = git("rev-parse", "HEAD")
+p.tool("kiri_insert", path="n4.txt", line=1, text="four")
+text, err = p.tool("kiri_commit", message="P: n4")
+check("a wrong .kiri/git.json: nothing committed, and what is wrong",
+      (err, "brnch: not a setting" in text, "push: should be a bool" in text, git("rev-parse", "HEAD")), (True, True, True, head))
+shutil.rmtree(".kiri"); shutil.rmtree(".github")
 p.close(); q.close()
 os.write(fd, b":qa!\r")
 for _ in range(50):

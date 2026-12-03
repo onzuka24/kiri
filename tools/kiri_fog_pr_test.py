@@ -306,6 +306,34 @@ check("start says nothing of an up-to-date branch", (r.returncode, r.stdout.star
 fog_pr("drop")
 sh("git", "switch", "-q", "main")
 
+# ---- the repository's own rules (#201): .kiri/git.json, its PR template ------
+os.makedirs(".kiri", exist_ok=True)
+os.makedirs(".github", exist_ok=True)
+json.dump({"fog_branch": "team/{agent}-{day}", "pr": {"draft": False}}, open(".kiri/git.json", "w"))
+open(".github/pull_request_template.md", "w").write("## Why\n")
+r = fog_pr("start")
+made = sh("git", "branch", "--show-current").stdout.strip()
+create = [c["args"] for c in gh_calls() if c["args"][:2] == ["pr", "create"]][-1]
+draft = json.load(open(os.path.join(".git", "kiri", "pr", "current.json")))["draft"]
+check("start: the repository's branch name, no draft, its template", (r.returncode, made, "--draft" in create, open(draft).read().count("## Why\n\n## Parts\n\n<!-- parts end")),
+      (0, f"team/fog-{time.strftime('%Y-%m-%d')}", False, 1))
+fog_pr("drop")
+sh("git", "switch", "-q", "main")
+json.dump({"push": False}, open(".kiri/git.json", "w"))
+r = fog_pr("start")
+check("push false: start opens no pull request", (r.returncode, "opens no pull requests" in r.stderr, sh("git", "branch", "--show-current").stdout.strip()), (1, True, "main"))
+c = Client("--embed", KIRI)
+c.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})
+text = c.tool("kiri_fog", action="enter")[0]
+check("push false: the bridge says to commit the fog's diff with git", ("opens no pull requests" in text, "kiri_fog_pr.py start`" in text), (True, False))
+c.tool("kiri_fog", action="clear")
+c.close()
+json.dump({"fog_branch": "bad {nope}"}, open(".kiri/git.json", "w"))
+r = fog_pr("start")
+check("a wrong .kiri/git.json: start says what is wrong", (r.returncode, "{nope} is not filled in" in r.stderr), (1, True))
+shutil.rmtree(".kiri")
+shutil.rmtree(".github")
+
 # ---- the SessionStart hook runs sync, where kiri keeps its files ------------
 HOOK = os.path.join(ROOT, "plugin", "kiri_hook.py")
 open(os.path.join(theirs, "a.py"), "w").write("a = 4\n")
