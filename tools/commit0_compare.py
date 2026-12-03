@@ -42,7 +42,7 @@ and that the parts cover every stubbed file. Recorded per run: wall time and
 cost of each phase, the score after the work and at the end, the merge
 conflicts, the edits kiri refused (409), whether the tests were changed.
 """
-import argparse, ast, json, os, shutil, stat, subprocess, sys, tempfile, time, urllib.request
+import argparse, ast, json, os, shutil, stat, statistics, subprocess, sys, tempfile, time, urllib.request
 import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -369,13 +369,17 @@ HOW = {"one": "by one person", "worktree": "in three parts by three people, and 
 
 # ---- running ------------------------------------------------------------
 
-def merge(opts, d, lib, repo):
+def merge(opts, d, lib, repo, clock):
     merges, figures, t, before = [], {}, time.time(), []
     for part in lib.parts:
         r = subprocess.run(["git", "merge", "--no-edit", "-q", BRANCH + part], cwd=repo, capture_output=True, text=True)
         files = pc.git(repo, "diff", "--name-only", "--diff-filter=U").split()
         m = {"branch": part, "clean": r.returncode == 0, "files": files, "hunks": pc.markers(repo, files)}
-        if r.returncode:
+        if r.returncode and not clock.go():
+            # No time left to resolve it: the branch stays out.
+            pc.git(repo, "merge", "--abort", check=False)
+            m["aborted"], m["no_time"] = files, True
+        elif r.returncode:
             tag = f"merge-{part}"
             figures[tag] = pc.agents(opts, d, [(tag, merge_prompt(lib, part, files, before), repo, "standard", None, [TESTS, *pc.GIT])])["agents"][tag]
             if os.path.exists(os.path.join(repo, ".git", "MERGE_HEAD")):
@@ -411,10 +415,28 @@ def put_tests_back(lib, repo, base):
     pc.git(repo, "clean", "-q", "-f", "-d", "--", lib.tests)
     return changed
 
-def run_arm(opts, lib, arm, d):
+class Clock:
+    """The time an arm has, with `--deadline-frac`: the work, the merge and
+    the integration all come out of it. Without, each agent has `--timeout`."""
+    def __init__(self, limit, normal):
+        self.limit, self.normal, self.start = limit, normal, time.time()
+
+    def left(self):
+        return None if self.limit is None else self.limit - (time.time() - self.start)
+
+    def go(self):
+        """Give the next phase's agents the time left (they are stopped when
+        it runs out); False when there is none worth starting."""
+        left = self.left()
+        ac.AGENT_TIMEOUT = self.normal if left is None else max(left, 0)
+        return left is None or left > 10
+
+def run_arm(opts, lib, arm, d, limit=None):
     repo = os.path.join(d, "repo")
     base = lib.repo(repo)
     phases, merges, refused = {}, None, None
+    clock = Clock(limit, opts.timeout)
+    clock.go()
     t = time.time()
     if arm == "one":
         phases["work"] = pc.agents(opts, d, [("all", work_prompt(lib, None, "one"), repo, "standard", None, [TESTS])])
@@ -428,7 +450,7 @@ def run_arm(opts, lib, arm, d):
         phases["work"] = pc.agents(opts, d, [(p, work_prompt(lib, p, "worktree"), trees[p], "standard", None, [TESTS]) for p in lib.parts])
         for p, w in trees.items():
             pc.commit_all(w, f"Implement {p}")
-        merges, phases["merge"] = merge(opts, d, lib, repo)
+        merges, phases["merge"] = merge(opts, d, lib, repo, clock)
     else:
         sock = os.path.join(tempfile.mkdtemp(prefix="kiri-c0-"), "k.sock")
         session = ac.Session(opts.kiri, repo, lib.files()[0], sock)
@@ -447,13 +469,14 @@ def run_arm(opts, lib, arm, d):
     pc.commit_all(repo, "The work")
     after_work = lib.score(repo)
     final = after_work
-    if after_work < 1:
+    if after_work < 1 and clock.go():
         phases["integrate"] = pc.agents(opts, d, [("integrate", integrate_prompt(lib, HOW[arm]), repo, "standard", None, [TESTS])])
         tests_changed = put_tests_back(lib, repo, base) or tests_changed
         pc.commit_all(repo, "Integrate")
         final = lib.score(repo)
     return {
-        "repo": lib.name, "arm": arm, "split": None if arm == "one" else lib.split, "model": opts.model, "wall_s": round(time.time() - t, 1),
+        "repo": lib.name, "arm": arm, "split": None if arm == "one" else lib.split, "model": opts.model, "limit_s": limit,
+        "wall_s": round(time.time() - t, 1),
         "cost_usd": round(sum(p["cost_usd"] for p in phases.values()), 4), "turns": sum(p["turns"] for p in phases.values()),
         "tool_errors": sum(p["tool_errors"] for p in phases.values()), "score_after_work": after_work, "score": final,
         "tests_changed": tests_changed, "merges": merges, "refused_409": refused,
@@ -483,6 +506,22 @@ def selfcheck(libs):
         bad |= bool(missing or absent) or not want or stubs > 0.7 or not all(tests.values()) or sum(per.values()) != len(want)
     sys.exit(1 if bad else 0)
 
+def deadlines(opts, libs, ap):
+    """The time each library's runs have: a share of the median time one
+    agent took to a full score in the baseline (runs without a deadline)."""
+    path = os.path.join(opts.baseline or opts.results, "results.jsonl")
+    times = {}
+    for line in open(path) if os.path.exists(path) else []:
+        r = json.loads(line)
+        if r["arm"] == "one" and not r.get("limit_s") and r["score"] >= 0.99:
+            times.setdefault(r["repo"], []).append(r["wall_s"])
+    missing = [lib.name for lib in libs if lib.name not in times]
+    if missing:
+        ap.error(f"no one-agent run to a full score without a deadline in {path} for {', '.join(missing)}")
+    limits = {lib.name: round(statistics.median(times[lib.name]) * opts.deadline_frac) for lib in libs}
+    print("deadlines: " + ", ".join(f"{n} {s}s" for n, s in limits.items()), flush=True)
+    return limits
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("kiri", nargs="?")
@@ -495,6 +534,10 @@ def main():
     ap.add_argument("--timeout", type=float, default=2400, help="seconds an agent may take")
     ap.add_argument("--budget", type=float, default=20, help="dollars an agent may spend")
     ap.add_argument("--selfcheck", action="store_true", help="make the libraries ready and check them (no agents, no cost)")
+    ap.add_argument("--deadline-frac", type=float, help="give each run this share of one agent's time to a full score, "
+                    "for everything (work, merge, integration); the score is what is there when it runs out")
+    ap.add_argument("--baseline", help="--deadline-frac: the results directory of the runs without a deadline whose "
+                    "one-agent times count (the median per library); default: the results directory")
     opts = ap.parse_args()
     rows = dataset()
     libs = [Library(n, rows[n]) for n in opts.repos.split(",")]
@@ -507,6 +550,7 @@ def main():
     opts.kiri = os.path.abspath(shutil.which(opts.kiri) or opts.kiri)
     os.makedirs(opts.results, exist_ok=True)
     log = os.path.join(opts.results, "results.jsonl")
+    limits = deadlines(opts, libs, ap) if opts.deadline_frac else {}
     done = {json.loads(l)["name"] for l in open(log)} if os.path.exists(log) else set()
     for rep in range(1, opts.reps + 1):
         for lib in libs:
@@ -523,7 +567,11 @@ def main():
                 shutil.rmtree(d, ignore_errors=True)
                 os.makedirs(d)
                 print(f"{time.strftime('%H:%M:%S')} {name} ...", flush=True)
-                r = run_arm(opts, lib, arm, d)
+                r = run_arm(opts, lib, arm, d, limits.get(lib.name))
+                try:
+                    ac.usable([a for p in r["phases"].values() for a in p["agents"].values()])
+                except ac.Unusable as e:
+                    sys.exit(f"    stopped, nothing recorded: {e} (the run is left in {d})")
                 try:
                     ac.usable([a for p in r["phases"].values() for a in p["agents"].values()])
                 except ac.Unusable as e:
