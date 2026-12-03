@@ -983,12 +983,20 @@ pub fn ex(ed: &mut Editor, name: &str, arg: &str) -> Option<Result<(), String>> 
 
 /// `:Preview` and `<Plug>(kiri-preview)`: open the preview of the current
 /// window on its right, the cursor staying here; in a window that has one
-/// (or in the preview), close it.
+/// (or in the preview), close it. An HTML page, an image or a PDF is
+/// opened with 'openprg' instead (the browser, the viewer), as the hub's
+/// editor opens them in a new tab: the file as written.
 pub fn toggle(ed: &mut Editor) -> Result<(), String> {
     let win = ed.win;
     if let Some(k) = ed.preview.0.iter().position(|p| p.win == win || p.src_win == win) {
         let p = ed.preview.0.remove(k);
         close(ed, &p);
+        return Ok(());
+    }
+    if let Some(path) = ed.buf().path.clone().filter(|p| outside(p)) {
+        crate::builtin::open_external(&ed.set.openprg, &path)?;
+        let note = if ed.buf().modified() { " as written (this buffer has changes not written)" } else { "" };
+        ed.info(format!("opened {}{note}", path.display()));
         return Ok(());
     }
     let b = ed.buf();
@@ -1009,6 +1017,12 @@ pub fn toggle(ed: &mut Editor) -> Result<(), String> {
     ed.preview.0.push(Preview { src_win: win, win: pwin, buf: id, made: None, own: 0, top: None, doc: Doc::default() });
     refresh(ed);
     Ok(())
+}
+
+/// A file seen by another program: an HTML page, an image or a PDF.
+fn outside(path: &Path) -> bool {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    matches!(ext.as_str(), "html" | "htm" | "pdf" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "avif" | "bmp" | "ico")
 }
 
 /// The preview goes: its buffer, and its window with it (unless that is
@@ -1549,6 +1563,34 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(&out).unwrap(), dir.join("a.png").display().to_string());
         assert_eq!(e.msg.as_ref().unwrap().0, format!("opened {}", dir.join("a.png").display()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An HTML page, an image or a PDF: 'openprg' opens the file, and no
+    /// window is made.
+    #[test]
+    fn outside_files_open_with_openprg() {
+        let dir = tmp("outside");
+        let out = dir.join("opened");
+        std::fs::write(dir.join("opener"), format!("printf '%s' \"$1\" > '{}.tmp' && mv '{0}.tmp' '{0}'\n", out.display())).unwrap();
+        for name in ["page.html", "doc.pdf", "fig.SVG"] {
+            let _ = std::fs::remove_file(&out);
+            let mut e = Editor::new();
+            e.bufs[0] = Buffer::from_text("x");
+            e.bufs[0].path = Some(dir.join(name));
+            e.resize(80, 20);
+            e.set.openprg = format!("sh {}", dir.join("opener").display());
+            e.feed_str("ix<Esc>:Preview<CR>");
+            assert!(e.preview.0.is_empty());
+            assert_eq!(e.wins.len(), 1);
+            let t = std::time::Instant::now();
+            while !out.exists() && t.elapsed().as_secs() < 10 {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(std::fs::read_to_string(&out).unwrap(), dir.join(name).display().to_string());
+            let msg = &e.msg.as_ref().unwrap().0;
+            assert!(msg.starts_with(&format!("opened {}", dir.join(name).display())) && msg.contains("not written"), "{msg}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

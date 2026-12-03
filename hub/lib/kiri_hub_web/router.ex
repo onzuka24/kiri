@@ -39,6 +39,12 @@ defmodule KiriHubWeb.Router do
     get "/file", FileController, :show
   end
 
+  # An HTML page by itself, the editor's preview: the URL's own key, not
+  # the person's (the page's scripts run, and could read it).
+  scope "/", KiriHubWeb do
+    get "/raw/:key/*path", RawController, :show
+  end
+
   scope "/api", KiriHubWeb do
     pipe_through :api
   end

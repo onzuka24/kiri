@@ -3,9 +3,14 @@ defmodule KiriHubWeb.EditLive do
   The editor in the browser (#146, #159), for people who do not use Vim:
   `/edit?path=…` edits one file of the kiri the page names (`?s=`, #153,
   `KiriHubWeb.Pick`; else the one the hub puts first), `/edit` lists the
-  files to pick from (the buffers open in kiri, then `git ls-files`): a
-  folder at a time (its folders, then its files; the buffers open in kiri
-  at the top), or, once something is typed, every file whose path has it.
+  files to pick from (the buffers open in kiri, then the files git knows,
+  committed or not, but not those it ignores): a folder at a time (its
+  folders, then its files; at the top, the buffers open in kiri and the git
+  worktrees under kiri's directory, as Claude Code's `.claude/worktrees/`,
+  each listed by its own git when first opened), or, once something is
+  typed, every file whose path has it. A document or an HTML page has a
+  `preview`, in a new tab of the browser: the documents' page, or the page
+  by itself (`KiriHubWeb.RawController`).
 
   The page's hook (assets/js/editor.js, CodeMirror 6) keeps in step with
   the file's `KiriHub.Doc` through this LiveView: it asks for the text
@@ -32,7 +37,7 @@ defmodule KiriHubWeb.EditLive do
   use KiriHubWeb, :live_view
 
   alias KiriHub.Doc
-  alias KiriHub.Kiri.{Resident, Session}
+  alias KiriHub.Kiri.{Finder, Resident, Session}
   alias KiriHubWeb.Pick
 
   @list_max 5_000
@@ -70,9 +75,20 @@ defmodule KiriHubWeb.EditLive do
         here: [],
         me: nil,
         files: [],
-        # The buffers open in kiri, and the folder listed ("": kiri's own).
+        # The buffers open in kiri, the git worktrees under kiri's directory
+        # and those listed already, and the folder listed ("": kiri's own).
         opened: [],
+        worktrees: [],
+        loaded: [],
+        # The files git ignores, when asked for (a click: every one, however
+        # many), and the directories ("", worktrees) they were read in.
+        ignored: false,
+        ign: MapSet.new(),
+        ign_read: [],
         dir: "",
+        preview: nil,
+        # An image or a PDF: its preview, no editor.
+        still: false,
         filter: "",
         shown: [],
         more: 0,
@@ -153,18 +169,33 @@ defmodule KiriHubWeb.EditLive do
   end
 
   # One file: its doc, and the person's connection when they may write.
+  # An image or a PDF is not text to edit: only its preview.
   defp edit(socket, path) do
-    %{sock: sock, cwd: cwd} = socket.assigns
+    cwd = socket.assigns.cwd
     abs = Path.expand(path, cwd)
 
-    if inside?(abs, cwd) do
-      Phoenix.PubSub.subscribe(KiriHub.PubSub, Doc.topic(sock, abs))
-      me = if may_write?(socket), do: name(socket)
-      resident = if me, do: resident(sock, me)
-      socket |> assign(abs: abs, writable: resident != nil, resident: resident, me: resident && me) |> here()
-    else
-      assign(socket, state: :outside)
+    cond do
+      not inside?(abs, cwd) ->
+        assign(socket, state: :outside)
+
+      kind(path) in [:image, :pdf] ->
+        assign(socket, still: true, preview: preview(socket, path, abs))
+
+      true ->
+        text(socket, path, abs)
     end
+  end
+
+  defp text(socket, path, abs) do
+    sock = socket.assigns.sock
+    Phoenix.PubSub.subscribe(KiriHub.PubSub, Doc.topic(sock, abs))
+    me = if may_write?(socket), do: name(socket)
+    resident = if me, do: resident(sock, me)
+
+    socket
+    |> assign(abs: abs, writable: resident != nil, resident: resident, me: resident && me)
+    |> assign(preview: preview(socket, path, abs))
+    |> here()
   end
 
   defp inside?(abs, cwd), do: abs == cwd or String.starts_with?(abs, String.trim_trailing(cwd, "/") <> "/")
@@ -200,17 +231,81 @@ defmodule KiriHubWeb.EditLive do
         do: a["name"] || a["agent"] || "an agent"
   end
 
+  # Where the file is seen as it shows, in a new tab: a document in the
+  # documents' page (the buffer's text), an HTML page, an image or a PDF by
+  # itself (the disk's).
+  defp preview(socket, path, abs) do
+    %{token: t, pick: pick, cwd: cwd} = socket.assigns
+
+    case kind(path) do
+      :doc -> Pick.url("/doc", t, pick, path: path)
+      nil -> nil
+      _ -> KiriHubWeb.RawController.url(t, cwd, abs)
+    end
+  end
+
+  @images ~w(.png .jpg .jpeg .gif .webp .svg .avif .bmp .ico)
+
+  defp kind(path) do
+    ext = String.downcase(Path.extname(path))
+
+    cond do
+      KiriHub.Docs.doc?(path) -> :doc
+      ext in ~w(.html .htm) -> :html
+      ext in @images -> :image
+      ext == ".pdf" -> :pdf
+      true -> nil
+    end
+  end
+
   defp files(socket, st, cwd) do
     open = Enum.uniq(for %{"path" => p} <- st["buffers"] || [], is_binary(p), do: shown(p, cwd))
-
-    tracked =
-      case System.cmd("git", ["ls-files"], cd: cwd, stderr_to_stdout: true) do
-        {out, 0} -> out |> String.split("\n", trim: true) |> Enum.take(@list_max)
-        _ -> []
-      end
-
-    assign(socket, opened: open, files: Enum.uniq(open ++ tracked))
+    assign(socket, opened: open, files: Enum.uniq(open ++ git_files(cwd, "")), worktrees: worktrees(cwd))
   end
+
+  # The files git knows in `dir` (kiri's directory, or a worktree in it),
+  # committed or not, not those it ignores, as paths from kiri's directory
+  # (`pre` before them); or those it ignores, all of them. (A repository
+  # inside, not git's here: `x/`.)
+  defp git_files(dir, pre, ignored \\ false) do
+    {args, max} =
+      if ignored,
+        do: {["ls-files", "--others", "--ignored", "--exclude-standard"], :infinity},
+        else: {["ls-files", "--cached", "--others", "--exclude-standard"], @list_max}
+
+    case System.cmd("git", args, cd: dir, stderr_to_stdout: true) do
+      {out, 0} ->
+        lines = String.split(out, "\n", trim: true)
+
+        for f <- if(max == :infinity, do: lines, else: Enum.take(lines, max)),
+            not String.ends_with?(f, "/"),
+            do: pre <> f
+
+      _ ->
+        []
+    end
+  end
+
+  # The git worktrees under kiri's directory, from it: `%{path, branch}`.
+  defp worktrees(cwd) do
+    real = Finder.real(cwd)
+
+    case System.cmd("git", ["worktree", "list", "--porcelain"], cd: cwd, stderr_to_stdout: true) do
+      {out, 0} ->
+        for block <- String.split(out, "\n\n", trim: true),
+            ["worktree " <> path | rest] <- [String.split(block, "\n")],
+            rel = Path.relative_to(Finder.real(path), real),
+            Path.type(rel) == :relative and rel != "." do
+          branch = Enum.find_value(rest, "detached", &(match?("branch " <> _, &1) && branch(&1)))
+          %{path: rel, branch: branch}
+        end
+
+      _ ->
+        []
+    end
+  end
+
+  defp branch("branch " <> ref), do: String.replace_prefix(ref, "refs/heads/", "")
 
   defp shown(path, cwd) do
     rel = Path.relative_to(Path.expand(path, cwd), cwd)
@@ -287,8 +382,18 @@ defmodule KiriHubWeb.EditLive do
   def handle_event("filter", %{"q" => q}, socket), do: {:noreply, socket |> assign(filter: q) |> listed()}
 
   # A folder picked (a folder of the list, or one of the path above it).
-  def handle_event("dir", %{"dir" => dir}, socket) when is_binary(dir),
-    do: {:noreply, socket |> assign(dir: String.trim(dir, "/"), filter: "") |> listed()}
+  def handle_event("dir", %{"dir" => dir}, socket) when is_binary(dir) do
+    dir = String.trim(dir, "/")
+    {:noreply, socket |> assign(dir: dir, filter: "") |> load(dir) |> listed()}
+  end
+
+  # The files git ignores too, or no longer.
+  def handle_event("ignored", _, socket) do
+    on = not socket.assigns.ignored
+    socket = assign(socket, ignored: on)
+    socket = if on, do: Enum.reduce(["" | socket.assigns.loaded], socket, &read_ignored(&2, &1)), else: socket
+    {:noreply, listed(socket)}
+  end
 
   # A file picked in a desk's panel: the desk opens it there (a new editor
   # in the panel, and this one goes).
@@ -350,8 +455,11 @@ defmodule KiriHubWeb.EditLive do
     ~H"""
     <div class="embedded">
       <div class="ebar">
+        <a :if={@preview} href={@preview} target="_blank" rel="noopener" class="preview" title={preview_title(@path)}>
+          preview
+        </a>
         <span :if={@modified} class="waiting">modified</span>
-        <span :if={@state == :live and @path != nil and not @writable} class="idle">read only</span>
+        <span :if={@state == :live and @path != nil and not @writable and not @still} class="idle">read only</span>
         <span :if={@fog} class="on">deep fog</span>
         <span :if={@here != []}>
           here: <span :for={a <- @here}>{a.name}<span :if={a.state} class="idle"> {a.state}</span> </span>
@@ -370,17 +478,19 @@ defmodule KiriHubWeb.EditLive do
         data-events={":" <> @embed}
       >
       </div>
+      <.still :if={@still} path={@path} preview={@preview} />
       <div :if={@state == :live and @path == nil} class="efiles">
         <form id={@dom <> "filter"} phx-change="filter" phx-submit="filter">
           <input name="q" value={@filter} placeholder="a file to edit" autocomplete="off" phx-debounce="100" />
+          <.ignored on={@ignored} ign={@ign} />
         </form>
         <div :if={String.trim(@filter) == ""} class="crumbs">
           <span :for={{label, d} <- crumbs(@dir, @cwd)}><a href="#" phx-click="dir" phx-value-dir={d}>{label}</a> / </span>
         </div>
         <ul>
-          <li :for={e <- @shown} class={Atom.to_string(e.kind)}>
-            <a :if={e.kind == :dir} href="#" phx-click="dir" phx-value-dir={e.path}>{e.label}</a>
-            <a :if={e.kind != :dir} href="#" phx-click="open" phx-value-path={e.path}>{e.label}</a>
+          <li :for={e <- @shown} class={[Atom.to_string(e.kind), e.ign && "ignored"]}>
+            <a :if={e.kind in [:dir, :worktree]} href="#" phx-click="dir" phx-value-dir={e.path}>{e.label}</a>
+            <a :if={e.kind not in [:dir, :worktree]} href="#" phx-click="open" phx-value-path={e.path}>{e.label}</a>
           </li>
           <li :if={@more > 0} class="idle">{more(@more)}</li>
         </ul>
@@ -396,7 +506,18 @@ defmodule KiriHubWeb.EditLive do
       <span :if={@path}>
         · <b id="editpath">{@path}</b>
         <span :if={@modified} id="modified" class="waiting">modified</span>
-        <span :if={@state == :live and not @writable} class="idle">read only</span>
+        <span :if={@state == :live and not @writable and not @still} class="idle">read only</span>
+        <a
+          :if={@preview}
+          id="preview"
+          href={@preview}
+          target="_blank"
+          rel="noopener"
+          class="preview"
+          title={preview_title(@path)}
+        >
+          preview
+        </a>
       </span>
       <span :if={@fog} id="fogbadge" class="on">deep fog: your edits go into it</span>
       <span :if={@here != []} id="here">
@@ -427,21 +548,52 @@ defmodule KiriHubWeb.EditLive do
       <div id="status">{status(@state)}</div>
     </header>
     <div :if={@abs} id="editor" phx-hook="Editor" phx-update="ignore" data-path={@path} data-line={@line}></div>
+    <.still :if={@still} path={@path} preview={@preview} />
     <div :if={@state == :live and @path == nil} id="files">
       <form id="filter" phx-change="filter" phx-submit="filter">
         <input name="q" value={@filter} placeholder="filter" autocomplete="off" phx-debounce="100" />
+        <.ignored on={@ignored} ign={@ign} />
       </form>
       <div :if={String.trim(@filter) == ""} id="crumbs" class="crumbs">
         <span :for={{label, d} <- crumbs(@dir, @cwd)}><a href="#" phx-click="dir" phx-value-dir={d}>{label}</a> / </span>
       </div>
       <ul>
-        <li :for={e <- @shown} class={Atom.to_string(e.kind)}>
-          <a :if={e.kind == :dir} href="#" phx-click="dir" phx-value-dir={e.path}>{e.label}</a>
-          <a :if={e.kind != :dir} href={Pick.url("/edit", @token, @pick, path: e.path)}>{e.label}</a>
+        <li :for={e <- @shown} class={[Atom.to_string(e.kind), e.ign && "ignored"]}>
+          <a :if={e.kind in [:dir, :worktree]} href="#" phx-click="dir" phx-value-dir={e.path}>{e.label}</a>
+          <a :if={e.kind not in [:dir, :worktree]} href={Pick.url("/edit", @token, @pick, path: e.path)}>{e.label}</a>
         </li>
         <li :if={@more > 0} id="more" class="idle">{more(@more)}</li>
       </ul>
     </div>
+    """
+  end
+
+  attr :path, :string, required: true
+  attr :preview, :string, required: true
+
+  # An image or a PDF: not edited here, seen in a new tab.
+  defp still(assigns) do
+    ~H"""
+    <div class="still">
+      <a href={@preview} target="_blank" rel="noopener" class="preview">open {Path.basename(@path)} in a new tab</a>
+      <span class="idle">an image or a PDF is seen there, not edited here</span>
+    </div>
+    """
+  end
+
+  attr :on, :boolean, required: true
+  attr :ign, :any, required: true
+
+  defp ignored(assigns) do
+    ~H"""
+    <button
+      type="button"
+      class={["switch", "ignored", @on && "on"]}
+      phx-click="ignored"
+      title="the files git ignores too (.gitignore), all of them: slower with many"
+    >
+      ignored too<span :if={@on}> ({MapSet.size(@ign)})</span>
+    </button>
     """
   end
 
@@ -490,37 +642,95 @@ defmodule KiriHubWeb.EditLive do
   # file it takes; the first @shown_max, and how many more there are (said,
   # not dropped unsaid: a project of 920 files once lost its last ones, the
   # long paths deep in `workflows/`, which looked like a limit on a path's
-  # length). An entry is `%{kind: :open | :dir | :file, label, path}`.
+  # length). An entry is `%{kind: :open | :worktree | :dir | :file, label,
+  # path, ign}`, `ign` when git ignores it (a folder: all in it).
   defp listed(%{assigns: %{files: files, filter: q}} = socket) do
     q = q |> String.trim() |> String.downcase()
+    ign = if socket.assigns.ignored, do: socket.assigns.ign, else: MapSet.new()
 
     taken =
-      if q == "",
-        do: folder(socket.assigns),
-        else: for(f <- files, String.contains?(String.downcase(f), q), do: %{kind: :file, label: f, path: f})
+      if q == "" do
+        folder(socket.assigns, ign)
+      else
+        for f <- files ++ Enum.sort(ign),
+            String.contains?(String.downcase(f), q),
+            do: %{kind: :file, label: f, path: f, ign: MapSet.member?(ign, f)}
+      end
 
     {shown, rest} = Enum.split(taken, @shown_max)
     assign(socket, shown: shown, more: length(rest))
   end
 
-  # A folder: at kiri's own, the buffers open in kiri first; then its
-  # folders and its files, by name. (A buffer outside kiri's directory has
-  # an absolute path: it is at the top only.)
-  defp folder(%{files: files, opened: opened, dir: dir}) do
+  # A folder: at kiri's own, the buffers open in kiri and the worktrees
+  # first; then its folders and its files, by name. (A buffer outside
+  # kiri's directory has an absolute path: it is at the top only.) A
+  # worktree's folder is there before its files are listed.
+  defp folder(%{files: files, opened: opened, worktrees: wts, dir: dir}, ign) do
     pre = if dir == "", do: "", else: dir <> "/"
-    opened = if dir == "", do: opened, else: []
+    top = dir == ""
+    opened = if top, do: opened, else: []
+    {dirs, here} = inside(files ++ Enum.map(wts, &(&1.path <> "/")), pre)
+    {ign_dirs, ign_here} = inside(ign, pre)
 
+    for(f <- opened, do: %{kind: :open, label: f, path: f, ign: false}) ++
+      for(
+        w <- if(top, do: wts, else: []),
+        do: %{kind: :worktree, label: "#{w.path} (#{w.branch})", path: w.path, ign: false}
+      ) ++
+      for(
+        d <- Enum.sort(Enum.uniq(dirs ++ ign_dirs)),
+        do: %{kind: :dir, label: d <> "/", path: pre <> d, ign: d not in dirs}
+      ) ++
+      for(f <- Enum.sort(here), f not in opened, do: %{kind: :file, label: f, path: pre <> f, ign: false}) ++
+      for(f <- Enum.sort(ign_here), do: %{kind: :file, label: f, path: pre <> f, ign: true})
+  end
+
+  # The folders and the files right under `pre`, by name.
+  defp inside(paths, pre) do
     under =
-      for f <- files, Path.type(f) == :relative, String.starts_with?(f, pre), f not in opened do
-        String.replace_prefix(f, pre, "")
-      end
+      for f <- paths, Path.type(f) == :relative, String.starts_with?(f, pre), do: String.replace_prefix(f, pre, "")
 
     {deeper, here} = Enum.split_with(under, &String.contains?(&1, "/"))
-    dirs = deeper |> Enum.map(&hd(String.split(&1, "/", parts: 2))) |> Enum.uniq() |> Enum.sort()
+    {deeper |> Enum.map(&hd(String.split(&1, "/", parts: 2))) |> Enum.uniq(), here}
+  end
 
-    for(f <- opened, do: %{kind: :open, label: f, path: f}) ++
-      for(d <- dirs, do: %{kind: :dir, label: d <> "/", path: pre <> d}) ++
-      for(f <- Enum.sort(here), do: %{kind: :file, label: f, path: pre <> f})
+  # The files git ignores in kiri's directory ("") or in a worktree, once.
+  defp read_ignored(%{assigns: a} = socket, root) do
+    if root in a.ign_read do
+      socket
+    else
+      {dir, pre} = if root == "", do: {a.cwd, ""}, else: {Path.join(a.cwd, root), root <> "/"}
+      assign(socket, ign_read: [root | a.ign_read], ign: MapSet.union(a.ign, MapSet.new(git_files(dir, pre, true))))
+    end
+  end
+
+  # A worktree's files, the first time a folder in it is listed.
+  defp load(%{assigns: a} = socket, dir) do
+    case Enum.find(a.worktrees, &(dir == &1.path or String.starts_with?(dir, &1.path <> "/"))) do
+      %{path: wt} when is_binary(wt) ->
+        cond do
+          wt in a.loaded ->
+            socket
+
+          true ->
+            socket =
+              assign(socket,
+                loaded: [wt | a.loaded],
+                files: Enum.uniq(a.files ++ git_files(Path.join(a.cwd, wt), wt <> "/"))
+              )
+
+            if a.ignored, do: read_ignored(socket, wt), else: socket
+        end
+
+      nil ->
+        socket
+    end
+  end
+
+  defp preview_title(path) do
+    if KiriHub.Docs.doc?(path),
+      do: "the documents' page, in a new tab (the text as in kiri, saved or not)",
+      else: "the page by itself, in a new tab, its scripts run (the file as saved on the disk)"
   end
 
   # The path to the folder, each part a folder to go back to.

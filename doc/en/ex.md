@@ -408,7 +408,7 @@ Opens a list over the middle of the screen; type part of a name to narrow it. `:
 
 ### `:Preview` `<Plug>(kiri-preview)`
 
-Shows a Markdown buffer laid out, read only, in a window on the right. It is made again as you type and scrolls with the source window; typed again, it closes. No default key. [builtins.md](builtins.md)
+Shows a Markdown buffer laid out, read only, in a window on the right. It is made again as you type and scrolls with the source window; typed again, it closes. No default key. An HTML page, an image or a PDF is opened with 'openprg' instead (the file as written). [builtins.md](builtins.md)
 
 ### `:Diagram`
 

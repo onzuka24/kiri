@@ -233,10 +233,19 @@ What these say:
 - Scores reach about 1.0 everywhere (these libraries are easy for Sonnet), so
   the arms differ only in time and cost. The papers average 16 libraries with
   other agents and models; the numbers do not line up with theirs directly.
+- **Harder libraries and a weaker model did not lower the score** (2026-12-03,
+  one agent, one run each): Sonnet on imapclient (~2,100 lines taken out) in
+  9.5 minutes, babel (~6,600) in 24, jinja (~9,400) in 25; Haiku on
+  marshmallow in 8.6 and cookiecutter in 14. All scored 0.998 to 1.0. These
+  libraries are well known, so the model likely remembers their code. To
+  compare scores, every arm is therefore given the same time and scored when
+  it runs out (`--deadline`): a fixed number of seconds per library, the same
+  for every model, about half of what one Sonnet agent took to a full score
+  (tinydb 100 s, marshmallow 250 s, cookiecutter 260 s).
 
 ### Next
 
-More runs of each cell, harder libraries or a weaker model (so that scores
-stay below 1 and can be set beside the papers'), and separating the reasons
-for the difference between `kiri` and `shared`. The to-do list stays as the
-quick version.
+More runs of each cell, runs with `--deadline` (the scores at a fixed time,
+since harder libraries and a weaker model still reached about 1.0), and
+separating the reasons for the difference between `kiri` and `shared`. The
+to-do list stays as the quick version.

@@ -110,6 +110,9 @@ screen. The quickfix commands (`:make`, `:cnext`, `:copen`, ...) are in
 Opens, on the right, the current Markdown buffer drawn: headings, lists,
 tables, code, links, images and diagrams. It follows the buffer as you type
 and scroll. `:Preview` again (in either window) closes it. No default key.
+In an HTML page, an image or a PDF, `:Preview` opens the file with
+`'openprg'` instead (by default `open`: the browser, the viewer), as
+written on the disk, as the hub's editor opens them in a new tab.
 
 ## Diagrams
 
@@ -137,7 +140,8 @@ An image file opens as a buffer that says what it is (format, size); in a
 terminal that can show pictures (Ghostty, Kitty: `'imageprotocol'` `auto`
 or `kitty`), the picture is drawn under it, and in the preview. `<CR>` or
 `gx` opens it with `'openprg'` (`open` on macOS). The buffer cannot be
-changed, and `:w` leaves the file alone.
+changed, and `:w` leaves the file alone. A PDF opens the same way (its
+bytes are not text to edit), and so does `:Preview` open it.
 
 ## The input source
 

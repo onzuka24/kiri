@@ -1,6 +1,7 @@
 //! What an image file is, from its first bytes: the format, and the width
 //! and height in pixels. Shared by the image buffer (#34, `image.rs`) and
-//! the Markdown preview (#35), so built when either is.
+//! the Markdown preview (#35), so built when either is. A PDF is one too
+//! (without a size): not text to edit, opened with 'openprg'.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -12,6 +13,7 @@ pub enum Format {
     Gif,
     Webp,
     Bmp,
+    Pdf,
 }
 
 impl Format {
@@ -22,6 +24,7 @@ impl Format {
             Format::Gif => "GIF",
             Format::Webp => "WebP",
             Format::Bmp => "BMP",
+            Format::Pdf => "PDF",
         }
     }
 }
@@ -120,6 +123,9 @@ pub fn sniff(path: &Path) -> Option<Info> {
     let be = |b: &[u8]| b.iter().fold(0u32, |a, &x| a << 8 | x as u32);
     let le = |b: &[u8]| b.iter().rev().fold(0u32, |a, &x| a << 8 | x as u32);
     let info = |format, size| Some(Info { format, size });
+    if h.starts_with(b"%PDF-") {
+        return info(Format::Pdf, None);
+    }
     if h.starts_with(b"\x89PNG\r\n\x1a\n") {
         return info(Format::Png, (n >= 24).then(|| (be(&h[16..20]), be(&h[20..24]))));
     }
@@ -233,6 +239,7 @@ pub(crate) mod tests {
             ("l.webp", vp8l, Format::Webp, Some((640, 480))),
             ("v.webp", vp8, Format::Webp, Some((640, 480))),
             ("e.bmp", bmp, Format::Bmp, Some((33, 12))),
+            ("d.pdf", b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n1 0 obj".to_vec(), Format::Pdf, None),
             // Cut short: still the format, without a size.
             ("cut.png", b"\x89PNG\r\n\x1a\n\0\0".to_vec(), Format::Png, None),
             ("cut.jpg", vec![0xff, 0xd8, 0xff, 0xe0, 0, 6], Format::Jpeg, None),
