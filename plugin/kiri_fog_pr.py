@@ -39,6 +39,11 @@ what is committed no longer shows as a change in the working tree.
         give its diff too, after the first.
     kiri_fog_pr.py drop
         Forget the fog's pull request (it and the branch stay).
+    kiri_fog_pr.py rules
+        The repository's rules as kiri_commit and `start` use them (#202):
+        `.kiri/git.json` with what it does not give filled in, and the pull
+        request template the description starts from; what is wrong with
+        the file, if anything (exit 1).
     kiri_fog_pr.py sync [--log]
         Put the checkout where it belongs (#133, #145). When the branch's
         pull request was merged: onto the default branch as the remote has
@@ -234,10 +239,8 @@ def fill(pattern, agent=""):
     return re.sub(r"\{(\w+)\}", lambda m: values.get(m.group(1), m.group(0)), pattern)
 
 
-def template(repo):
-    """The first text of a branch's description: the repository's pull
-    request template (#201) under kiri's note, then the parts; else kiri's
-    own."""
+def template_of(repo):
+    """The repository's pull request template: (path from the top, text), or None."""
     for rel in PR_TEMPLATES:
         try:
             with open(os.path.join(repo.top, rel)) as f:
@@ -245,8 +248,29 @@ def template(repo):
         except OSError:
             continue
         if own:
-            return f"{NOTE}\n\n{own}\n\n## Parts\n\n{END}\n"
-    return TEMPLATE
+            return rel, own
+    return None
+
+
+def rules(repo):
+    """`rules`: what kiri_commit and `start` go by (#202)."""
+    s = settings(repo)
+    given = sorted(s.pop("given"))
+    print(f"{CONFIG}: " + (f"gives {', '.join(given)}" if given else "none here (kiri's own rules)"))
+    print(json.dumps(s, indent=2, ensure_ascii=False))
+    print("for example: branch " + fill(s["branch"], "agent-1") + ", fog branch " + fill(s["fog_branch"], "fog")
+          + (", pull request " + repr(fill(s["pr"]["title"], "agent-1")) + (" (draft)" if s["pr"]["draft"] else "")
+             if s["push"] else ", nothing pushed and no pull request"))
+    own = template_of(repo)
+    print(f"pull request template: {own[0]}" if own else "pull request template: none (kiri's own)")
+
+
+def template(repo):
+    """The first text of a branch's description: the repository's pull
+    request template (#201) under kiri's note, then the parts; else kiri's
+    own."""
+    own = template_of(repo)
+    return f"{NOTE}\n\n{own[1]}\n\n## Parts\n\n{END}\n" if own else TEMPLATE
 
 
 def pr_of(repo, branch):
@@ -685,6 +709,7 @@ def main(argv=None):
     f.add_argument("--title", help="the pull request's title now, for all that went in")
     f.add_argument("--cwd", help="the directory the diff's names are relative to: kiri's (default: this one)")
     sub.add_parser("drop", help="forget the fog's pull request")
+    sub.add_parser("rules", help="the repository's rules for branches and pull requests (.kiri/git.json)")
     y = sub.add_parser("sync", help="put the checkout where it belongs, keeping the working tree's changes")
     y.add_argument("--log", action="store_true", help="say it in <git dir>/kiri/sync.log (for the SessionStart hook)")
     a = ap.parse_args(argv)
@@ -700,6 +725,8 @@ def main(argv=None):
             print(f"put {pr['draft']} on {pr['url']}")
         elif a.cmd == "finish":
             finish(repo, need(repo), a)
+        elif a.cmd == "rules":
+            rules(repo)
         elif a.cmd == "drop":
             need(repo)
             os.remove(repo.state)

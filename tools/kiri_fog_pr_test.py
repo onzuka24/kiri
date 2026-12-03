@@ -311,6 +311,11 @@ os.makedirs(".kiri", exist_ok=True)
 os.makedirs(".github", exist_ok=True)
 json.dump({"fog_branch": "team/{agent}-{day}", "pr": {"draft": False}}, open(".kiri/git.json", "w"))
 open(".github/pull_request_template.md", "w").write("## Why\n")
+r = fog_pr("rules")
+check("rules: what is given, all of it in force, an example, the template",
+      (r.returncode, ".kiri/git.json: gives fog_branch, pr" in r.stdout, '"branch": "kiri/{date}-{time}"' in r.stdout,
+       f"fog branch team/fog-{time.strftime('%Y-%m-%d')}" in r.stdout, "pull request template: .github/pull_request_template.md" in r.stdout),
+      (0, True, True, True, True))
 r = fog_pr("start")
 made = sh("git", "branch", "--show-current").stdout.strip()
 create = [c["args"] for c in gh_calls() if c["args"][:2] == ["pr", "create"]][-1]
@@ -331,8 +336,13 @@ c.close()
 json.dump({"fog_branch": "bad {nope}"}, open(".kiri/git.json", "w"))
 r = fog_pr("start")
 check("a wrong .kiri/git.json: start says what is wrong", (r.returncode, "{nope} is not filled in" in r.stderr), (1, True))
-shutil.rmtree(".kiri")
+r = fog_pr("rules")
+check("a wrong .kiri/git.json: so does rules", (r.returncode, "{nope} is not filled in" in r.stderr), (1, True))
 shutil.rmtree(".github")
+os.remove(".kiri/git.json")
+check("rules with none: kiri's own", (fog_pr("rules").stdout.splitlines()[0], fog_pr("rules").stdout.splitlines()[-1]),
+      (".kiri/git.json: none here (kiri's own rules)", "pull request template: none (kiri's own)"))
+shutil.rmtree(".kiri")
 
 # ---- the SessionStart hook runs sync, where kiri keeps its files ------------
 HOOK = os.path.join(ROOT, "plugin", "kiri_hook.py")

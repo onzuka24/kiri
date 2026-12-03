@@ -327,7 +327,11 @@ checkout only, on a new `branch` when one is given, with no push and no pull
 request) and `pr` (`draft`, and `title`). What it does not give is as above.
 The description starts from the repository's
 `.github/pull_request_template.md` when it has one. A file not as it should
-be stops the commit and says what is wrong.
+be stops the commit and says what is wrong. `kiri_fog_pr.py rules` shows
+the rules in force (what the file does not give filled in, example names,
+the pull request template). The plugin's `setup` skill (`/kiri:setup`)
+makes a repository's kiri settings at once: this file, the lookout's
+`.kiri/lookout.md` and the `.gitignore` lines (#202).
 
     {"branch": "feature/{date}-{agent}", "push": true, "pr": {"draft": false, "title": "{agent}: {day}"}}
 
@@ -429,4 +433,5 @@ first. An example is in the plugin's `skills/lookout/example.en.md`. To add
 what comes to mind while you work, ask an agent: the plugin's `lookout`
 skill adds it (a lookout cannot write, so it answers with the line to add).
 Most projects ignore `.kiri/` in git: to share the file, ignore
-`/.kiri/*` and add `!/.kiri/lookout.md`.
+`/.kiri/*` and add `!/.kiri/lookout.md` (and `!/.kiri/git.json`, for the
+rules of `kiri_commit`). The plugin's `setup` skill writes them all.

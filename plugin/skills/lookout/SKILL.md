@@ -20,4 +20,4 @@ A kiri session's lookouts (`kiri:kiri-lookout`, `kiri_lookout.py review`) read `
 - Fold it into a line that says nearly the same rather than adding another. Take away lines that no longer hold (a file gone, a rule dropped).
 - Keep it short: every look reads all of it. A few dozen lines at most.
 - Save it (`save: true`): `review` reads the disk; `kiri:kiri-lookout` reads it again when it changes.
-- To share it, git must not ignore it: if `.gitignore` ignores `.kiri/`, it needs `/.kiri/*` and `!/.kiri/lookout.md` instead. Tell the person rather than change `.gitignore` unasked. It is committed like your other changes (`kiri_commit`, or the fog's one commit in a deep fog).
+- To share it, git must not ignore it: if `.gitignore` ignores `.kiri/`, it needs `/.kiri/*`, `!/.kiri/lookout.md` and `!/.kiri/git.json` instead (the `setup` skill sets all of a repository's kiri settings up at once). Tell the person rather than change `.gitignore` unasked. It is committed like your other changes (`kiri_commit`, or the fog's one commit in a deep fog).
