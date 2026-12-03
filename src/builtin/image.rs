@@ -1,8 +1,10 @@
 //! Images (#34): an image file opens as a buffer that tells what it is,
-//! and `gx` opens the path or URL under the cursor with 'openprg'.
+//! and `gx` opens the path or URL under the cursor with 'openprg'. A PDF
+//! opens so too (its bytes are not text to edit).
 //!
 //! The image buffer is made by `Buffer::open` when the first bytes of the
-//! file are an image's (`imagefile::sniff`; SVG is text and stays text). Its
+//! file are an image's or a PDF's (`imagefile::sniff`; SVG is text and
+//! stays text). Its
 //! text is a few lines about the image (`Image::text`); the window's rows
 //! under them are left for the picture in a terminal that can show one.
 //! Nothing changes the text for long: whatever changes it (a key, an Ex
@@ -14,7 +16,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::buffer::Buffer;
-use crate::builtin::imagefile::{sniff, Info};
+use crate::builtin::imagefile::{sniff, Format, Info};
 use crate::editor::{Editor, Mode};
 use crate::key::{Builtin, Key};
 
@@ -45,7 +47,11 @@ pub fn open(path: &Path) -> Option<(Buffer, String)> {
     let bytes = std::fs::metadata(path).map_or(0, |m| m.len());
     let name = path.display();
     let pixels = info.size.map_or_else(|| "size unknown".into(), |(w, h)| format!("{w}×{h} pixels"));
-    let text = format!("{name}\n{} image, {pixels}, {}\n<CR> or gx opens it with 'openprg'", info.format.name(), size_text(bytes));
+    let about = match info.format {
+        Format::Pdf => format!("PDF document, {}", size_text(bytes)),
+        f => format!("{} image, {pixels}, {}", f.name(), size_text(bytes)),
+    };
+    let text = format!("{name}\n{about}\n<CR> or gx opens it with 'openprg'");
     let mut b = Buffer::from_text(&text);
     b.path = Some(path.to_path_buf());
     b.image = Some(Image { info, bytes, text });
@@ -60,15 +66,23 @@ pub fn write(b: &Buffer, path: &Path) -> Option<Result<String, String>> {
     let own = b.path.as_deref()?;
     b.image.as_ref()?;
     Some(if crate::editor::same_file(own, path) {
-        Ok(format!("\"{}\" is an image: left as it is", own.display()))
+        Ok(format!("\"{}\" is {}: left as it is", own.display(), what(b)))
     } else {
-        Err(format!("\"{}\" is an image: kiri does not write it as text", own.display()))
+        Err(format!("\"{}\" is {}: kiri does not write it as text", own.display(), what(b)))
     })
 }
 
 /// The error for an agent's edit of buffer `b`, if it is an image.
 pub fn read_only(b: &Buffer) -> Option<String> {
-    b.image.as_ref().map(|_| format!("\"{}\" is an image: its buffer cannot be changed", b.display_name()))
+    b.image.as_ref().map(|_| format!("\"{}\" is {}: its buffer cannot be changed", b.display_name(), what(b)))
+}
+
+/// What the file of image buffer `b` is, in words.
+fn what(b: &Buffer) -> &'static str {
+    match b.image.as_ref().map(|i| i.info.format) {
+        Some(Format::Pdf) => "a PDF",
+        _ => "an image",
+    }
 }
 
 /// After a command: an image buffer it changed gets its text back (and
@@ -368,6 +382,10 @@ mod tests {
         assert_eq!(e.buf().line_string(1), "JPEG image, 9×7 pixels, 32 bytes");
         e.open(&dir.join("cut.jpg")).unwrap();
         assert_eq!(e.buf().line_string(1), "JPEG image, size unknown, 6 bytes");
+        // A PDF: not its bytes as text either.
+        e.open(&dir.join("d.pdf")).unwrap();
+        assert_eq!(e.buf().line_string(1), "PDF document, 22 bytes");
+        assert_eq!(e.exec_ex(&format!("w {}", dir.join("x.pdf").display())), Err(format!("\"{}\" is a PDF: kiri does not write it as text", dir.join("d.pdf").display())));
         // SVG is text.
         std::fs::write(dir.join("s.svg"), "<svg/>\n").unwrap();
         e.open(&dir.join("s.svg")).unwrap();

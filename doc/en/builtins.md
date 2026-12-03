@@ -140,7 +140,8 @@ An image file opens as a buffer that says what it is (format, size); in a
 terminal that can show pictures (Ghostty, Kitty: `'imageprotocol'` `auto`
 or `kitty`), the picture is drawn under it, and in the preview. `<CR>` or
 `gx` opens it with `'openprg'` (`open` on macOS). The buffer cannot be
-changed, and `:w` leaves the file alone.
+changed, and `:w` leaves the file alone. A PDF opens the same way (its
+bytes are not text to edit), and so does `:Preview` open it.
 
 ## The input source
 
