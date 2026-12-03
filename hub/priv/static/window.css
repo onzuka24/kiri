@@ -123,6 +123,12 @@ button.switch:disabled { cursor: default; opacity: .5; }
 .pbuttons button:hover { color: #e6e9ef; }
 .panelbody { flex: 1; min-height: 0; position: relative; }
 .panelbody > div { height: 100%; }
+/* The lookout's panel: what to ask it, above its terminal. */
+.panel-lookout .panelbody { display: flex; flex-direction: column; }
+.panel-lookout .panelbody > div { flex: 1; min-height: 0; }
+.panel-lookout .panelbody > .lookoutask { flex: none; height: auto; padding: 3px 6px; border-bottom: 1px solid #2c313a;
+  background: #1a1e24; }
+.lookoutask button.switch { margin: 1px 4px 1px 0; }
 .grip { position: absolute; right: 0; bottom: 0; width: 14px; height: 14px; cursor: nwse-resize;
   background: linear-gradient(135deg, transparent 50%, #3a4250 50%); }
 .panel.max .grip { display: none; }
@@ -135,6 +141,10 @@ button.switch:disabled { cursor: default; opacity: .5; }
 .efiles { padding: 6px 10px; overflow: auto; flex: 1; }
 .efiles ul { list-style: none; padding: 0; margin: 6px 0; }
 .efiles input { font: inherit; color: #c8ccd4; background: #15181d; border: 1px solid #2c313a; padding: 1px 4px; width: 90%; }
+/* The files a folder at a time: the path above, its folders, the buffers open in kiri. */
+.crumbs { margin-top: 6px; color: #6b7280; }
+li.dir a { color: #61afef; }
+li.open a { color: #e5c07b; }
 .dock { flex: none; padding: 3px 12px; background: #1d2128; border-top: 1px solid #2c313a; min-height: 1.6em; }
 /* The projects of the hub of every kiri (#195), on /all. */
 #projects { padding: 8px 12px; border-bottom: 1px solid #2c313a; }

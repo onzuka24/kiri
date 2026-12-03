@@ -207,21 +207,12 @@ defmodule KiriHub.ToolSocket.Client do
   end
 
   defp handle("quit", params, s) do
-    case params["force"] == true || KiriHub.Projects.unsaved() do
-      list when is_list(list) and list != [] ->
-        unsaved = for u <- list, f <- u.files, do: Path.expand(f, u.dir)
+    case KiriHub.quit(params["force"] == true) do
+      {:unsaved, unsaved} ->
         message = "unsaved in the kiri the hub started: #{Enum.join(unsaved, ", ")}"
         {%{error: %{code: 409, message: message, data: %{unsaved: unsaved}}}, s}
 
-      _ ->
-        # Once the answer has gone (the tests stop nothing).
-        stop = Application.get_env(:kiri_hub, :stop, fn -> System.stop(0) end)
-
-        spawn(fn ->
-          Process.sleep(200)
-          stop.()
-        end)
-
+      :ok ->
         {%{result: %{}}, s}
     end
   end

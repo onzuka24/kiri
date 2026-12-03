@@ -12,7 +12,10 @@ defmodule KiriHubWeb.DeskLive do
   sized by its corner (the page's hook, assets/js/desk.js), comes to the
   front when touched, hides in the dock and fills the desk; the bar above
   adds panels. Where the panels are is the desk's, so another page of the
-  same kiri shows the same desk.
+  same kiri shows the same desk. The lookout's panel has a strip of what
+  to ask it (`KiriHub.Lookout`): a button types its request into the
+  lookout's terminal, and another opens the project's focus file
+  (`.kiri/lookout.md`) in an editor's panel.
 
   Only the person at this machine (the hub's own key, `local`) has the
   desk: its terminals run anything.
@@ -20,8 +23,12 @@ defmodule KiriHubWeb.DeskLive do
 
   use KiriHubWeb, :live_view
 
-  alias KiriHub.Desk
+  alias KiriHub.{Desk, Lookout, Term}
   alias KiriHubWeb.Pick
+
+  # How long the request's text has in the terminal before its Enter: sent
+  # together, Claude Code can take the Enter as a pasted line break.
+  @enter_after 300
 
   @impl true
   def mount(params, _session, socket) do
@@ -73,6 +80,27 @@ defmodule KiriHubWeb.DeskLive do
     end
   end
 
+  # The lookout's strip: a request typed into its terminal, then Enter; or
+  # the project's focus file in an editor's panel.
+  def handle_event("ask", %{"id" => id, "key" => key}, %{assigns: %{state: :live, sock: sock}} = socket) do
+    case {Enum.find(socket.assigns.panels, &(&1.id == id and &1.kind == "lookout")), key} do
+      {nil, _} ->
+        {:noreply, socket}
+
+      {_, "focus"} ->
+        {:noreply, focus_file(socket, sock)}
+
+      {_, key} ->
+        if text = Lookout.ask(key) do
+          Term.input(sock, id, text)
+          Process.send_after(self(), {:enter, id}, @enter_after)
+          Desk.front(sock, id)
+        end
+
+        {:noreply, assign(socket, said: nil)}
+    end
+  end
+
   def handle_event(what, %{"id" => id} = params, %{assigns: %{state: :live, sock: sock}} = socket) do
     p = Enum.find(socket.assigns.panels, &(&1.id == id))
 
@@ -95,6 +123,12 @@ defmodule KiriHubWeb.DeskLive do
   @impl true
   def handle_info({:desk, panels}, socket), do: {:noreply, assign(socket, panels: panels)}
   def handle_info({:desk_focus, id}, socket), do: {:noreply, push_event(socket, "desk-focus", %{id: id})}
+
+  def handle_info({:enter, id}, socket) do
+    Term.input(socket.assigns.sock, id, "\r")
+    {:noreply, socket}
+  end
+
   def handle_info(_, socket), do: {:noreply, socket}
 
   @impl true
@@ -180,9 +214,55 @@ defmodule KiriHubWeb.DeskLive do
     live_render(assigns.socket, KiriHubWeb.EditLive, id: id, session: session)
   end
 
-  defp body(assigns, p) do
+  defp body(assigns, %{kind: "lookout"} = p) do
+    assigns = assign(assigns, p: p, asks: Lookout.asks(), focus: Lookout.focus_file())
+
+    ~H"""
+    <div class="lookoutask" id={"ask-" <> @p.id}>
+      <span class="idle">It looks when asked, changes nothing, and tells what does not fit. Ask:</span>
+      <button
+        :for={a <- @asks}
+        class="switch"
+        phx-click="ask"
+        phx-value-id={@p.id}
+        phx-value-key={a.key}
+        title={a.text <> if(a.key == "keep", do: "\n(Each change it looks at is a turn of Claude Code: it costs while it watches.)", else: "")}
+      >
+        {a.label}
+      </button>
+      <button
+        class="switch"
+        phx-click="ask"
+        phx-value-id={@p.id}
+        phx-value-key="focus"
+        title={"What this project wants it to look at, or to leave alone: #{@focus}, in an editor (made the first time)"}
+      >
+        {@focus}
+      </button>
+    </div>
+    {term(assigns, @p)}
+    """
+  end
+
+  defp body(assigns, p), do: term(assigns, p)
+
+  defp term(assigns, p) do
     session = %{"socket" => assigns.sock, "id" => p.id, "token" => assigns.token}
     live_render(assigns.socket, KiriHubWeb.TermLive, id: "live-" <> p.id, session: session)
+  end
+
+  # The project's focus file (#188) in an editor's panel, made from the
+  # template when there is none.
+  defp focus_file(socket, sock) do
+    with [{session, _}] <- Registry.lookup(KiriHub.Kiri.Registry, sock),
+         cwd when is_binary(cwd) <- KiriHub.Kiri.Session.snapshot(session).state["cwd"],
+         :ok <- Lookout.prepare(cwd),
+         {:ok, _} <- Desk.edit(sock, Lookout.focus_file()) do
+      assign(socket, said: nil)
+    else
+      {:error, e} -> assign(socket, said: "#{Lookout.focus_file()}: #{inspect(e)}")
+      _ -> assign(socket, said: "#{Lookout.focus_file()}: this kiri is gone")
+    end
   end
 
   defp place(p) do

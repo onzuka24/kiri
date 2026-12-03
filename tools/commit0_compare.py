@@ -168,9 +168,12 @@ class Library:
         shutil.rmtree(self.env, ignore_errors=True)
         run(["uv", "venv", "-q", "-p", s["python"], self.env])
         env = {**os.environ, "VIRTUAL_ENV": self.env}
-        want = [x for f in s["packages"] or [] for x in ("-r", os.path.join(self.ref, f))] + (s["pip_packages"] or [])
-        if want:
-            run(["uv", "pip", "install", "-q", *want], self.ref, env=env)
+        # The requirement files, then the dataset's packages over them (as
+        # Commit0 does: minitorch pins numba in both, and the second wins).
+        files = [x for f in s["packages"] or [] for x in ("-r", os.path.join(self.ref, f))]
+        for want in (files, s["pip_packages"] or []):
+            if want:
+                run(["uv", "pip", "install", "-q", *want], self.ref, env=env)
         # The library itself (for its dependencies and entry points) from the
         # stubbed tree: an editable install there reveals nothing. Some do
         # not build under uv; their dependencies came with the packages.
@@ -178,9 +181,42 @@ class Library:
         if install[:2] == ["pip", "install"]:
             r = run(["uv", "pip", "install", "-q", *install[2:]], self.base, check=False, env=env)
             if r.returncode:
-                print(f"  {self.name}: `{s['install']}` failed under uv; going on without it", flush=True)
+                # Its dependencies and extras from the original instead, not
+                # editable, and then the library itself out again: the tests
+                # must import the tree's own code.
+                args = [a.replace(".", self.ref, 1) if a.startswith(".") else a for a in install[2:] if a != "-e"]
+                r = run(["uv", "pip", "install", "-q", *args], self.ref, check=False, env=env)
+                top = self.src.split("/")[-1]
+                find = ("import importlib.metadata as m, sys\n"
+                        "print(*{d.metadata['Name'] for d in m.distributions() if any(str(f).split('/')[0] == sys.argv[1] for f in d.files or [])})")
+                names = run([os.path.join(self.env, "bin", "python"), "-c", find, top], env=env).stdout.split()
+                if names:
+                    run(["uv", "pip", "uninstall", "-q", *names], env=env)
+                print(f"  {self.name}: `{s['install']}` failed under uv on the stubs; installed from the original "
+                      f"({'ok' if r.returncode == 0 else 'failed too'}), then took {names or 'nothing'} out", flush=True)
         run(["uv", "pip", "install", "-q", "pytest"], env=env)
+        self.pre_install(env)
         open(os.path.join(self.env, ".ready"), "w").close()
+
+    def pre_install(self, env):
+        """The dataset's `pre_install` steps (babel downloads and builds its
+        locale data). They run in the original tree, and what they make is
+        copied into the stubbed one: the stubs could not build it. System
+        packages (`apt-get`) are left to the person."""
+        steps = [c for c in self.row["setup"]["pre_install"] or [] if not c.startswith("apt-get")]
+        if not steps:
+            return
+        def files():
+            return {os.path.relpath(os.path.join(r, f), self.ref) for r, _, fs in os.walk(self.ref) for f in fs}
+        before = files()
+        env = {**env, "PATH": os.path.join(self.env, "bin") + os.pathsep + os.environ["PATH"]}
+        for c in steps:
+            print(f"  {self.name}: {c}", flush=True)
+            run(["sh", "-c", c], self.ref, env=env)
+        for f in sorted(files() - before):
+            if "__pycache__" not in f:
+                os.makedirs(os.path.dirname(os.path.join(self.base, f)), exist_ok=True)
+                shutil.copy2(os.path.join(self.ref, f), os.path.join(self.base, f))
 
     def runner(self, tree):
         """The tree's ./run_tests: pytest on this tree's code."""
@@ -488,6 +524,10 @@ def main():
                 os.makedirs(d)
                 print(f"{time.strftime('%H:%M:%S')} {name} ...", flush=True)
                 r = run_arm(opts, lib, arm, d)
+                try:
+                    ac.usable([a for p in r["phases"].values() for a in p["agents"].values()])
+                except ac.Unusable as e:
+                    sys.exit(f"    stopped, nothing recorded: {e} (the run is left in {d})")
                 r["name"] = name
                 with open(log, "a") as f:
                     f.write(json.dumps(r, ensure_ascii=False) + "\n")

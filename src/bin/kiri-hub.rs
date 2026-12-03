@@ -28,6 +28,11 @@
 //! and the window opens once it answers: with `open` (macOS) or `xdg-open`, or
 //! `KIRI_HUB_OPENER`; not with `--no-open`, nor over ssh (the URL is printed).
 //!
+//! `kiri-hub --stop` asks the hub `kiri-hub` would open (under a kiri, that
+//! kiri's own hub when it runs, else the hub of every kiri) to `quit`, and
+//! waits until it no longer answers. The hub refuses while a kiri it started
+//! has unsaved buffers, and says which: `--stop --force` stops it anyway.
+//!
 //! `kiri-hub pty` runs a command on a pseudo-terminal for the hub's terminal
 //! panels (the desk's windows, #192): the hub has no pty of its own, so it
 //! starts this as a port (`KiriHub.Term`, `KIRI_HUB_PTY` names this binary).
@@ -45,11 +50,14 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "usage: kiri-hub [--background] [--no-open] [DIR]\n       \
+kiri-hub --stop [--force]\n       \
 kiri-hub pty [--cols N] [--rows N] -- COMMAND [ARG...]\n\
 Open the kiri hub's window, starting the hub if it is not running.\n  \
 DIR           a project: its kiri (started in the hub if none works there) in its desk\n  \
 --background  start the hub in a session of its own, its log in a file\n  \
---no-open     print the URL only\n\
+--no-open     print the URL only\n  \
+--stop        stop the hub (not while a kiri it started has unsaved buffers)\n  \
+--force       with --stop: stop it anyway, what is unsaved lost\n\
 pty: run COMMAND on a pseudo-terminal for the hub, framed on stdin and stdout";
 
 /// The first start compiles the hub.
@@ -229,10 +237,13 @@ fn main() -> ExitCode {
         return pty::main(&args[1..]);
     }
     let (mut background, mut opening, mut dir) = (false, env("SSH_CONNECTION").is_none(), None);
+    let (mut stopping, mut force) = (false, false);
     for a in args {
         match a.as_str() {
             "--background" => background = true,
             "--no-open" => opening = false,
+            "--stop" => stopping = true,
+            "--force" => force = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return ExitCode::SUCCESS;
@@ -243,6 +254,13 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         }
+    }
+    if stopping || force {
+        if !stopping || background || dir.is_some() {
+            eprintln!("kiri-hub: --stop takes --force only\n{USAGE}");
+            return ExitCode::from(2);
+        }
+        return stop(force);
     }
     let fail = |m: String| {
         eprintln!("kiri-hub: {m}");
@@ -272,6 +290,44 @@ fn main() -> ExitCode {
             run(&own_socket(&kiri), Hub::Own, background, opening)
         }
         None => run(&root_socket(), Hub::Root(None), background, opening),
+    }
+}
+
+/// Whether a hub answers on `path`.
+fn answers(path: &Path) -> bool {
+    UnixStream::connect(path).is_ok()
+}
+
+/// `--stop`: the hub `kiri-hub` would open (under a kiri, its own hub when
+/// that runs, else the hub of every kiri) asked to `quit`, then waited for
+/// until it no longer answers. Refused while a kiri the hub started has
+/// unsaved buffers, unless `force`.
+fn stop(force: bool) -> ExitCode {
+    let path = match env("KIRI_SOCKET") {
+        Some(kiri) if answers(&own_socket(&kiri)) => own_socket(&kiri),
+        _ => root_socket(),
+    };
+    match ask(&path, "quit", serde_json::json!({"force": force}), Duration::from_secs(20)) {
+        None => {
+            println!("kiri-hub: no hub runs ({} does not answer)", path.display());
+            ExitCode::SUCCESS
+        }
+        Some(Err(m)) => {
+            eprintln!("kiri-hub: the hub did not stop: {m}\nkiri-hub: --stop --force stops it anyway (what is unsaved is lost)");
+            ExitCode::FAILURE
+        }
+        Some(Ok(_)) => {
+            let until = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < until {
+                if !answers(&path) {
+                    println!("kiri-hub: the hub stopped");
+                    return ExitCode::SUCCESS;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            eprintln!("kiri-hub: the hub said it stops, and still answers on {}", path.display());
+            ExitCode::FAILURE
+        }
     }
 }
 

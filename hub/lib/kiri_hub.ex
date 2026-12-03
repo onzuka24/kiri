@@ -75,6 +75,30 @@ defmodule KiriHub do
     :exit, _ -> 0
   end
 
+  @doc """
+  Stops the hub (the tools' socket's `quit`, `kiri-hub --stop`, `/all`'s
+  button): `:ok`, and the hub stops a moment later (once the answer has
+  gone); or, without `force`, `{:unsaved, paths}` while a kiri the hub
+  started (#195) has unsaved buffers, which would end with it. The tests
+  stop nothing (`config :kiri_hub, :stop`).
+  """
+  def quit(force \\ false) do
+    case if(force, do: [], else: KiriHub.Projects.unsaved()) do
+      list when is_list(list) and list != [] ->
+        {:unsaved, for(u <- list, f <- u.files, do: Path.expand(f, u.dir))}
+
+      _ ->
+        stop = Application.get_env(:kiri_hub, :stop, fn -> System.stop(0) end)
+
+        spawn(fn ->
+          Process.sleep(200)
+          stop.()
+        end)
+
+        :ok
+    end
+  end
+
   @doc "mermaid.js on the CDN, at a pinned version (as `tools/kiri_view.py` had it)."
   def mermaid_cdn, do: @mermaid_cdn
 

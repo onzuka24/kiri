@@ -34,7 +34,12 @@ s.bind(os.environ["KIRI_HUB_SOCKET"])
 s.listen()
 while True:
     c, _ = s.accept()
-    req = json.loads(c.makefile().readline())
+    line = c.makefile().readline()
+    # (A connection that asks nothing: whether a hub answers, kiri-hub --stop.)
+    if not line.strip():
+        c.close()
+        continue
+    req = json.loads(line)
     m, p = req["method"], req.get("params") or {}
     out, end = {"result": {}}, False
     if m == "url":
@@ -246,6 +251,31 @@ def main():
             if p.poll() is None:
                 os.killpg(p.pid, 15)
                 p.wait()
+
+        # --stop: the hub of every kiri, started in the background, asked to
+        # quit; refused while a kiri it started has unsaved buffers (said,
+        # and how to stop it anyway); --force stops it; then no hub runs.
+        r = run(t, "--background")
+        assert r.returncode == 0 and opened(t) == ALL, r
+        root = os.path.join(t["tmp"], "kiri", "hub.sock")
+        open(unsaved, "w").close()
+        r = run(t, "--stop")
+        assert r.returncode == 1 and "unsaved in the kiri the hub started: /p/a.txt" in r.stderr and "--force" in r.stderr, r
+        assert os.path.exists(root), "refused: the hub runs on"
+        r = run(t, "--stop", "--force")
+        assert r.returncode == 0 and "the hub stopped" in r.stdout, r
+        assert not os.path.exists(root)
+        os.remove(unsaved)
+        r = run(t, "--stop")
+        assert r.returncode == 0 and "no hub runs" in r.stdout, r
+        # Under a kiri: that kiri's own hub (the one started first, above).
+        assert os.path.exists(own)
+        r = run(t, "--stop", env={"KIRI_SOCKET": kiri})
+        assert r.returncode == 0 and "the hub stopped" in r.stdout, r
+        assert not os.path.exists(own)
+        for args in (["--force"], ["--stop", "proj"], ["--stop", "--background"]):
+            r = run(t, *args)
+            assert r.returncode == 2 and "usage" in r.stderr, (args, r)
 
         # A project with no hub running: the hub of every kiri started (not
         # under the kiri kiri-hub runs in), then the project's desk.
