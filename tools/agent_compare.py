@@ -63,7 +63,7 @@ Each run is checked by a test the agents do not see. What is recorded: wall
 time, turns, cost, tokens, tool calls and failed tool calls (for kiri, the
 conflicts the bridge reports), and whether the result is right.
 """
-import argparse, json, os, pty, select, shutil, signal, subprocess, sys, tempfile, textwrap, threading, time
+import argparse, datetime, json, os, pty, select, shutil, signal, subprocess, sys, tempfile, textwrap, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BRIDGE = os.path.join(os.path.dirname(HERE), "plugin", "kiri_mcp.py")
@@ -721,8 +721,10 @@ def run_agent(prompt, cwd, tools, out, model, mcp=None, commands=(), extra=()):
                     stderr = f"no end in {AGENT_TIMEOUT}s"
                 try:
                     os.killpg(p.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                except (ProcessLookupError, PermissionError):
+                    # Gone, or (macOS: EPERM) a group whose leader has
+                    # just exited: stop the process itself.
+                    p.kill()
                 p.wait()
                 break
         err.seek(0)
@@ -731,6 +733,7 @@ def run_agent(prompt, cwd, tools, out, model, mcp=None, commands=(), extra=()):
     p = subprocess.CompletedProcess(cmd, returncode, stderr=stderr)
     wall = (answered or time.time()) - t
     calls, errors, result, cut = {}, 0, {}, 0
+    stall, last = 0.0, None
     for line in open(out):
         try:
             ev = json.loads(line)
@@ -738,6 +741,18 @@ def run_agent(prompt, cwd, tools, out, model, mcp=None, commands=(), extra=()):
             continue
         if ev.get("isSynthetic"):
             cut += 1   # Claude Code resumes an answer that was cut off mid-stream
+        # The longest wait for the model: from any event to the next answer
+        # (a long tool run ends at its result, not at an answer).
+        stamp = ev.get("timestamp")
+        if stamp:
+            try:
+                when = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                when = None
+            if when is not None:
+                if last is not None and ev.get("type") == "assistant":
+                    stall = max(stall, when - last)
+                last = when
         if ev.get("type") == "assistant":
             for b in ev["message"].get("content", []):
                 if b.get("type") == "tool_use":
@@ -758,18 +773,24 @@ def run_agent(prompt, cwd, tools, out, model, mcp=None, commands=(), extra=()):
         # like, and answers cut off mid-stream (each cost Claude Code about
         # 15 minutes of waiting on 2026-12-01).
         "api_error": result.get("api_error"), "cut_off": cut,
+        # and waits for an answer with no sign at all (two of 16 minutes in
+        # one run on 2026-12-03, while its API time was under 3 minutes).
+        "stall_s": round(stall, 1),
     }
 
 class Unusable(Exception):
     """A run that measured the service, not the agents: stop, record nothing."""
 
 def usable(figures):
-    """Raise Unusable if an agent hit the usage limit or kept being cut off."""
+    """Raise Unusable if an agent hit the usage limit, kept being cut off,
+    or waited 5 minutes or more for an answer."""
     for a in figures:
         if a.get("api_error"):
             raise Unusable(f"the API said {a['api_error']}")
         if a.get("cut_off", 0) >= 2:
             raise Unusable(f"{a['cut_off']} answers were cut off mid-stream")
+        if a.get("stall_s", 0) >= 300:
+            raise Unusable(f"an answer took {a['stall_s']:.0f} s to come")
 
 def verify(d, check):
     open(os.path.join(d, "_check.py"), "w").write(check)

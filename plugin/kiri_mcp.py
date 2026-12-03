@@ -1108,6 +1108,19 @@ class Bridge:
         # go on one after another.
         shared = (not self.commit_head and self.shared()
                   and self._git(root, "remote", "get-url", "origin", check=False).returncode == 0)   # a repository with no remote: HEAD
+        if shared:
+            # The repository's own rules (#201): with push false, on the
+            # checkout here (on the default branch, a new `branch` if it
+            # gives one), nothing pushed and no pull request.
+            fp = self._fog_pr_module()
+            try:
+                rules = fp.settings(fp.Repo(root))
+                if not rules["push"] and "branch" in rules["given"]:
+                    fp.branch_for(fp.Repo(root), rules["branch"], agent=self.agent_name(), remote_too=False)
+            except fp.Fail as e:
+                raise ToolError(f"Nothing was committed: {e}")
+            if not rules["push"]:
+                shared = False
         if not shared:
             return self._commit(root, mine, rels, args, message, note, None, gone)
         with self._pr_lock(root) as d:
@@ -1276,11 +1289,17 @@ class Bridge:
         checked out (the same commit: no file changes)."""
         fp = self._fog_pr_module()
         try:
-            branch, base, remote, said = fp.branch_for(fp.Repo(root), "kiri/")
+            repo = fp.Repo(root)
+            rules = fp.settings(repo)
+            branch, base, remote, said = fp.branch_for(repo, rules["branch"], agent=self.agent_name())
         except fp.Fail as e:
             raise ToolError(f"Nothing was committed: {e}")
-        return {"remote": remote, "base": base, "branch": branch, "synced": said,
+        return {"remote": remote, "base": base, "branch": branch, "synced": said, "rules": rules,
                 "draft": os.path.join(d, branch.replace("/", "%") + ".md")}
+
+    def agent_name(self):
+        """This bridge's name, as the parts of a description have it."""
+        return self.name or f"agent-{os.getpid()}"
 
     @contextlib.contextmanager
     def _pr_lock(self, root):
@@ -1298,14 +1317,15 @@ class Bridge:
         the working tree, as the fog's, #123, which the agents may edit
         through kiri too), and open the draft pull request if there is none
         or put the description on it; what to say of it. Under `_pr_lock`."""
-        end = "<!-- parts end: add yours above this line -->"
+        fp = self._fog_pr_module()
+        end = fp.END
         try:
             with open(t["draft"]) as f:
                 text = f.read()
         except OSError:
-            text = self._fog_pr_module().TEMPLATE
+            text = fp.template(fp.Repo(root))   # the repository's pull request template, if it has one (#201)
         first, _, rest = message.partition("\n")
-        part = f"### {self.name or f'agent-{os.getpid()}'}: {first}\n\n{(body or rest).strip() or '(no more said)'}\n\n"
+        part = f"### {self.agent_name()}: {first}\n\n{(body or rest).strip() or '(no more said)'}\n\n"
         text = text.replace(end, part + end) if end in text else text.rstrip("\n") + "\n\n" + part
         with open(t["draft"], "w") as f:
             f.write(text)
@@ -1318,12 +1338,14 @@ class Bridge:
             edit = self._gh(root, "pr", "edit", url, "--body-file", t["draft"])
             said = "" if edit.returncode == 0 else f" (its description was not updated: {(edit.stderr or edit.stdout).strip()})"
             return f"The shared pull request {url} has your part{said}; description: {t['draft']}."
-        made = self._gh(root, "pr", "create", "--draft", "--base", t["base"], "--head", t["branch"], "--title",
-                        time.strftime("kiri: %Y-%m-%d"), "--body-file", t["draft"])
+        pr = t["rules"]["pr"]
+        made = self._gh(root, "pr", "create", *(["--draft"] if pr["draft"] else []), "--base", t["base"], "--head", t["branch"],
+                        "--title", fp.fill(pr["title"], self.agent_name()), "--body-file", t["draft"])
         if made.returncode:
             return f"No pull request was opened ({(made.stderr or made.stdout).strip()}); the description is in {t['draft']}."
-        return (f"Opened the shared draft pull request {made.stdout.strip().splitlines()[-1]} (description: {t['draft']}); the "
-                "other agents' commits go on the same branch, and it stays a draft for the person.")
+        kind, then = ("draft ", ", and it stays a draft for the person") if pr["draft"] else ("", "")
+        return (f"Opened the shared {kind}pull request {made.stdout.strip().splitlines()[-1]} (description: {t['draft']}); the "
+                f"other agents' commits go on the same branch{then}.")
 
     def kiri_replace(self, args):
         path = self.path(args)
@@ -1517,17 +1539,37 @@ class Bridge:
             sys.path.pop(0)
         return current(self.kiri.call("state").get("cwd") or here())
 
-    @staticmethod
-    def fog_pr_start():
-        return (f" To open a branch and a draft pull request for the fog, in which everyone who changes something writes their "
-                f"part: `python3 {FOG_PR} start` (the deep-fog skill; the pull request is the fog's, named when it is finished).")
+    def no_pr(self):
+        """What to say when the repository opens no pull requests (#201,
+        push false in .kiri/git.json), else None."""
+        try:
+            sys.path.insert(0, os.path.dirname(FOG_PR))
+            from kiri_fog_pr import settings_at
+        except ImportError:
+            return None
+        finally:
+            sys.path.pop(0)
+        try:
+            rules = settings_at(self.kiri.call("state").get("cwd") or here())
+        except ToolError:
+            return None
+        if rules and not rules["push"]:
+            return (" This repository opens no pull requests (push: false in .kiri/git.json): whoever clears the fog commits "
+                    "its diff with git, the files in it only.")
+        return None
 
-    @staticmethod
-    def fog_pr_missing():
+    def fog_pr_start(self):
+        return self.no_pr() or (
+            f" To open a branch and a draft pull request for the fog, in which everyone who changes something writes their "
+            f"part: `python3 {FOG_PR} start` (the deep-fog skill; the pull request is the fog's, named when it is finished).")
+
+    def fog_pr_missing(self):
         """For a session that did not bring the fog (`:set deepfog`, someone
         else's `enter` or `join`), when it has no pull request: the person
         who brought it by hand was told nothing, and the draft is needed
         before the first member is done."""
+        if (said := self.no_pr()):
+            return said
         return (f" This fog has no draft pull request yet. Unless the person said not to, open it before anyone is done, for "
                 f"everyone to write their part in: `python3 {FOG_PR} start` (the fog's, not one of your own; the deep-fog skill). If "
                 "you cannot run commands, ask the person to.")

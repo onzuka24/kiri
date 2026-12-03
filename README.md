@@ -285,7 +285,7 @@ claude --plugin-dir /path/to/kiri/plugin
   ```json
   { "permissions": { "deny": ["Edit", "Write", "NotebookEdit"] } }
   ```
-- **スキル**: `kiri`（往復を減らす使い方、断られたときの直し方）と `deep-fog`（霧を立てる → 子のエージェントに分ける → テスト → 晴らして差分を見る → まとめてコミット）。
+- **スキル**: `kiri`（往復を減らす使い方、断られたときの直し方）と `deep-fog`（霧を立てる → 子のエージェントに分ける → テスト → 晴らして差分を見る → まとめてコミット）と `lookout`（見張りの観点 `.kiri/lookout.md` に足す・直す。下の「見張り」）と `setup`（`/kiri:setup`。リポジトリごとの kiri の設定、`.kiri/git.json` と `.kiri/lookout.md` と `.gitignore` の行を、リポジトリの今のやり方から案にして、人が「よい」と言ってから書く。#202）。
 - **エージェント**: `kiri:kiri-worker`。使える道具は kiri の編集の道具（と Grep、Glob）だけで、`kiri_fog`、`kiri_commit`、`kiri_agents` は持たない。`kiri:kiri-lookout` は読むだけの見張り（下の「見張り」）で、`KIRI_ROLE=lookout claude --agent kiri:kiri-lookout` で起動する。
 - 同じ Claude Code の中のサブエージェントは、ブリッジを 1 つ共有します。そのため、エージェントごとのコミット（`kiri_commit`）が分かれるのは、エージェントを別の `claude -p` として起動したときだけです。サブエージェントで分けるときは deep fog を使います。
 
@@ -315,6 +315,39 @@ agy plugin install /path/to/kiri/plugin     # 消すときは agy plugin uninsta
 - ブリッジの使い方の案内（MCP の `instructions`）は、会話には入らず `~/.gemini/antigravity-cli/mcp/kiri_kiri/instructions.md` に置かれます。その代わりに、ルールが同じことを伝えます
 - MCP の道具は、既定では呼ぶたびに許可を聞かれます（Antigravity の設定で変えられます）
 - ブリッジは `agy` のプロセスをたどって名乗るので、`kiri --status` などには名前の後に `agy` と出ます（Ghostty に並べるときは `set gridagents=claude,agy`）
+
+#### Codex CLI から使う
+
+Codex CLI にはプラグインの形で入れず、ブリッジとフックを自分の設定に書きます（kiri は利用者の設定ファイルを書き換えません）。下の形は 2026-12-03 の Codex の文書に合わせたもので、**Codex CLI の実物ではまだ確かめていません**（#168）。
+
+ブリッジは `~/.codex/config.toml`（信頼したプロジェクトなら `.codex/config.toml`）に MCP のサーバーとして書きます。Codex は MCP のサーバーに環境を名前で選んで渡すので、`KIRI_SOCKET` などは `env_vars` で渡します（`KIRI_SOCKET` は共有の kiri を先に探す場所、`KIRI_CELL` はマスの番号）。
+
+```toml
+[mcp_servers.kiri]
+command = "python3"
+args = ["/path/to/kiri/plugin/kiri_mcp.py"]
+env_vars = ["KIRI_SOCKET", "KIRI_CELL", "KIRI_ROLE", "XDG_STATE_HOME"]
+```
+
+フックは `~/.codex/hooks.json`（か `.codex/hooks.json`）に書きます。どのイベントも同じコマンドです。
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": "python3 /path/to/kiri/plugin/kiri_hook.py --agent codex"}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 /path/to/kiri/plugin/kiri_hook.py --agent codex"}]}],
+    "PermissionRequest": [{"hooks": [{"type": "command", "command": "python3 /path/to/kiri/plugin/kiri_hook.py --agent codex"}]}],
+    "PostToolUse": [{"hooks": [{"type": "command", "command": "python3 /path/to/kiri/plugin/kiri_hook.py --agent codex"}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "python3 /path/to/kiri/plugin/kiri_hook.py --agent codex"}]}],
+    "SessionEnd": [{"hooks": [{"type": "command", "command": "python3 /path/to/kiri/plugin/kiri_hook.py --agent codex"}]}]
+  }
+}
+```
+
+- Codex は、書いたフックを人が確かめて信頼するまで走らせません。最初に Codex の中で `/hooks` を開いて信頼します（フックを書き換えたら、もう一度）
+- フックが今の状態を kiri に知らせます。指示を送ったときと道具の後は作業中、許可を聞いているときは許可待ち、始まったときと応答が終わったときは返事待ちで、セッションが終われば kiri が忘れます。サブエージェントのイベントは見ません。共有の kiri が見つかったときは、始まったときに kiri の道具を使うように伝えます
+- ブリッジとフックは `codex` のプロセスをたどって名乗るので、`kiri --status` などには名前の後に `codex` と出ます（Ghostty に並べるときは `set gridagents=claude,codex`、ハブの机では `+ AI` で Codex CLI を選びます）
+- Codex の会話の記録は、Codex の文書で決まった形ではないとされているので、'claudelog' では書き出しません
 
 #### 手元のモデル（Ollama）で使う
 
@@ -370,7 +403,7 @@ kiri の中からは `:Agent claude-local`、Ghostty に並べるときは `set 
 
 複数のエージェントが同じファイルを同時に編集しても、コミットはエージェントごとに分けられます。ブリッジはエージェントごとに 1 つ動いていて、自分が通した編集を覚えています。`kiri_commit` は、`HEAD` のファイルに自分の編集だけを当てたものをコミットします（kiri 本体は、誰が変えたかを記録しません）。ほかのエージェントがまだコミットしていない変更の上に重ねた編集（相手が足した行を直した、など）は、単独ではコミットできないので断ります。相手がコミットした後なら通ります。`wait_seconds` を付けると、断る代わりに相手のコミットをその秒数まで待ちます。実際の Claude Code のエージェント 3 つに、1 つのファイルの別々の関数を同時に実装させると、コミットは 3 つに分かれ、それぞれ自分の担当の関数だけを含んでいました。
 
-共有の kiri で、リポジトリにリモート `origin` があるときは、コミットはチェックアウトしているブランチに積まれて push され、そのブランチの下書きの PR が 1 つ開きます（#141、#145）。既定のブランチにいるときは、先に同じコミットから `kiri/<日時>` を切ってそこへ移ります（ファイルは変わりません）。ほかのブランチにいれば、そのブランチに積みます。各エージェントは PR の説明に自分の節を足します（`body`）。`HEAD` とインデックスはコミットと一緒に進むので、`git status` に残るのはまだコミットしていない変更だけです。PR がマージされたら、`sync`（#133）が既定のブランチに戻ってブランチを消し、次のコミットで新しいブランチを始めます。自分だけの kiri（`--embed`）、リモートのないリポジトリ、ブリッジの `--commit-head` では、今のブランチの `HEAD` にコミットするだけです。
+共有の kiri で、リポジトリにリモート `origin` があるときは、コミットはチェックアウトしているブランチに積まれて push され、そのブランチの下書きの PR が 1 つ開きます（#141、#145）。既定のブランチにいるときは、先に同じコミットから `kiri/<日時>` を切ってそこへ移ります（ファイルは変わりません）。ほかのブランチにいれば、そのブランチに積みます。各エージェントは PR の説明に自分の節を足します（`body`）。`HEAD` とインデックスはコミットと一緒に進むので、`git status` に残るのはまだコミットしていない変更だけです。PR がマージされたら、`sync`（#133）が既定のブランチに戻ってブランチを消し、次のコミットで新しいブランチを始めます。自分だけの kiri（`--embed`）、リモートのないリポジトリ、ブリッジの `--commit-head` では、今のブランチの `HEAD` にコミットするだけです。ブランチの名前、push と PR を任せるか、PR の題と下書きにするかは、リポジトリの `.kiri/git.json` で、そのリポジトリの決まりに合わせられます（#201。書き方は `:help kiri_commit`。今の設定は `python3 plugin/kiri_fog_pr.py rules` で見られ、まとめて作るのはプラグインの `setup` スキル、#202）。PR の説明は、リポジトリに `.github/pull_request_template.md` があればそれで始めます。
 
 画面つきの kiri につながっているエージェントの数は、ステータス行に `霧 3` のように出ます（`showagents`、kiri だけのオプションで既定はオン）。ブリッジはつないだときに名乗ります（`--name`、なければ `agent-<pid>`）。プラグインのフックが入った Claude Code は、許可か次の指示を待っている間、その数が `!2` のように横に出ます。誰が何をしたかの履歴は持たず、今の様子だけです。
 
@@ -456,7 +489,7 @@ python3 tools/kiri_lookout.py watch                       # 止まったエー�
 - **watch**: 霧の中で 2 分（`--idle`）要求を送っていないエージェント、誰もいないのに残った霧（`[fog 0]`）、同じファイルにいる 2 つ以上のエージェントを知らせます。誰がどの行を変えたかは見ません（#49）
 - エージェントは、見張りが見つけたものを MCP の道具 `kiri_lookouts` で読みます（自分から読みに行く形で、作業の途中には届きません）。`kiri:kiri-worker` は、終わる前に自分のファイルのものを見ます
 - deep fog の途中の不整合は問題ではないので、見張りは知らせるだけで、エージェントを止めたり割り込んだりはしません
-- **プロジェクトごとの観点**（#188）: `.kiri/lookout.md` に、ほかに見てほしいもの（同じことを書くべき 2 つのファイルなど）や、見なくてよいものを書くと、`review` は Claude Code への頼みに添え、`kiri:kiri-lookout` は見始める前に読みます（決まった観点より優先）。kiri のリポジトリでは [.kiri/lookout.md](.kiri/lookout.md) です。`.kiri/` を git で無視しているなら、`/.kiri/*` と `!/.kiri/lookout.md` にすると共有できます
+- **プロジェクトごとの観点**（#188）: `.kiri/lookout.md` に、ほかに見てほしいもの（同じことを書くべき 2 つのファイルなど）や、見なくてよいものを書くと、`review` は Claude Code への頼みに添え、`kiri:kiri-lookout` は見始める前に読みます（決まった観点より優先）。kiri のリポジトリでは [.kiri/lookout.md](.kiri/lookout.md) です。サンプルは [plugin/skills/lookout/example.ja.md](plugin/skills/lookout/example.ja.md)（英語は [example.en.md](plugin/skills/lookout/example.en.md)）です。作業中に気になったことは、エージェントに「見張りに〜も見てもらって」と頼めば、プラグインの `lookout` スキルが 1 行ずつ足します（見張り自身は書けないので、足す行を答えます）。`.kiri/` を git で無視しているなら、`/.kiri/*` と `!/.kiri/lookout.md`（ブランチと PR の決まりも共有するなら `!/.kiri/git.json`）にすると共有できます。リポジトリごとの設定をまとめて作るには、プラグインの `setup` スキル（`/kiri:setup`）を使います
 
 ### AI どうしのチャットルーム
 
@@ -560,6 +593,11 @@ kiri は、C（Vim）や C と Lua（Neovim）から Rust に置き換えると�
 [MIT](LICENSE) です。
 
 kiri は独自に書いた実装で、Vim / Neovim のソースコード、ヘルプの文章、テストのファイルは使っていません。Vim / Neovim との互換は、実物を外から動かして結果を比べる差分テストで確かめています。
+
+動きを合わせるために、次のものは Vim / Neovim のソースを読み、同じ規則（判定の分け方や計算）で書き直しました。コードを訳したものではなく、どこも Rust で別に書いています。
+
+- Vim（[Vim License](https://github.com/vim/vim/blob/master/LICENSE)）: 折りたたみ（`fold.c` の `foldCreate`、`deleteFold`、`foldMarkAdjust`、`foldlevelMarker` など）、挿入モードの `<Tab>` と `<BS>`（`edit.c` の `ins_tab`、`ins_bs`）、マークの補正（`mark_adjust`）、`scrollbind` と `cursorbind`、単語の移動など。ソースのコメントに、元にした関数の名前を書いています
+- Neovim（[Apache-2.0](https://github.com/neovim/neovim/blob/master/LICENSE.txt)）: `gc` のコメントの付け外し（`runtime/lua/vim/_comment.lua`。関数の分け方もこれにならっています）、'foldcolumn' の描き方（`fill_foldcolumn`）
 
 直接使っている crate のライセンスは次のとおりです。間接的に使うものも含めて 52 の crate があり、どれも MIT として使えます（2026-11-19 に `cargo metadata` で確かめた）。
 

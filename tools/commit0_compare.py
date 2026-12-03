@@ -568,10 +568,6 @@ def main():
                     ac.usable([a for p in r["phases"].values() for a in p["agents"].values()])
                 except ac.Unusable as e:
                     sys.exit(f"    stopped, nothing recorded: {e} (the run is left in {d})")
-                try:
-                    ac.usable([a for p in r["phases"].values() for a in p["agents"].values()])
-                except ac.Unusable as e:
-                    sys.exit(f"    stopped, nothing recorded: {e} (the run is left in {d})")
                 r["name"] = name
                 with open(log, "a") as f:
                     f.write(json.dumps(r, ensure_ascii=False) + "\n")

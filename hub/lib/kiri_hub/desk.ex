@@ -6,7 +6,8 @@ defmodule KiriHub.Desk do
   file (`KiriHubWeb.EditLive` in the panel), or the status: the hub's top
   page (`KiriHubWeb.ViewLive` in the panel), whose agents and lookouts
   bring their panels to the front (`goto/2`, by the cell), and whose files
-  open in an editor's panel (`edit/3`).
+  open in an editor's panel (`edit/3`). A memo (#199, `memo/1`) is an
+  editor's panel too, of a new empty file under `.kiri/memo/`.
 
   At first the desk is the Ghostty grid's seven cells (#103, `cccc/kksl`):
   four agents above; below, an editor of kiri's file, the status and the
@@ -14,7 +15,9 @@ defmodule KiriHub.Desk do
   (`$SHELL -l`, for the person's PATH) with the cell's line typed into it,
   as the grid types it: `KIRI_CELL=1 KIRI_AGENT=claude claude`, and
   KIRI_SOCKET this kiri's. The agents' commands are those of
-  `KIRI_HUB_AGENTS` (split by `,`, in turn, the last again), else `claude`.
+  `KIRI_HUB_AGENTS` (split by `,`, in turn, the last again), else `claude`;
+  one added on the page is the service picked there (`services/0`, #200)
+  with the arguments written.
 
   Where a panel is, is a share of the desk's width and height (`x` `y` `w`
   `h`, from 0 to 1), so that it fits a window of any size; `min` and `max`
@@ -31,6 +34,15 @@ defmodule KiriHub.Desk do
   alias KiriHub.Term
 
   @kinds ~w(agent lookout status shell editor)
+
+  # The AI services an agent's panel is started with (#200): the agents
+  # kiri knows (`kiri_mcp.AGENTS`), the command of each.
+  @services [
+    %{cmd: "claude", label: "Claude Code"},
+    %{cmd: "agy", label: "Antigravity"},
+    %{cmd: "codex", label: "Codex CLI"}
+  ]
+  @memo_dir ".kiri/memo"
 
   def start_link(opts) do
     socket = Keyword.fetch!(opts, :socket)
@@ -54,6 +66,17 @@ defmodule KiriHub.Desk do
   """
   def add(socket, kind, opts \\ []) when kind in @kinds, do: call(socket, {:add, kind, opts})
 
+  @doc """
+  The AI services to pick from when an agent's panel is added (#200):
+  `%{cmd, label}`, the built-in ones, then the commands of
+  `KIRI_HUB_AGENTS` that are none of them (by their first word).
+  """
+  def services do
+    known = MapSet.new(@services, & &1.cmd)
+    more = for c <- Enum.uniq(agent_cmds()), not MapSet.member?(known, first(c)), do: %{cmd: c, label: c}
+    @services ++ more
+  end
+
   def close(socket, id), do: call(socket, {:close, id})
   def front(socket, id), do: call(socket, {:front, id})
 
@@ -74,6 +97,17 @@ defmodule KiriHub.Desk do
   that file brought to the front, else a new one. `{:ok, id}`.
   """
   def edit(socket, path, line \\ nil), do: call(socket, {:edit, path, line})
+
+  @doc """
+  A memo (#199): a new empty file `.kiri/memo/<date>-<time>.md` under
+  kiri's directory (the folder made the first time), in an editor's panel
+  in front. `{:ok, id}`.
+  """
+  def memo(socket), do: call(socket, :memo)
+
+  @doc "Whether `path`, relative to kiri's directory, is a memo's (saved as it is typed)."
+  def memo?(path) when is_binary(path), do: String.starts_with?(path, @memo_dir <> "/")
+  def memo?(_), do: false
 
   defp call(socket, msg) do
     GenServer.call(via(socket), msg, 15_000)
@@ -227,6 +261,35 @@ defmodule KiriHub.Desk do
     end
   end
 
+  def handle_call(:memo, _, s) do
+    stamp = NaiveDateTime.local_now() |> Calendar.strftime("%Y%m%d-%H%M%S")
+
+    case new_memo(s.cwd, stamp, 1) do
+      {:ok, path} ->
+        case make(s, "editor", path: path, title: "memo " <> Path.basename(path, ".md")) do
+          {:ok, id, s} -> focus(s, id, & &1)
+          {:error, _} = e -> {:reply, e, s}
+        end
+
+      {:error, e} ->
+        {:reply, {:error, "#{@memo_dir}: #{inspect(e)}"}, s}
+    end
+  end
+
+  # An empty file of its own: made only when there is none of that name
+  # (two memos in one second, or two desks), never written over.
+  defp new_memo(cwd, stamp, n) do
+    path = Path.join(@memo_dir, if(n == 1, do: stamp, else: "#{stamp}-#{n}") <> ".md")
+
+    with :ok <- File.mkdir_p(Path.join(cwd, @memo_dir)) do
+      case File.write(Path.join(cwd, path), "", [:exclusive]) do
+        :ok -> {:ok, path}
+        {:error, :eexist} when n < 100 -> new_memo(cwd, stamp, n + 1)
+        error -> error
+      end
+    end
+  end
+
   # Out of the dock and in front, and the pages told to show it.
   defp focus(s, id, fun) do
     s = %{s | z: s.z + 1}
@@ -283,7 +346,7 @@ defmodule KiriHub.Desk do
     result =
       case kind do
         "editor" ->
-          title = if opts[:path], do: "edit " <> opts[:path], else: "edit"
+          title = opts[:title] || if(opts[:path], do: "edit " <> opts[:path], else: "edit")
           {:ok, %{panel | path: opts[:path], line: opts[:line], title: title}}
 
         "status" ->
@@ -310,7 +373,7 @@ defmodule KiriHub.Desk do
   defp line(s, "agent", _, opts) do
     cell = s.panels |> Enum.map(&(&1.cell && Integer.parse(&1.cell))) |> Enum.reduce(0, &max(n(&1), &2)) |> Kernel.+(1)
     cmd = opts[:cmd] || agent_cmd(cell)
-    kind = cmd |> String.split() |> List.first("") |> Path.basename()
+    kind = first(cmd)
     agent = if kind =~ ~r/^[A-Za-z0-9._-]+$/, do: " KIRI_AGENT=#{kind}", else: ""
     {to_string(cell), "#{cell} #{kind}", "KIRI_CELL=#{cell}#{agent} #{cmd}\r"}
   end
@@ -324,14 +387,19 @@ defmodule KiriHub.Desk do
   defp n(_), do: 0
 
   defp agent_cmd(cell) do
-    cmds =
-      (conf()[:agents] || System.get_env("KIRI_HUB_AGENTS") || "claude")
-      |> String.split(",", trim: true)
-      |> Enum.map(&String.trim/1)
-      |> Enum.reject(&(&1 == ""))
-
+    cmds = agent_cmds()
     Enum.at(cmds, cell - 1) || List.last(cmds) || "claude"
   end
+
+  defp agent_cmds do
+    (conf()[:agents] || System.get_env("KIRI_HUB_AGENTS") || "claude")
+    |> String.split(",", trim: true)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+  end
+
+  # The command's program, by its name: an agent's kind.
+  defp first(cmd), do: cmd |> String.split() |> List.first("") |> Path.basename()
 
   defp shell, do: conf()[:shell] || System.get_env("SHELL") || "/bin/sh"
 end

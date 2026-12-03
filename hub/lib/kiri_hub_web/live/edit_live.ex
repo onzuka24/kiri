@@ -32,6 +32,10 @@ defmodule KiriHubWeb.EditLive do
   Claude Code session is at work takes a second click, as the bridge's
   `clear` asks for `force`. The fog drawn in the editor itself is the
   hook's, and the page's only.
+
+  A memo of the desk (#199, `KiriHub.Desk.memo?/1`: a file under
+  `.kiri/memo/`) is saved after each push, as a notepad is: nothing of it
+  is left unsaved in kiri.
   """
 
   use KiriHubWeb, :live_view
@@ -93,6 +97,8 @@ defmodule KiriHubWeb.EditLive do
         shown: [],
         more: 0,
         modified: false,
+        # A memo of the desk (#199): saved after each push.
+        memo: false,
         fog: false,
         resident: nil,
         writable: false,
@@ -194,6 +200,7 @@ defmodule KiriHubWeb.EditLive do
 
     socket
     |> assign(abs: abs, writable: resident != nil, resident: resident, me: resident && me)
+    |> assign(memo: KiriHub.Desk.memo?(Path.relative_to(abs, socket.assigns.cwd)))
     |> assign(preview: preview(socket, path, abs))
     |> here()
   end
@@ -332,7 +339,7 @@ defmodule KiriHubWeb.EditLive do
     reply =
       if resident && may_write?(socket) do
         case Doc.push(sock, abs, v, ups, changes, resident) do
-          :ok -> %{ok: true}
+          :ok -> saved(socket)
           {:error, :stale} -> %{ok: false, stale: true}
           {:error, e} -> %{ok: false, error: message(e)}
         end
@@ -443,6 +450,17 @@ defmodule KiriHubWeb.EditLive do
 
   # What is pushed to the hook, named for the desk's panel when in one: a
   # page's pushed events go to every hook of the page (#192).
+  # A push taken. A memo is written at once (#199); its failure is the
+  # page's to say, though the push is in.
+  defp saved(%{assigns: %{memo: true, resident: r, abs: abs}}) do
+    case Resident.save(r, abs) do
+      {:ok, _} -> %{ok: true}
+      {:error, e} -> %{ok: true, error: "not saved: " <> message(e)}
+    end
+  end
+
+  defp saved(_), do: %{ok: true}
+
   defp events(%{assigns: %{embed: id}}) when is_binary(id), do: ":" <> id
   defp events(_), do: ""
 

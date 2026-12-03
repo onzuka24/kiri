@@ -273,6 +273,26 @@ defmodule KiriHubWeb.EditLiveTest do
     wait_until(fn -> not (render(view) =~ ~s(id="modified")) end, 3_000)
   end
 
+  test "a memo of the desk is saved as it is typed (#199); another file waits for its save", %{dir: dir} do
+    File.mkdir_p!(Path.join(dir, ".kiri/memo"))
+    memo = Path.join(dir, ".kiri/memo/m.md")
+    File.write!(memo, "")
+    {view, _} = open([path: ".kiri/memo/m.md"], "erin")
+    render_hook(view, "doc", %{})
+    assert_reply(view, %{text: "", version: 0, writable: true})
+    push(view, 0, [[0, "buy milk"]])
+    assert_reply(view, %{ok: true})
+    assert File.read!(memo) == "buy milk\n"
+    # (The doc hears kiri's modified flag a moment later.)
+    wait_until(fn -> not (render(view) =~ ~s(id="modified")) end, 3_000)
+
+    {view, _} = open([path: "a.txt"], "erin")
+    render_hook(view, "doc", %{})
+    push(view, 0, [5, [0, "!"], 5])
+    assert_reply(view, %{ok: true})
+    assert File.read!(Path.join(dir, "a.txt")) == "alpha\nbeta\n"
+  end
+
   test "the person's connection ends with the page", %{alice: alice} do
     {view, _} = open([path: "a.txt"], "dave")
     render_hook(view, "doc", %{})
