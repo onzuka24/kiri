@@ -103,6 +103,34 @@ defmodule KiriHubWeb.EditLiveTest do
     assert html =~ ~s(phx-value-dir=".claude/worktrees/w1")
   end
 
+  test "the files git ignores, every one, once asked for: in the folders and the filter, and in a worktree", c do
+    File.write!(Path.join(c.dir, ".gitignore"), "local/\n*.log\n")
+    File.mkdir_p!(Path.join(c.dir, "local/deep"))
+    File.write!(Path.join(c.dir, "local/deep/kept.txt"), "k\n")
+    File.write!(Path.join(c.dir, "sub/run.log"), "l\n")
+    git(c.dir, ["add", ".gitignore"])
+    git(c.dir, ["commit", "-qm", "first"])
+    {_, 0} = git(c.dir, ["worktree", "add", "-q", "-b", "w2", "wt"])
+    File.write!(Path.join(c.dir, "wt/out.log"), "o\n")
+
+    {view, _} = open([])
+    refute render(view) =~ "local/"
+    refute render_change(view, "filter", %{"q" => "kept"}) =~ "kept.txt"
+    render_change(view, "filter", %{"q" => ""})
+
+    html = render_click(view, "ignored", %{})
+    assert html =~ ~r/class="dir ignored"[^>]*>\s*<a[^>]*phx-value-dir="local"/
+    assert html =~ ~r/ignored too<span> \(2\)/
+    assert render_change(view, "filter", %{"q" => "kept"}) =~ "path=local%2Fdeep%2Fkept.txt"
+    html = render_click(view, "dir", %{"dir" => "sub"})
+    assert html =~ ~r/class="file ignored"[^>]*>\s*<a[^>]*path=sub%2Frun\.log/
+    # A worktree's own, when opened.
+    assert render_click(view, "dir", %{"dir" => "wt"}) =~ "path=wt%2Fout.log"
+
+    # Asked no more.
+    refute render_click(view, "ignored", %{}) =~ "out.log"
+  end
+
   test "preview: a document in the documents' page, an HTML page by itself in its own sandbox", c do
     File.write!(Path.join(c.dir, "notes.md"), "# notes\n")
     {_, html} = open(path: "notes.md")
