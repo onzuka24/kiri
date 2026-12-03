@@ -561,6 +561,11 @@ kiri は、C（Vim）や C と Lua（Neovim）から Rust に置き換えると�
 
 kiri は独自に書いた実装で、Vim / Neovim のソースコード、ヘルプの文章、テストのファイルは使っていません。Vim / Neovim との互換は、実物を外から動かして結果を比べる差分テストで確かめています。
 
+動きを合わせるために、次のものは Vim / Neovim のソースを読み、同じ規則（判定の分け方や計算）で書き直しました。コードを訳したものではなく、どこも Rust で別に書いています。
+
+- Vim（[Vim License](https://github.com/vim/vim/blob/master/LICENSE)）: 折りたたみ（`fold.c` の `foldCreate`、`deleteFold`、`foldMarkAdjust`、`foldlevelMarker` など）、挿入モードの `<Tab>` と `<BS>`（`edit.c` の `ins_tab`、`ins_bs`）、マークの補正（`mark_adjust`）、`scrollbind` と `cursorbind`、単語の移動など。ソースのコメントに、元にした関数の名前を書いています
+- Neovim（[Apache-2.0](https://github.com/neovim/neovim/blob/master/LICENSE.txt)）: `gc` のコメントの付け外し（`runtime/lua/vim/_comment.lua`。関数の分け方もこれにならっています）、'foldcolumn' の描き方（`fill_foldcolumn`）
+
 直接使っている crate のライセンスは次のとおりです。間接的に使うものも含めて 52 の crate があり、どれも MIT として使えます（2026-11-19 に `cargo metadata` で確かめた）。
 
 | crate | ライセンス |
