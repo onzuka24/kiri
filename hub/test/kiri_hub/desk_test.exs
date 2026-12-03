@@ -167,6 +167,11 @@ defmodule KiriHub.DeskTest do
     assert Desk.memo?(p1.path) and not Desk.memo?("a.txt") and not Desk.memo?(".kiri/lookout.md")
   end
 
+  test "the AI services to pick: the built-in ones, then KIRI_HUB_AGENTS' others (#200)" do
+    Application.put_env(:kiri_hub, :desk, agents: "claude --model x, aider --y, aider --y")
+    assert Enum.map(Desk.services(), & &1.cmd) == ["claude", "agy", "codex", "aider --y"]
+  end
+
   defp flush do
     receive do
       _ -> flush()

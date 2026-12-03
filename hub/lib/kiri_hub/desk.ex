@@ -15,7 +15,9 @@ defmodule KiriHub.Desk do
   (`$SHELL -l`, for the person's PATH) with the cell's line typed into it,
   as the grid types it: `KIRI_CELL=1 KIRI_AGENT=claude claude`, and
   KIRI_SOCKET this kiri's. The agents' commands are those of
-  `KIRI_HUB_AGENTS` (split by `,`, in turn, the last again), else `claude`.
+  `KIRI_HUB_AGENTS` (split by `,`, in turn, the last again), else `claude`;
+  one added on the page is the service picked there (`services/0`, #200)
+  with the arguments written.
 
   Where a panel is, is a share of the desk's width and height (`x` `y` `w`
   `h`, from 0 to 1), so that it fits a window of any size; `min` and `max`
@@ -32,6 +34,14 @@ defmodule KiriHub.Desk do
   alias KiriHub.Term
 
   @kinds ~w(agent lookout status shell editor)
+
+  # The AI services an agent's panel is started with (#200): the agents
+  # kiri knows (`kiri_mcp.AGENTS`), the command of each.
+  @services [
+    %{cmd: "claude", label: "Claude Code"},
+    %{cmd: "agy", label: "Antigravity"},
+    %{cmd: "codex", label: "Codex CLI"}
+  ]
   @memo_dir ".kiri/memo"
 
   def start_link(opts) do
@@ -55,6 +65,17 @@ defmodule KiriHub.Desk do
   `status`. Answers `{:ok, id}`.
   """
   def add(socket, kind, opts \\ []) when kind in @kinds, do: call(socket, {:add, kind, opts})
+
+  @doc """
+  The AI services to pick from when an agent's panel is added (#200):
+  `%{cmd, label}`, the built-in ones, then the commands of
+  `KIRI_HUB_AGENTS` that are none of them (by their first word).
+  """
+  def services do
+    known = MapSet.new(@services, & &1.cmd)
+    more = for c <- Enum.uniq(agent_cmds()), not MapSet.member?(known, first(c)), do: %{cmd: c, label: c}
+    @services ++ more
+  end
 
   def close(socket, id), do: call(socket, {:close, id})
   def front(socket, id), do: call(socket, {:front, id})
@@ -352,7 +373,7 @@ defmodule KiriHub.Desk do
   defp line(s, "agent", _, opts) do
     cell = s.panels |> Enum.map(&(&1.cell && Integer.parse(&1.cell))) |> Enum.reduce(0, &max(n(&1), &2)) |> Kernel.+(1)
     cmd = opts[:cmd] || agent_cmd(cell)
-    kind = cmd |> String.split() |> List.first("") |> Path.basename()
+    kind = first(cmd)
     agent = if kind =~ ~r/^[A-Za-z0-9._-]+$/, do: " KIRI_AGENT=#{kind}", else: ""
     {to_string(cell), "#{cell} #{kind}", "KIRI_CELL=#{cell}#{agent} #{cmd}\r"}
   end
@@ -366,14 +387,19 @@ defmodule KiriHub.Desk do
   defp n(_), do: 0
 
   defp agent_cmd(cell) do
-    cmds =
-      (conf()[:agents] || System.get_env("KIRI_HUB_AGENTS") || "claude")
-      |> String.split(",", trim: true)
-      |> Enum.map(&String.trim/1)
-      |> Enum.reject(&(&1 == ""))
-
+    cmds = agent_cmds()
     Enum.at(cmds, cell - 1) || List.last(cmds) || "claude"
   end
+
+  defp agent_cmds do
+    (conf()[:agents] || System.get_env("KIRI_HUB_AGENTS") || "claude")
+    |> String.split(",", trim: true)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+  end
+
+  # The command's program, by its name: an agent's kind.
+  defp first(cmd), do: cmd |> String.split() |> List.first("") |> Path.basename()
 
   defp shell, do: conf()[:shell] || System.get_env("SHELL") || "/bin/sh"
 end

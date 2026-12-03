@@ -80,6 +80,34 @@ defmodule KiriHubWeb.DeskLiveTest do
     end
   end
 
+  test "+ AI: the service picked and the arguments written, typed as the grid types it (#200)", c do
+    if c.pty do
+      {view, _} = open()
+      sock = Watcher.current()
+      refute has_element?(view, "#pick-agent")
+      view |> element("#add-agent") |> render_click()
+      for l <- ["Claude Code", "Antigravity", "Codex CLI"], do: assert(has_element?(view, "#pick-agent label", l))
+
+      # One line only: it is typed into a shell.
+      view |> form("#pick-agent", %{"service" => "codex", "args" => "--a\n--b"}) |> render_submit()
+      assert render(view) =~ "the arguments are one line"
+      refute has_element?(view, "#panel-p8")
+
+      view |> form("#pick-agent", %{"service" => "codex", "args" => " --model o3 "}) |> render_submit()
+      assert has_element?(view, "#panel-p8.panel-agent .ptitle", "5 codex")
+      refute has_element?(view, "#pick-agent")
+      shown = fn -> elem(Term.attach(sock, "p8"), 1) end
+      wait_until(fn -> shown.() =~ "KIRI_CELL=5 KIRI_AGENT=codex codex --model o3" end, 5_000)
+
+      # The last pick, for the next; cancel closes the strip.
+      view |> element("#add-agent") |> render_click()
+      assert has_element?(view, ~s(#pick-agent input[value=codex][checked]))
+      assert has_element?(view, ~s(#pick-agent input[name=args][value="--model o3"]))
+      view |> element("#pick-agent button", "cancel") |> render_click()
+      refute has_element?(view, "#pick-agent")
+    end
+  end
+
   test "a terminal's panel: what it showed, and what is typed", c do
     if c.pty do
       {view, _} = open()

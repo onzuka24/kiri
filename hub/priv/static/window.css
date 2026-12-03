@@ -129,6 +129,10 @@ button.switch:disabled { cursor: default; opacity: .5; }
 .panel-lookout .panelbody > .lookoutask { flex: none; height: auto; padding: 3px 6px; border-bottom: 1px solid #2c313a;
   background: #1a1e24; }
 .lookoutask button.switch { margin: 1px 4px 1px 0; }
+.pickagent { flex: none; padding: 4px 12px; background: #1a1e24; border-bottom: 1px solid #2c313a; color: #9aa3b2; }
+.pickagent label { margin-right: 10px; cursor: pointer; }
+.pickagent input[type=text] { font: inherit; color: #d7dae0; background: #15181d; border: 1px solid #3a4250;
+  border-radius: 3px; padding: 0 4px; margin-right: 6px; }
 .grip { position: absolute; right: 0; bottom: 0; width: 14px; height: 14px; cursor: nwse-resize;
   background: linear-gradient(135deg, transparent 50%, #3a4250 50%); }
 .panel.max .grip { display: none; }

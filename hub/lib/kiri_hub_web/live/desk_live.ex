@@ -17,7 +17,9 @@ defmodule KiriHubWeb.DeskLive do
   lookout's terminal, and another opens the project's focus file
   (`.kiri/lookout.md`) in an editor's panel. `+ memo` (#199) opens a new
   empty file under `.kiri/memo/` in an editor's panel: the browser's
-  editor, not Vim's keys, saved as it is typed.
+  editor, not Vim's keys, saved as it is typed. `+ AI` (#200) opens a strip
+  to pick the AI service (`KiriHub.Desk.services/0`) and to write its
+  arguments, then starts it; the page keeps the last pick for the next.
 
   Only the person at this machine (the hub's own key, `local`) has the
   desk: its terminals run anything.
@@ -46,7 +48,11 @@ defmodule KiriHubWeb.DeskLive do
         name: nil,
         panels: [],
         state: :connecting,
-        said: nil
+        said: nil,
+        # The strip picking an agent's service (#200), and the last pick.
+        picking: false,
+        service: "claude",
+        args: ""
       )
 
     if connected?(socket) do
@@ -79,6 +85,32 @@ defmodule KiriHubWeb.DeskLive do
     case Desk.add(sock, kind) do
       {:ok, _} -> {:noreply, assign(socket, said: nil)}
       {:error, e} -> {:noreply, assign(socket, said: e)}
+    end
+  end
+
+  def handle_event("pick", _, %{assigns: %{state: :live}} = socket),
+    do: {:noreply, assign(socket, picking: not socket.assigns.picking, said: nil)}
+
+  # An agent of the service picked, with the arguments written (one line:
+  # it is typed into the panel's shell).
+  def handle_event("agent", params, %{assigns: %{state: :live, sock: sock}} = socket) do
+    service = params["service"]
+    args = String.trim(params["args"] || "")
+
+    cond do
+      service not in Enum.map(Desk.services(), & &1.cmd) ->
+        {:noreply, assign(socket, said: "pick an AI service")}
+
+      args =~ ~r/[\x00-\x1f\x7f]/ or String.length(args) > 400 ->
+        {:noreply, assign(socket, said: "the arguments are one line (up to 400 characters)")}
+
+      true ->
+        cmd = if args == "", do: service, else: service <> " " <> args
+
+        case Desk.add(sock, "agent", cmd: cmd) do
+          {:ok, _} -> {:noreply, assign(socket, picking: false, service: service, args: args, said: nil)}
+          {:error, e} -> {:noreply, assign(socket, said: e)}
+        end
     end
   end
 
@@ -151,8 +183,8 @@ defmodule KiriHubWeb.DeskLive do
           <button
             :for={{kind, label} <- [{"agent", "AI"}, {"editor", "editor"}, {"shell", "shell"}, {"lookout", "lookout"}, {"status", "status"}]}
             id={"add-" <> kind}
-            class="switch"
-            phx-click="add"
+            class={["switch", kind == "agent" and @picking && "on"]}
+            phx-click={if kind == "agent", do: "pick", else: "add"}
             phx-value-kind={kind}
           >
             + {label}
@@ -164,6 +196,23 @@ defmodule KiriHubWeb.DeskLive do
         <span :if={@said} class="waiting">{@said}</span>
         <span :if={@state != :live} id="status">{status(@state)}</span>
       </header>
+      <form :if={@state == :live and @picking} id="pick-agent" class="pickagent" phx-submit="agent">
+        AI:
+        <label :for={s <- Desk.services()} title={s.cmd}>
+          <input type="radio" name="service" value={s.cmd} checked={s.cmd == @service} /> {s.label}
+        </label>
+        <input
+          type="text"
+          name="args"
+          value={@args}
+          placeholder="arguments (e.g. --model sonnet)"
+          autocomplete="off"
+          size="36"
+          phx-mounted={Phoenix.LiveView.JS.focus()}
+        />
+        <button type="submit" class="switch">start</button>
+        <button type="button" class="switch" phx-click="pick">cancel</button>
+      </form>
       <div id="desk" class="desk" phx-hook="Desk">
         <section
           :for={p <- @panels}
