@@ -730,12 +730,14 @@ def run_agent(prompt, cwd, tools, out, model, mcp=None, commands=(), extra=()):
     returncode = -9 if stderr.startswith("no end") else 0 if answered is not None else p.returncode
     p = subprocess.CompletedProcess(cmd, returncode, stderr=stderr)
     wall = (answered or time.time()) - t
-    calls, errors, result = {}, 0, {}
+    calls, errors, result, cut = {}, 0, {}, 0
     for line in open(out):
         try:
             ev = json.loads(line)
         except ValueError:
             continue
+        if ev.get("isSynthetic"):
+            cut += 1   # Claude Code resumes an answer that was cut off mid-stream
         if ev.get("type") == "assistant":
             for b in ev["message"].get("content", []):
                 if b.get("type") == "tool_use":
@@ -752,7 +754,22 @@ def run_agent(prompt, cwd, tools, out, model, mcp=None, commands=(), extra=()):
         "input_tokens": (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0),
         "tool_calls": calls, "tool_errors": errors, "exit": p.returncode, "is_error": result.get("is_error"),
         "stderr": p.stderr[-300:] if p.returncode else "",
+        # What went wrong outside the agent: `usage_limit_reached` and the
+        # like, and answers cut off mid-stream (each cost Claude Code about
+        # 15 minutes of waiting on 2026-12-01).
+        "api_error": result.get("api_error"), "cut_off": cut,
     }
+
+class Unusable(Exception):
+    """A run that measured the service, not the agents: stop, record nothing."""
+
+def usable(figures):
+    """Raise Unusable if an agent hit the usage limit or kept being cut off."""
+    for a in figures:
+        if a.get("api_error"):
+            raise Unusable(f"the API said {a['api_error']}")
+        if a.get("cut_off", 0) >= 2:
+            raise Unusable(f"{a['cut_off']} answers were cut off mid-stream")
 
 def verify(d, check):
     open(os.path.join(d, "_check.py"), "w").write(check)
