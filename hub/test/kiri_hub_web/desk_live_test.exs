@@ -71,6 +71,12 @@ defmodule KiriHubWeb.DeskLiveTest do
 
       render_click(view, "close", %{"id" => "p8"})
       refute has_element?(view, "#panel-p8")
+
+      # A memo (#199): an editor's panel of a new file under .kiri/memo.
+      view |> element("#add-memo") |> render_click()
+      assert has_element?(view, "#panel-p9.panel-editor .ptitle", "memo ")
+      assert [memo] = Path.wildcard(Path.join(Path.dirname(c.kiri.socket), ".kiri/memo/*.md"))
+      assert File.read!(memo) == ""
     end
   end
 

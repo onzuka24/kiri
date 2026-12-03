@@ -152,7 +152,7 @@ const Editor = {
       changes: changes.toJSON(),
     }, (r) => {
       this.pushing = false;
-      if (r.ok) return;                 // they come back as updates
+      if (r.ok) return r.error && this.say(r.error);  // they come back as updates (a memo's save may fail, #199)
       if (r.stale) {                    // kiri changed first: its updates come, then again
         this.retry = setTimeout(() => this.push(), RETRY);
         return;

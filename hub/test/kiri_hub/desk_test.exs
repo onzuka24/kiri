@@ -151,6 +151,22 @@ defmodule KiriHub.DeskTest do
     end
   end
 
+  test "a memo: a new empty file under .kiri/memo, in an editor's panel in front (#199)", c do
+    desk(c, layout: :none)
+    sock = c.kiri.socket
+    assert {:ok, m1} = Desk.memo(sock)
+    assert_receive {:desk_focus, ^m1}
+    assert {:ok, m2} = Desk.memo(sock)
+    [p1, p2] = Desk.join(sock)
+    assert %{id: ^m1, kind: "editor", path: ".kiri/memo/" <> name1, title: "memo " <> _} = p1
+    assert %{id: ^m2, path: ".kiri/memo/" <> name2} = p2
+    # Two in one second are two files; none is written over.
+    assert name1 != name2
+    assert File.read!(Path.join(c.dir, p1.path)) == ""
+    assert File.read!(Path.join(c.dir, p2.path)) == ""
+    assert Desk.memo?(p1.path) and not Desk.memo?("a.txt") and not Desk.memo?(".kiri/lookout.md")
+  end
+
   defp flush do
     receive do
       _ -> flush()

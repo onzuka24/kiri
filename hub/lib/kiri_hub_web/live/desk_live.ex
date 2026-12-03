@@ -15,7 +15,9 @@ defmodule KiriHubWeb.DeskLive do
   same kiri shows the same desk. The lookout's panel has a strip of what
   to ask it (`KiriHub.Lookout`): a button types its request into the
   lookout's terminal, and another opens the project's focus file
-  (`.kiri/lookout.md`) in an editor's panel.
+  (`.kiri/lookout.md`) in an editor's panel. `+ memo` (#199) opens a new
+  empty file under `.kiri/memo/` in an editor's panel: the browser's
+  editor, not Vim's keys, saved as it is typed.
 
   Only the person at this machine (the hub's own key, `local`) has the
   desk: its terminals run anything.
@@ -75,6 +77,13 @@ defmodule KiriHubWeb.DeskLive do
   def handle_event("add", %{"kind" => kind}, %{assigns: %{state: :live, sock: sock}} = socket)
       when kind in ~w(agent shell editor lookout status) do
     case Desk.add(sock, kind) do
+      {:ok, _} -> {:noreply, assign(socket, said: nil)}
+      {:error, e} -> {:noreply, assign(socket, said: e)}
+    end
+  end
+
+  def handle_event("memo", _, %{assigns: %{state: :live, sock: sock}} = socket) do
+    case Desk.memo(sock) do
       {:ok, _} -> {:noreply, assign(socket, said: nil)}
       {:error, e} -> {:noreply, assign(socket, said: e)}
     end
@@ -147,6 +156,9 @@ defmodule KiriHubWeb.DeskLive do
             phx-value-kind={kind}
           >
             + {label}
+          </button>
+          <button id="add-memo" class="switch" phx-click="memo" title="a new empty file under .kiri/memo/, saved as it is typed">
+            + memo
           </button>
         </span>
         <span :if={@said} class="waiting">{@said}</span>

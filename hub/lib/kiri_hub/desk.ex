@@ -6,7 +6,8 @@ defmodule KiriHub.Desk do
   file (`KiriHubWeb.EditLive` in the panel), or the status: the hub's top
   page (`KiriHubWeb.ViewLive` in the panel), whose agents and lookouts
   bring their panels to the front (`goto/2`, by the cell), and whose files
-  open in an editor's panel (`edit/3`).
+  open in an editor's panel (`edit/3`). A memo (#199, `memo/1`) is an
+  editor's panel too, of a new empty file under `.kiri/memo/`.
 
   At first the desk is the Ghostty grid's seven cells (#103, `cccc/kksl`):
   four agents above; below, an editor of kiri's file, the status and the
@@ -31,6 +32,7 @@ defmodule KiriHub.Desk do
   alias KiriHub.Term
 
   @kinds ~w(agent lookout status shell editor)
+  @memo_dir ".kiri/memo"
 
   def start_link(opts) do
     socket = Keyword.fetch!(opts, :socket)
@@ -74,6 +76,17 @@ defmodule KiriHub.Desk do
   that file brought to the front, else a new one. `{:ok, id}`.
   """
   def edit(socket, path, line \\ nil), do: call(socket, {:edit, path, line})
+
+  @doc """
+  A memo (#199): a new empty file `.kiri/memo/<date>-<time>.md` under
+  kiri's directory (the folder made the first time), in an editor's panel
+  in front. `{:ok, id}`.
+  """
+  def memo(socket), do: call(socket, :memo)
+
+  @doc "Whether `path`, relative to kiri's directory, is a memo's (saved as it is typed)."
+  def memo?(path) when is_binary(path), do: String.starts_with?(path, @memo_dir <> "/")
+  def memo?(_), do: false
 
   defp call(socket, msg) do
     GenServer.call(via(socket), msg, 15_000)
@@ -227,6 +240,35 @@ defmodule KiriHub.Desk do
     end
   end
 
+  def handle_call(:memo, _, s) do
+    stamp = NaiveDateTime.local_now() |> Calendar.strftime("%Y%m%d-%H%M%S")
+
+    case new_memo(s.cwd, stamp, 1) do
+      {:ok, path} ->
+        case make(s, "editor", path: path, title: "memo " <> Path.basename(path, ".md")) do
+          {:ok, id, s} -> focus(s, id, & &1)
+          {:error, _} = e -> {:reply, e, s}
+        end
+
+      {:error, e} ->
+        {:reply, {:error, "#{@memo_dir}: #{inspect(e)}"}, s}
+    end
+  end
+
+  # An empty file of its own: made only when there is none of that name
+  # (two memos in one second, or two desks), never written over.
+  defp new_memo(cwd, stamp, n) do
+    path = Path.join(@memo_dir, if(n == 1, do: stamp, else: "#{stamp}-#{n}") <> ".md")
+
+    with :ok <- File.mkdir_p(Path.join(cwd, @memo_dir)) do
+      case File.write(Path.join(cwd, path), "", [:exclusive]) do
+        :ok -> {:ok, path}
+        {:error, :eexist} when n < 100 -> new_memo(cwd, stamp, n + 1)
+        error -> error
+      end
+    end
+  end
+
   # Out of the dock and in front, and the pages told to show it.
   defp focus(s, id, fun) do
     s = %{s | z: s.z + 1}
@@ -283,7 +325,7 @@ defmodule KiriHub.Desk do
     result =
       case kind do
         "editor" ->
-          title = if opts[:path], do: "edit " <> opts[:path], else: "edit"
+          title = opts[:title] || if(opts[:path], do: "edit " <> opts[:path], else: "edit")
           {:ok, %{panel | path: opts[:path], line: opts[:line], title: title}}
 
         "status" ->
