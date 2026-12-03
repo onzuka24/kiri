@@ -42,7 +42,7 @@ and that the parts cover every stubbed file. Recorded per run: wall time and
 cost of each phase, the score after the work and at the end, the merge
 conflicts, the edits kiri refused (409), whether the tests were changed.
 """
-import argparse, ast, json, os, shutil, stat, statistics, subprocess, sys, tempfile, time, urllib.request
+import argparse, ast, json, os, shutil, stat, subprocess, sys, tempfile, time, urllib.request
 import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -113,6 +113,11 @@ TEST_SPLITS = {
     },
 }
 SPLIT_KINDS = ["files", "tests"]
+# The time a run has with --deadline, in seconds, the same for every model
+# and arm: about half of what one Sonnet agent took to a full score on
+# 2026-12-01 (tinydb 195 s, marshmallow 494 s, cookiecutter 515 s), so that
+# one agent cannot finish and the parts done at once show in the score.
+DEADLINES = {"tinydb": 100, "marshmallow": 250, "cookiecutter": 260}
 
 def run(cmd, cwd=None, check=True, **kw):
     r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, **kw)
@@ -416,7 +421,7 @@ def put_tests_back(lib, repo, base):
     return changed
 
 class Clock:
-    """The time an arm has, with `--deadline-frac`: the work, the merge and
+    """The time an arm has, with `--deadline`: the work, the merge and
     the integration all come out of it. Without, each agent has `--timeout`."""
     def __init__(self, limit, normal):
         self.limit, self.normal, self.start = limit, normal, time.time()
@@ -506,22 +511,6 @@ def selfcheck(libs):
         bad |= bool(missing or absent) or not want or stubs > 0.7 or not all(tests.values()) or sum(per.values()) != len(want)
     sys.exit(1 if bad else 0)
 
-def deadlines(opts, libs, ap):
-    """The time each library's runs have: a share of the median time one
-    agent took to a full score in the baseline (runs without a deadline)."""
-    path = os.path.join(opts.baseline or opts.results, "results.jsonl")
-    times = {}
-    for line in open(path) if os.path.exists(path) else []:
-        r = json.loads(line)
-        if r["arm"] == "one" and not r.get("limit_s") and r["score"] >= 0.99:
-            times.setdefault(r["repo"], []).append(r["wall_s"])
-    missing = [lib.name for lib in libs if lib.name not in times]
-    if missing:
-        ap.error(f"no one-agent run to a full score without a deadline in {path} for {', '.join(missing)}")
-    limits = {lib.name: round(statistics.median(times[lib.name]) * opts.deadline_frac) for lib in libs}
-    print("deadlines: " + ", ".join(f"{n} {s}s" for n, s in limits.items()), flush=True)
-    return limits
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("kiri", nargs="?")
@@ -534,10 +523,8 @@ def main():
     ap.add_argument("--timeout", type=float, default=2400, help="seconds an agent may take")
     ap.add_argument("--budget", type=float, default=20, help="dollars an agent may spend")
     ap.add_argument("--selfcheck", action="store_true", help="make the libraries ready and check them (no agents, no cost)")
-    ap.add_argument("--deadline-frac", type=float, help="give each run this share of one agent's time to a full score, "
-                    "for everything (work, merge, integration); the score is what is there when it runs out")
-    ap.add_argument("--baseline", help="--deadline-frac: the results directory of the runs without a deadline whose "
-                    "one-agent times count (the median per library); default: the results directory")
+    ap.add_argument("--deadline", action="store_true", help="give each run the time in DEADLINES for everything (work, "
+                    "merge, integration); the score is what is there when it runs out")
     opts = ap.parse_args()
     rows = dataset()
     libs = [Library(n, rows[n]) for n in opts.repos.split(",")]
@@ -550,7 +537,10 @@ def main():
     opts.kiri = os.path.abspath(shutil.which(opts.kiri) or opts.kiri)
     os.makedirs(opts.results, exist_ok=True)
     log = os.path.join(opts.results, "results.jsonl")
-    limits = deadlines(opts, libs, ap) if opts.deadline_frac else {}
+    missing = [lib.name for lib in libs if opts.deadline and lib.name not in DEADLINES]
+    if missing:
+        ap.error(f"no deadline for {', '.join(missing)} (DEADLINES)")
+    limits = {lib.name: DEADLINES[lib.name] for lib in libs} if opts.deadline else {}
     done = {json.loads(l)["name"] for l in open(log)} if os.path.exists(log) else set()
     for rep in range(1, opts.reps + 1):
         for lib in libs:
