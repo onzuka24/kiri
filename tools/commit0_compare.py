@@ -3,7 +3,7 @@
 by one agent, or by three at once (git worktrees and a merge, kiri, one
 directory).
 
-usage: python3 tools/commit0_compare.py target/release/kiri <results dir> [--repos tinydb,simpy] [--reps N] [--model M] [--only NAME]
+usage: python3 tools/commit0_compare.py target/release/kiri <results dir> [--repos tinydb,simpy] [--reps N] [--model M] [--only NAME] [--deadline]
        python3 tools/commit0_compare.py --selfcheck [--repos ...]
 
 Commit0 (https://github.com/commit-0/commit0) takes Python libraries,
@@ -27,6 +27,12 @@ Then, in every arm, if any test that passes on the original fails, one more
 agent is asked to make the library pass them all (`integrate`). The score is
 taken before and after it, so what putting the parts together costs shows
 apart from the work.
+
+With `--deadline`, each run has the time in DEADLINES for everything (the
+work, the merge, the integration), its agents are stopped when it runs out,
+and the score is what is there then. Harder libraries and a weaker model
+still reached about 1.0 (docs/effects.md, 2026-12-03), so scores are
+compared at a fixed time.
 
 The agents get a repository with one commit (the stubs, no history: the
 original is the parent of the stubbed commit) and an ignored `./run_tests`,
