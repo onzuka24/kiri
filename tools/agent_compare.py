@@ -732,7 +732,7 @@ def run_agent(prompt, cwd, tools, out, model, mcp=None, commands=(), extra=()):
     returncode = -9 if stderr.startswith("no end") else 0 if answered is not None else p.returncode
     p = subprocess.CompletedProcess(cmd, returncode, stderr=stderr)
     wall = (answered or time.time()) - t
-    calls, errors, result, cut = {}, 0, {}, 0
+    calls, errors, result, cut, refused = {}, 0, {}, 0, None
     stall, last = 0.0, None
     for line in open(out):
         try:
@@ -754,6 +754,10 @@ def run_agent(prompt, cwd, tools, out, model, mcp=None, commands=(), extra=()):
                     stall = max(stall, when - last)
                 last = when
         if ev.get("type") == "assistant":
+            # An answer the API refused (`authentication_failed` when the
+            # login ran out, on 2026-12-03): the run ends at once, at no cost.
+            if ev.get("error") and ev.get("isApiErrorMessage", ev.get("is_api_error_message", True)):
+                refused = ev["error"]
             for b in ev["message"].get("content", []):
                 if b.get("type") == "tool_use":
                     calls[b["name"].replace("mcp__kiri__", "")] = calls.get(b["name"].replace("mcp__kiri__", ""), 0) + 1
@@ -772,7 +776,8 @@ def run_agent(prompt, cwd, tools, out, model, mcp=None, commands=(), extra=()):
         # What went wrong outside the agent: `usage_limit_reached` and the
         # like, and answers cut off mid-stream (each cost Claude Code about
         # 15 minutes of waiting on 2026-12-01).
-        "api_error": result.get("api_error"), "cut_off": cut,
+        "api_error": result.get("api_error") or refused
+        or ("api_error" if result.get("terminal_reason") == "api_error" else None), "cut_off": cut,
         # and waits for an answer with no sign at all (two of 16 minutes in
         # one run on 2026-12-03, while its API time was under 3 minutes).
         "stall_s": round(stall, 1),
