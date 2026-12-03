@@ -59,6 +59,24 @@ for the model (`injectSteps`). With 'claudelog', its conversation is written
 as Claude Code's is (#170), from its record of steps (`transcriptPath`,
 `render_agy`), when an answer is done (Stop).
 
+Codex CLI (#168) runs it as `kiri_hook.py --agent codex`, from its
+hooks.json (`~/.codex/hooks.json` or the project's `.codex/hooks.json`,
+written by the person: kiri changes no file of theirs). Its events and keys
+are Claude Code's (`hook_event_name`, `session_id`, `cwd`), and so is what
+it prints: plain text at SessionStart and UserPromptSubmit goes to the model
+as context, the note (`GUIDE`). The states, from Codex's documentation of
+2026-12-03 (not yet seen with Codex itself):
+
+    working     UserPromptSubmit, PostToolUse
+    permission  PermissionRequest
+    reply       SessionStart, Stop
+    ended       SessionEnd (it runs with 1 second, by default, to finish)
+
+A subagent's hooks come with its parent's session id; those that say so
+(`agent_id`, SubagentStart, SubagentStop) are not looked at. Codex's
+record (`transcript_path`) is not a stable interface, its documentation
+says, so its conversation is not written ('claudelog').
+
 At SessionStart, in a repository where kiri keeps its files
 (`<git dir>/kiri/`, the pull requests, #123), the checkout is put where it
 belongs (#133, #145: back on the default branch when the branch's pull
@@ -72,13 +90,18 @@ PERMISSION = ("permission_prompt", "elicitation_dialog")
 GUIDE = ("This session shares a kiri editor with a person (socket {}). Read and change files with the kiri tools "
          "({}), not {}: the person sees your edits as you make them, and edits are not clobbered.")
 # Per agent: what the kiri tools are called, and the file tools not to use.
-TOOLS = {"claude": ("mcp__plugin_kiri_kiri__*", "Read/Edit/Write"), "agy": ("the MCP server kiri_kiri", "your own file tools")}
+TOOLS = {"claude": ("mcp__plugin_kiri_kiri__*", "Read/Edit/Write"), "agy": ("the MCP server kiri_kiri", "your own file tools"),
+         "codex": ("the MCP server kiri", "apply_patch or the shell")}
 
 # The states of the events of agents other than Claude Code (#169), whose
 # events `from_*` gave Claude Code's keys.
 EVENTS = {
     "agy": {"PreInvocation": "working", "PostToolUse": "working", "SessionStart": "reply", "Stop": "reply"},
+    "codex": {"UserPromptSubmit": "working", "PostToolUse": "working", "PermissionRequest": "permission",
+              "SessionStart": "reply", "Stop": "reply", "SessionEnd": "ended"},
 }
+# The agents whose record of the conversation is read ('claudelog', #113, #170).
+RECORDS = ("claude", "agy")
 # Events that come again and again while at work: when the state is the
 # same, nothing is imported or sent.
 REPEATS = ("PostToolUse", "PreInvocation")
@@ -96,6 +119,8 @@ def state_of(event, agent="claude"):
     """The state an event gives, or None for one that says nothing."""
     name = event.get("hook_event_name")
     if agent != "claude":
+        if event.get("agent_id"):
+            return None   # a subagent's (Codex's carry the parent's session)
         # A loop that stops only to go on is still at work.
         if name == "Stop" and event.get("fully_idle") is False:
             return None
@@ -201,7 +226,7 @@ def main(agent="claude"):
         s.sendall((json.dumps({"id": 1, "method": "agent_state", "params": params}) + "\n").encode())
         answer = s.makefile("r", encoding="utf-8").readline()   # kiri has it
         log = (json.loads(answer or "{}").get("result") or {}).get("log")
-        if log and (name in ("Stop", "SessionEnd") or state == "permission"):
+        if log and agent in RECORDS and (name in ("Stop", "SessionEnd") or state == "permission"):
             path, now = write_log(event, log, logged, agent)
             if now != logged:
                 logged = now
@@ -390,7 +415,7 @@ if __name__ == "__main__":
         note = main(who)
     except Exception:   # never in the agent's way
         pass
-    if who == "claude":
+    if who in ("claude", "codex"):
         # What SessionStart and UserPromptSubmit print goes into the conversation.
         if note:
             print(note)

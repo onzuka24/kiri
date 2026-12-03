@@ -316,6 +316,39 @@ agy plugin install /path/to/kiri/plugin     # 消すときは agy plugin uninsta
 - MCP の道具は、既定では呼ぶたびに許可を聞かれます（Antigravity の設定で変えられます）
 - ブリッジは `agy` のプロセスをたどって名乗るので、`kiri --status` などには名前の後に `agy` と出ます（Ghostty に並べるときは `set gridagents=claude,agy`）
 
+#### Codex CLI から使う
+
+Codex CLI にはプラグインの形で入れず、ブリッジとフックを自分の設定に書きます（kiri は利用者の設定ファイルを書き換えません）。下の形は 2026-12-03 の Codex の文書に合わせたもので、**Codex CLI の実物ではまだ確かめていません**（#168）。
+
+ブリッジは `~/.codex/config.toml`（信頼したプロジェクトなら `.codex/config.toml`）に MCP のサーバーとして書きます。Codex は MCP のサーバーに環境を名前で選んで渡すので、`KIRI_SOCKET` などは `env_vars` で渡します（`KIRI_SOCKET` は共有の kiri を先に探す場所、`KIRI_CELL` はマスの番号）。
+
+```toml
+[mcp_servers.kiri]
+command = "python3"
+args = ["/path/to/kiri/plugin/kiri_mcp.py"]
+env_vars = ["KIRI_SOCKET", "KIRI_CELL", "KIRI_ROLE", "XDG_STATE_HOME"]
+```
+
+フックは `~/.codex/hooks.json`（か `.codex/hooks.json`）に書きます。どのイベントも同じコマンドです。
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": "python3 /path/to/kiri/plugin/kiri_hook.py --agent codex"}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 /path/to/kiri/plugin/kiri_hook.py --agent codex"}]}],
+    "PermissionRequest": [{"hooks": [{"type": "command", "command": "python3 /path/to/kiri/plugin/kiri_hook.py --agent codex"}]}],
+    "PostToolUse": [{"hooks": [{"type": "command", "command": "python3 /path/to/kiri/plugin/kiri_hook.py --agent codex"}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "python3 /path/to/kiri/plugin/kiri_hook.py --agent codex"}]}],
+    "SessionEnd": [{"hooks": [{"type": "command", "command": "python3 /path/to/kiri/plugin/kiri_hook.py --agent codex"}]}]
+  }
+}
+```
+
+- Codex は、書いたフックを人が確かめて信頼するまで走らせません。最初に Codex の中で `/hooks` を開いて信頼します（フックを書き換えたら、もう一度）
+- フックが今の状態を kiri に知らせます。指示を送ったときと道具の後は作業中、許可を聞いているときは許可待ち、始まったときと応答が終わったときは返事待ちで、セッションが終われば kiri が忘れます。サブエージェントのイベントは見ません。共有の kiri が見つかったときは、始まったときに kiri の道具を使うように伝えます
+- ブリッジとフックは `codex` のプロセスをたどって名乗るので、`kiri --status` などには名前の後に `codex` と出ます（Ghostty に並べるときは `set gridagents=claude,codex`、ハブの机では `+ AI` で Codex CLI を選びます）
+- Codex の会話の記録は、Codex の文書で決まった形ではないとされているので、'claudelog' では書き出しません
+
 #### 手元のモデル（Ollama）で使う
 
 Ollama は Claude Code の話す形（Anthropic の Messages API）にそのまま答えるので、Claude Code を手元のモデルで動かせます（#74）。kiri の側は何も変わらず、プラグイン（道具、フック、スキル）、Ghostty のマス、`kiri --status`、`kiri_commit` がそのまま使えます。2026-11-27 に Ollama 0.40.18 と `gemma4:12b`（Apple M3 24GB）で確かめました。

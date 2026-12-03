@@ -831,6 +831,32 @@ for name, kw, want in [
     check(f"agy {name} {kw}", (agy_hook(name, **kw), [r[1] for r in agy_rows()]), (["{}", "exit 0"], [want]))
 agy.stdin.close(); agy.wait(timeout=5)
 check("agy: gone with its process", agy_rows(), [])
+# Codex CLI's hooks (#168): Claude Code's keys, plain text out; its states
+# as its documentation gives them (not yet seen with Codex itself).
+open("fake/codex", "w").write('while IFS= read -r line; do printf "%s\\n" "$line" | "$PY" "$HOOK" --agent codex; echo "exit $?"; done\n')
+codex = subprocess.Popen(["/bin/sh", os.path.join(work, "fake", "codex")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+def codex_hook(name, **kw):
+    codex.stdin.write(json.dumps(ev(name, sid="x-1", transcript_path=None, model="gpt-x", **kw)) + "\n"); codex.stdin.flush()
+    said = []
+    while not said or not said[-1].startswith("exit "):
+        said.append(codex.stdout.readline().strip())
+    return said
+def codex_rows():
+    return [(a["agent"], a["state"], a["session_id"], a["cell"]) for a in ask("agents")["agents"] if a.get("agent_pid") == codex.pid]
+check("codex SessionStart: the note as plain text, waiting for a prompt", (codex_hook("SessionStart", source="startup"), codex_rows()),
+      ([GUIDE.format(os.path.join(os.path.realpath(work), "h.sock"), *TOOLS["codex"]), "exit 0"], [("codex", "reply", "x-1", "c2")]))
+for name, kw, want in [
+    ("UserPromptSubmit", {"turn_id": "t1", "prompt": "fix a.txt"}, "working"),
+    ("PreToolUse", {"turn_id": "t1", "tool_name": "Bash", "tool_input": {"command": "ls"}}, "working"),   # not looked at
+    ("PermissionRequest", {"turn_id": "t1", "tool_name": "Bash", "tool_input": {"command": "rm x"}}, "permission"),
+    ("PostToolUse", {"turn_id": "t1", "tool_name": "Bash", "tool_response": "ok"}, "working"),
+    ("SubagentStart", {"turn_id": "t1", "agent_id": "a1", "agent_type": "worker"}, "working"),   # not looked at
+    ("PermissionRequest", {"turn_id": "t1", "agent_id": "a1", "tool_name": "Bash"}, "working"),   # a subagent's
+    ("Stop", {"turn_id": "t1", "stop_hook_active": False, "last_assistant_message": "done"}, "reply"),
+]:
+    check(f"codex {name} {kw}", (codex_hook(name, **kw), [r[1] for r in codex_rows()]), (["exit 0"], [want]))
+check("codex SessionEnd: forgotten", (codex_hook("SessionEnd", reason="other"), codex_rows()), (["exit 0"], []))
+codex.stdin.close(); codex.wait(timeout=5)
 # Antigravity's record of steps (#170), written the same way at its Stop.
 AREC = os.path.join(work, "agy.jsonl")
 def stepped(*steps):
