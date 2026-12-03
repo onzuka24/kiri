@@ -721,8 +721,10 @@ def run_agent(prompt, cwd, tools, out, model, mcp=None, commands=(), extra=()):
                     stderr = f"no end in {AGENT_TIMEOUT}s"
                 try:
                     os.killpg(p.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                except (ProcessLookupError, PermissionError):
+                    # Gone, or (macOS: EPERM) a group whose leader has
+                    # just exited: stop the process itself.
+                    p.kill()
                 p.wait()
                 break
         err.seek(0)
