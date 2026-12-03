@@ -68,17 +68,17 @@ defmodule KiriHubWeb.EditLiveTest do
   test "more files than the list shows: how many more, and the filter reaches them", %{dir: dir} do
     many = Path.join(dir, "deep/and/long/paths")
     File.mkdir_p!(many)
-    for n <- 1..2_100, do: File.write!(Path.join(many, "f#{String.pad_leading("#{n}", 4, "0")}.md"), "")
+    for n <- 1..600, do: File.write!(Path.join(many, "f#{String.pad_leading("#{n}", 4, "0")}.md"), "")
     System.cmd("git", ["add", "deep"], cd: dir)
 
     {view, html} = open([])
     html = if html =~ "more:", do: html, else: render(view)
-    # a.txt, sub/b.txt and the 2,100: 2,000 shown, 102 more.
+    # a.txt, sub/b.txt and the 600: 500 shown, 102 more.
     assert html =~ "102 more: type to narrow the list"
-    refute html =~ "f2100.md"
+    refute html =~ "f0600.md"
 
-    html = render_change(view, "filter", %{"q" => "f2100"})
-    assert html =~ "deep/and/long/paths/f2100.md"
+    html = render_change(view, "filter", %{"q" => "f0600"})
+    assert html =~ "deep/and/long/paths/f0600.md"
     refute html =~ "more: type"
   end
 

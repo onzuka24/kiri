@@ -23,7 +23,7 @@ defmodule KiriHub.Projects do
 
   use GenServer
 
-  alias KiriHub.Kiri.{Finder, Session, Watcher}
+  alias KiriHub.Kiri.{Conn, Finder, Session, Watcher}
   alias KiriHub.Term
 
   @recent 20
@@ -87,15 +87,33 @@ defmodule KiriHub.Projects do
 
   defp watcher, do: KiriHubWeb.Pick.watcher()
 
-  # Options (the tests'): `:file`, `:args` (more of kiri's: `--clean`) and
-  # `:env` (more of its environment: its state directory).
+  # Options (the tests'): `:file`, `:args` (more of kiri's: `--clean`),
+  # `:env` (more of its environment: its state directory) and `:dir` (where
+  # the sockets are).
   @impl true
   def init(opts) do
     # The kiri started here go with it (the hub's end; a test's).
     Process.flag(:trap_exit, true)
+    sweep(opts[:dir] || Path.join(System.tmp_dir!(), "kiri"))
     file = opts[:file] || Path.join(Finder.state_dir(), "hub-projects.json")
     {:ok, %{file: file, recent: load(file), owned: %{}, n: 0, args: opts[:args] || [], env: opts[:env] || []}}
   end
+
+  # The sockets a hub before left behind: of a hub no longer running (or of
+  # this one's pid, used again), and nothing answers there. A kiri hung up
+  # leaves its socket (a hub killed; one before its `terminate` quit them).
+  defp sweep(dir) do
+    me = System.pid()
+
+    for name <- File.ls!(dir), [_, pid] <- [Regex.run(~r/^hub-(\d+)-\d+\.sock$/, name)] do
+      path = Path.join(dir, name)
+      if (pid == me or not alive?(pid)) and not Conn.answers?(path), do: File.rm(path)
+    end
+  rescue
+    File.Error -> :ok
+  end
+
+  defp alive?(pid), do: match?({_, 0}, System.cmd("kill", ["-0", pid], stderr_to_stdout: true))
 
   defp load(file) do
     with {:ok, text} <- File.read(file), {:ok, %{"recent" => list}} when is_list(list) <- Jason.decode(text) do
@@ -162,8 +180,26 @@ defmodule KiriHub.Projects do
 
   @impl true
   def terminate(_, s) do
+    # kiri's own `:qa!` (the hub's `quit` refused an unsaved buffer unless
+    # forced): kiri removes its socket and its session's file. A terminal
+    # closed first hangs it up, and they stay behind. The terminals of
+    # those that did not go in 2 seconds are closed.
+    Task.async_stream(s.owned, fn {sock, _} -> quit(sock, true) end, timeout: 2_000, on_timeout: :kill_task)
+    |> Stream.run()
+
+    gone(for({_, p} <- s.owned, do: p.pid), System.monotonic_time(:millisecond) + 2_000)
     for {sock, _} <- s.owned, do: Term.stop(sock, "kiri")
     :ok
+  end
+
+  defp gone([], _), do: :ok
+
+  defp gone(pids, until) do
+    receive do
+      {:DOWN, _, :process, pid, _} -> gone(List.delete(pids, pid), until)
+    after
+      max(until - System.monotonic_time(:millisecond), 0) -> :ok
+    end
   end
 
   # A kiri the hub follows in `dir` itself.
@@ -212,9 +248,10 @@ defmodule KiriHub.Projects do
     :exit, _ -> []
   end
 
-  # kiri's own `:qa` (it refuses an unsaved buffer, as a person's would).
-  defp quit(sock) do
-    case Session.call(Session.via(sock), "quit") do
+  # kiri's own `:qa` (it refuses an unsaved buffer, as a person's would);
+  # `:qa!` when forced.
+  defp quit(sock, force \\ false) do
+    case Session.call(Session.via(sock), "quit", %{"force" => force}) do
       {:error, %{"message" => m}} -> {:error, m}
       _ -> :ok
     end

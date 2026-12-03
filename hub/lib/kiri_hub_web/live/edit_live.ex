@@ -34,7 +34,7 @@ defmodule KiriHubWeb.EditLive do
   alias KiriHubWeb.Pick
 
   @list_max 5_000
-  @shown_max 2_000
+  @shown_max 500
 
   # In a panel of the desk (#192, `live_render`): the desk gives the file,
   # the key, the kiri and the person's name; the panel's ids are its own

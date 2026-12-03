@@ -28,7 +28,7 @@ defmodule KiriHub.ProjectsTest do
     start_supervised!({Watcher, all: true, cwd: dir, state_dir: Path.join(state, "kiri"), every: 100})
 
     start_supervised!(
-      {Projects, file: Path.join(dir, "projects.json"), args: ["--clean"], env: [{"XDG_STATE_HOME", state}]}
+      {Projects, file: Path.join(dir, "projects.json"), args: ["--clean"], env: [{"XDG_STATE_HOME", state}], dir: dir}
     )
 
     {:ok, dir: dir, proj: proj, pty: File.exists?(Term.program())}
@@ -95,6 +95,37 @@ defmodule KiriHub.ProjectsTest do
       assert {:ok, %{}} = Raw.call(t, "quit", %{force: true})
       assert_receive :stopped, 1_000
     end
+  end
+
+  test "the hub's end quits its kiri, which leaves no socket behind", c do
+    if c.pty do
+      assert {:ok, sock, true} = Projects.open(c.proj)
+      assert File.exists?(sock)
+      # Unsaved too: the hub's `quit` asked first (or was forced).
+      editor = Raw.start!(sock)
+      {:ok, _} = Raw.call(editor, "open", %{path: "a.txt"})
+      {:ok, _} = Raw.call(editor, "set_lines", %{path: "a.txt", start: 0, end: 1, lines: ["delta"]})
+      stop_supervised!(Projects)
+      refute File.exists?(sock)
+      assert File.read!(Path.join(c.proj, "a.txt")) == "alpha\n"
+    end
+  end
+
+  test "at its start, the sockets of hubs gone that nothing answers are removed", c do
+    dir = Path.join(c.dir, "socks")
+    File.mkdir_p!(dir)
+    # A pid gone, and one running.
+    {out, 0} = System.cmd("sh", ["-c", "sh -c 'echo $$'"])
+    gone = String.trim(out)
+    port = Port.open({:spawn_executable, System.find_executable("sleep")}, [:binary, args: ["30"]])
+    {:os_pid, running} = Port.info(port, :os_pid)
+    on_exit(fn -> System.cmd("kill", ["#{running}"]) end)
+
+    names = ["hub-#{gone}-1.sock", "hub-#{gone}-2.sock", "hub-#{running}-1.sock", "hub-0123abcd.sock", "1.sock"]
+    for n <- names, do: File.write!(Path.join(dir, n), "")
+
+    start_supervised!({Projects, name: :swept, file: Path.join(c.dir, "swept.json"), dir: dir}, id: :swept)
+    assert Enum.sort(File.ls!(dir)) == Enum.sort(["hub-#{running}-1.sock", "hub-0123abcd.sock", "1.sock"])
   end
 
   test "a directory whose kiri works already: that one, not started here, with a light desk", c do
