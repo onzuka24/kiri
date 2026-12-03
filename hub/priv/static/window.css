@@ -123,6 +123,12 @@ button.switch:disabled { cursor: default; opacity: .5; }
 .pbuttons button:hover { color: #e6e9ef; }
 .panelbody { flex: 1; min-height: 0; position: relative; }
 .panelbody > div { height: 100%; }
+/* The lookout's panel: what to ask it, above its terminal. */
+.panel-lookout .panelbody { display: flex; flex-direction: column; }
+.panel-lookout .panelbody > div { flex: 1; min-height: 0; }
+.panel-lookout .panelbody > .lookoutask { flex: none; height: auto; padding: 3px 6px; border-bottom: 1px solid #2c313a;
+  background: #1a1e24; }
+.lookoutask button.switch { margin: 1px 4px 1px 0; }
 .grip { position: absolute; right: 0; bottom: 0; width: 14px; height: 14px; cursor: nwse-resize;
   background: linear-gradient(135deg, transparent 50%, #3a4250 50%); }
 .panel.max .grip { display: none; }

@@ -119,6 +119,32 @@ defmodule KiriHubWeb.DeskLiveTest do
     end
   end
 
+  test "the lookout's panel: what to ask it, typed into its terminal; the project's focus file", c do
+    if c.pty do
+      {view, _} = open()
+      sock = Watcher.current()
+      for a <- KiriHub.Lookout.asks(), do: assert(has_element?(view, "#ask-p7 button[phx-value-key=#{a.key}]", a.label))
+      refute has_element?(view, "#panel-p1 .lookoutask")
+      # Its panel is a lookout before its bridge connects (at its first tool).
+      status = find_live_child(view, "live-p6")
+      wait_until(fn -> has_element?(status, ".lookouthint", "looks when asked") end, 5_000)
+
+      # The request, then its Enter (after a moment: not as one pasted line).
+      view |> element("#ask-p7 button[phx-value-key=now]") |> render_click()
+      text = KiriHub.Lookout.ask("now")
+      shown = fn -> elem(Term.attach(sock, "p7"), 1) end
+      wait_until(fn -> shown.() =~ text end, 5_000)
+
+      # The focus file: made from the template, in an editor's panel.
+      dir = Path.dirname(c.kiri.socket)
+      file = Path.join(dir, KiriHub.Lookout.focus_file())
+      refute File.exists?(file)
+      view |> element("#ask-p7 button[phx-value-key=focus]") |> render_click()
+      assert File.read!(file) == KiriHub.Lookout.template()
+      wait_until(fn -> Enum.any?(KiriHub.Desk.join(sock), &(&1.path == KiriHub.Lookout.focus_file())) end, 2_000)
+    end
+  end
+
   test "only the person at this machine has the desk", c do
     if c.pty do
       {:ok, key} = KiriHub.Invites.create("guest", true)

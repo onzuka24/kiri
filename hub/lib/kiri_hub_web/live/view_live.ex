@@ -359,6 +359,7 @@ defmodule KiriHubWeb.ViewLive do
               <.file :if={it["path"]} path={it["path"]} line={it["line"]} label={at(it)} />{it["severity"]}: {it["text"]}
             </div>
           </div>
+          <div :if={lookout_hint(@agents, @cells)} class="idle lookouthint">{lookout_hint(@agents, @cells)}</div>
         </div>
       </section>
       <h2>changes since saved</h2>
@@ -428,6 +429,7 @@ defmodule KiriHubWeb.ViewLive do
           <b>lookout {g["name"] || "#" <> to_string(g["connection"])}: </b><span class="idle">{found(g["report"])}</span>
           <div :for={it <- g["report"] || []} class={it["severity"]}>{at(it)}{it["severity"]}: {it["text"]}</div>
         </div>
+        <div :if={lookout_hint(@agents, @cells)} class="idle lookouthint">{lookout_hint(@agents, @cells)}</div>
       </div>
       <details :if={@local} id="keys" phx-mounted={JS.ignore_attributes(["open"])}>
         <summary>keys for other machines ({length(@people)})</summary>
@@ -559,7 +561,29 @@ defmodule KiriHubWeb.ViewLive do
 
   defp idle(a, at, now), do: round(a["idle_s"] + (now - at) / 1000)
 
+  # For someone new to the lookout (#102): how to have one, and that it
+  # looks only when asked. Nothing once one has told something. A lookout
+  # comes in `agents` as one only once its bridge connects, at its first
+  # tool, so before that it is the desk's panel of the cell `L` or the
+  # session its hooks told of in that cell.
+  defp lookout_hint(agents, cells) do
+    lookouts = Enum.filter(agents, &KiriHub.lookout?/1)
+    there = lookouts != [] or MapSet.member?(cells, "L") or Enum.any?(agents, &(&1["cell"] == "L"))
+
+    cond do
+      not there ->
+        "no lookout: one reads what is written now and tells what does not fit (+ lookout on the desk adds one)"
+
+      Enum.all?(lookouts, &((&1["report"] || []) == [])) ->
+        "a lookout looks when asked: the buttons on its panel on the desk, or type to it in its terminal"
+
+      true ->
+        nil
+    end
+  end
+
   defp found(items) when is_list(items) and items != [], do: "#{length(items)} found"
+
   defp found(_), do: "nothing found"
 
   defp at(%{"path" => path} = it) when is_binary(path) do
