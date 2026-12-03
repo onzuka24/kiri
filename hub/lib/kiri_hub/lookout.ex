@@ -42,9 +42,9 @@ defmodule KiriHub.Lookout do
 
   @templates %{
     "ja" => """
-    # 見張りの観点（このプロジェクト）
+    # 見張りへ（このプロジェクト）
 
-    見張り（kiri:kiri-lookout）は、決まった観点（古いままの呼び出し元・テスト・README・ドキュメント、片方だけ直した組）に加えて、ここに書いたことを見ます。書かなければ、決まった観点だけを見ます。
+    見張り（`kiri:kiri-lookout`）は、決まった観点（古いままの呼び出し元・テスト・README・ドキュメント、片方だけ直した組）に加えて、ここに書いたことを見ます。食い違うところは、ここを優先します。見るたびに読むので、短く保ちます。
 
     ## 一緒に直す組
 
@@ -59,9 +59,9 @@ defmodule KiriHub.Lookout do
     <!-- 例: vendor/ の下 -->
     """,
     "en" => """
-    # What the lookout looks at (this project)
+    # To the lookout (this project)
 
-    The lookout (kiri:kiri-lookout) looks at what is written here, besides what it always looks at (callers, tests, the README and docs still saying the old thing, a pair changed on one side only). With nothing written here, it looks at that only.
+    The lookout (`kiri:kiri-lookout`) looks at what is written here, besides what it always looks at (callers, tests, the README and docs still saying the old thing, a pair changed on one side only). Where the two differ, this comes first. It is read before every look: keep it short.
 
     ## Pairs to change together
 
