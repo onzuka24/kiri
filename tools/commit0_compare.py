@@ -563,8 +563,8 @@ def main():
                 shutil.rmtree(d, ignore_errors=True)
                 os.makedirs(d)
                 print(f"{time.strftime('%H:%M:%S')} {name} ...", flush=True)
-                r = run_arm(opts, lib, arm, d, limits.get(lib.name))
                 try:
+                    r = run_arm(opts, lib, arm, d, limits.get(lib.name))
                     ac.usable([a for p in r["phases"].values() for a in p["agents"].values()])
                 except ac.Unusable as e:
                     sys.exit(f"    stopped, nothing recorded: {e} (the run is left in {d})")

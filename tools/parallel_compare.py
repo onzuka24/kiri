@@ -151,6 +151,9 @@ def agents(opts, d, jobs):
         th.start()
     for th in threads:
         th.join()
+    # A run that measured the service stops here, not after its merges and
+    # integration (3 hours on 2026-12-03, after server errors in the work).
+    ac.usable(out.values())
     return phase(out, time.time() - t)
 
 def phase(figures, wall):
@@ -280,8 +283,8 @@ def main():
             shutil.rmtree(d, ignore_errors=True)
             os.makedirs(d)
             print(f"{time.strftime('%H:%M:%S')} {name} ...", flush=True)
-            r = run(opts, arm, d)
             try:
+                r = run(opts, arm, d)
                 ac.usable([a for p in r["phases"].values() for a in p["agents"].values()])
             except ac.Unusable as e:
                 sys.exit(f"    stopped, nothing recorded: {e} (the run is left in {d})")
