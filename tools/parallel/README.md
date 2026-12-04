@@ -156,18 +156,73 @@ preprints; check the numbers against the papers before quoting them.
   the cost, and an uncertain gain in time (for example
   [ECER 2026](https://ecer.eraa.at/archive/ecer-2026/papers/When_Do_Multi-Agent_LLM_Systems_Outperform_Single-Agent_Approaches_An_Empirical_Comparison_Across_Different_Task_Types.pdf)).
 
+Products, read on 2026-12-04 from their own pages (they change fast, so quote
+them with the date):
+
+- **Zed's Parallel Agents** ([docs](https://zed.dev/docs/ai/parallel-agents),
+  [blog post of 2026-04-22](https://zed.dev/blog/parallel-agents), shipped in
+  v0.233.5 per [issue #51426](https://github.com/zed-industries/zed/issues/51426)).
+  Several agent threads run at once in one window. A worktree is chosen per
+  thread, and the docs advise: "If two threads might edit the same files,
+  start one in a new Git worktree". Nothing is documented that detects or
+  refuses edits that meet in one file. The person follows the agent and
+  accepts or rejects its changes hunk by hunk ([agent
+  panel](https://zed.dev/docs/ai/agent-panel)). Changes are merged "through
+  your normal Git workflow", with no commit per agent.
+- **Agent Client Protocol** (ACP, started by Zed: how an editor runs an outside
+  agent such as Claude Code or Codex CLI).
+  [`fs/read_text_file`](https://agentclientprotocol.com/protocol/file-system)
+  reads the editor's text "including unsaved changes", the same idea as
+  kiri's text living in the editor. `fs/write_text_file` writes the whole
+  file with no version or expected content, and there is no method to replace
+  a range. Several agents on one file are not mentioned.
+- **GitButler's virtual branches with Claude Code hooks**
+  ([blog, 2025](https://blog.gitbutler.com/parallel-claude-code)). One working
+  directory holds the changes of several branches. A hook passes the Claude
+  Code session id, and GitButler makes a branch per session and puts that
+  session's work on it, one commit per chat round (the message is the prompt,
+  rewritten by AI later). Push and pull requests are left to the person. The
+  post does not say whether changes are split by file or by hunk, or what
+  happens when two sessions edit one file, and nothing guards the writes.
+  [Trigger.dev](https://trigger.dev/blog/parallel-agents-gitbutler)
+  (2026-04-16) quotes the GitButler team that "overlapping areas can
+  definitely lead to problems", advises worktrees or sequential work for
+  overlapping work, and replaced the hooks ("one session to one branch") with
+  a skill that has the agent run `but commit <branch> --changes <files>`.
+  GitButler's documentation page on the hooks gave 404 on 2026-12-04.
+
+Mechanism by mechanism:
+
+| kiri | Similar | Difference |
+|---|---|---|
+| Replace by content (`kiri_replace`) | `str_replace` of Anthropic's text editor tool, Claude Code's Edit | Refused only when the replaced text changed (Edit refuses when the file changed since it was read) |
+| Versioned writes (`if_version`) and 409 | HTTP ETag and `If-Match`, LSP's versioned document edits | The same optimistic concurrency |
+| The editor as a server for outside programs (`--listen`, `--embed`) | Neovim's msgpack-RPC (same flags), Emacs server | Nearly Neovim's shape |
+| Agents read unsaved text | ACP's `fs/read_text_file` | ACP writes whole files unchecked |
+| A person and agents see and edit one buffer | Google Docs (OT), Zed's collaboration and agent following | Zed advises a worktree when files may overlap |
+| The person's undo takes back everyone's changes in time order | — | Collaborative editors usually undo only your own changes (Yjs's UndoManager picks by origin). kiri chose the opposite on purpose |
+| Commits per agent from one working tree (`kiri_commit`) | GitButler's virtual branches and hooks, Jujutsu's `split` / `absorb` | GitButler ties a session to a branch and does not guard overlaps in one file. kiri splits by the hunks each bridge sent, and the writes are guarded by range |
+| Mix in any order, test once at the end (deep fog) | Trunk-based development | Integration happens at edit time, not at commit time |
+
 So "a shared workspace beats worktrees merged afterwards" has been claimed
-before (STORM, AgentRoom). What none of these papers does, and what this
-comparison can add:
+before (STORM, AgentRoom), and each mechanism above has a precedent. What none
+of these papers and products does, and what this comparison can add:
 
 1. **The merge measured on its own**: its time and cost, as a phase of the run.
 2. **Refusal at the level of the text, not the file**: kiri's `expect` refuses
    an edit only when the text it replaces has changed. `shared` here (Claude
-   Code's Edit) refuses at the level of the file, like STORM.
+   Code's Edit) refuses at the level of the file, like STORM. ACP's write does
+   not check, and Zed advises a worktree instead.
 3. **A person in the session**: in none of the papers does a person watch or
    step in while the agents work. In kiri, the person sees unsaved edits as
    they are made, types into the same buffers, and can undo an agent's
-   change. That is shown by a demo rather than measured.
+   change. That is shown by a demo rather than measured. (Zed lets the person
+   follow an agent and review its hunks, but its docs send threads that may
+   meet in one file to separate worktrees.)
+4. **Commits per agent when they edit the same file**: GitButler makes one
+   branch per session in a shared directory but does not guard overlaps;
+   `kiri_commit` commits only the hunks that agent sent and refuses the ones
+   that sit on another agent's uncommitted change.
 
 ## Commit0-Lite: work big enough to split
 
