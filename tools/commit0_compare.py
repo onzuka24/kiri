@@ -22,6 +22,11 @@ tools/parallel_compare.py on them:
               (kiri's tools); when all are done, the fog clears
     shared    three agents, one part each, in one directory with Claude Code's
               own tools
+    kiri-commit  three agents, one part each, in one kiri session with no fog:
+              each commits its own changes with kiri_commit (on HEAD, through
+              the bridge's --commit-head), however the files they share are
+              changed by the others; not in the runs unless asked
+              (`--only /kiri-commit/`)
 
 Then, in every arm, if any test that passes on the original fails, one more
 agent is asked to make the library pass them all (`integrate`). The score is
@@ -47,8 +52,12 @@ builds them, and checks that the stubs score low, that the original scores 1,
 and that the parts cover every stubbed file. Recorded per run: wall time and
 cost of each phase, the score after the work and at the end, the merge
 conflicts, the edits kiri refused (409), whether the tests were changed.
+For kiri-commit also (`kiri_commit`): each agent's commits, the calls refused
+because a change sat on another's uncommitted one and the time spent waiting
+(`wait_seconds`), what was left uncommitted, and the score of each commit
+alone (its tree may never have been on the disk).
 """
-import argparse, ast, json, os, shutil, stat, subprocess, sys, tempfile, time, urllib.request
+import argparse, ast, datetime, json, os, shutil, stat, subprocess, sys, tempfile, time, urllib.request
 import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -60,6 +69,9 @@ CACHE = os.environ.get("KIRI_COMMIT0_CACHE") or os.path.expanduser("~/.cache/kir
 DATASET = ("https://datasets-server.huggingface.co/rows?dataset=wentingzhao/commit0_combined"
            "&config=default&split=test&offset=0&length=100")
 ARMS = ["one", "worktree", "kiri", "shared"]
+# Run only when asked for by name (`--only /kiri-commit/`): not a part of
+# the comparison recorded before it (2026-12-04).
+EXTRA_ARMS = ["kiri-commit"]
 TESTS = "./run_tests:*"
 # Each library in three parts: files under its src_dir, of about the same
 # number of lines in the original (measured on 2026-12-01).
@@ -355,8 +367,13 @@ def work_prompt(lib, part, how):
         else:
             job += (f" Two other agents implement the rest ({others}) at the same time, in this same directory:"
                     f" expect files to change while you work.{mind} Tests that need their code may fail until they are done.")
-        if how == "kiri":
+        if how in ("kiri", "kiri-commit"):
             job += " The tests read the files on disk: save your changes (`save: true`, or kiri_save) before you run them."
+    if how == "kiri-commit":
+        return job + (" Commit your own changes with kiri_commit (a short message) when your part works, or a piece of it"
+                      " does: it commits only what you changed through kiri, not the others' work. If it says that a change"
+                      " of yours sits on someone else's change that is not committed yet, call it again with wait_seconds"
+                      " 120. Reply with one short sentence when you are done.")
     return job + " Do not commit. Reply with one short sentence when you are done."
 
 def merge_prompt(lib, branch, files, before):
@@ -376,7 +393,8 @@ def integrate_prompt(lib, how):
 BRANCH = "part/"
 
 HOW = {"one": "by one person", "worktree": "in three parts by three people, and merged",
-       "kiri": "in three parts by three people at once", "shared": "in three parts by three people at once"}
+       "kiri": "in three parts by three people at once", "shared": "in three parts by three people at once",
+       "kiri-commit": "in three parts by three people at once"}
 
 # ---- running ------------------------------------------------------------
 
@@ -462,6 +480,26 @@ def run_arm(opts, lib, arm, d, limit=None):
         for p, w in trees.items():
             pc.commit_all(w, f"Implement {p}")
         merges, phases["merge"] = merge(opts, d, lib, repo, clock)
+    elif arm == "kiri-commit":
+        # No fog: each agent commits its own changes on HEAD (no push, no
+        # pull request: --commit-head).
+        sock = os.path.join(tempfile.mkdtemp(prefix="kiri-c0-"), "k.sock")
+        session = ac.Session(opts.kiri, repo, lib.files()[0], sock)
+        try:
+            tools = [t for t in ac.KIRI_TOOLS if t != "kiri_fog"]
+            mcp = {p: ac.mcp_config(d, f"mcp-{p}.json", ["--socket", sock, "--commit-head", "--tools", ",".join(tools), "--name", p,
+                                                         "--log", os.path.join(d, f"bridge-{p}.log")]) for p in lib.parts}
+            phases["work"] = pc.agents(opts, d, [(p, work_prompt(lib, p, "kiri-commit"), repo, "kiri", mcp[p], [TESTS]) for p in lib.parts])
+            unsaved = sorted(b["path"] for b in ac.rpc(repo, "state", sock).get("buffers") or [] if b.get("modified") and b.get("path"))
+        finally:
+            session.close()
+            shutil.rmtree(os.path.dirname(sock), ignore_errors=True)
+        refused = sum(ac.conflicts(os.path.join(d, f"bridge-{p}.log")) for p in lib.parts)
+        # What the agents committed, and what they left (before the tests
+        # are put back and the rest is committed as "The work").
+        own = {"shas": pc.git(repo, "rev-list", "--reverse", f"{base}..HEAD").split(), "unsaved": unsaved,
+               "left": sorted(l[3:] for l in pc.git(repo, "status", "--porcelain").splitlines()
+                              if not l[3:].startswith(lib.tests + "/"))}
     else:
         sock = os.path.join(tempfile.mkdtemp(prefix="kiri-c0-"), "k.sock")
         session = ac.Session(opts.kiri, repo, lib.files()[0], sock)
@@ -485,14 +523,73 @@ def run_arm(opts, lib, arm, d, limit=None):
         tests_changed = put_tests_back(lib, repo, base) or tests_changed
         pc.commit_all(repo, "Integrate")
         final = lib.score(repo)
+    wall = round(time.time() - t, 1)
     return {
+        **({"kiri_commit": own_commits(lib, d, repo, own)} if arm == "kiri-commit" else {}),
         "repo": lib.name, "arm": arm, "split": None if arm == "one" else lib.split, "model": opts.model, "limit_s": limit,
-        "wall_s": round(time.time() - t, 1),
+        "wall_s": wall,
         "cost_usd": round(sum(p["cost_usd"] for p in phases.values()), 4), "turns": sum(p["turns"] for p in phases.values()),
         "tool_errors": sum(p["tool_errors"] for p in phases.values()), "score_after_work": after_work, "score": final,
         "tests_changed": tests_changed, "merges": merges, "refused_409": refused,
         "changed": pc.git(repo, "diff", "--shortstat", base, "HEAD").strip(), "phases": phases,
     }
+
+def stamp(ev):
+    try:
+        return datetime.datetime.fromisoformat(ev["timestamp"].replace("Z", "+00:00")).timestamp()
+    except (KeyError, ValueError, AttributeError):
+        return None
+
+def own_commits(lib, d, repo, own):
+    """kiri-commit: what each agent's kiri_commit calls did (from its
+    transcript), what was left uncommitted, and the score of each of the
+    agents' commits alone, checked out in a worktree of its own: a commit
+    holds one agent's changes on the commit before it, a tree that may never
+    have been on the disk."""
+    agents = {}
+    for p in lib.parts:
+        out = agents[p] = {"calls": 0, "commits": 0, "refused": 0, "refused_hunks": 0, "other_errors": 0, "waited_s": 0.0}
+        asked = {}
+        path = os.path.join(d, f"transcript-{p}.jsonl")
+        for line in open(path) if os.path.exists(path) else []:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            content = (ev.get("message") or {}).get("content")
+            for b in content if isinstance(content, list) else []:
+                if not isinstance(b, dict):
+                    continue
+                if ev.get("type") == "assistant" and b.get("type") == "tool_use" and b.get("name", "").endswith("kiri_commit"):
+                    asked[b["id"]] = (stamp(ev), (b.get("input") or {}).get("wait_seconds") or 0)
+                elif ev.get("type") == "user" and b.get("type") == "tool_result" and b.get("tool_use_id") in asked:
+                    t0, wait = asked.pop(b["tool_use_id"])
+                    text = b.get("content")
+                    if isinstance(text, list):
+                        text = " ".join(x.get("text", "") for x in text if isinstance(x, dict))
+                    text = text or ""
+                    out["calls"] += 1
+                    if text.startswith("committed "):
+                        out["commits"] += 1
+                    elif "not committed yet" in text:
+                        out["refused"] += 1
+                        out["refused_hunks"] += text.count("not committed yet")
+                    else:
+                        out["other_errors"] += 1
+                    t1 = stamp(ev)
+                    if wait and t0 is not None and t1 is not None:
+                        out["waited_s"] += t1 - t0
+        out["waited_s"] = round(out["waited_s"], 1)
+    scores = []
+    for sha in own["shas"]:
+        w = os.path.join(d, f"at-{sha[:9]}")
+        pc.git(repo, "worktree", "add", "-q", "--detach", w, sha)
+        lib.runner(w)
+        scores.append({"commit": sha[:9], "subject": pc.git(repo, "log", "-1", "--format=%s", sha).strip(), "score": lib.score(w)})
+        writable(w)
+        pc.git(repo, "worktree", "remove", "--force", w, check=False)
+        shutil.rmtree(w, ignore_errors=True)
+    return {"agents": agents, "commits": scores, "left_uncommitted": own["left"], "unsaved": own["unsaved"]}
 
 def selfcheck(libs):
     bad = False
@@ -552,7 +649,9 @@ def main():
         for lib in libs:
             lib.ready()
             # One agent does not split; the others run once per split.
-            runs = [("one", None)] + [(arm, s) for s in opts.split.split(",") for arm in ARMS if arm != "one"]
+            # An extra arm only when `--only` names it.
+            arms = [a for a in ARMS if a != "one"] + [a for a in EXTRA_ARMS if opts.only and f"/{a}/" in opts.only]
+            runs = [("one", None)] + [(arm, s) for s in opts.split.split(",") for arm in arms]
             for arm, split in runs:
                 name = f"commit0/{lib.name}/{arm}/{rep}" if split is None else f"commit0/{lib.name}/{split}/{arm}/{rep}"
                 if name in done or (opts.only and opts.only not in name):
