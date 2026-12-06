@@ -497,9 +497,23 @@ def run_arm(opts, lib, arm, d, limit=None):
         refused = sum(ac.conflicts(os.path.join(d, f"bridge-{p}.log")) for p in lib.parts)
         # What the agents committed, and what they left (before the tests
         # are put back and the rest is committed as "The work").
+        # A file that differs from HEAD only by the newline at its end is
+        # kept apart: kiri adds that newline when it saves a file that has
+        # none (the stubs), and it is in no agent's changes, so kiri_commit
+        # leaves it.
+        left, eol = [], []
+        for l in pc.git(repo, "status", "--porcelain").splitlines():
+            f = l[3:]
+            if f.startswith(lib.tests + "/"):
+                continue
+            try:
+                now = open(os.path.join(repo, f), "rb").read()
+                old = subprocess.run(["git", "show", f"HEAD:{f}"], cwd=repo, capture_output=True, check=True).stdout
+                (eol if now.rstrip(b"\n") == old.rstrip(b"\n") else left).append(f)
+            except (OSError, subprocess.CalledProcessError):
+                left.append(f)
         own = {"shas": pc.git(repo, "rev-list", "--reverse", f"{base}..HEAD").split(), "unsaved": unsaved,
-               "left": sorted(l[3:] for l in pc.git(repo, "status", "--porcelain").splitlines()
-                              if not l[3:].startswith(lib.tests + "/"))}
+               "left": sorted(left), "eol_only": sorted(eol)}
     else:
         sock = os.path.join(tempfile.mkdtemp(prefix="kiri-c0-"), "k.sock")
         session = ac.Session(opts.kiri, repo, lib.files()[0], sock)
@@ -590,7 +604,8 @@ def own_commits(lib, d, repo, own):
         writable(w)
         pc.git(repo, "worktree", "remove", "--force", w, check=False)
         shutil.rmtree(w, ignore_errors=True)
-    return {"agents": agents, "commits": scores, "left_uncommitted": own["left"], "unsaved": own["unsaved"]}
+    return {"agents": agents, "commits": scores, "left_uncommitted": own["left"], "left_eol_only": own.get("eol_only", []),
+            "unsaved": own["unsaved"]}
 
 def selfcheck(libs):
     bad = False
