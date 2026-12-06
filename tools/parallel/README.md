@@ -248,43 +248,92 @@ so the cost of putting the parts together shows on its own.
     python3 tools/commit0_compare.py --selfcheck          # builds ~/.cache/kiri/commit0, no agents
     python3 tools/commit0_compare.py target/release/kiri results/ --repos tinydb,marshmallow,cookiecutter
 
-### Results (2026-12-01, Sonnet, one run each)
+### Results (Sonnet, three runs each: 2026-12-01, and twice on 2026-12-03 and 04)
 
-Every run ended with at least 98.6% of the tests passing. Wall time in
-seconds and cost; in brackets, conflict hunks for `worktree`, and for the
-others the score after the work when it was low:
+62 of the 63 runs ended with at least 98% of the tests passing (the other
+one is below). Wall time in seconds and cost, the mean of the three runs; in
+brackets, the mean number of conflict hunks for `worktree`. The totals are
+summed before rounding:
 
 | Library (lines taken out) | one | files: worktree | kiri | shared | tests: worktree | kiri | shared |
 |---|---|---|---|---|---|---|---|
-| tinydb (~1,100) | 195 $0.62 | 111 $0.71 (0) | **108 $0.60** | 110 $0.76 | 261 $1.08 (17) | **84 $0.55** | 131 $0.93 |
-| marshmallow (~3,000) | 494 $1.73 | 283 $1.66 (0) | **163 $1.36** | 332 $2.31 | 748 $4.38 (117) | 315 $2.08 | **196 $1.75** |
-| cookiecutter (~1,700) | 515 $1.61 | 293 $1.66 (0) | **223 $1.25** | 262 $1.45 | 384 $1.77 (3) | **225 $1.46** | 646 $1.73 (0.54) |
-| all three | 1,204 $3.96 | 687 $4.03 | **494 $3.21** | 704 $4.52 | 1,393 $7.23 | **624 $4.09** | 973 $4.41 |
+| tinydb (~1,100) | 214 $0.60 | 124 $0.70 (0) | **84 $0.54** | 126 $0.76 | 199 $0.90 (8) | **118 $0.63** | 137 $0.88 |
+| marshmallow (~3,000) | 549 $1.68 | 339 $1.86 (0) | **183 $1.50** | 454 $2.09 | 683 $4.12 (82) | 449 $2.03 | **425 $1.99** |
+| cookiecutter (~1,700) | 517 $1.55 | 278 $1.56 (0) | **234 $1.19** | 258 $1.43 | 401 $1.84 (4) | **231 $1.41** | 424 $1.81 |
+| all three | 1,280 $3.82 | 741 $4.12 | **501 $3.23** | 838 $4.29 | 1,284 $6.86 | **799 $4.06** | 987 $4.68 |
+
+The three libraries together, run by run:
+
+| Arm | files: run 1 | run 2 | run 3 | tests: run 1 | run 2 | run 3 |
+|---|---|---|---|---|---|---|
+| one | 1,204 $3.96 | 1,339 $3.81 | 1,296 $3.70 | (same) | (same) | (same) |
+| worktree | 687 $4.04 | 867 $4.40 | 669 $3.91 | 1,393 $7.23 | 1,294 $7.24 | 1,165 $6.11 |
+| kiri | **494** $3.21 | **578** $3.70 | **432** $2.78 | **623** $4.09 | **1,151** $4.14 | **623** $3.96 |
+| shared | 704 $4.53 | 677 $3.90 | 1,133 $4.44 | 974 $4.41 | 1,195 $4.17 | 793 $5.46 |
 
 What these say:
 
-- **At this size splitting pays.** With `kiri`, three agents took 41% of
-  one agent's time at 81% of its cost (by files), or 52% of the time at the
-  same cost (by tests).
+- **At this size splitting pays.** With `kiri`, three agents took 39% of
+  one agent's time at 85% of its cost by files (33% to 43% of the time in
+  each run), and 62% of the time at 106% of the cost by tests.
 - **When the parts meet in the same files, worktrees pay at the merge.** By
-  tests, `worktree` took 2.2 times `kiri`'s time and 1.8 times its cost; on
-  marshmallow it hit 117 conflict hunks, spent 204 s merging, and was slower
-  and dearer than one agent.
+  tests, `worktree` took 1.6 times `kiri`'s time and 1.7 times its cost (1.5
+  to 1.8 times in each run). The merges took 351, 458 and 228 s (137, 92 and
+  53 conflict hunks; on marshmallow 117, 83 and 45), and even the work before
+  the merge cost 1.3 to 1.5 times as much, likely because each agent wrote
+  the same source in its own worktree (not checked file by file). On
+  marshmallow, `worktree` was slower and dearer than one agent in all three
+  runs.
 - **When they do not, the merge is free but the joints are not.** By files
-  there were no conflicts, but each agent built its part without the others'
-  code: right after the merge, marshmallow scored 0.74 and cookiecutter 0.89
-  (`kiri`: 0.97 to 1.0), and the integrating agent spent 81 to 106 s fixing
-  the joints. This is the split CAID uses.
-- **`kiri` was fastest and cheapest in five of the six cells**, `shared` in
-  the sixth. With one run each, and with no separation of the reasons (edits
-  refused by range rather than by file, or the tools that do several edits in
-  one call), this is a direction, not a result. Claude Code's Edit refused an
-  edit because the file had changed since it was read only 7 times in all
-  the runs; most tool errors were commands the agents were not allowed to run.
-- The slow `shared` run on cookiecutter (by tests) is one agent's doing: it
-  wrote its implementation into a script outside the repository, was not
-  allowed to run it, and stopped without applying it. The integrating agent
-  then did the work.
+  there were no conflicts in any of the nine runs, but each agent built its
+  part without the others' code. Right after the work (and the merge):
+
+  | Arm | median score | lowest | integration, nine runs |
+  |---|---|---|---|
+  | one | 0.998 | 0.883 | 190 s |
+  | worktree (no conflicts) | **0.928** | **0.313** | **730 s** |
+  | kiri | 0.990 | 0.845 | 346 s |
+  | shared | 0.985 | 0.886 | 379 s |
+
+  Every arm sometimes needs a little integration, even one agent. `worktree`
+  falls the furthest: three of its nine runs were below 0.75. This is the
+  split CAID uses.
+- **`kiri` had the lowest mean time and cost in five of the six cells.** On
+  marshmallow by tests, `shared` was slightly ahead (425 s $1.99 against
+  449 s $2.03), and that cell swings the most (`kiri` 315, 704 and 330 s;
+  `shared` 196, 747 and 333 s). The time by tests swings in general: in the
+  second run the three arms that split landed between 1,151 and 1,294 s. The
+  reasons for the difference between `kiri` and `shared` are not separated
+  (edits refused by range rather than by file, or the tools that do several
+  edits in one call). Claude Code's Edit refused an edit because the file had
+  changed since it was read 13 times in the 42 runs whose transcripts were
+  kept (runs 2 and 3), 11 of them in one run; most tool errors were commands
+  the agents were not allowed to run.
+- **The diff to review is bigger with worktrees.** By files, `worktree`
+  added more lines than `kiri` in seven of the nine runs (0.99 to 1.85 times;
+  on cookiecutter 1,443 and 1,452 lines against `kiri`'s 780 and 784, and one
+  agent's 773 and 781): duplicated work and the integration's fixes. By
+  tests it varies. The hardest part to review is the merge resolution: the
+  117, 83 and 45 hunks on marshmallow were resolved by an agent and seen by
+  no one.
+- **Per-branch CI is not a unit when one task is split.** A branch alone has
+  the other parts still stubbed; CI means something only after integration,
+  whatever the arm. "Each worktree can run its own CI" holds for independent
+  tasks.
+- The agents ran the tests about as often in every arm that splits (8 to 56
+  times per run, the three agents together; one agent 4 to 12 times, in runs
+  2 and 3). With `kiri` and `shared`, they run on a tree that holds the
+  others' half-done work.
+- The one low final score (cookiecutter by files, `kiri`, run 3: 0.858) is
+  the agents' bug, not the split: their code deleted 46 of the tests'
+  fixture files (`cookiecutter.json` and others) whenever the tests ran
+  (checked by running the tests on a copy of that run's repository). The
+  integrating agent took this for a problem of the environment and did not
+  fix it.
+- The slow `shared` run on cookiecutter by tests (run 1, 646 s) is one
+  agent's doing: it wrote its implementation into a script outside the
+  repository, was not allowed to run it, and stopped without applying it.
+  The integrating agent then did the work.
 - Scores reach about 1.0 everywhere (these libraries are easy for Sonnet), so
   the arms differ only in time and cost. The papers average 16 libraries with
   other agents and models; the numbers do not line up with theirs directly.
@@ -297,10 +346,28 @@ What these say:
   it runs out (`--deadline`): a fixed number of seconds per library, the same
   for every model, about half of what one Sonnet agent took to a full score
   (tinydb 100 s, marshmallow 250 s, cookiecutter 260 s).
+- **With the deadline, only `kiri` never fell below 0.5** (2026-12-03,
+  Sonnet, one run each). The scores when the time ran out (by files / by
+  tests):
+
+  | Arm | tinydb | marshmallow | cookiecutter |
+  |---|---|---|---|
+  | one | 0.0 | 0.0 | 0.044 |
+  | worktree | 0.438 / 0.219 | 0.998 / 0.0 | 1.0 / 0.548 |
+  | kiri | 1.0 / 1.0 | 0.998 / 0.998 | 0.899 / 0.995 |
+  | shared | 1.0 / 0.219 | 0.990 / 0.0 | 0.989 / 0.976 |
+
+  The runs at 0 or 0.219 had code that was half written when the time ran
+  out: the tests could not import it, or a base class was unfinished (checked
+  on some of them). `worktree` on marshmallow by tests ran out of time before
+  resolving its 20 conflict hunks. `kiri` finished before the deadline in four
+  of the six (64 to 194 s). The cost of an agent that is stopped is not
+  recorded, so costs are not compared here. One run each: a direction only.
 
 ### Next
 
-More runs of each cell, runs with `--deadline` (the scores at a fixed time,
-since harder libraries and a weaker model still reached about 1.0), and
-separating the reasons for the difference between `kiri` and `shared`. The
-to-do list stays as the quick version.
+More runs with `--deadline`, separating the reasons for the difference
+between `kiri` and `shared`, and the `kiri-commit` arm (no fog; each agent
+commits its own changes with `kiri_commit`: are the per-agent commits
+usable, and does each pass the tests on its own?), running as of
+2026-12-07. The to-do list stays as the quick version.
