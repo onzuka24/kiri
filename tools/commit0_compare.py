@@ -556,7 +556,8 @@ def own_commits(lib, d, repo, own):
                 ev = json.loads(line)
             except ValueError:
                 continue
-            content = (ev.get("message") or {}).get("content")
+            msg = ev.get("message") if isinstance(ev, dict) else None
+            content = msg.get("content") if isinstance(msg, dict) else None
             for b in content if isinstance(content, list) else []:
                 if not isinstance(b, dict):
                     continue
