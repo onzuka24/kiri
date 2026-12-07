@@ -477,7 +477,7 @@ Claude Code や Codex CLI などが Zed の中で動く）
 | エージェント 1 つの道具の比較（比較 1〜4） | `tools/agent_compare.py`、#51 |
 | 手元のモデル | `tools/agent_compare.py --local`、#74 |
 | 分け方の比較（比較 5、ToDo） | `tools/parallel_compare.py`、[tools/parallel/README.md](../tools/parallel/README.md) |
-| 分け方の比較（比較 5、Commit0-Lite） | `tools/commit0_compare.py` |
+| 分け方の比較（比較 5、Commit0-Lite） | `tools/commit0_compare.py`。手順の詳しい説明（題材と版、担当の分け方、渡した頼みと道具、マージと統合、測るもの、外した回）は [tools/parallel/README.md](../tools/parallel/README.md) の「Method in detail」 |
 | kiri 自身の開発での記録 | `tools/agent_dogfood.py`、CLAUDE.md |
 | 似た研究 | [tools/parallel/README.md](../tools/parallel/README.md) の「Related work」 |
 | デモの台本 | [tools/parallel/demo.ja.md](../tools/parallel/demo.ja.md) |

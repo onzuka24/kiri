@@ -253,6 +253,115 @@ so the cost of putting the parts together shows on its own.
     python3 tools/commit0_compare.py --selfcheck          # builds ~/.cache/kiri/commit0, no agents
     python3 tools/commit0_compare.py target/release/kiri results/ --repos tinydb,marshmallow,cookiecutter
 
+### Method in detail
+
+**The libraries.** The rows of `wentingzhao/commit0_combined` on Hugging Face
+(the Commit0 dataset), fetched once and kept. For each library, its own
+repository is cloned, the stubbed tree is its `base_commit` and the
+original its `reference_commit`. Each has a virtual environment (uv,
+Python 3.10, the row's install steps). The score counts only the tests that
+pass on the original in that environment (`--selfcheck` builds all this and
+checks that the stubs score low, the original scores 1, and the parts cover
+every stubbed file):
+
+| Library | Original commit | Tests passing on the original | Source |
+|---|---|---|---|
+| tinydb | `429b27a513` | 201 | `tinydb/` |
+| marshmallow | `b9646e326c` | 1,229 | `src/marshmallow/` |
+| cookiecutter | `da0df9d3a0` | 367 | `cookiecutter/` |
+
+**The parts.** By files, the source files are split in three of about the
+same number of lines in the original; by tests, the test files are split in
+three, the third part taking every test file not named in the other two
+(`SPLITS` and `TEST_SPLITS` in the script):
+
+| Library | by files | by tests |
+|---|---|---|
+| tinydb | `table.py` / `queries.py` `operations.py` `utils.py` / `database.py` `storages.py` `middlewares.py` `mypy_plugin.py` | `test_tinydb.py` / `test_queries.py` `test_operations.py` `test_utils.py` / the rest |
+| marshmallow | `fields.py` / `schema.py` `decorators.py` `class_registry.py` / `utils.py` `validate.py` `error_store.py` `base.py` `orderedset.py` `exceptions.py` `types.py` `warnings.py` | `test_deserialization.py` `test_registry.py` `test_exceptions.py` `test_version_attributes.py` / `test_schema.py` `test_serialization.py` `test_decorators.py` `test_options.py` `test_error_store.py` / the rest |
+| cookiecutter | `generate.py` `hooks.py` `environment.py` `extensions.py` `find.py` / `prompt.py` `cli.py` `config.py` `log.py` / `main.py` `repository.py` `vcs.py` `zipfile.py` `replay.py` `utils.py` `exceptions.py` | 15 files on generating and hooks / 7 on prompts and the CLI / the rest |
+
+**What an agent gets.** A fresh copy of the stubbed repository with one
+commit (no history), and a prompt (`work_prompt` in the script) that says:
+this is the library with the bodies of its functions taken out; implement
+your part again (by files: these files; by tests: what makes these test
+files pass, changing any file of the library); run the tests with
+`./run_tests` or `./run_tests ARGS` and no other command; do not change the
+tests; two other agents do the rest at the same time (named), either in a
+copy of their own whose work will be merged afterwards (`worktree`) or in
+this same directory, where files will change under you (`kiri`, `shared`);
+do not commit. `./run_tests` runs pytest with this tree's sources first on
+the path, so each worktree tests its own code.
+
+Every agent is a separate `claude -p` (Claude Code, headless) with the
+model `claude-sonnet-5-5`, `--output-format stream-json`, no user or
+project settings (`--setting-sources ""`), only the MCP servers given
+(`--strict-mcp-config`), at most $20 and 2,400 s (without `--deadline`).
+Its tools are exactly:
+
+| Arm | Tools |
+|---|---|
+| `one`, `worktree`, `shared` | Read, Edit, Write, and Bash for `./run_tests` only |
+| `kiri` | kiri's tools through the bridge (`plugin/kiri_mcp.py`), not `kiri_fog` or `kiri_commit`, and Bash for `./run_tests` |
+| `kiri-commit` | kiri's tools but `kiri_fog`, `kiri_commit` included, and Bash for `./run_tests` |
+
+**The arms, step by step.**
+
+- `one`: one agent does the whole library.
+- `shared`: the three agents run at once in one directory.
+- `kiri`: a kiri with a screen is started in the repository (`--listen`,
+  in a pseudo-terminal), the deep fog is raised, and the three agents run
+  at once through it. When all are done the fog is cleared and every
+  changed file is saved.
+- `kiri-commit`: the same with no fog; each agent is told to commit its
+  own changes with `kiri_commit` when its part, or a piece of it, works,
+  and to call it again with `wait_seconds` 120 when it is refused (the
+  bridge commits on HEAD: `--commit-head`, no push).
+- `worktree`: one git worktree and branch per part. The three agents run at
+  once, each in its own worktree; then each worktree is committed, and the
+  branches are merged into the repository one after the other in the order
+  of the parts. A merge that stops with conflicts goes to one more agent
+  (`merge_prompt`: resolve them so that all of it works, run the tests,
+  `git add` and `git commit`; it may run those git commands too). If
+  conflict markers are left, the merge is aborted and that branch stays
+  out.
+
+Then, in every arm: the tests are put back as they were given (an agent
+may have changed them; this is recorded), the work is committed, and the
+score is taken. If any test that passes on the original fails, one more
+agent integrates (`integrate_prompt`: some tests still fail; find out why
+and fix the library, running the tests until they pass or nothing more can
+be fixed; `./run_tests` only; do not change the tests). The tests are put
+back again and the final score is taken.
+
+**What is measured.** Wall time from the start of the work to the final
+score (the copy of the repository and the virtual environment are made
+before it), each phase's time, and cost as Claude Code reports it
+(`total_cost_usd`) summed over the agents. Also the merge conflicts (files
+and hunks), the edits kiri refused (409, from the bridge's log), the tools
+each agent called, and the longest wait for the model. The runs go one at a
+time, in the order: for each repetition, for each library, `one`, then by
+files `worktree`, `kiri`, `shared`, then by tests the same three.
+
+**With `--deadline`.** A run has a fixed time in all, the same for every arm
+and model: tinydb 100 s, marshmallow 250 s, cookiecutter 260 s (about half
+of what one Sonnet agent took to a full score). Agents are stopped (their
+process group killed) when the time runs out; a merge or integration
+starts only with time left; a merge with no time left to resolve is
+aborted. The score is that of what is there at the end. A stopped agent's
+cost is not recorded.
+
+**Runs not recorded.** A run is stopped and not recorded, to be run again,
+when an agent's answer came from an API error (a usage limit, an expired
+login), two or more answers were cut off mid-stream, or one answer took
+five minutes or more to come (`usable` in `tools/agent_compare.py`). It is
+checked at the end of each phase. Runs that did not stop at the deadline
+because the Mac slept were dropped by hand and run again.
+
+**Where it ran.** An Apple M3 Mac (24 GB), one run at a time. Claude Code
+2.1.331 in the runs whose transcripts were kept (runs 2 and 3 and the
+deadline runs; the transcripts of run 1, 2026-12-01, were not kept).
+
 ### Results (Sonnet, three runs each: 2026-12-01, and twice on 2026-12-03 and 04)
 
 62 of the 63 runs ended with at least 98% of the tests passing (the other
