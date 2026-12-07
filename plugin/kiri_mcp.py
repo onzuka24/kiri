@@ -264,12 +264,15 @@ TOOLS = [
             "Commit to git the changes YOU made with these tools since your last commit, and only those: changes that other agents or "
             "the user made to the same files stay uncommitted, for them to commit. Also writes the files to disk. If one of your "
             "changes was made on top of someone else's change that is not committed yet (you edited a line they had added or changed), "
-            "nothing is committed and the answer says where: call again with `wait_seconds` to wait for their commit. Do not use `git` yourself for "
+            "nothing is committed and the answer says where: call again with `wait_seconds` to wait for their commit (if the answer then says "
+            "that waiting may not help, do what it says). Do not use `git` yourself for "
             "this: `git commit` would take everyone's changes, and a commit you build by hand from the working tree cannot tell yours "
-            "from theirs. To delete whole files, give them in `remove`: they go from git and from the disk in the same commit. On an editor shared with others, every agent's commits go on one branch of the remote that kiri keeps "
-            "for them (made on the default branch when there is none open), which is pushed, with one draft pull request for it "
-            "that each commit adds its part to; the local HEAD, index and checkout stay as they are. On an editor of your own "
-            "(--embed): on the local HEAD."
+            "from theirs. To delete whole files, give them in `remove`: they go from git and from the disk in the same commit. On an editor shared "
+            "with others, in a repository with a remote, the commits go on the branch checked out (on the default branch, a new branch "
+            "is made there and checked out first; the files stay as they are), HEAD and the index move with them, and the branch is "
+            "pushed, with one draft pull request that each commit adds its part to. The repository's `.kiri/git.json` may name the "
+            "branch, or turn the push and the pull request off (`push: false`: the commits stay on the checkout). On an editor of "
+            "your own (--embed), or in a repository with no remote: on the local HEAD."
         ),
         "inputSchema": {
             "type": "object",
@@ -837,6 +840,7 @@ class Bridge:
     def _apply(self, path, text, spans, seen=None):
         """Replace `spans` ((start, end, new) by string index into `text`,
         the file as just read) in one step: all of them, or none."""
+        spans = [(a, z, self._as_kiri(new)) for a, z, new in spans]
         edits = [{"start": self._pos(text, a), "end": self._pos(text, z), "text": new, "expect": text[a:z]} for a, z, new in spans]
         try:
             r = self.kiri.call("edits", path=path, edits=edits)
@@ -856,6 +860,15 @@ class Bridge:
     @staticmethod
     def _lines(text):
         return [] if text == "" else text.split("\n")
+
+    @staticmethod
+    def _as_kiri(text):
+        """`text` as kiri keeps it: kiri turns CR LF into LF in the text an
+        edit puts in (rpc.rs `apply_edits`). The tools send it so already, so
+        that the change noted for kiri_commit is the one in the editor: a CR
+        left in a noted line did not match the editor, and the next edit of
+        those lines was noted as one on someone else's change (#205)."""
+        return text.replace("\r\n", "\n")
 
     def _edited(self, path, seen, now):
         """This agent changed `path` from version `seen` (read just before)
@@ -1030,6 +1043,21 @@ class Bridge:
             raise ToolError(f"git {args[0]} failed: {r.stderr.decode(errors='replace').strip()}")
         return r
 
+    def _agents_in(self, root, rels):
+        """The other agents whose last file is one of `rels` (paths in the
+        work tree `root`), by name; none on an editor of your own."""
+        if not self.shared():
+            return []
+        try:
+            st, rows = self.kiri.call("state"), self.kiri.call("agents")["agents"]
+        except ToolError:
+            return []
+        want = {os.path.realpath(os.path.join(root, r)) for r in rels}
+        me = self.name or f"agent-{os.getpid()}"
+        return [a["name"] or f"connection {a['connection']}" for a in rows
+                if a.get("role") in ("agent", "resident") and a.get("file") and a.get("name") != me
+                and os.path.realpath(self.full(st, a["file"])) in want]
+
     def _fog_on(self):
         try:
             return bool(self.kiri.call("state").get("deepfog"))
@@ -1191,6 +1219,23 @@ class Bridge:
                     time.sleep(0.5)
                     continue
                 waited = f" (waited {float(args.get('wait_seconds')):g} seconds)" if args.get("wait_seconds") else ""
+                # Waited, and refused where it was refused after the last
+                # wait too: perhaps two agents changed one place in turn, each
+                # on the other's uncommitted change. Nobody commits the other's
+                # change (2026-11-19), so no wait ends that (#206).
+                stuck = tuple(problems) if args.get("wait_seconds") else None
+                again, self.stuck = stuck is not None and stuck == getattr(self, "stuck", None), stuck
+                if again:
+                    rels = sorted({x.split(": ", 1)[0] for x in problems})
+                    there = self._agents_in(root, rels)
+                    raise ToolError(
+                        f"Nothing was committed{waited}.\n" + "\n".join(problems) + "\nYou waited for this before too, and that text is "
+                        "still not committed. It is someone else's change (another agent's or the user's), and theirs may in turn sit on "
+                        "yours, so that neither can go first: waiting more may not help. Commit the rest with `paths` (all but "
+                        f"{', '.join(rels)}) and leave these changes uncommitted. Tell the person which files and lines they are, and that "
+                        "another agent's changes are mixed with yours there: the person commits them, or decides with the other agent "
+                        "who does." + (f" In these files now: {', '.join(there)}." if there else "")
+                    )
                 raise ToolError(
                     f"Nothing was committed{waited}.\n" + "\n".join(problems) + "\nThat text is someone else's change (another agent's or the "
                     "user's). Your changes cannot be committed on their own until it is committed: call kiri_commit again with "
@@ -1245,6 +1290,7 @@ class Bridge:
                 except FileNotFoundError:
                     pass
             what = ", ".join([*sorted(files), *(f"{rel} (removed)" for rel in removed)])
+            self.stuck = None
             self._forget(mine)
             self._forget(gone)
             for p in mine:
@@ -1408,7 +1454,7 @@ class Bridge:
         start, end = int(args["start_line"]), int(args["end_line"])
         if start < 1 or end < start:
             raise ToolError("need 1 <= start_line <= end_line (use kiri_insert to add lines without replacing any)")
-        new = args["new_text"]
+        new = self._as_kiri(args["new_text"])
         lines = [] if new == "" else new.split("\n")
         got = self.kiri.call("get_text", path=path)
         before, seen = self._lines(got["text"]), got["version"]
@@ -1429,12 +1475,15 @@ class Bridge:
 
     def kiri_insert(self, args):
         path, line = self.path(args), int(args["line"])
-        lines = args["text"].split("\n")
+        new = self._as_kiri(args["text"])
         got = self.kiri.call("get_text", path=path)
         text, seen = got["text"], got["version"]
         count = 0 if text == "" else text.count("\n") + 1
         if line < 1 or line > count + 1:
             raise ToolError(f"line {line} is out of range: the file has {count} lines (use {count + 1} to append)")
+        if 0 < count and line <= count and new.endswith("\r"):
+            new = new[:-1]   # kiri puts a newline after the lines, and that CR LF becomes LF too
+        lines = new.split("\n")
         if count == 0:
             # An empty buffer is one empty line to the RPC: replace it.
             r = self.kiri.call("set_lines", path=path, start=0, end=1, lines=lines)
@@ -1446,7 +1495,7 @@ class Bridge:
         return self._saved(args, path, f"inserted {len(lines)} line(s) before line {line} of {path} (now {r['line_count']} lines, version {r['version']})")
 
     def kiri_write(self, args):
-        path, content = self.path(args), args["content"]
+        path, content = self.path(args), self._as_kiri(args["content"])
         got = self.kiri.call("get_text", path=path)
         text, version = got["text"], got["version"]
         if text != "":

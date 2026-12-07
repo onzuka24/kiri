@@ -487,10 +487,38 @@ a.tool("kiri_replace", path="g.py", old_text="return 11", new_text="return 12")
 a.tool("kiri_replace", path="g.py", old_text="return 12", new_text="return 11")
 check("a change and its undoing: nothing to commit", "no changes" in a.tool("kiri_commit", message="x", paths=["g.py"])[0], True)
 check("HEAD is the editor", git("status", "--porcelain", "--untracked-files=no"), "")
+# CR LF in what an edit puts in: kiri keeps LF, and so does what is noted
+# for the commit. A CR left in the noted lines made the next edit of them
+# look like one on someone else's change, refused for good (#205).
+open("cr.py", "w").write("a\nb\nc\nd\ne\nf\ng\n")
+git("add", "cr.py"); git("commit", "-q", "-m", "cr")
+a.tool("kiri_replace", path="cr.py", old_text="b\n", new_text="b\nx = '\r\n'\ny\n")
+a.tool("kiri_substitute", path="cr.py", pattern="^d\n", replacement="d\nz\r\nw\r\n")
+a.tool("kiri_edit", path="cr.py", start_line=10, end_line=10, expect="e", new_text="e\r\nv\r\nu")
+a.tool("kiri_insert", path="cr.py", line=2, text="t\r\ns\r")
+a.tool("kiri_replace", path="cr.py", edits=[{"old_text": "y\n", "new_text": ""}, {"old_text": "w\n", "new_text": ""}, {"old_text": "v\n", "new_text": ""}, {"old_text": "s\n", "new_text": ""}])
+text, err = a.tool("kiri_commit", message="A: cr", paths=["cr.py"])
+check("CR LF put in: the change is committed", (err, git("show", "HEAD:cr.py")), (False, "a\nt\nb\nx = '\n'\nc\nd\nz\ne\nu\nf\ng\n"))
+check("CR LF put in: nothing more to commit", "no changes" in a.tool("kiri_commit", message="x", paths=["cr.py"])[0], True)
 # Only some files; a file outside any repository.
 a.tool("kiri_insert", path="notes.txt", line=2, text="more"); a.tool("kiri_replace", path="f.py", old_text="return 10", new_text="return 11")
 check("commit one file of two", a.tool("kiri_commit", message="A: notes", paths=["notes.txt"])[1], False)
 check("the other is still to commit", (git("show", "--format=", "--name-only", "HEAD").split(), a.tool("kiri_commit", message="A: eleven")[1]), (["notes.txt"], False))
+# A and B change one place in turn, each on the other's uncommitted change:
+# neither can go first. After waiting twice for the same thing, the answer
+# says that waiting may not help, and who else is in the file (#206).
+open("d.py", "w").write("p\nq\nr\n")
+git("add", "d.py"); git("commit", "-q", "-m", "d")
+a.tool("kiri_replace", path="d.py", old_text="q\n", new_text="qA\nx\n")
+b.tool("kiri_replace", path="d.py", old_text="x\n", new_text="xB\n")
+a.tool("kiri_replace", path="d.py", old_text="xB\n", new_text="xBA\n")
+text, err = a.tool("kiri_commit", message="A: d", wait_seconds=0.3)
+check("deadlock, first wait: wait for their commit", ("not committed yet" in text, "wait_seconds` (60" in text, "may not help" in text, err), (True, True, False, True))
+text, err = a.tool("kiri_commit", message="A: d", wait_seconds=0.3)
+check("deadlock, the same after waiting again: waiting may not help", ("may not help" in text, "all but d.py" in text, err), (True, True, True))
+check("deadlock: the other agent in the file is named", re.search(r"In these files now: (agent-\d+)\.", text) is not None, True)
+text, err = b.tool("kiri_commit", message="B: d")
+check("deadlock: B is refused too, without waiting the plain answer", ("not committed yet" in text, "may not help" in text, err), (True, False, True))
 a.close(); b.close()
 # With a remote (#141, #145): every agent's commits go on the branch checked
 # out (on main, a new one made there first), pushed, with one draft pull
