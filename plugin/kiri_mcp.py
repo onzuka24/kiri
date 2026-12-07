@@ -265,12 +265,14 @@ TOOLS = [
             "the user made to the same files stay uncommitted, for them to commit. Also writes the files to disk. If one of your "
             "changes was made on top of someone else's change that is not committed yet (you edited a line they had added or changed), "
             "nothing is committed and the answer says where: call again with `wait_seconds` to wait for their commit (if the answer then says "
-            "that waiting will not help, do what it says). Do not use `git` yourself for "
+            "that waiting may not help, do what it says). Do not use `git` yourself for "
             "this: `git commit` would take everyone's changes, and a commit you build by hand from the working tree cannot tell yours "
-            "from theirs. To delete whole files, give them in `remove`: they go from git and from the disk in the same commit. On an editor shared with others, every agent's commits go on one branch of the remote that kiri keeps "
-            "for them (made on the default branch when there is none open), which is pushed, with one draft pull request for it "
-            "that each commit adds its part to; the local HEAD, index and checkout stay as they are. On an editor of your own "
-            "(--embed): on the local HEAD."
+            "from theirs. To delete whole files, give them in `remove`: they go from git and from the disk in the same commit. On an editor shared "
+            "with others, in a repository with a remote, the commits go on the branch checked out (on the default branch, a new branch "
+            "is made there and checked out first; the files stay as they are), HEAD and the index move with them, and the branch is "
+            "pushed, with one draft pull request that each commit adds its part to. The repository's `.kiri/git.json` may name the "
+            "branch, or turn the push and the pull request off (`push: false`: the commits stay on the checkout). On an editor of "
+            "your own (--embed), or in a repository with no remote: on the local HEAD."
         ),
         "inputSchema": {
             "type": "object",
@@ -1229,7 +1231,7 @@ class Bridge:
                     raise ToolError(
                         f"Nothing was committed{waited}.\n" + "\n".join(problems) + "\nYou waited for this before too, and that text is "
                         "still not committed. It is someone else's change (another agent's or the user's), and theirs may in turn sit on "
-                        "yours, so that neither can go first: waiting more will not help. Commit the rest with `paths` (all but "
+                        "yours, so that neither can go first: waiting more may not help. Commit the rest with `paths` (all but "
                         f"{', '.join(rels)}) and leave these changes uncommitted. Tell the person which files and lines they are, and that "
                         "another agent's changes are mixed with yours there: the person commits them, or decides with the other agent "
                         "who does." + (f" In these files now: {', '.join(there)}." if there else "")
