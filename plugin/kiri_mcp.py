@@ -1113,6 +1113,13 @@ class Bridge:
         note = f" Not committed, because they were undone in the editor: your changes at {', '.join(undone)}." if undone else ""
         if in_git:
             note += f" Not committed, being in the git directory: {', '.join(in_git)}."
+        # Changes of your own that `paths` leaves out (#216): an agent that
+        # forgets one leaves it for nobody to commit, and whoever edits on
+        # top of it waits for a commit that never comes.
+        if only:
+            out = sorted(os.path.relpath(p, here()) for p, h in self.mine.items() if h and p not in only)
+            if out:
+                note += f" Not committed, not being in `paths`: your changes to {', '.join(out)}."
         if not mine and not gone:
             raise ToolError("nothing to commit: your changes were undone in the editor" + (f" ({', '.join(undone)})" if undone else ""))
         # The repository: that of the first file in a work tree (each file is
@@ -1290,7 +1297,11 @@ class Bridge:
                 except FileNotFoundError:
                     pass
             what = ", ".join([*sorted(files), *(f"{rel} (removed)" for rel in removed)])
-            self.stuck = None
+            # What was refused after a wait stays so until a commit takes its
+            # file: committing the rest first (`paths`) is what #206's answer
+            # asks for, and the wait after it is the same wait (#216).
+            if {x.split(": ", 1)[0] for x in getattr(self, "stuck", None) or ()} & {*files, *removed}:
+                self.stuck = None
             self._forget(mine)
             self._forget(gone)
             for p in mine:

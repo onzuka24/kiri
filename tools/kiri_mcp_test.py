@@ -502,7 +502,9 @@ check("CR LF put in: the change is committed", (err, git("show", "HEAD:cr.py")),
 check("CR LF put in: nothing more to commit", "no changes" in a.tool("kiri_commit", message="x", paths=["cr.py"])[0], True)
 # Only some files; a file outside any repository.
 a.tool("kiri_insert", path="notes.txt", line=2, text="more"); a.tool("kiri_replace", path="f.py", old_text="return 10", new_text="return 11")
-check("commit one file of two", a.tool("kiri_commit", message="A: notes", paths=["notes.txt"])[1], False)
+text, err = a.tool("kiri_commit", message="A: notes", paths=["notes.txt"])
+check("commit one file of two; the answer names the change of yours left out (#216)",
+      (err, "f.py" in text.partition("Not committed, not being in `paths`: your changes to ")[2]), (False, True))
 check("the other is still to commit", (git("show", "--format=", "--name-only", "HEAD").split(), a.tool("kiri_commit", message="A: eleven")[1]), (["notes.txt"], False))
 # A and B change one place in turn, each on the other's uncommitted change:
 # neither can go first. After waiting twice for the same thing, the answer
@@ -519,6 +521,21 @@ check("deadlock, the same after waiting again: waiting may not help", ("may not 
 check("deadlock: the other agent in the file is named", re.search(r"In these files now: (agent-\d+)\.", text) is not None, True)
 text, err = b.tool("kiri_commit", message="B: d")
 check("deadlock: B is refused too, without waiting the plain answer", ("not committed yet" in text, "may not help" in text, err), (True, False, True))
+# Committing the other files first (`paths`) does not forget what a wait was
+# refused for: the next wait for it says that waiting may not help (#216;
+# marshmallow, run 2 of #213).
+open("d2.py", "w").write("p\nq\nr\n"); open("e.py", "w").write("e\nf\n")
+git("add", "d2.py", "e.py"); git("commit", "-q", "-m", "d2 e")
+b.tool("kiri_replace", path="d2.py", old_text="q\n", new_text="qB\n")
+a.tool("kiri_replace", path="d2.py", old_text="qB\n", new_text="qBA\n")
+a.tool("kiri_replace", path="e.py", old_text="e\n", new_text="eA\n")
+text, err = a.tool("kiri_commit", message="A: d2 e", paths=["d2.py", "e.py"], wait_seconds=0.3)
+check("the rest first: the first wait is refused with the plain answer", (err, "d2.py: your change" in text, "may not help" in text), (True, True, False))
+text, err = a.tool("kiri_commit", message="A: e", paths=["e.py"])
+check("the rest first: committed, naming what of yours is left",
+      (err, "d2.py" in text.partition("Not committed, not being in `paths`: your changes to ")[2]), (False, True))
+text, err = a.tool("kiri_commit", message="A: d2", paths=["d2.py"], wait_seconds=0.3)
+check("the rest first: the next wait says that waiting may not help", ("may not help" in text, "all but d2.py" in text, err), (True, True, True))
 a.close(); b.close()
 # With a remote (#141, #145): every agent's commits go on the branch checked
 # out (on main, a new one made there first), pushed, with one draft pull
