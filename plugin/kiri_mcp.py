@@ -264,7 +264,8 @@ TOOLS = [
             "Commit to git the changes YOU made with these tools since your last commit, and only those: changes that other agents or "
             "the user made to the same files stay uncommitted, for them to commit. Also writes the files to disk. If one of your "
             "changes was made on top of someone else's change that is not committed yet (you edited a line they had added or changed), "
-            "nothing is committed and the answer says where: call again with `wait_seconds` to wait for their commit. Do not use `git` yourself for "
+            "nothing is committed and the answer says where: call again with `wait_seconds` to wait for their commit (if the answer then says "
+            "that waiting will not help, do what it says). Do not use `git` yourself for "
             "this: `git commit` would take everyone's changes, and a commit you build by hand from the working tree cannot tell yours "
             "from theirs. To delete whole files, give them in `remove`: they go from git and from the disk in the same commit. On an editor shared with others, every agent's commits go on one branch of the remote that kiri keeps "
             "for them (made on the default branch when there is none open), which is pushed, with one draft pull request for it "
@@ -1040,6 +1041,21 @@ class Bridge:
             raise ToolError(f"git {args[0]} failed: {r.stderr.decode(errors='replace').strip()}")
         return r
 
+    def _agents_in(self, root, rels):
+        """The other agents whose last file is one of `rels` (paths in the
+        work tree `root`), by name; none on an editor of your own."""
+        if not self.shared():
+            return []
+        try:
+            st, rows = self.kiri.call("state"), self.kiri.call("agents")["agents"]
+        except ToolError:
+            return []
+        want = {os.path.realpath(os.path.join(root, r)) for r in rels}
+        me = self.name or f"agent-{os.getpid()}"
+        return [a["name"] or f"connection {a['connection']}" for a in rows
+                if a.get("role") in ("agent", "resident") and a.get("file") and a.get("name") != me
+                and os.path.realpath(self.full(st, a["file"])) in want]
+
     def _fog_on(self):
         try:
             return bool(self.kiri.call("state").get("deepfog"))
@@ -1201,6 +1217,23 @@ class Bridge:
                     time.sleep(0.5)
                     continue
                 waited = f" (waited {float(args.get('wait_seconds')):g} seconds)" if args.get("wait_seconds") else ""
+                # Waited, and refused where it was refused after the last
+                # wait too: perhaps two agents changed one place in turn, each
+                # on the other's uncommitted change. Nobody commits the other's
+                # change (2026-11-19), so no wait ends that (#206).
+                stuck = tuple(problems) if args.get("wait_seconds") else None
+                again, self.stuck = stuck is not None and stuck == getattr(self, "stuck", None), stuck
+                if again:
+                    rels = sorted({x.split(": ", 1)[0] for x in problems})
+                    there = self._agents_in(root, rels)
+                    raise ToolError(
+                        f"Nothing was committed{waited}.\n" + "\n".join(problems) + "\nYou waited for this before too, and that text is "
+                        "still not committed. It is someone else's change (another agent's or the user's), and theirs may in turn sit on "
+                        "yours, so that neither can go first: waiting more will not help. Commit the rest with `paths` (all but "
+                        f"{', '.join(rels)}) and leave these changes uncommitted. Tell the person which files and lines they are, and that "
+                        "another agent's changes are mixed with yours there: the person commits them, or decides with the other agent "
+                        "who does." + (f" In these files now: {', '.join(there)}." if there else "")
+                    )
                 raise ToolError(
                     f"Nothing was committed{waited}.\n" + "\n".join(problems) + "\nThat text is someone else's change (another agent's or the "
                     "user's). Your changes cannot be committed on their own until it is committed: call kiri_commit again with "
@@ -1255,6 +1288,7 @@ class Bridge:
                 except FileNotFoundError:
                     pass
             what = ", ".join([*sorted(files), *(f"{rel} (removed)" for rel in removed)])
+            self.stuck = None
             self._forget(mine)
             self._forget(gone)
             for p in mine:
