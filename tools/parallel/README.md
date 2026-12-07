@@ -351,23 +351,30 @@ What these say:
   it runs out (`--deadline`): a fixed number of seconds per library, the same
   for every model, about half of what one Sonnet agent took to a full score
   (tinydb 100 s, marshmallow 250 s, cookiecutter 260 s).
-- **With the deadline, only `kiri` never fell below 0.5** (2026-12-03,
-  Sonnet, one run each). The scores when the time ran out (by files / by
-  tests):
+- **With the deadline, `kiri` held up best** (Sonnet, three runs each: one
+  on 2026-12-03, two on 2026-12-07). The median score of the three when the
+  time ran out (by files / by tests), and how many runs fell below 0.5:
 
-  | Arm | tinydb | marshmallow | cookiecutter |
-  |---|---|---|---|
-  | one | 0.0 | 0.0 | 0.044 |
-  | worktree | 0.438 / 0.219 | 0.998 / 0.0 | 1.0 / 0.548 |
-  | kiri | 1.0 / 1.0 | 0.998 / 0.998 | 0.899 / 0.995 |
-  | shared | 1.0 / 0.219 | 0.990 / 0.0 | 0.989 / 0.976 |
+  | Arm | tinydb | marshmallow | cookiecutter | below 0.5 | mean |
+  |---|---|---|---|---|---|
+  | one | 0.065 | 0.0 | 0.428 | 8 of 9 | 0.17 |
+  | worktree | 0.930 / 0.219 | 0.998 / 0.0 | 1.0 / 0.550 | 8 of 18 | 0.82 / 0.31 |
+  | kiri | 1.0 / 1.0 | 0.998 / 0.906 | 0.989 / 0.995 | 2 of 18 | 0.87 / 0.88 |
+  | shared | 1.0 / 0.990 | 0.874 / 0.0 | 0.989 / 0.989 | 5 of 18 | 0.86 / 0.57 |
 
+  The difference is by tests: `worktree` fell below 0.5 in six of nine runs,
+  `shared` in four, `kiri` in one. By files the three arms were about even.
   The runs at 0 or 0.219 had code that was half written when the time ran
-  out: the tests could not import it, or a base class was unfinished (checked
-  on some of them). `worktree` on marshmallow by tests ran out of time before
-  resolving its 20 conflict hunks. `kiri` finished before the deadline in four
-  of the six (64 to 194 s). The cost of an agent that is stopped is not
-  recorded, so costs are not compared here. One run each: a direction only.
+  out: the tests could not import it, or a base class was unfinished
+  (checked on some of them, `kiri`'s two included). On marshmallow one
+  missing name stops the tests' conftest from importing and scores 0, so its
+  scores at the deadline are nearly all or nothing; `kiri` too scored 0
+  twice there. `worktree` on marshmallow by tests spent all its time on the
+  work in all three runs and was stopped with its conflicts (20 to 36 hunks)
+  unresolved. `kiri` finished before the deadline in 11 of 18 runs, `shared` in
+  5, `worktree` in 3. The cost of an agent that is stopped is not recorded,
+  so costs are not compared here. Three runs of runs 2 and 3 that did not
+  stop at the deadline because the Mac slept were dropped and run again.
 
 ### Commits per agent (`kiri-commit`)
 
@@ -421,5 +428,5 @@ together:
 
 ### Next
 
-More runs with `--deadline`, and separating the reasons for the difference
+A deadline score that is less all-or-nothing than marshmallow's, and separating the reasons for the difference
 between `kiri` and `shared`. The to-do list stays as the quick version.
