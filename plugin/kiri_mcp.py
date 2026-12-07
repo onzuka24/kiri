@@ -837,6 +837,7 @@ class Bridge:
     def _apply(self, path, text, spans, seen=None):
         """Replace `spans` ((start, end, new) by string index into `text`,
         the file as just read) in one step: all of them, or none."""
+        spans = [(a, z, self._as_kiri(new)) for a, z, new in spans]
         edits = [{"start": self._pos(text, a), "end": self._pos(text, z), "text": new, "expect": text[a:z]} for a, z, new in spans]
         try:
             r = self.kiri.call("edits", path=path, edits=edits)
@@ -856,6 +857,15 @@ class Bridge:
     @staticmethod
     def _lines(text):
         return [] if text == "" else text.split("\n")
+
+    @staticmethod
+    def _as_kiri(text):
+        """`text` as kiri keeps it: kiri turns CR LF into LF in the text an
+        edit puts in (rpc.rs `apply_edits`). The tools send it so already, so
+        that the change noted for kiri_commit is the one in the editor: a CR
+        left in a noted line did not match the editor, and the next edit of
+        those lines was noted as one on someone else's change (#205)."""
+        return text.replace("\r\n", "\n")
 
     def _edited(self, path, seen, now):
         """This agent changed `path` from version `seen` (read just before)
@@ -1408,7 +1418,7 @@ class Bridge:
         start, end = int(args["start_line"]), int(args["end_line"])
         if start < 1 or end < start:
             raise ToolError("need 1 <= start_line <= end_line (use kiri_insert to add lines without replacing any)")
-        new = args["new_text"]
+        new = self._as_kiri(args["new_text"])
         lines = [] if new == "" else new.split("\n")
         got = self.kiri.call("get_text", path=path)
         before, seen = self._lines(got["text"]), got["version"]
@@ -1429,12 +1439,15 @@ class Bridge:
 
     def kiri_insert(self, args):
         path, line = self.path(args), int(args["line"])
-        lines = args["text"].split("\n")
+        new = self._as_kiri(args["text"])
         got = self.kiri.call("get_text", path=path)
         text, seen = got["text"], got["version"]
         count = 0 if text == "" else text.count("\n") + 1
         if line < 1 or line > count + 1:
             raise ToolError(f"line {line} is out of range: the file has {count} lines (use {count + 1} to append)")
+        if 0 < count and line <= count and new.endswith("\r"):
+            new = new[:-1]   # kiri puts a newline after the lines, and that CR LF becomes LF too
+        lines = new.split("\n")
         if count == 0:
             # An empty buffer is one empty line to the RPC: replace it.
             r = self.kiri.call("set_lines", path=path, start=0, end=1, lines=lines)
@@ -1446,7 +1459,7 @@ class Bridge:
         return self._saved(args, path, f"inserted {len(lines)} line(s) before line {line} of {path} (now {r['line_count']} lines, version {r['version']})")
 
     def kiri_write(self, args):
-        path, content = self.path(args), args["content"]
+        path, content = self.path(args), self._as_kiri(args["content"])
         got = self.kiri.call("get_text", path=path)
         text, version = got["text"], got["version"]
         if text != "":
