@@ -38,6 +38,9 @@ import time
 SKIP = ("docs/", "hub/", "tools/", ".github/", ".kiri/", ".claude-plugin/", ".gitignore")
 BOUNDARY = "2026-11-30T15:00:00Z"   # 2026-12-01 00:00 JST
 CLIPPY_S, TEST_S = 1200, 1500
+# What the terminal tells kiri, which CI does not have: some of the older
+# screen tests compare colours that 'termguicolors' (from COLORTERM) changes.
+TERMINAL = {"COLORTERM", "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "KITTY_WINDOW_ID"}
 TAIL = 40
 
 
@@ -122,7 +125,7 @@ def check(opts):
         if not os.path.exists(wt):
             subprocess.run(["git", "-C", mirror, "worktree", "add", "--detach", wt], check=True,
                            capture_output=True)
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("KIRI_", "CARGO_TARGET"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("KIRI_", "CARGO_TARGET")) and k not in TERMINAL}
         env.update(CARGO_TARGET_DIR=target, CARGO_BUILD_JOBS=str(opts.jobs_per_build),
                    XDG_STATE_HOME=os.path.join(opts.dir, f"state{w}"), CARGO_TERM_COLOR="never")
         for p in prs:
