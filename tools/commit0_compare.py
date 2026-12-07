@@ -141,7 +141,10 @@ SPLIT_KINDS = ["files", "tests"]
 # and arm: about half of what one Sonnet agent took to a full score on
 # 2026-12-01 (tinydb 195 s, marshmallow 494 s, cookiecutter 515 s), so that
 # one agent cannot finish and the parts done at once show in the score.
-DEADLINES = {"tinydb": 100, "marshmallow": 250, "cookiecutter": 260}
+DEADLINES = {"tinydb": 100, "marshmallow": 250, "cookiecutter": 260,
+             # kiri (tools/kiri_task.py): one Sonnet agent worked 1,640 s to
+             # a full score on 2026-12-07.
+             "kiri": 820}
 
 def run(cmd, cwd=None, check=True, **kw):
     r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, **kw)
