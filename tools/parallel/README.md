@@ -224,7 +224,7 @@ of these papers and products does, and what this comparison can add:
    `kiri_commit` commits only the hunks that agent sent and refuses the ones
    that sit on another agent's uncommitted change. On Commit0 (the
    `kiri-commit` arm below), the agents' work was split into per-agent
-   commits in 9 of 12 runs; there was one deadlock (two agents edited the
+   commits in 15 of 18 runs; there was one deadlock (two agents edited the
    same place in turn, and each waited for the other) and one bug (#205,
    fixed), and in the last run an agent never committed. The commits before
    the last one mostly fail the tests.
@@ -372,48 +372,54 @@ What these say:
 ### Commits per agent (`kiri-commit`)
 
 The `kiri-commit` arm (`--only /kiri-commit/`; 2026-12-07, Sonnet, three
-runs by tests and one by files) runs the agents without the fog: each
-commits its own changes with `kiri_commit`. Time and cost, the three
-libraries together:
+runs of each library by tests and by files, 18 in all) runs the agents
+without the fog: each commits its own changes with `kiri_commit`. The first
+run by files used the bridge before the bug below (#205) was fixed, so runs
+2 and 3 by files were run after the fix. Time and cost, the three libraries
+together:
 
 | Split | `kiri` (fog, mean of 3) | `kiri-commit` | final scores |
 |---|---|---|---|
 | by tests | 799 s $4.06 | 782 s $4.07 (mean of 3) | all nine 0.995 or more |
-| by files | 501 s $3.23 | 1,347 s $3.21 (one run) | 1.0, 0.998, 1.0 |
+| by files | 501 s $3.23 | 554 s $3.48 (mean of the 2 runs after the fix; the first: 1,347 s $3.21) | all nine 0.98 or more |
 
-- **In 9 of the 12 runs the work was split into per-agent commits**: each
+- **In 15 of the 18 runs the work was split into per-agent commits**: each
   agent committed only its own changes, and nothing was left in the work
-  tree (but for final newlines, below). 35 of the 36 agents committed once or
-  twice.
+  tree (but for final newlines, below). 53 of the 54 agents committed once or
+  twice. The six runs by files after the fix had no refusals at all.
 - **One deadlock and one bug.** Changes were left in three runs:
   - marshmallow by tests (deadlock): two agents edited the same place in
     `utils.py` in turn, so each one's change sat on the other's uncommitted
     change. Both waited (422 s and 361 s) and three files were left. kiri
     refuses rather than commit another agent's change along with yours (a
-    decision of 2026-11-19), and this is where that ends.
-  - cookiecutter by files (bug): one file was refused again and again (271 s
-    of waiting). An agent sent a string's `'\r\n'` as raw control
+    decision of 2026-11-19), and this is where that ends. Now, when an agent
+    waits and is refused at the same place as after its last wait,
+    `kiri_commit` says that waiting may not help and to leave those changes
+    to the person (#206).
+  - cookiecutter by files, run 1 (bug): one file was refused again and again
+    (271 s of waiting). An agent sent a string's `'\r\n'` as raw control
     characters; kiri turned the CR LF into LF, but the bridge's record kept
     the CR, so when the agent later changed those lines, the bridge took
     them for someone else's change. Fixed (#205).
   - cookiecutter by tests: one agent finished without calling
     `kiri_commit` (nine files).
 - kiri adds the final newline when it saves a file that has none (the
-  stubs). That newline is in no agent's changes, so in all 12 runs 6 to 15
+  stubs). That newline is in no agent's changes, so in all 18 runs 6 to 15
   files kept just that difference.
 - **The commits before the last one fail the tests.** Checked out one by
-  one, 25 of the 27 commits before each run's last scored 0 to 0.64; in the
-  nine runs that left nothing, only all the agents' commits together reached
-  0.78 to 0.998. Some of these trees were never on the disk. When one task
-  is split, per-agent commits show who did what, but are not units that
-  can be tested one at a time (like per-branch CI above).
-- By tests, time and cost match the fog. By files the one run took 2.7 times
-  as long: cookiecutter waited on the bug, and marshmallow's work itself
-  took 691 s with no refusals (not looked into). One run: the difference in
-  time says little.
+  one, 38 of the 40 commits before each run's last scored 0 to 0.65; in the
+  15 runs that left nothing, only all the agents' commits together reached
+  0.74 to 0.998 (the integration fixed the rest). Some of these trees were
+  never on the disk. When one task is split, per-agent commits show who did
+  what, but are not units that can be tested one at a time (like per-branch
+  CI above).
+- **Time and cost are close to the fog's.** By tests about the same; by
+  files (after the fix) 1.1 times the time and 1.08 times the cost. The
+  first run by files was long because cookiecutter waited on the bug and
+  marshmallow's work itself took 691 s with no refusals (not looked into;
+  154 s and 119 s in the runs after).
 
 ### Next
 
-More runs with `--deadline`, separating the reasons for the difference
-between `kiri` and `shared`, and more runs of `kiri-commit` by files now that
-#205 is fixed. The to-do list stays as the quick version.
+More runs with `--deadline`, and separating the reasons for the difference
+between `kiri` and `shared`. The to-do list stays as the quick version.
