@@ -3,24 +3,33 @@
 
 Since 2026-12-01 CI does not run while a pull request is a draft (agents push at
 every kiri_commit). This measures what that costs: every commit of every pull
-request is checked again here (`cargo clippy --all-targets -- -D warnings` and
-`cargo test`, what CI's test job runs first), and set against what CI really ran.
+request is checked again here, and set against what CI really ran.
+
+What a commit is checked with (`--what`):
+  ci     (the default) the commands of CI's test and compat jobs in that
+         commit's .github/workflows/ci.yml that run here: cargo's (clippy and
+         the tests, with and without the features) and the tests of the tools
+         (tools/*_test.py); not the differential test against Vim and Neovim
+         (vim_compat.py, a minute a commit), the installs, nor the hub's
+         workflow (its failures are counted from CI's runs)
+  basic  `cargo clippy --all-targets -- -D warnings` and `cargo test` only
 
 usage:
   python3 tools/ci_history.py collect <dir> [--since 2026-11-20]
       the pull requests, their commits, ready/draft events and CI runs (gh),
       and a mirror clone of the repository in <dir>/repo.git
-  python3 tools/ci_history.py check <dir> [-j 2] [--jobs-per-build 4] [--prs 142,183]
-      clippy and the tests on every commit, each worker in a worktree and a
-      target directory of its own under <dir> (the working tree of this
-      checkout and its target/ are not touched); results go to
-      <dir>/checks.jsonl, and a second call goes on where the first stopped
-  python3 tools/ci_history.py report <dir>
+  python3 tools/ci_history.py check <dir> [--what ci] [-j 2] [--jobs-per-build 4] [--prs 142,183]
+      every commit, each worker in a worktree and a target directory of its
+      own under <dir> (the working tree of this checkout and its target/ are
+      not touched); results go to <dir>/checks-<what>.jsonl, and a second
+      call goes on where the first stopped
+  python3 tools/ci_history.py report <dir> [--what ci]
 
-A commit whose diff from its parent touches only files no Rust build or test
-reads (SKIP: docs/, hub/, tools/, .github/, ...) takes its parent's result
-instead of being built (`inherited`). A test run that fails is run once more:
-if it then passes, the commit counts as passing and `flaky` is set.
+A commit whose diff from its parent touches only files the checks do not read
+(SKIP) takes its parent's result instead of being checked (`inherited`). A
+step that fails is run once more: if it then passes, it counts as passing and
+the commit's `flaky` is set. The terminal's environment (COLORTERM, ...) is not
+passed on: CI has none.
 
 Periods are by when the pull request was opened: before 2026-12-01 (JST) CI ran
 at every push, from then on not while it is a draft.
@@ -30,14 +39,20 @@ import concurrent.futures
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
 
-SKIP = ("docs/", "hub/", "tools/", ".github/", ".kiri/", ".claude-plugin/", ".gitignore")
+SKIP = {"basic": ("docs/", "hub/", "tools/", ".github/", ".kiri/", ".claude-plugin/", ".gitignore"),
+        "ci": ("docs/", "hub/", "tools/tla/", ".kiri/", ".claude-plugin/", ".gitignore", ".github/workflows/hub.yml",
+               ".github/workflows/tla.yml", ".github/workflows/release.yml")}
+BASIC = ["cargo clippy --all-targets -- -D warnings", "cargo test"]
 BOUNDARY = "2026-11-30T15:00:00Z"   # 2026-12-01 00:00 JST
-CLIPPY_S, TEST_S = 1200, 1500
+STEP_S = 1500
+# A command of ci.yml that runs here (as the whole line, or in a `- run:`).
+STEP = re.compile(r"^(?:-\s*)?(?:run:\s*)?((?:for \w+ in [^;]+; do )?(?:cargo (?:test|clippy|build)\b|python3 tools/\S+_test\.py\b).*)$")
 # What the terminal tells kiri, which CI does not have: some of the older
 # screen tests compare colours that 'termguicolors' (from COLORTERM) changes.
 TERMINAL = {"COLORTERM", "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "KITTY_WINDOW_ID"}
@@ -101,10 +116,23 @@ def run(cmd, cwd, env, limit):
     return code, round(time.time() - t, 1), "\n".join(out.splitlines()[-TAIL:])
 
 
+def ci_steps(mirror, sha):
+    """The commands of CI at `sha` that run here (see `--what ci`), in order."""
+    yml = subprocess.run(["git", "-C", mirror, "show", f"{sha}:.github/workflows/ci.yml"],
+                         capture_output=True, text=True).stdout
+    out = []
+    for line in yml.splitlines():
+        m = STEP.match(line.strip())
+        if m and "vim_compat" not in m.group(1) and m.group(1) not in out:
+            out.append(m.group(1))
+    return out
+
+
 def check(opts):
     h = json.load(open(os.path.join(opts.dir, "history.json")))
     mirror = os.path.join(opts.dir, "repo.git")
-    path = os.path.join(opts.dir, "checks.jsonl")
+    path = os.path.join(opts.dir, f"checks-{opts.what}.jsonl")
+    skip = SKIP[opts.what]
     results = {}
     if os.path.exists(path):
         for line in open(path):
@@ -137,22 +165,22 @@ def check(opts):
                 parent = c["parents"][0] if c["parents"] else None
                 with lock:
                     base = results.get(parent)
-                if base and all(f.startswith(SKIP) for f in changed(parent, sha)):
+                if base and all(f.startswith(skip) for f in changed(parent, sha)):
                     r = {"sha": sha, "pr": p["number"], "ok": base["ok"], "why": base["why"], "inherited": parent}
                 else:
                     subprocess.run(["git", "-C", wt, "checkout", "-q", "-f", "--detach", sha], check=True)
                     subprocess.run(["git", "-C", wt, "clean", "-q", "-fdx"], check=True)
-                    clippy = run(["nice", "-n", "10", "cargo", "clippy", "--all-targets", "--", "-D", "warnings"],
-                                 wt, env, CLIPPY_S)
-                    test = run(["nice", "-n", "10", "cargo", "test"], wt, env, TEST_S)
-                    again = run(["nice", "-n", "10", "cargo", "test"], wt, env, TEST_S) if test[0] != 0 else None
-                    passed = test[0] == 0 or (again is not None and again[0] == 0)
-                    why = [] if clippy[0] == 0 else ["clippy"]
-                    why += [] if passed else ["test"]
-                    r = {"sha": sha, "pr": p["number"], "ok": not why, "why": why, "flaky": test[0] != 0 and passed,
-                         "clippy": {"code": clippy[0], "s": clippy[1], "tail": clippy[2] if clippy[0] else ""},
-                         "test": {"code": test[0], "s": test[1], "tail": test[2] if test[0] else ""},
-                         "again": None if again is None else {"code": again[0], "s": again[1]}}
+                    steps, why, flaky = [], [], False
+                    for cmd in BASIC if opts.what == "basic" else ci_steps(mirror, sha):
+                        res = run(["nice", "-n", "10", "sh", "-c", cmd], wt, env, STEP_S)
+                        again = run(["nice", "-n", "10", "sh", "-c", cmd], wt, env, STEP_S) if res[0] != 0 else None
+                        passed = res[0] == 0 or (again is not None and again[0] == 0)
+                        flaky |= res[0] != 0 and passed
+                        if not passed:
+                            why.append(cmd)
+                        steps.append({"cmd": cmd, "code": res[0], "s": res[1], "tail": res[2] if res[0] else "",
+                                      "again": None if again is None else again[0]})
+                    r = {"sha": sha, "pr": p["number"], "ok": not why, "why": why, "flaky": flaky, "steps": steps}
                 with lock:
                     results[sha] = r
                     with open(path, "a") as f:
@@ -176,7 +204,7 @@ def hours(seconds):
 def report(opts):
     h = json.load(open(os.path.join(opts.dir, "history.json")))
     results = {}
-    for line in open(os.path.join(opts.dir, "checks.jsonl")):
+    for line in open(os.path.join(opts.dir, f"checks-{opts.what}.jsonl")):
         r = json.loads(line)
         results[r["sha"]] = r
     now = when(h["collected"])
@@ -184,7 +212,7 @@ def report(opts):
                "after": "PRs opened 12-01.. (no CI while a draft)"}
     stats = {k: {"prs": 0, "commits": 0, "checked": 0, "broken": 0, "broken_mid": 0, "broken_last": 0,
                  "head_broken_s": 0, "head_broken_draft_s": 0, "open_s": 0, "streaks": [], "ready": 0,
-                 "ready_fail": 0, "ready_fail_prs": [], "runs": {}, "flaky": 0, "missing": 0}
+                 "ready_fail": 0, "ready_fail_prs": [], "runs": {}, "flaky": 0, "missing": 0, "failed_steps": {}}
              for k in periods}
     per_pr = []
     for p in h["prs"]:
@@ -228,6 +256,8 @@ def report(opts):
             b = max(a, b)
             if not r["ok"]:
                 s["broken"] += 1
+                for cmd in r["why"]:
+                    s["failed_steps"][cmd] = s["failed_steps"].get(cmd, 0) + 1
                 s["broken_last" if i + 1 == len(cs) else "broken_mid"] += 1
                 s["head_broken_s"] += (b - a).total_seconds()
                 s["head_broken_draft_s"] += overlap(a, b, drafts)
@@ -265,7 +295,7 @@ def report(opts):
         st = s["streaks"]
         out["periods"][k] = {
             "what": periods[k], "prs": s["prs"], "commits": s["commits"], "checked": s["checked"],
-            "missing": s["missing"], "flaky": s["flaky"],
+            "missing": s["missing"], "flaky": s["flaky"], "failed_steps": s["failed_steps"],
             "broken": s["broken"], "broken_share": round(s["broken"] / s["checked"], 3) if s["checked"] else None,
             "broken_mid": s["broken_mid"], "broken_last": s["broken_last"],
             "head_broken_h": hours(s["head_broken_s"]), "head_broken_while_draft_h": hours(s["head_broken_draft_s"]),
@@ -276,7 +306,7 @@ def report(opts):
             "ready_events_with_ci": s["ready"], "ready_ci_failed": s["ready_fail"], "ready_ci_failed_prs": s["ready_fail_prs"],
             "ci_runs": dict(sorted(s["runs"].items())), "ci_runs_total": sum(s["runs"].values()),
         }
-    json.dump(out, open(os.path.join(opts.dir, "report.json"), "w"), indent=1)
+    json.dump(out, open(os.path.join(opts.dir, f"report-{opts.what}.json"), "w"), indent=1)
     for k, v in out["periods"].items():
         print(f"== {v['what']}")
         for key, val in v.items():
@@ -286,15 +316,16 @@ def report(opts):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("what", choices=["collect", "check", "report"])
+    ap.add_argument("command", choices=["collect", "check", "report"])
     ap.add_argument("dir")
     ap.add_argument("--since", default="2026-11-20")
+    ap.add_argument("--what", choices=["ci", "basic"], default="ci", help="what a commit is checked with")
     ap.add_argument("-j", type=int, default=2, help="commits checked at once")
     ap.add_argument("--jobs-per-build", type=int, default=4)
     ap.add_argument("--prs", type=lambda s: [int(x) for x in s.split(",")], help="check only these pull requests")
     opts = ap.parse_args()
     opts.dir = os.path.abspath(opts.dir)
-    {"collect": collect, "check": check, "report": report}[opts.what](opts)
+    {"collect": collect, "check": check, "report": report}[opts.command](opts)
 
 
 if __name__ == "__main__":
