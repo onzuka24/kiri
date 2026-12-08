@@ -4,7 +4,8 @@ kiri のドキュメントの目次です。
 
 | ファイル | 内容 |
 |---|---|
-| [../README.md](../README.md) | 使う人向け。インストール、できること、RPC と MCP の使い方、性能 |
+| [../README.md](../README.md) | 使う人向け。クイックスタート、インストール、できること、性能 |
+| [agents.md](agents.md) | 使う人向け。AI のエージェントと使う: プラグインと各エージェントの設定、コミット、deep fog、ハブ、見張り、RPC |
 | [architecture.md](architecture.md) | 構造と動作の仕組み。全体の構成、モジュールの依存、キー 1 打の流れ、モード、Undo と `.`、組み込み機能の分類を図で説明する |
 | [verification.md](verification.md) | 形式検証で確かめていること。Kani のハーネスと TLA+ のモデルごとに、性質の意味、大きさ、対応する実装、破れるはずの設定 |
 | [effects.md](effects.md) | エージェントと使ったときの効果と限界。道具の比較、仕事を分けたときの速さと費用、人が加わること、Claude Code の Edit を広げても得られないもの、測り方 |
