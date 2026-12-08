@@ -1,0 +1,225 @@
+" kiri の設定ファイル（kirirc）の 2 つ目のサンプル。
+" kirirc.example の項目を一通り入れ、その上に作者がいつも使っているリマップ（6.）を
+" 足したもの。Neovim の設定（lua/config/*.lua）から移ってきた形の例になる。
+"   mkdir -p ~/.config/kiri && cp doc/ja/kirirc_2.example ~/.config/kiri/kirirc
+"
+" Neovim でも読める書き方にしてある（nvim --clean -u ~/.config/kiri/kirirc）。
+"   - kiri にしかないオプションは silent! set … と書く（Neovim はエラーを出さない）
+"   - kiri にしかないコマンドや <Plug>(kiri-…) を呼ぶマッピングは、定義するだけなら
+"     Neovim でもエラーにならない
+"
+" 6. のリマップと重なる kirirc.example のキーは、ほかのキーへ移した（その行に
+" 「kirirc.example では …」と書いた）。<leader>f と <leader>ff のように一方がもう一方の
+" 頭になると、<leader>f を打った後に 'timeoutlen' だけ待つので、そうならないように選んだ。
+" どの項目も :help で引ける（:help 'imeauto'、:help <Plug>(kiri-preview)）。
+" コメントはコマンドと同じ行に書かない（マッピングの右辺に入ってしまう）。
+
+" ---- 1. 基本のオプション ----
+
+" 字下げ（ファイルタイプごとの値は 5. で）
+set expandtab tabstop=4 softtabstop=4 shiftwidth=4
+" 行番号は出さない（kirirc.example では number）
+set nonumber
+" set relativenumber
+set scrolloff=5
+set ignorecase smartcase
+" list は <leader>v で切り替える（kirirc.example では list を立て、tab:>-,trail:_,nbsp:+）
+set listchars=eol:$,tab:>.,trail:_
+set splitbelow splitright
+" ベルを鳴らさない、マウスを使わない
+set belloff=all mouse=
+" Undo の履歴をファイルに残し、閉じて開き直しても u で戻れるようにする
+set undofile
+" ヘルプの言葉（先に使うものから）
+set helplang=ja,en
+" 配色（既定は default）
+" colorscheme desert
+" True Color で描くか。既定は COLORTERM などから決まる（ターミナル.app は 256 色）
+" set termguicolors
+" ヤンクと貼り付けを macOS のクリップボードと共有する
+" set clipboard=unnamedplus
+let mapleader = " "
+
+" ---- 2. 移動・窓・タブページ ----
+" 保存（kirirc.example では <leader>w）、窓の移動、分割と大きさ、タブページは 6. で。
+
+nnoremap <leader>q <Cmd>quit<CR>
+" 検索の強調は :noh で消す（kirirc.example の <leader>n は割り当てない）
+" ビジュアルモードで字下げした後も選択を残す
+xnoremap < <gv
+xnoremap > >gv
+" バッファと quickfix の項目を前後へ
+nnoremap [b <Cmd>bprevious<CR>
+nnoremap ]b <Cmd>bnext<CR>
+nnoremap [q <Cmd>cprevious<CR>
+nnoremap ]q <Cmd>cnext<CR>
+" タブページ（gt / gT のほかに）
+nnoremap ]t gt
+nnoremap [t gT
+
+" ---- 3. 組み込みの機能のキー ----
+
+" コメントの切り替え（既定の gc / gcc も残る）
+nmap <leader>/ <Plug>(kiri-comment-line)
+xmap <leader>/ <Plug>(kiri-comment)
+" ファイルのツリー: 今のファイルの所で開く（nvim-tree の代わり。kirirc.example では
+" <leader>e） / 開け閉めする
+nmap <leader>n <Plug>(kiri-explore-here)
+nnoremap <leader>E <Cmd>Lexplore<CR>
+" ファイルとバッファの絞り込み
+nmap <leader>ff <Plug>(kiri-find-files)
+nmap <leader>fb <Plug>(kiri-find-buffers)
+" 切り替え（霧、プレビュー、オプション）の一覧。<CR> で切り替える（kirirc.example では
+" <leader>o）
+nmap <leader>O <Plug>(kiri-toggles)
+" Markdown のプレビューを開く / 閉じる
+nmap <leader>m <Plug>(kiri-preview)
+" Git
+nnoremap <leader>gb <Cmd>Git blame<CR>
+nnoremap <leader>gd <Cmd>Gdiffsplit<CR>
+" 読むための霧: カーソルの段落（ビジュアルモードでは選んだ行）のほかを沈める
+" （kirirc.example では <leader>z）
+nnoremap <leader>F <Cmd>Fog<CR>
+xnoremap <leader>F :Fog<CR>
+" まだ画面で見ていない行を沈める
+nnoremap <leader>Z <Cmd>FogOfWar<CR>
+" deep fog を立てる / 晴らす（晴らすと、立ててからの差分が新しいタブページに開く）
+nnoremap <leader>D <Cmd>set deepfog!<CR>
+" ヘルプの目次
+nnoremap <leader>? <Cmd>help<CR>
+" Claude Code の IDE 連携（--features claude でビルドした kiri だけ。:ClaudeCode でつなぐ）
+" カーソルの行・選んだ行を Claude に渡す（本文ではなく @ファイル#L行 の参照）
+" nmap <leader>e <Plug>(kiri-claude-send)
+" xmap <leader>e <Plug>(kiri-claude-send)
+" 言語サーバー（--features lsp でビルドした kiri だけ。下の 'lsp' をオンにする）
+" 既定のキーは Neovim と同じ <C-]> grt gri grr ]d [d K grn gra gO。K は 6. で移動に
+" 使うので、ホバーは <leader>dc で。kirirc.example では <leader>v… だが、<leader>v は 6. で使う
+" nmap <leader>dd <Plug>(kiri-lsp-definition)
+" nmap <leader>dt <Plug>(kiri-lsp-type-definition)
+" nmap <leader>di <Plug>(kiri-lsp-implementation)
+" nmap <leader>dr <Plug>(kiri-lsp-references)
+" nmap <leader>dc <Plug>(kiri-lsp-hover)
+" nmap <leader>dn <Plug>(kiri-lsp-rename)
+" nmap <leader>da <Plug>(kiri-lsp-code-action)
+" xmap <leader>da <Plug>(kiri-lsp-code-action)
+" nmap <leader>ds <Plug>(kiri-lsp-symbols)
+" nmap <leader>dq <Plug>(kiri-lsp-diagnostics)
+
+" ここから Ghostty の中で使うもの（ほかの端末ではメッセージが出るだけ）
+" 分割と入力欄を開く / 行か選択を送って実行する / Ctrl-C を送る（kirirc.example では
+" <leader>c）/ 素通しモード（kirirc.example では <leader>p）
+nmap <leader>t <Plug>(kiri-ghostty-open)
+nmap <leader>r <Plug>(kiri-ghostty-run)
+xmap <leader>r <Plug>(kiri-ghostty-run)
+nmap <leader>C <Plug>(kiri-ghostty-interrupt)
+nmap <leader>T <Plug>(kiri-ghostty-passthrough)
+" 分割で Claude Code を起動する（kirirc.example では <leader>a）
+nnoremap <leader>c <Cmd>Claude<CR>
+" 'ghosttygrid' のマスを並べる（'gridagents' のエージェント / シェル）、閉じる
+nmap <leader>fc <Plug>(kiri-grid-agents)
+nmap <leader>ft <Plug>(kiri-grid-shell)
+nnoremap <leader>fq <Cmd>GhosttyGridClose<CR>
+" 入力欄のバッファ（[ghostty input]）を今の窓に出す
+nnoremap <leader>bi <Cmd>b input<CR>
+
+" ---- 4. kiri だけのオプション ----
+" コメントにしてあるのは、既定と違う値の例。
+
+" 挿入モードやコマンド行を抜けたときと、挿入モードに入ったときに、入力ソースを英数に
+" する（macOS）
+silent! set imeauto
+" 英数の入力ソースが「U.S.」なら
+" silent! set imeabc=com.apple.keylayout.US
+" ファイルの一覧で、. で始まるファイルも出す
+silent! set explorerdotfiles
+" 霧の機能のメッセージを素っ気ない言い回しにする
+" silent! set nohumor
+" 全角空白に色を付けない（既定は付ける）
+" silent! set noideographicspace
+" マークの名前を行番号の左に出す
+" silent! set showmarks
+" ファイルを書くたびに 'makeprg' を裏で走らせ、quickfix とサインの列に出す
+" silent! set lint
+" 外で変わったファイルを調べない / 前に閉じた位置へ戻らない（どちらも既定はする）
+" silent! set nogaslight nobrainfog
+" 画像と図をほかのアプリで開くコマンド（既定は open）
+" silent! set openprg=qlmanage\ -p
+" 画像を端末の中に描かない（既定の auto は Ghostty と Kitty で描く）
+" silent! set imageprotocol=none
+" Markdown のプレビューで Mermaid の図を文字で描く（図の元を標準入力で渡す）
+" silent! set diagramtext=mermaid-ascii
+" Ghostty に並べるマス（c: エージェント、k: この kiri、s: 様子、l: 見張り）
+" silent! set ghosttygrid=cc/kk
+" 並べたエージェントのマスで起動するもの（順に使い、足りなければ最後のもの）
+" silent! set gridagents=claude,agy
+" Claude Code の会話を作業ディレクトリの .kiri/claude/ に Markdown で書き出す
+" silent! set claudelog
+" 言語サーバーを使う（--features lsp。既定は Rust の rust-analyzer だけ）
+" silent! set lsp
+" silent! set lspservers=rust:rust-analyzer,python:pyright-langserver\ --stdio
+" 起動したら --listen を付けなくてもソケットで聞く（Claude Code のプラグインがつなぐ）
+" silent! Listen
+
+" ---- 5. ファイルタイプごとの設定 ----
+" kiri には ftplugin がないので、Neovim が ftplugin で入れる値はここに書く。
+" .tf の terraform と .sql の -- %s は、kiri がファイルの名前から決める。
+
+augroup kirirc
+  autocmd!
+  autocmd FileType yaml,json,javascript,typescript,lua,sh setlocal tabstop=2 softtabstop=2 shiftwidth=2
+  autocmd FileType yaml,sh setlocal foldmethod=indent
+  autocmd FileType go setlocal noexpandtab
+  autocmd FileType markdown setlocal textwidth=80
+  " Ghostty の入力欄で、j k を分割（ターミナル、Claude Code）の 1 行のスクロールにする。
+  " <C-e> は入力欄そのもののスクロールに戻す
+  autocmd FileType kiriinput nmap <buffer> j <Plug>(kiri-ghostty-scroll-line-down)
+  autocmd FileType kiriinput nmap <buffer> k <Plug>(kiri-ghostty-scroll-line-up)
+  autocmd FileType kiriinput nunmap <buffer> <C-e>
+augroup END
+
+" ---- 6. いつものリマップ ----
+
+nnoremap U <C-r>
+" 行頭・行末と、10 行ずつの移動。J（行をつなぐ）は :join で
+nnoremap H ^
+vnoremap H ^
+nnoremap L $
+vnoremap L $
+nnoremap J 10j
+vnoremap J 10j
+nnoremap K 10k
+vnoremap K 10k
+
+" 保存
+nnoremap <leader>s <Cmd>write<CR>
+nnoremap <C-s> <Cmd>write<CR>
+
+" 窓の移動（<C-h> は端末によって <BS> として届くので <leader> で）
+nnoremap <leader>h <C-w>h
+nnoremap <leader>j <C-w>j
+nnoremap <leader>k <C-w>k
+nnoremap <leader>l <C-w>l
+" 分割（J は左右に、L は上下に並べる。kirirc.example では <leader>sv / <leader>ss）
+nnoremap <leader>J <Cmd>vsplit<CR>
+nnoremap <leader>L <Cmd>split<CR>
+" 大きさ（h j k l の向きで狭く・低く・高く・広く、w でそろえる。kirirc.example では
+" そろえるのが <leader>=）
+nnoremap <leader>wh <C-w><
+nnoremap <leader>wj <C-w>-
+nnoremap <leader>wk <C-w>+
+nnoremap <leader>wl <C-w>>
+nnoremap <leader>ww <C-w>=
+" タブページ（y と o で前後へ、i は後ろに、u は前に新しく開く。kirirc.example では
+" 新しく開くのが <leader>T）
+nnoremap <leader>y gT
+nnoremap <leader>o gt
+nnoremap <leader>i <Cmd>tabnew<CR>
+nnoremap <leader>u <Cmd>-tabnew<CR>
+
+" 改行を LF にして、list を切り替える
+nnoremap <leader>v <Cmd>set fileformat=unix<CR><Cmd>set list!<CR>
+" 16 進の表示にする / 戻す（<CR> は自分で打つ）
+nnoremap <leader>x :%!xxd
+nnoremap <leader>X :%!xxd -r
+" 折りたたみを全部はずす / 戻す
+nnoremap <leader>z zi
