@@ -489,7 +489,7 @@ class Clock:
 def run_arm(opts, lib, arm, d, limit=None):
     repo = os.path.join(d, "repo")
     base = lib.repo(repo)
-    phases, merges, refused = {}, None, None
+    phases, merges, refused, fog_unsaved = {}, None, None, None
     clock = Clock(limit, opts.timeout)
     clock.go()
     t = time.time()
@@ -548,8 +548,15 @@ def run_arm(opts, lib, arm, d, limit=None):
             mcp = {p: ac.mcp_config(d, f"mcp-{p}.json", ["--socket", sock, "--tools", ",".join(ac.FOG_TOOLS), "--name", p,
                                                          "--log", os.path.join(d, f"bridge-{p}.log")]) for p in lib.parts}
             phases["work"] = pc.agents(opts, d, [(p, work_prompt(lib, p, "kiri"), repo, "kiri", mcp[p], [TESTS]) for p in lib.parts])
+            # A file an agent opened in a directory that is not there (a
+            # scratch file) cannot be saved: it is left, and named.
+            unsaved = []
             for x in ac.rpc(repo, "fog", sock, clear=True)["files"]:
-                ac.rpc(repo, "save", sock, path=x["path"])
+                try:
+                    ac.rpc(repo, "save", sock, path=x["path"])
+                except RuntimeError:
+                    unsaved.append(x["path"])
+            fog_unsaved = unsaved
         finally:
             session.close()
             shutil.rmtree(os.path.dirname(sock), ignore_errors=True)
@@ -576,6 +583,7 @@ def run_arm(opts, lib, arm, d, limit=None):
         "tests_changed": tests_changed, "merges": merges, "refused_409": refused,
         **({"score_details": more} if more else {}),
         "changed": pc.git(repo, "diff", "--shortstat", base, "HEAD").strip(), "phases": phases,
+        **({"fog_unsaved": fog_unsaved} if fog_unsaved else {}),
     }
 
 def stamp(ev):
