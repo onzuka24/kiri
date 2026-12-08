@@ -786,16 +786,28 @@ def run_agent(prompt, cwd, tools, out, model, mcp=None, commands=(), extra=()):
 class Unusable(Exception):
     """A run that measured the service, not the agents: stop, record nothing."""
 
-def usable(figures):
+def usable(figures, stall=300):
     """Raise Unusable if an agent hit the usage limit, kept being cut off,
-    or waited 5 minutes or more for an answer."""
+    or waited `stall` seconds (5 minutes) or more for an answer. A harder
+    task may want more: there an answer that thinks long takes over 5
+    minutes (tools/kiri_task.py, 2026-12-08)."""
     for a in figures:
         if a.get("api_error"):
             raise Unusable(f"the API said {a['api_error']}")
         if a.get("cut_off", 0) >= 2:
             raise Unusable(f"{a['cut_off']} answers were cut off mid-stream")
-        if a.get("stall_s", 0) >= 300:
+        if a.get("stall_s", 0) >= stall:
             raise Unusable(f"an answer took {a['stall_s']:.0f} s to come")
+
+class Slept:
+    """Whether the machine slept meanwhile: the wall clock runs on in sleep,
+    `time.monotonic` (mach_absolute_time on macOS) does not. A run the Mac
+    slept in waited for the network, not for the agents."""
+    def __init__(self):
+        self.wall, self.mono = time.time(), time.monotonic()
+
+    def seconds(self):
+        return (time.time() - self.wall) - (time.monotonic() - self.mono)
 
 def verify(d, check):
     open(os.path.join(d, "_check.py"), "w").write(check)

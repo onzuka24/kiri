@@ -141,6 +141,11 @@ SPLIT_KINDS = ["files", "tests"]
 # and arm: about half of what one Sonnet agent took to a full score on
 # 2026-12-01 (tinydb 195 s, marshmallow 494 s, cookiecutter 515 s), so that
 # one agent cannot finish and the parts done at once show in the score.
+# How long an answer may take before the run is not recorded (a service that
+# hung): 5 minutes, but more for kiri, where an agent thinks over 5 minutes
+# before an answer (2026-12-08). A machine that slept is caught apart
+# (agent_compare.Slept).
+STALLS = {"kiri": 900}
 DEADLINES = {"tinydb": 100, "marshmallow": 250, "cookiecutter": 260,
              # kiri (tools/kiri_task.py): one Sonnet agent worked 1,640 s to
              # a full score on 2026-12-07.
@@ -714,8 +719,11 @@ def main():
                 os.makedirs(d)
                 print(f"{time.strftime('%H:%M:%S')} {name} ...", flush=True)
                 try:
+                    slept = ac.Slept()
                     r = run_arm(opts, lib, arm, d, limits.get(lib.name))
-                    ac.usable([a for p in r["phases"].values() for a in p["agents"].values()])
+                    if slept.seconds() > 5:
+                        raise ac.Unusable(f"the machine slept {slept.seconds():.0f} s in it")
+                    ac.usable([a for p in r["phases"].values() for a in p["agents"].values()], STALLS.get(lib.name, 300))
                 except ac.Unusable as e:
                     sys.exit(f"    stopped, nothing recorded: {e} (the run is left in {d})")
                 r["name"] = name
