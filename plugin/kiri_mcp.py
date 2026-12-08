@@ -902,7 +902,8 @@ class Bridge:
         at commit time) with this agent's changes taken out: the lines
         around a change when it was made may since have had others' lines
         put next to them, and only the lines around it now tell where it
-        goes. A hunk not found in `now` keeps the context it had."""
+        goes. A hunk not found in `now` keeps the context it had. Also
+        returns that text (the editor without this agent's changes)."""
         spans = self._locate(now, hunks)
         base, k, where = [], 0, {}
         # Ordered by place only: two hunks that only removed lines can be at
@@ -913,7 +914,30 @@ class Bridge:
             base += h["old"]
             k = s2
         base += now[k:]
-        return [self._hunk(base, where[id(h)], h["old"], h["new"]) if id(h) in where else h for h in hunks]
+        return [self._hunk(base, where[id(h)], h["old"], h["new"]) if id(h) in where else h for h in hunks], base
+
+    @staticmethod
+    def _to_head(base, head):
+        """From a line index of `base` (the editor without this agent's
+        changes) to about where that line is in `head` (HEAD's lines). The
+        two differ by others' changes not committed yet, so a line number of
+        the editor is no place in HEAD: in a file of stubbed functions, the
+        change to one of them went to the last one (#217)."""
+        if base is None:
+            return lambda x: x
+        blocks = [b for b in difflib.SequenceMatcher(None, base, head, autojunk=False).get_matching_blocks() if b.size]
+
+        def to(x):
+            at = 0
+            for a, b, size in blocks:
+                if a <= x < a + size:
+                    return b + x - a
+                if a + size <= x:
+                    at = b + size + (x - a - size)
+                else:
+                    return min(at, b)
+            return min(at, len(head))
+        return to
 
     def _remember(self, path, before, after, result=None):
         """Note the change from `before` to `after` (the file around this
@@ -1097,7 +1121,7 @@ class Bridge:
                             + (f" (only to {', '.join(in_git)}, in the git directory: never committed)" if in_git else ""))
         # Changes of mine that are no longer in the editor, because the user
         # (or someone) undid them, are not committed.
-        undone = []
+        undone, bases = [], {}
         for p in list(mine):
             now = self._lines(self.kiri.call("get_text", path=p)["text"])
             kept = []
@@ -1107,12 +1131,19 @@ class Bridge:
                 else:
                     kept.append(h)
             self.mine[p] = kept
-            mine[p] = self._anchor(now, kept)
+            mine[p], bases[p] = self._anchor(now, kept)
             if not kept:
                 del mine[p]
         note = f" Not committed, because they were undone in the editor: your changes at {', '.join(undone)}." if undone else ""
         if in_git:
             note += f" Not committed, being in the git directory: {', '.join(in_git)}."
+        # Changes of your own that `paths` leaves out (#216): an agent that
+        # forgets one leaves it for nobody to commit, and whoever edits on
+        # top of it waits for a commit that never comes.
+        if only:
+            out = sorted(os.path.relpath(p, here()) for p, h in self.mine.items() if h and p not in only)
+            if out:
+                note += f" Not committed, not being in `paths`: your changes to {', '.join(out)}."
         if not mine and not gone:
             raise ToolError("nothing to commit: your changes were undone in the editor" + (f" ({', '.join(undone)})" if undone else ""))
         # The repository: that of the first file in a work tree (each file is
@@ -1150,15 +1181,17 @@ class Bridge:
             if not rules["push"]:
                 shared = False
         if not shared:
-            return self._commit(root, mine, rels, args, message, note, None, gone)
+            return self._commit(root, mine, rels, args, message, note, None, gone, bases)
         with self._pr_lock(root) as d:
-            return self._commit(root, mine, rels, args, message, note, self._shared_target(root, d), gone)
+            return self._commit(root, mine, rels, args, message, note, self._shared_target(root, d), gone, bases)
 
-    def _commit(self, root, mine, rels, args, message, note, target, gone=None):
+    def _commit(self, root, mine, rels, args, message, note, target, gone=None, bases=None):
         """kiri_commit's commit, on HEAD; pushed, with its part in the draft
         pull request, when there is a `target` (a shared editor). `gone`: the
-        files it deletes (path: path in the repository)."""
-        gone = gone or {}
+        files it deletes (path: path in the repository). `bases`: per file,
+        the editor's text without this agent's changes (where the hunks'
+        line numbers count)."""
+        gone, bases = gone or {}, bases or {}
         # A change of mine that sits on someone else's uncommitted change has
         # to wait for their commit: keep trying for `wait_seconds`.
         deadline = time.time() + float(args.get("wait_seconds") or 0)
@@ -1178,8 +1211,9 @@ class Bridge:
                 # Find every place in HEAD as it is, then apply from the
                 # bottom up, so that one change does not move the next.
                 placed = []
+                to_head = self._to_head(bases.get(p), lines)
                 for h in hunks:
-                    i = self._place(lines, h, 0)
+                    i = self._place(lines, h, to_head(h["line"] - 1) - (h["line"] - 1))
                     if i is None:
                         what = (h["old"] or h["new"] or [""])[0].strip()[:60]
                         problems.append(f"{rel}: your change near line {h['line']} (\"{what}\") was made on top of text that is not committed yet")
@@ -1290,7 +1324,11 @@ class Bridge:
                 except FileNotFoundError:
                     pass
             what = ", ".join([*sorted(files), *(f"{rel} (removed)" for rel in removed)])
-            self.stuck = None
+            # What was refused after a wait stays so until a commit takes its
+            # file: committing the rest first (`paths`) is what #206's answer
+            # asks for, and the wait after it is the same wait (#216).
+            if {x.split(": ", 1)[0] for x in getattr(self, "stuck", None) or ()} & {*files, *removed}:
+                self.stuck = None
             self._forget(mine)
             self._forget(gone)
             for p in mine:

@@ -28,6 +28,11 @@ tools/parallel_compare.py on them:
               changed by the others; not in the runs unless asked
               (`--only /kiri-commit/`)
 
+`--repos kiri` is not a library of Commit0 but kiri itself, with the bodies of
+a few modules taken out (tools/kiri_task.py; comparison 6, E5, #212): its
+code is in no model's training. Its score is the share of the differential
+cases (tools/vim_compat.py) the stubs break that match Neovim again.
+
 Then, in every arm, if any test that passes on the original fails, one more
 agent is asked to make the library pass them all (`integrate`). The score is
 taken before and after it, so what putting the parts together costs shows
@@ -64,6 +69,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import agent_compare as ac   # noqa: E402
 import parallel_compare as pc   # noqa: E402
+from kiri_task import KiriTask   # noqa: E402
 
 CACHE = os.environ.get("KIRI_COMMIT0_CACHE") or os.path.expanduser("~/.cache/kiri/commit0")
 DATASET = ("https://datasets-server.huggingface.co/rows?dataset=wentingzhao/commit0_combined"
@@ -135,7 +141,15 @@ SPLIT_KINDS = ["files", "tests"]
 # and arm: about half of what one Sonnet agent took to a full score on
 # 2026-12-01 (tinydb 195 s, marshmallow 494 s, cookiecutter 515 s), so that
 # one agent cannot finish and the parts done at once show in the score.
-DEADLINES = {"tinydb": 100, "marshmallow": 250, "cookiecutter": 260}
+# How long an answer may take before the run is not recorded (a service that
+# hung): 5 minutes, but more for kiri, where an agent thinks over 5 minutes
+# before an answer (2026-12-08). A machine that slept is caught apart
+# (agent_compare.Slept).
+STALLS = {"kiri": 900}
+DEADLINES = {"tinydb": 100, "marshmallow": 250, "cookiecutter": 260,
+             # kiri (tools/kiri_task.py): one Sonnet agent worked 1,640 s to
+             # a full score on 2026-12-07.
+             "kiri": 820}
 
 def run(cmd, cwd=None, check=True, **kw):
     r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, **kw)
@@ -338,25 +352,35 @@ exec "{self.env}/bin/python" -m pytest -p no:cacheprovider {' '.join(extra)} "$@
 # ---- what the agents are told ---------------------------------------------
 
 def about(lib):
+    if isinstance(lib, KiriTask):
+        return lib.about()
     return (f"This repository is the Python library {lib.row['original_repo']} with the bodies of its functions taken out (they are "
             f"`pass`). Its tests are in {lib.tests}/; what each function does is in its docstring, the tests and the documentation.")
 
 def the_part(lib, part):
     """What one part is, for the prompts."""
+    if isinstance(lib, KiriTask):
+        return lib.the_part(part)
     if lib.split == "files":
         return f"the code of {', '.join(lib.part_paths(part))}"
     return f"what makes {', '.join(lib.part_paths(part))} pass"
 
+def run_short(lib):
+    return lib.run_short if isinstance(lib, KiriTask) else "`./run_tests` (pytest's arguments allowed)"
+
 def work_prompt(lib, part, how):
-    if part is None:
+    if isinstance(lib, KiriTask):
+        job = lib.job(part) + lib.test_hint
+    elif part is None:
         job = f"{about(lib)} Implement the library again, so that its tests pass."
     elif lib.split == "files":
         job = f"{about(lib)} Implement again the code of these files: {', '.join(lib.part_paths(part))}."
     else:
         job = (f"{about(lib)} Implement again what makes these tests pass: {', '.join(lib.part_paths(part))}. You may change any"
                f" file of the library under {lib.src}/.")
-    job += (" Run the tests with `./run_tests` (all of them) or `./run_tests ARGS` (pytest's arguments, for instance one test file),"
-            " and no other command. Do not change the tests.")
+    if not isinstance(lib, KiriTask):
+        job += (" Run the tests with `./run_tests` (all of them) or `./run_tests ARGS` (pytest's arguments, for instance one test file),"
+                " and no other command. Do not change the tests.")
     if part is not None:
         others = "; ".join(the_part(lib, p) for p in lib.parts if p != part)
         mind = (" Change other files only where your part needs it." if lib.split == "files"
@@ -379,14 +403,14 @@ def work_prompt(lib, part, how):
 def merge_prompt(lib, branch, files, before):
     done = f"; what is merged already implements {'; '.join(the_part(lib, p) for p in before)}" if before else ""
     return (f"{about(lib)} `git merge {BRANCH}{branch}` stopped with conflicts in {', '.join(files)}. The branch implements"
-            f" {the_part(lib, branch)}{done}. Resolve the conflicts so that all of it works; run the tests with `./run_tests`"
-            " (pytest's arguments allowed). Then `git add` the files and `git commit --no-edit`. Do not change the tests."
+            f" {the_part(lib, branch)}{done}. Resolve the conflicts so that all of it works; run the tests with {run_short(lib)}."
+            " Then `git add` the files and `git commit --no-edit`. Do not change the tests."
             " Reply with one short sentence when you are done.")
 
 def integrate_prompt(lib, how):
     return (f"{about(lib)} The library has just been implemented again, {how}, but some tests still fail. Run `./run_tests`,"
             " find out why each failure happens and fix the library, running the tests again until they pass or nothing more"
-            " can be fixed. `./run_tests` (with pytest's arguments) is the only command you may run. Do not change the tests."
+            f" can be fixed. {run_short(lib)} is the only command you may run. Do not change the tests."
             " Do not commit. Reply with one short sentence when you are done.")
 
 # The branch of a part in `worktree` (a part may be named like `main`).
@@ -436,6 +460,8 @@ def put_tests_back(lib, repo, base):
     as they were given. Files added under them go: test runs leave some (a
     cookiecutter test writes a hook into its fixtures), and a worktree commits
     them."""
+    if isinstance(lib, KiriTask):
+        return lib.restore_tests(repo, base)
     writable(os.path.join(repo, lib.tests))
     changed = bool(pc.git(repo, "diff", "--name-only", "--diff-filter=MD", base, "--", lib.tests).strip())
     pc.git(repo, "checkout", base, "--", lib.tests)
@@ -463,7 +489,7 @@ class Clock:
 def run_arm(opts, lib, arm, d, limit=None):
     repo = os.path.join(d, "repo")
     base = lib.repo(repo)
-    phases, merges, refused = {}, None, None
+    phases, merges, refused, fog_unsaved = {}, None, None, None
     clock = Clock(limit, opts.timeout)
     clock.go()
     t = time.time()
@@ -522,8 +548,15 @@ def run_arm(opts, lib, arm, d, limit=None):
             mcp = {p: ac.mcp_config(d, f"mcp-{p}.json", ["--socket", sock, "--tools", ",".join(ac.FOG_TOOLS), "--name", p,
                                                          "--log", os.path.join(d, f"bridge-{p}.log")]) for p in lib.parts}
             phases["work"] = pc.agents(opts, d, [(p, work_prompt(lib, p, "kiri"), repo, "kiri", mcp[p], [TESTS]) for p in lib.parts])
+            # A file an agent opened in a directory that is not there (a
+            # scratch file) cannot be saved: it is left, and named.
+            unsaved = []
             for x in ac.rpc(repo, "fog", sock, clear=True)["files"]:
-                ac.rpc(repo, "save", sock, path=x["path"])
+                try:
+                    ac.rpc(repo, "save", sock, path=x["path"])
+                except RuntimeError:
+                    unsaved.append(x["path"])
+            fog_unsaved = unsaved
         finally:
             session.close()
             shutil.rmtree(os.path.dirname(sock), ignore_errors=True)
@@ -532,11 +565,14 @@ def run_arm(opts, lib, arm, d, limit=None):
     pc.commit_all(repo, "The work")
     after_work = lib.score(repo)
     final = after_work
+    more = {"after_work": extra(lib)} if isinstance(lib, KiriTask) else {}
     if after_work < 1 and clock.go():
         phases["integrate"] = pc.agents(opts, d, [("integrate", integrate_prompt(lib, HOW[arm]), repo, "standard", None, [TESTS])])
         tests_changed = put_tests_back(lib, repo, base) or tests_changed
         pc.commit_all(repo, "Integrate")
         final = lib.score(repo)
+        if more:
+            more["final"] = extra(lib)
     wall = round(time.time() - t, 1)
     return {
         **({"kiri_commit": own_commits(lib, d, repo, own)} if arm == "kiri-commit" else {}),
@@ -545,7 +581,9 @@ def run_arm(opts, lib, arm, d, limit=None):
         "cost_usd": round(sum(p["cost_usd"] for p in phases.values()), 4), "turns": sum(p["turns"] for p in phases.values()),
         "tool_errors": sum(p["tool_errors"] for p in phases.values()), "score_after_work": after_work, "score": final,
         "tests_changed": tests_changed, "merges": merges, "refused_409": refused,
+        **({"score_details": more} if more else {}),
         "changed": pc.git(repo, "diff", "--shortstat", base, "HEAD").strip(), "phases": phases,
+        **({"fog_unsaved": fog_unsaved} if fog_unsaved else {}),
     }
 
 def stamp(ev):
@@ -600,16 +638,25 @@ def own_commits(lib, d, repo, own):
         w = os.path.join(d, f"at-{sha[:9]}")
         pc.git(repo, "worktree", "add", "-q", "--detach", w, sha)
         lib.runner(w)
-        scores.append({"commit": sha[:9], "subject": pc.git(repo, "log", "-1", "--format=%s", sha).strip(), "score": lib.score(w)})
+        scores.append({"commit": sha[:9], "subject": pc.git(repo, "log", "-1", "--format=%s", sha).strip(), "score": lib.score(w),
+                       **extra(lib)})
         writable(w)
         pc.git(repo, "worktree", "remove", "--force", w, check=False)
         shutil.rmtree(w, ignore_errors=True)
     return {"agents": agents, "commits": scores, "left_uncommitted": own["left"], "left_eol_only": own.get("eol_only", []),
             "unsaved": own["unsaved"]}
 
+def extra(lib):
+    """What the last score of `lib` saw besides it (kiri: whether it built,
+    the unit tests, the cases that stopped matching)."""
+    return lib.extra() if isinstance(lib, KiriTask) else {}
+
 def selfcheck(libs):
     bad = False
     for lib in libs:
+        if isinstance(lib, KiriTask):
+            bad |= not lib.selfcheck()
+            continue
         lib.ready()
         stubbed = set(lib.stubbed_files())
         parts = {f for p in SPLITS[lib.name].values() for f in p}
@@ -634,7 +681,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("kiri", nargs="?")
     ap.add_argument("results", nargs="?")
-    ap.add_argument("--repos", default=",".join(SPLITS), help="the libraries, of " + ", ".join(SPLITS))
+    ap.add_argument("--repos", default=",".join(SPLITS), help="the libraries, of " + ", ".join(SPLITS)
+                    + "; or kiri (tools/kiri_task.py)")
     ap.add_argument("--split", default=",".join(SPLIT_KINDS), help="how the three agents divide the work: files, tests, or both")
     ap.add_argument("--reps", type=int, default=1)
     ap.add_argument("--model", default="sonnet")
@@ -646,7 +694,7 @@ def main():
                     "merge, integration); the score is what is there when it runs out")
     opts = ap.parse_args()
     rows = dataset()
-    libs = [Library(n, rows[n]) for n in opts.repos.split(",")]
+    libs = [KiriTask() if n == "kiri" else Library(n, rows[n]) for n in opts.repos.split(",")]
     if opts.selfcheck:
         return selfcheck(libs)
     if not opts.results:
@@ -678,9 +726,13 @@ def main():
                 shutil.rmtree(d, ignore_errors=True)
                 os.makedirs(d)
                 print(f"{time.strftime('%H:%M:%S')} {name} ...", flush=True)
+                opts.stall = STALLS.get(lib.name, 300)
                 try:
+                    slept = ac.Slept()
                     r = run_arm(opts, lib, arm, d, limits.get(lib.name))
-                    ac.usable([a for p in r["phases"].values() for a in p["agents"].values()])
+                    if slept.seconds() > 5:
+                        raise ac.Unusable(f"the machine slept {slept.seconds():.0f} s in it")
+                    ac.usable([a for p in r["phases"].values() for a in p["agents"].values()], STALLS.get(lib.name, 300))
                 except ac.Unusable as e:
                     sys.exit(f"    stopped, nothing recorded: {e} (the run is left in {d})")
                 r["name"] = name

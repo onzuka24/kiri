@@ -345,7 +345,7 @@ kiri にしかなく、自動の測定には出ないもの:
   通らないことが多い（2 節）
 - エージェントが kiri の道具を使わず、標準の Read / Edit で直すと、ここに書いた効果は
   どれも出ない（フックとスキルで kiri の道具を使うように案内している）
-- プラグインがあるのは Claude Code と Antigravity。Codex CLI は設定の例を README に書いた
+- プラグインがあるのは Claude Code と Antigravity。Codex CLI は設定の例を agents.md に書いた
   だけで、実物ではまだ確かめていない（#168）。手元の小さなモデルは道具を使いこなせない（#74）
 - マスに並べる機能（`'ghosttygrid'`）は Ghostty が要る（ほかの機能はターミナル.app でも
   動く）

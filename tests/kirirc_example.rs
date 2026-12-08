@@ -110,6 +110,45 @@ fn both_languages_alike() {
     assert_eq!(lines(&ja), lines(&en));
 }
 
+/// The second sample (`doc/ja/kirirc_2.example`, Japanese only): one
+/// person's kirirc tidied. The same checks as the first one, but the
+/// commented lines are not checked against an English twin.
+#[test]
+fn the_second_sample() {
+    let p = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/doc/ja/kirirc_2.example"));
+    let text = std::fs::read_to_string(&p).unwrap();
+    let mut e = editor();
+    assert_eq!(e.source(&p), Ok(()));
+    assert_eq!(e.maps.leader, " ");
+    for line in text.lines() {
+        let line = line.trim_start().trim_start_matches('"').trim_start();
+        if let Some(cmd) = line.strip_prefix("silent! ").filter(|c| c.starts_with("set ")) {
+            assert_eq!(editor().exec_ex(cmd), Ok(()), "{line}");
+        }
+    }
+    let key = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/key.rs")).unwrap();
+    let known = regex::Regex::new(r#"\(Builtin::\w+, "(kiri-[a-z-]+)"\)"#).unwrap();
+    let known: Vec<&str> = known.captures_iter(&key).map(|c| c.get(1).unwrap().as_str()).collect();
+    let used = regex::Regex::new(r"<Plug>\(([^)]*)\)").unwrap();
+    let run = regex::Regex::new(r"(?:<Cmd>|\s:)([A-Za-z]+)").unwrap();
+    for line in commands(&text) {
+        for c in used.captures_iter(line) {
+            assert!(known.contains(&&c[1]), "<Plug>({}) is not a name kiri knows", &c[1]);
+        }
+        for c in run.captures_iter(line) {
+            assert!(is_command(&c[1]), ":{} is not an Ex command of kiri", &c[1]);
+        }
+    }
+    // A few keys of both halves: kirirc.example's moved ones and the remaps.
+    e.run_ex("set nodeepfog");
+    e.feed_str(" D");
+    assert!(e.set.deepfog, "<leader>D raises the deep fog");
+    e.feed_str(" J");
+    assert_eq!(e.wins.len(), 2, "<leader>J splits");
+    e.feed_str(" i");
+    assert_eq!(e.tabs.len(), 2, "<leader>i opens a tab page");
+}
+
 /// `:help kirirc` points to the sample.
 #[cfg(feature = "help")]
 #[test]

@@ -528,8 +528,14 @@ def main():
     ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)
     ap.add_argument("-k", "--keys", metavar="TEXT", help="run only the cases whose keys contain TEXT (while working on one command)")
     ap.add_argument("--no-vim", action="store_true", help="skip the Vim run (a reference only; it does not decide the result)")
+    ap.add_argument("--cases", metavar="FILE", help="run only the cases numbered in FILE (their places in CASES, from 0,"
+                    " separated by white space)")
+    ap.add_argument("--results", metavar="FILE", help="also write which cases match Neovim and which do not, as JSON"
+                    " ({\"match\": [...], \"differ\": [...]}, by their places in CASES; a known difference differs)")
     opts = ap.parse_args()
-    cases = [c for c in CASES if opts.keys is None or opts.keys in c[1]]
+    only = {int(x) for x in open(opts.cases).read().split()} if opts.cases else None
+    places = [i for i, c in enumerate(CASES) if (opts.keys is None or opts.keys in c[1]) and (only is None or i in only)]
+    cases = [CASES[i] for i in places]
     opts.kiri = os.path.abspath(shutil.which(opts.kiri) or opts.kiri)
     for exe in (opts.nvim,) if opts.no_vim else (opts.vim, opts.nvim):
         if not shutil.which(exe):
@@ -540,11 +546,12 @@ def main():
         results = list(ex.map(lambda c: run_case(c[0], c[1][0], c[1][1], opts, work, *c[1][2:]), enumerate(cases)))
     shutil.rmtree(work, ignore_errors=True)
 
-    unexpected, fixed, known, vim_diff = [], [], [], []
-    for (text, keys, *more), ((nf, ns), (kf, ks), vf) in zip(cases, results):
+    unexpected, fixed, known, vim_diff, match, differ = [], [], [], [], [], []
+    for at, (text, keys, *more), ((nf, ns), (kf, ks), vf) in zip(places, cases, results):
         case = (text, keys, *more) if len(more) > 1 else (text, keys)
         what = [w for w, a, b in (("file", nf, kf), ("cursor", ns and ns["cursor"], ks and ks["cursor"]),
                                   ("registers", ns and ns["regs"], ks and ks["regs"])) if a != b]
+        (differ if what else match).append(at)
         if vf is not None and vf != nf:
             vim_diff.append((keys, text, vf, nf))
         if what and case not in KNOWN:
@@ -566,6 +573,9 @@ def main():
         print(f"known: keys={case[1]!r} ({KNOWN[case]})")
     for keys in fixed:
         print(f"FIXED: keys={keys!r} now matches Neovim; remove it from KNOWN")
+    if opts.results:
+        with open(opts.results, "w") as f:
+            json.dump({"match": match, "differ": differ}, f)
     n = len(cases)
     print(f"\nkiri == Neovim (file, cursor, registers): {n - len(unexpected) - len(known)}/{n}  "
           f"({len(known)} known, {len(unexpected)} unexpected)")

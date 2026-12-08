@@ -94,7 +94,7 @@ _b = object.__new__(_mod.Bridge)
 _base = ["x", "D1", "D2", "y"]
 _h1, _h2 = _mod.Bridge._hunk(_base, 1, ["D1"], []), _mod.Bridge._hunk(_base, 2, ["D2"], [])
 check("two removals at one place: both found there", _b._locate(["x", "y"], [_h1, _h2]), [(1, 1), (1, 1)])
-check("two removals at one place: anchored", [h["old"] for h in _b._anchor(["x", "y"], [_h1, _h2])], [["D1"], ["D2"]])
+check("two removals at one place: anchored", [h["old"] for h in _b._anchor(["x", "y"], [_h1, _h2])[0]], [["D1"], ["D2"]])
 _b.mine = {"f": [_h1, _h2]}
 _b._remember("f", "x\ny", "x\nz")
 check("two removals at one place: an edit next to them joins them", [(h["old"], h["new"]) for h in _b.mine["f"]], [(["D1", "D2", "y"], ["z"])])
@@ -502,7 +502,9 @@ check("CR LF put in: the change is committed", (err, git("show", "HEAD:cr.py")),
 check("CR LF put in: nothing more to commit", "no changes" in a.tool("kiri_commit", message="x", paths=["cr.py"])[0], True)
 # Only some files; a file outside any repository.
 a.tool("kiri_insert", path="notes.txt", line=2, text="more"); a.tool("kiri_replace", path="f.py", old_text="return 10", new_text="return 11")
-check("commit one file of two", a.tool("kiri_commit", message="A: notes", paths=["notes.txt"])[1], False)
+text, err = a.tool("kiri_commit", message="A: notes", paths=["notes.txt"])
+check("commit one file of two; the answer names the change of yours left out (#216)",
+      (err, "f.py" in text.partition("Not committed, not being in `paths`: your changes to ")[2]), (False, True))
 check("the other is still to commit", (git("show", "--format=", "--name-only", "HEAD").split(), a.tool("kiri_commit", message="A: eleven")[1]), (["notes.txt"], False))
 # A and B change one place in turn, each on the other's uncommitted change:
 # neither can go first. After waiting twice for the same thing, the answer
@@ -519,6 +521,34 @@ check("deadlock, the same after waiting again: waiting may not help", ("may not 
 check("deadlock: the other agent in the file is named", re.search(r"In these files now: (agent-\d+)\.", text) is not None, True)
 text, err = b.tool("kiri_commit", message="B: d")
 check("deadlock: B is refused too, without waiting the plain answer", ("not committed yet" in text, "may not help" in text, err), (True, False, True))
+# Committing the other files first (`paths`) does not forget what a wait was
+# refused for: the next wait for it says that waiting may not help (#216;
+# marshmallow, run 2 of #213).
+open("d2.py", "w").write("p\nq\nr\n"); open("e.py", "w").write("e\nf\n")
+git("add", "d2.py", "e.py"); git("commit", "-q", "-m", "d2 e")
+b.tool("kiri_replace", path="d2.py", old_text="q\n", new_text="qB\n")
+a.tool("kiri_replace", path="d2.py", old_text="qB\n", new_text="qBA\n")
+a.tool("kiri_replace", path="e.py", old_text="e\n", new_text="eA\n")
+text, err = a.tool("kiri_commit", message="A: d2 e", paths=["d2.py", "e.py"], wait_seconds=0.3)
+check("the rest first: the first wait is refused with the plain answer", (err, "d2.py: your change" in text, "may not help" in text), (True, True, False))
+text, err = a.tool("kiri_commit", message="A: e", paths=["e.py"])
+check("the rest first: committed, naming what of yours is left",
+      (err, "d2.py" in text.partition("Not committed, not being in `paths`: your changes to ")[2]), (False, True))
+text, err = a.tool("kiri_commit", message="A: d2", paths=["d2.py"], wait_seconds=0.3)
+check("the rest first: the next wait says that waiting may not help", ("may not help" in text, "all but d2.py" in text, err), (True, True, True))
+# Stubbed functions all alike, B's long uncommitted work above, and B's
+# change right next to A's: A's change goes where it was made, not to the
+# like place nearest its line number in the editor (#217; E6 of #213).
+open("s.py", "w").write("".join(f'def f{i}():\n    """{i}"""\n    pass\n\n' for i in range(1, 6)))
+git("add", "s.py"); git("commit", "-q", "-m", "s")
+b.tool("kiri_replace", path="s.py", edits=[{"old_text": '"""1"""\n    pass', "new_text": '"""1"""\n' + "".join(f"    x{j} = {j}\n" for j in range(30)) + "    return x0"},
+                                         {"old_text": '"""3"""', "new_text": '"""3, B"""'}])
+a.tool("kiri_replace", path="s.py", old_text='"""3, B"""\n    pass', new_text='"""3, B"""\n    return 3')
+text, err = a.tool("kiri_commit", message="A: f3", paths=["s.py"])
+check("next to another's uncommitted change, among like places: committed where it was made",
+      (err, git("show", "HEAD:s.py").split("def f3():\n")[1].split("\n\n")[0]), (False, '    """3"""\n    return 3'))
+text, err = b.tool("kiri_commit", message="B: s", paths=["s.py"])
+check("among like places: then B's changes go in, all where they were made", (err, git("show", "HEAD:s.py") == open("s.py").read()), (False, True))
 a.close(); b.close()
 # With a remote (#141, #145): every agent's commits go on the branch checked
 # out (on main, a new one made there first), pushed, with one draft pull

@@ -24,7 +24,7 @@ cargo install --path .          # kiri と kiri-hub
 (cd hub && mix setup)           # ハブ（:Hub）を使うなら
 ```
 
-Claude Code に kiri のプラグインを入れておく（README の「Claude Code から使う」）。
+Claude Code に kiri のプラグインを入れておく（README の「クイックスタート」）。
 Ghostty の中で kiri を使う。
 
 ### デモ用のリポジトリ

@@ -153,7 +153,7 @@ def agents(opts, d, jobs):
         th.join()
     # A run that measured the service stops here, not after its merges and
     # integration (3 hours on 2026-12-03, after server errors in the work).
-    ac.usable(out.values())
+    ac.usable(out.values(), getattr(opts, "stall", 300))
     return phase(out, time.time() - t)
 
 def phase(figures, wall):
