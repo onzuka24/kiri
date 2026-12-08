@@ -726,6 +726,7 @@ def main():
                 shutil.rmtree(d, ignore_errors=True)
                 os.makedirs(d)
                 print(f"{time.strftime('%H:%M:%S')} {name} ...", flush=True)
+                opts.stall = STALLS.get(lib.name, 300)
                 try:
                     slept = ac.Slept()
                     r = run_arm(opts, lib, arm, d, limits.get(lib.name))
