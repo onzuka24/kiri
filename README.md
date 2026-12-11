@@ -163,7 +163,7 @@ silent! set imeauto
 | ファイルとバッファの絞り込み（`:Files` `:Buffers`） | Telescope | `:help :Files` |
 | quickfix、`:make`、保存時の lint、サインの列 | ALE | `:help 'lint'` |
 | Markdown のプレビュー（`:Preview`） | | `:help :Preview` |
-| Mermaid の図（`:Diagram`）、画像の表示（Ghostty / Kitty）、`gx` | | `:help :Diagram` |
+| Mermaid の図（`:Diagram`）、画像の表示（Ghostty / Kitty）、`gx`、Finder で見せる `gX` | | `:help :Diagram` |
 | 入力ソースの自動切り替え（macOS） | im-select | `:help 'imeauto'` |
 | 切り替えの一覧（`:Toggles`） | | `:help :Toggles` |
 | 言語サーバー（feature `lsp`） | nvim-lspconfig | `:help :lsp` |

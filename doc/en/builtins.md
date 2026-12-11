@@ -51,8 +51,10 @@ the directory again, `a` makes a file (`A` a directory), `r` renames, `d`
 deletes (after asking). `c` marks an entry, `x` clears the marks, `J` / `K`
 spread the marks down / up, `y` takes the marked entries (or the one under
 the cursor) and `p` copies them here. In a tree, `<BS>` closes the folder the
-entry under the cursor is in and goes back to it. The file system is read
-only when a listing is made.
+entry under the cursor is in and goes back to it. `gx` opens the entry under
+the cursor in another app (`'openprg'`), and `gX` shows it selected in
+Finder (for a video and other files kiri does not open). The file system is
+read only when a listing is made.
 
 Names that start with `.` (dot files) are not listed by default. `gh` in a
 listing shows or hides them (in every open listing). Its value is
@@ -132,7 +134,14 @@ not drawn yet. Else, with `'diagramtext'`, the preview draws diagrams as text.
 
 Opens the path or URL under the cursor (or selected; a Markdown link's
 target) with `'openprg'`. A relative path is looked for beside the file
-first.
+first. In a directory listing it opens the entry under the cursor, in an
+image buffer the image.
+
+### `gX` `v_gX` `<Plug>(kiri-reveal)`
+
+Finds the file as `gx` does, and shows it selected in Finder (`open -R`).
+Only on macOS for now: elsewhere it says so and fails. Not for a URL. A key
+of kiri's own.
 
 ### `'imageprotocol'` `'openprg'`
 

@@ -107,6 +107,9 @@ const DEFAULTS: &[(&str, &str, &str)] = &[
     ("o", "gc", "<Plug>(kiri-comment-object)"),
     #[cfg(feature = "image")]
     ("nx", "gx", "<Plug>(kiri-open-external)"),
+    // Not Neovim's: kiri's own (#220).
+    #[cfg(feature = "image")]
+    ("nx", "gX", "<Plug>(kiri-reveal)"),
     #[cfg(feature = "help")]
     ("n", "<C-]>", "<Plug>(kiri-help-follow)"),
     // Neovim 0.12's keys of the language servers (#143). With the help,

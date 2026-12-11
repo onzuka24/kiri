@@ -842,6 +842,12 @@ there (`:diffput`).
 Open the path or URL under the cursor with `'openprg'`: in Markdown the target
 of a link, in Visual mode the selected text. A default mapping.
 
+### `gX` `v_gX` `<Plug>(kiri-reveal)`
+
+Show the file `gx` would open selected in Finder (`open -R`; only on macOS
+for now). In a directory listing, the entry under the cursor. A default
+mapping of kiri's own.
+
 ### `ZZ`
 
 Write the file if it changed, and quit the window (`:x`).

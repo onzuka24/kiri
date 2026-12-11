@@ -549,6 +549,24 @@ check("next to another's uncommitted change, among like places: committed where 
       (err, git("show", "HEAD:s.py").split("def f3():\n")[1].split("\n\n")[0]), (False, '    """3"""\n    return 3'))
 text, err = b.tool("kiri_commit", message="B: s", paths=["s.py"])
 check("among like places: then B's changes go in, all where they were made", (err, git("show", "HEAD:s.py") == open("s.py").read()), (False, True))
+# A adds a method, B the same one above it, A changes its own, B takes A's
+# out as a duplicate (#219; E6 of #213): A's change is undone for A, and
+# B's takes out lines nobody keeps. B is refused, and told so: no commit
+# makes it, unless the person does.
+open("ex.py", "w").write("class E(Exception):\n    def __init__(self, message):\n        super().__init__(message)\n\n\ndef other():\n    return 0\n")
+git("add", "ex.py"); git("commit", "-q", "-m", "ex")
+method = "        super().__init__(message)\n\n    def messages(self):\n        return [self.m]\n"
+a.tool("kiri_replace", path="ex.py", old_text="        super().__init__(message)\n", new_text=method)
+b.tool("kiri_replace", path="ex.py", old_text="        super().__init__(message)\n", new_text=method)
+a.tool("kiri_replace", path="ex.py", old_text="        return [self.m]\n\n\ndef other", new_text="        return [self.m, 1]\n\n\ndef other")
+b.tool("kiri_replace", path="ex.py", old_text="        return [self.m]\n\n    def messages(self):\n        return [self.m, 1]\n", new_text="        return [self.m]\n")
+text, err = a.tool("kiri_commit", message="A: ex", paths=["ex.py"])
+check("the duplicate taken out: undone for A", ("were undone in the editor" in text, err), (True, True))
+text, err = b.tool("kiri_commit", message="B: ex", paths=["ex.py"])
+check("B is refused, and told that the lines it took out are gone (#219)",
+      (err, "not committed yet" in text, "ex.py near line" in text, "not in the editor any more" in text, '("def messages(self):")' in text,
+       "all but ex.py" in text, "wait_seconds` (60" in text), (True, True, True, True, True, True, True))
+check("HEAD did not move", git("log", "--format=%s", "-1").strip(), "ex")
 a.close(); b.close()
 # With a remote (#141, #145): every agent's commits go on the branch checked
 # out (on main, a new one made there first), pushed, with one draft pull
