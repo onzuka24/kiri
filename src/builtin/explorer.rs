@@ -132,8 +132,9 @@ pub struct Explorer {
     marks: Vec<PathBuf>,
     /// `y`: what `p` copies.
     copied: Vec<PathBuf>,
-    /// The window of `:Lexplore`.
-    side: Option<usize>,
+    /// The windows of `:Lexplore`, one at most in each tab page (window
+    /// ids are not shared between tab pages, nor used again).
+    side: Vec<usize>,
     ask: Option<(String, Ask)>,
     /// The folders open in the tree, by full path. They stay open when
     /// the root moves or the window is closed and opened again.
@@ -359,9 +360,10 @@ impl Editor {
         }
     }
 
-    /// The window of `:Lexplore`, if it is still there and still a listing.
+    /// The window of `:Lexplore` in this tab page, if it is still there
+    /// and still a listing.
     fn side_win(&self) -> Option<usize> {
-        let id = self.explorer.side?;
+        let id = *self.explorer.side.iter().find(|&&id| self.wins.iter().any(|w| w.id == id))?;
         let bi = if id == self.win { self.cur } else { self.wins.iter().find(|w| w.id == id)?.buf };
         self.explorer.find(self.bufs.get(bi)?.id).map(|_| id)
     }
@@ -554,7 +556,11 @@ impl Editor {
         self.prev_win = Some(self.win);
         self.win = id;
         self.load_view();
-        self.explorer.side = Some(id);
+        // Those of the other tab pages stay; one of this tab page (an
+        // ordinary window now) and those of closed windows go.
+        let tabs = &self.tabs;
+        self.explorer.side.retain(|&s| tabs.iter().any(|t| t.wins.iter().any(|w| w.id == s)));
+        self.explorer.side.push(id);
         self.fill(bi, dir, true, rows, focus);
         self.sync_layout();
         Ok(())
@@ -568,7 +574,7 @@ impl Editor {
         let others: Vec<usize> = self.layout.ids().into_iter().filter(|&w| w != side).collect();
         match self.prev_win.filter(|w| others.contains(w)).or(others.first().copied()) {
             Some(w) => self.goto_win(w),
-            None => self.explorer.side = None,
+            None => self.explorer.side.retain(|&w| w != side),
         }
     }
 
@@ -1050,7 +1056,7 @@ mod tests {
         // A file opens in the other window; the tree stays.
         e.feed_str("G<CR>");
         assert_eq!(lines(&e), "b");
-        assert_ne!(e.win, e.explorer.side.unwrap());
+        assert!(!e.explorer.side.contains(&e.win));
         assert_eq!(e.wins.len(), 2);
         // Typed again, it closes.
         e.run_ex("Lex");
@@ -1070,6 +1076,42 @@ mod tests {
         e.feed_str(" n");
         assert_eq!(e.wins.len(), 1);
         assert_eq!(lines(&e), "b");
+    }
+
+    #[test]
+    fn each_tab_page_keeps_its_own_tree() {
+        // #222: a tree opened and closed in another tab page does not
+        // hide the tree of this one.
+        let t = Tmp::new("lextab");
+        let mut e = Editor::new();
+        e.resize(100, 20);
+        e.run_ex("nmap <Space>n <Plug>(kiri-explore-here)");
+        e.open(&t.0.join("a.rs")).unwrap();
+        e.run_ex(&format!("tabedit {}", t.0.join("sub/x.txt").display()));
+        e.run_ex("tabfirst");
+        e.feed_str(" n");
+        let side = e.win;
+        e.feed_str("<C-w>l");
+        e.run_ex("tabnext 2");
+        e.feed_str(" n");
+        assert_eq!(e.wins.len(), 2);
+        e.feed_str(" n");
+        assert_eq!(e.wins.len(), 1);
+        e.run_ex("tabfirst");
+        // To the tree there, not a second one.
+        e.feed_str(" n");
+        assert_eq!((e.wins.len(), e.win), (2, side));
+        assert_eq!(here(&e), "  a.rs");
+        // And from it, it closes.
+        e.feed_str(" n");
+        assert_eq!(e.wins.len(), 1);
+        assert_eq!(lines(&e), "fn a() {}");
+        // `:Lexplore` in the other tab page still sees its own tree gone.
+        e.run_ex("tabnext 2");
+        e.run_ex(&format!("Lexplore {}", t.0.display()));
+        assert_eq!(e.wins.len(), 2);
+        e.run_ex("Lexplore");
+        assert_eq!(e.wins.len(), 1);
     }
 
     #[test]
