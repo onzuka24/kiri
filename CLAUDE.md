@@ -85,7 +85,7 @@ Vim / Neovim を置き換える Rust 製エディタ。2026-11-18 に初版を�
 - `diagram`（#36）: `Editor::diagrams` ごと外れ、`:Diagram` は feature の名前を言う。`diagramprg` `diagramtext` のオプションと、ファイルタイプ `mermaid`（構文色）は本体に残る
 - `preview`（#35）: `Editor::preview` と `Builtin::Preview` ごと外れ、`:Preview` は feature の名前を言い、`<Plug>(kiri-preview)` は知らない名前と同じく失敗する。`openprg` と `open_external`、`KiriPreview…` の強調グループは本体に残る
 - `ime`（#57）: `builtin/ime.rs` ごと外れる。`main.rs` は外したビルドで何もしない `Ime` を自分で持つ（呼ぶ所に `cfg` を散らさないため）。`imeauto` などのオプションは残り、フォーカスの通知も頼まない
-- `image`（#34）: `builtin/image.rs` と `picture.rs`、`Buffer::image`、`Editor::pictures` ごと外れ、画像のファイルはテキストとして開き、`gx` は知らないキーになる。`imagefile.rs` は `preview` だけのビルドでも入る（`image_size` を共有する）。`imageprotocol` のオプションは残る
+- `image`（#34）: `builtin/image.rs` と `picture.rs`、`Buffer::image`、`Editor::pictures` ごと外れ、画像のファイルはテキストとして開き、`gx` と `gX`（#220）は知らないキーになる。`imagefile.rs` は `preview` だけのビルドでも入る（`image_size` を共有する）。`imageprotocol` のオプションは残る
 - `help`（#94）: `builtin/help.rs`、`Editor::help`、`Builtin::HelpFollow` ごと外れ、`doc/` の文章もバイナリに入らない。`:help` は `E319`、RPC の `help` は feature の名前を言う。`<C-]>` は既定のマッピングごとなくなる。`helplang` のオプションは残る
 - `hub`（#182）: `builtin/hub.rs` と `Editor::hub` ごと外れ、`:Hub` は feature の名前を言う。`'hubprg'` は残る
 - `toggles`（#43）: `builtin/toggles.rs`、`Owner::Toggles`、`Builtin::Toggles`、`Hub` の `last_toggles` ごと外れ、`:Toggles` と RPC の `toggles` / `toggle` は feature の名前を言う。表の行は、それぞれの機能が外れると一緒に消える（`fogofwar` がなければ `fog` の行がない）

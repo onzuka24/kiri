@@ -1121,7 +1121,7 @@ impl Editor {
             crate::builtin::help::follow(self);
             return;
         }
-        // `gx`, and `<CR>` in an image buffer.
+        // `gx`, `gX`, and `<CR>` in an image buffer.
         #[cfg(feature = "image")]
         if crate::builtin::image::normal_key(self, key) {
             return;
