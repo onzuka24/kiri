@@ -146,52 +146,111 @@ pub fn reload(b: &mut Buffer) {
     }
 }
 
-/// `gx` in Normal mode, and `<CR>` in an image buffer: true when the key
-/// was one of them.
+/// What `gx` and `gX` do with the file they find.
+#[derive(Clone, Copy, PartialEq)]
+enum How {
+    /// `gx`: open it with 'openprg'.
+    Open,
+    /// `gX`: show it, selected, in the file manager (#220).
+    Reveal,
+}
+
+impl How {
+    fn key(self) -> &'static str {
+        match self {
+            How::Open => "gx",
+            How::Reveal => "gX",
+        }
+    }
+}
+
+/// `gx` and `gX` in Normal mode, and `<CR>` in an image buffer: true when
+/// the key was one of them. In an image buffer they take its file, in a
+/// listing the entry under the cursor.
 pub fn normal_key(ed: &mut Editor, key: Key) -> bool {
     let image = ed.buf().image.is_some();
-    if key != Key::Builtin(Builtin::OpenExternal) && !(key == Key::Enter && image && ed.pending.is_empty()) {
-        return false;
-    }
+    let how = match key {
+        Key::Builtin(Builtin::OpenExternal) => How::Open,
+        Key::Builtin(Builtin::Reveal) => How::Reveal,
+        Key::Enter if image && ed.pending.is_empty() => How::Open,
+        _ => return false,
+    };
     ed.pending.clear();
     if let Some(p) = ed.buf().path.clone().filter(|_| image) {
-        open_target(ed, Ok(p));
+        act(ed, how, Ok(p));
         return true;
     }
     #[cfg(feature = "explorer")]
     if let Some((p, _)) = ed.entry_here() {
-        open_target(ed, Ok(p));
+        act(ed, how, Ok(p));
         return true;
     }
     // On an image or a diagram of the Markdown preview, as `<CR>`.
     #[cfg(feature = "preview")]
-    if crate::builtin::preview::enter(ed) {
+    if how == How::Open && crate::builtin::preview::enter(ed) {
         return true;
     }
     let b = ed.buf();
     let line = b.line_string(b.cursor.line);
     let col = b.cursor.col;
     let link = if b.opt.filetype == "markdown" { md_link(&line, col).map(|t| crate::builtin::imagefile::percent_decode(t.strip_prefix("file://").unwrap_or(&t))) } else { None };
-    let target = link.or_else(|| cfile(&line, col)).ok_or_else(|| "gx: no file name or URL under the cursor".to_string());
-    let found = target.and_then(|t| resolve(&t, dir_of(ed.buf())));
-    open_target(ed, found);
+    let target = link.or_else(|| cfile(&line, col)).ok_or_else(|| format!("{}: no file name or URL under the cursor", how.key()));
+    let found = target.and_then(|t| resolve(how, &t, dir_of(ed.buf())));
+    act(ed, how, found);
     true
 }
 
-/// `gx` in Visual mode: the selected text, each line trimmed, is the path
-/// or URL (as Neovim). Visual mode goes on.
-pub fn visual_gx(ed: &mut Editor) {
+/// `gx` and `gX` in Visual mode: the selected text, each line trimmed, is
+/// the path or URL (as Neovim's `gx`). Visual mode goes on.
+pub fn visual_key(ed: &mut Editor, key: Key) -> bool {
+    let how = match key {
+        Key::Builtin(Builtin::OpenExternal) => How::Open,
+        Key::Builtin(Builtin::Reveal) => How::Reveal,
+        _ => return false,
+    };
+    ed.pending.clear();
     let text = ed.range_reg(ed.visual_range(false)).text;
     let t: String = text.lines().map(str::trim).collect();
-    let found = if t.is_empty() { Err("gx: nothing selected to open".into()) } else { resolve(&t, dir_of(ed.buf())) };
-    open_target(ed, found);
+    let found = if t.is_empty() { Err(format!("{}: nothing selected", how.key())) } else { resolve(how, &t, dir_of(ed.buf())) };
+    act(ed, how, found);
+    true
 }
 
-fn open_target(ed: &mut Editor, target: Result<PathBuf, String>) {
-    match target.and_then(|p| crate::builtin::open_external(&ed.set.openprg, &p).map(|_| p)) {
-        Ok(p) => ed.info(format!("opened {}", p.display())),
+fn act(ed: &mut Editor, how: How, target: Result<PathBuf, String>) {
+    let done = target.and_then(|p| match how {
+        How::Open => crate::builtin::open_external(&ed.set.openprg, &p).map(|_| format!("opened {}", p.display())),
+        How::Reveal => reveal(&p).map(|_| format!("shown {} in the file manager", p.display())),
+    });
+    match done {
+        Ok(m) => ed.info(m),
         Err(e) => ed.error(e),
     }
+}
+
+/// `gX`: the file (or directory) shown, selected, in the file manager:
+/// Finder, with `open -R`. Only on macOS for now (#220); elsewhere it says
+/// so. Not an option: there is one way to do it on each system.
+fn reveal(p: &Path) -> Result<(), String> {
+    if !p.exists() {
+        return Err(format!("gX: \"{}\" is not a file here", p.display()));
+    }
+    let prg = reveal_prg().ok_or("gX: showing a file in the file manager is only on macOS, for now")?;
+    crate::builtin::open_external(&prg, p)
+}
+
+// The tests' stand-in for `open -R` (on any system, as CI is Linux), per
+// thread: each test runs its editor on a thread of its own.
+#[cfg(test)]
+thread_local! {
+    static REVEAL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+fn reveal_prg() -> Option<String> {
+    #[cfg(test)]
+    if let Some(p) = REVEAL.with(|r| r.borrow().clone()) {
+        return Some(p);
+    }
+    cfg!(target_os = "macos").then(|| "open -R".to_string())
 }
 
 /// The directory of the buffer's file, where its relative paths start.
@@ -204,7 +263,7 @@ fn dir_of(b: &Buffer) -> Option<PathBuf> {
 /// is looked for from the file's directory, then from the working one (as
 /// 'path' does for `gf`; Neovim hands it to the opener as written, so from
 /// the working directory only).
-fn resolve(t: &str, dir: Option<PathBuf>) -> Result<PathBuf, String> {
+fn resolve(how: How, t: &str, dir: Option<PathBuf>) -> Result<PathBuf, String> {
     let scheme = t.split_once(':').is_some_and(|(s, _)| s.len() > 1 && s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)));
     if scheme {
         return Ok(PathBuf::from(t));
@@ -215,7 +274,7 @@ fn resolve(t: &str, dir: Option<PathBuf>) -> Result<PathBuf, String> {
         tries.extend(dir.map(|d| d.join(&p)));
     }
     tries.extend(std::path::absolute(&p).ok());
-    tries.into_iter().find(|q| q.exists()).ok_or_else(|| format!("gx: cannot find \"{t}\""))
+    tries.into_iter().find(|q| q.exists()).ok_or_else(|| format!("{}: cannot find \"{t}\"", how.key()))
 }
 
 /// The file name under the cursor, or after it on the line, as Vim's
@@ -510,5 +569,76 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert!(got[0].ends_with("/a.png"), "{got:?}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `gX` (#220): in a tree, the entry under the cursor (a file in an
+    /// opened folder, by its whole path) goes to the file manager's
+    /// program, and `gx` still to 'openprg'. A URL, a name not found,
+    /// nothing under the cursor: an error, and nothing runs.
+    #[cfg(feature = "explorer")]
+    #[test]
+    fn g_x_in_a_tree() {
+        let dir = tmp("reveal");
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/b.mp4"), "x").unwrap();
+        let mut e = editor(&dir);
+        std::fs::write(dir.join("revealer"), format!("printf '%s\\n' \"$1\" >> '{}'\n", dir.join("revealed").display())).unwrap();
+        REVEAL.with(|r| *r.borrow_mut() = Some(format!("sh {}", dir.join("revealer").display())));
+        e.resize(80, 20);
+        e.run_ex(&format!("Lexplore {}", dir.display()));
+        let line = |e: &Editor, name: &str| (0..e.buf().line_count()).find(|&l| e.buf().line_string(l).trim_start_matches(['+', '-', ' ']).trim_end_matches('/') == name);
+        let lines = |e: &Editor| ((0..e.buf().line_count()).map(|l| e.buf().line_string(l)).collect::<Vec<_>>(), e.msg.clone());
+        let sub = line(&e, "sub").unwrap_or_else(|| panic!("{:?}", lines(&e)));
+        e.feed_str(&format!("{}G<CR>", sub + 1));
+        let b = line(&e, "b.mp4").unwrap_or_else(|| panic!("{:?}", lines(&e)));
+        e.feed_str(&format!("{}GgX", b + 1));
+        let file = std::fs::canonicalize(dir.join("sub/b.mp4")).unwrap();
+        let got = std::fs::read_to_string(dir.join("revealed")).ok();
+        let t = std::time::Instant::now();
+        let mut got = got.unwrap_or_default();
+        while got.is_empty() && t.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            got = std::fs::read_to_string(dir.join("revealed")).unwrap_or_default();
+        }
+        assert_eq!(got.trim_end(), file.display().to_string());
+        assert!(e.msg.as_ref().unwrap().0.starts_with("shown "), "{:?}", e.msg);
+        e.feed_str("gx");
+        assert_eq!(opened(&dir, 1), [file.display().to_string()]);
+
+        // Not in a listing: a URL or a name that is not there.
+        let mut e = editor(&dir);
+        e.bufs[0] = Buffer::from_text("see https://example.com and nothing.mp4");
+        e.bufs[0].path = Some(dir.join("notes.txt"));
+        for (keys, says) in [("0fhgX", "gX: \"https://example.com\" is not a file here"), ("$gX", "gX: cannot find \"nothing.mp4\"")] {
+            e.feed_str(keys);
+            assert_eq!(e.msg.as_ref().unwrap().0, says, "{keys}");
+        }
+        e.bufs[0] = Buffer::from_text("");
+        e.feed_str("gX");
+        assert_eq!(e.msg.as_ref().unwrap().0, "gX: no file name or URL under the cursor");
+        // Visual mode: the selection.
+        e.bufs[0] = Buffer::from_text("sub/b.mp4");
+        e.bufs[0].path = Some(dir.join("notes.txt"));
+        e.feed_str("v$gX<Esc>");
+        let t = std::time::Instant::now();
+        while std::fs::read_to_string(dir.join("revealed")).unwrap_or_default().lines().count() < 2 && t.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let got = std::fs::read_to_string(dir.join("revealed")).unwrap();
+        assert!(got.lines().nth(1).is_some_and(|l| l.ends_with("sub/b.mp4")), "{got:?}");
+        REVEAL.with(|r| *r.borrow_mut() = None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Finder's `open -R` on macOS; elsewhere `gX` says it cannot yet.
+    #[test]
+    fn reveal_by_system() {
+        REVEAL.with(|r| *r.borrow_mut() = None);
+        if cfg!(target_os = "macos") {
+            assert_eq!(reveal_prg().as_deref(), Some("open -R"));
+        } else {
+            assert_eq!(reveal_prg(), None);
+            assert_eq!(reveal(Path::new("/")), Err("gX: showing a file in the file manager is only on macOS, for now".into()));
+        }
     }
 }

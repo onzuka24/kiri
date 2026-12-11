@@ -52,6 +52,9 @@ pub enum Builtin {
     /// an image buffer, opened with 'openprg' (#34).
     #[cfg(feature = "image")]
     OpenExternal,
+    /// `gX`: the same file shown, selected, in the file manager (#220).
+    #[cfg(feature = "image")]
+    Reveal,
     /// The Ghostty split and kiri's input line (#91): open (or go to the
     /// input line), send the line or the selection, `Ctrl-C`, the
     /// pass-through mode.
@@ -145,6 +148,8 @@ impl Builtin {
         (Builtin::Preview, "kiri-preview"),
         #[cfg(feature = "image")]
         (Builtin::OpenExternal, "kiri-open-external"),
+        #[cfg(feature = "image")]
+        (Builtin::Reveal, "kiri-reveal"),
         #[cfg(feature = "ghostty")]
         (Builtin::GhosttyOpen, "kiri-ghostty-open"),
         #[cfg(feature = "ghostty")]

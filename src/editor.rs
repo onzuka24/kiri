@@ -3139,9 +3139,7 @@ impl Editor {
 
     fn visual_key(&mut self, key: Key) {
         #[cfg(feature = "image")]
-        if key == Key::Builtin(Builtin::OpenExternal) {
-            self.pending.clear();
-            crate::builtin::image::visual_gx(self);
+        if crate::builtin::image::visual_key(self, key) {
             return;
         }
         #[cfg(feature = "ghostty")]
