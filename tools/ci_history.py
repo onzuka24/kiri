@@ -170,6 +170,9 @@ def check(opts):
                 else:
                     subprocess.run(["git", "-C", wt, "checkout", "-q", "-f", "--detach", sha], check=True)
                     subprocess.run(["git", "-C", wt, "clean", "-q", "-fdx"], check=True)
+                    # The tests of ci.yml run `target/release/kiri`, built in the
+                    # worktree's own target in CI; here the build is in `target`.
+                    os.symlink(target, os.path.join(wt, "target"))
                     steps, why, flaky = [], [], False
                     for cmd in BASIC if opts.what == "basic" else ci_steps(mirror, sha):
                         res = run(["nice", "-n", "10", "sh", "-c", cmd], wt, env, STEP_S)
