@@ -1121,9 +1121,9 @@ class Bridge:
                             + (f" (only to {', '.join(in_git)}, in the git directory: never committed)" if in_git else ""))
         # Changes of mine that are no longer in the editor, because the user
         # (or someone) undid them, are not committed.
-        undone, bases = [], {}
+        undone, bases, nows = [], {}, {}
         for p in list(mine):
-            now = self._lines(self.kiri.call("get_text", path=p)["text"])
+            now = nows[p] = self._lines(self.kiri.call("get_text", path=p)["text"])
             kept = []
             for h in mine[p]:
                 if self._reverted(now, h):
@@ -1181,17 +1181,47 @@ class Bridge:
             if not rules["push"]:
                 shared = False
         if not shared:
-            return self._commit(root, mine, rels, args, message, note, None, gone, bases)
+            return self._commit(root, mine, rels, args, message, note, None, gone, bases, nows)
         with self._pr_lock(root) as d:
-            return self._commit(root, mine, rels, args, message, note, self._shared_target(root, d), gone, bases)
+            return self._commit(root, mine, rels, args, message, note, self._shared_target(root, d), gone, bases, nows)
 
-    def _commit(self, root, mine, rels, args, message, note, target, gone=None, bases=None):
+    @staticmethod
+    def _taken_out(h, base, now, head):
+        """The lines hunk `h` takes out that are in neither HEAD nor the
+        editor now (runs of them, as they were), or []: someone else's
+        change that this agent took out or changed (#219). If its owner
+        still keeps it, their commit brings those lines to HEAD and `h`
+        then goes in; if they took theirs back (their kiri_commit found it
+        undone), nobody ever will. The bridge cannot tell which (it does not
+        know the others' changes, #49), so this is only for the answer.
+        `base`: the editor without this agent's changes (where `h` is
+        anchored); `now`: the editor."""
+        old, s = h["old"], h["line"] - 1
+        if base is None or now is None or not old or base[s:s + len(old)] != old:
+            return []
+        in_head = set()
+        for a, _, size in difflib.SequenceMatcher(None, base, head, autojunk=False).get_matching_blocks():
+            in_head.update(range(a, a + size))
+        runs, run = [], []
+        for i in range(s, s + len(old)):
+            if i not in in_head:
+                run.append(base[i])
+            elif run:
+                runs.append(run)
+                run = []
+        if run:
+            runs.append(run)
+        if any(now[i:i + len(r)] == r for r in runs for i in range(len(now) - len(r) + 1)):
+            return []   # still there: whoever keeps them may commit them
+        return runs
+
+    def _commit(self, root, mine, rels, args, message, note, target, gone=None, bases=None, nows=None):
         """kiri_commit's commit, on HEAD; pushed, with its part in the draft
         pull request, when there is a `target` (a shared editor). `gone`: the
         files it deletes (path: path in the repository). `bases`: per file,
         the editor's text without this agent's changes (where the hunks'
-        line numbers count)."""
-        gone, bases = gone or {}, bases or {}
+        line numbers count); `nows`: per file, the editor's text."""
+        gone, bases, nows = gone or {}, bases or {}, nows or {}
         # A change of mine that sits on someone else's uncommitted change has
         # to wait for their commit: keep trying for `wait_seconds`.
         deadline = time.time() + float(args.get("wait_seconds") or 0)
@@ -1199,7 +1229,7 @@ class Bridge:
         filemode = self._git(root, "config", "--bool", "core.fileMode", check=False).stdout.decode().strip() != "false"
         while True:
             head = self._git(root, "rev-parse", "HEAD").stdout.decode().strip()
-            files, problems = {}, []
+            files, problems, orphans = {}, [], []
             for p, hunks in mine.items():
                 rel = rels[p]
                 shown = self._git(root, "show", f"{head}:{rel}", check=False)
@@ -1217,6 +1247,10 @@ class Bridge:
                     if i is None:
                         what = (h["old"] or h["new"] or [""])[0].strip()[:60]
                         problems.append(f"{rel}: your change near line {h['line']} (\"{what}\") was made on top of text that is not committed yet")
+                        runs = self._taken_out(h, bases.get(p), nows.get(p), lines)
+                        if runs:
+                            gone_what = next((x.strip() for r in runs for x in r if x.strip()), "")[:60]
+                            orphans.append((rel, h["line"], gone_what))
                         break
                     placed.append((i, h["line"], h))
                 placed.sort(key=lambda x: (x[0], x[1]))
@@ -1259,6 +1293,17 @@ class Bridge:
                 # change (2026-11-19), so no wait ends that (#206).
                 stuck = tuple(problems) if args.get("wait_seconds") else None
                 again, self.stuck = stuck is not None and stuck == getattr(self, "stuck", None), stuck
+                # Lines you took out that are gone from the editor too (#219):
+                # nobody may ever commit them; say so, and what to do then.
+                gone_note = ""
+                if orphans:
+                    where = ", ".join(f"{rel} near line {line}" + (f' ("{w}")' if w else "") for rel, line, w in orphans)
+                    gone_note = (f"\nAt {where}, the lines of someone else's that your change takes out (or changes) are not in the "
+                                 "editor any more either. If whoever added them still has them to commit, their commit lets yours "
+                                 "in. If they took theirs back (it was undone for them), nobody will ever commit those lines and no "
+                                 "wait ends this: commit the rest with `paths` (all but "
+                                 f"{', '.join(sorted({rel for rel, _, _ in orphans}))}), and tell the person which lines these are, "
+                                 "for the person to commit.")
                 if again:
                     rels = sorted({x.split(": ", 1)[0] for x in problems})
                     there = self._agents_in(root, rels)
@@ -1268,12 +1313,12 @@ class Bridge:
                         "yours, so that neither can go first: waiting more may not help. Commit the rest with `paths` (all but "
                         f"{', '.join(rels)}) and leave these changes uncommitted. Tell the person which files and lines they are, and that "
                         "another agent's changes are mixed with yours there: the person commits them, or decides with the other agent "
-                        "who does." + (f" In these files now: {', '.join(there)}." if there else "")
+                        "who does." + (f" In these files now: {', '.join(there)}." if there else "") + gone_note
                     )
                 raise ToolError(
                     f"Nothing was committed{waited}.\n" + "\n".join(problems) + "\nThat text is someone else's change (another agent's or the "
                     "user's). Your changes cannot be committed on their own until it is committed: call kiri_commit again with "
-                    "`wait_seconds` (60, say) to wait for their commit."
+                    "`wait_seconds` (60, say) to wait for their commit." + gone_note
                 )
             # A private index, so that agents committing at the same time do
             # not take each other's files; HEAD moves only if nobody else
