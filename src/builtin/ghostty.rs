@@ -1132,7 +1132,7 @@ mod tests {
         assert_eq!(e.exec_ex("Claude"), Ok(()));
         let s = sent(&dir);
         assert_eq!(s.matches("split t direction up").count(), 2);
-        assert!(s.ends_with("\tinput text \"KIRI_AGENT=claude claude\" to t\n\tsend key \"enter\" to t\nend tell\n"), "{s}");
+        assert!(s.ends_with("\tinput text \"KIRI_AGENT=claude CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude\" to t\n\tsend key \"enter\" to t\nend tell\n"), "{s}");
         assert_eq!(e.ghostty.target.as_deref(), Some("term-1"));
         std::fs::remove_dir_all(&dir).unwrap();
     }

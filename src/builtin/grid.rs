@@ -45,11 +45,22 @@ pub fn agent_name(cmd: &str) -> Option<&str> {
     (!n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))).then_some(n)
 }
 
+/// What makes Claude Code draw as before its fullscreen renderer (#224):
+/// in the terminal's history, where the input line's scrolling (#114) and
+/// `:GhosttyLog` look, not on the alternate screen.
+pub const CLAUDE_CLASSIC: &str = "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1";
+
 /// What is typed in a shell to start the agent `cmd`: told its cell, if it
-/// has one, and its kind.
+/// has one, and its kind; Claude Code also with `CLAUDE_CLASSIC`. A command
+/// that sets variables of its own (`CLAUDE_CODE_NO_FLICKER=1 claude`) is
+/// typed as it is.
 pub fn agent_line(cmd: &str, cell: Option<&str>) -> String {
     let cell = cell.map(|c| format!("KIRI_CELL={c} ")).unwrap_or_default();
-    let kind = agent_name(cmd).map(|n| format!("KIRI_AGENT={n} ")).unwrap_or_default();
+    let kind = match agent_name(cmd) {
+        Some("claude") => format!("KIRI_AGENT=claude {CLAUDE_CLASSIC} "),
+        Some(n) => format!("KIRI_AGENT={n} "),
+        None => String::new(),
+    };
     format!("{cell}{kind}{cmd}")
 }
 /// The rows the input line's split keeps: three lines of text, the status
@@ -365,7 +376,7 @@ pub fn starts(l: &Layout, ids: &[(String, Option<String>)], agents: &[String], e
                 n += 1;
                 Some(agent_line(&agents[(n - 1).min(agents.len() - 1)], Some(&c.label)))
             }
-            Kind::Lookout if !agents.is_empty() => Some(format!("KIRI_CELL={} KIRI_ROLE=lookout claude --agent kiri:kiri-lookout", c.label)),
+            Kind::Lookout if !agents.is_empty() => Some(format!("KIRI_CELL={} KIRI_ROLE=lookout {CLAUDE_CLASSIC} claude --agent kiri:kiri-lookout", c.label)),
             Kind::Status => Some(format!("exec {exe} --status --socket {sock}")),
             _ => None,
         };
@@ -797,11 +808,11 @@ mod tests {
         let ids: Vec<(String, Option<String>)> = (0..7).map(|i| (format!("T{i}"), l.cells[i].has_input().then(|| format!("I{i}")))).collect();
         let v = starts(&l, &ids, &["claude".into()], Path::new("/bin/ki ri"), Path::new("/tmp/s.sock"));
         let text = |id: &str| v.iter().find(|x| x.0 == id).map(|x| x.1.clone());
-        assert_eq!(text("T0"), Some(ghostty::line("KIRI_CELL=1 KIRI_AGENT=claude claude")));
+        assert_eq!(text("T0"), Some(ghostty::line("KIRI_CELL=1 KIRI_AGENT=claude CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude")));
         assert_eq!(text("I3"), Some(ghostty::line("exec env KIRI_CELL=4 '/bin/ki ri' --input-for 'T3' --socket '/tmp/s.sock'")));
         assert_eq!(text("T4"), None);
         assert_eq!(text("T5"), Some(ghostty::line("exec '/bin/ki ri' --status --socket '/tmp/s.sock'")));
-        assert_eq!(text("T6"), Some(ghostty::line("KIRI_CELL=L KIRI_ROLE=lookout claude --agent kiri:kiri-lookout")));
+        assert_eq!(text("T6"), Some(ghostty::line("KIRI_CELL=L KIRI_ROLE=lookout CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude --agent kiri:kiri-lookout")));
         assert_eq!(text("I6"), Some(ghostty::line("exec env KIRI_CELL=L '/bin/ki ri' --input-for 'T6' --socket '/tmp/s.sock'")));
         // Shells: nothing typed in the agents' cells nor the lookout's.
         let v = starts(&l, &ids, &[], Path::new("k"), Path::new("s"));
@@ -811,12 +822,15 @@ mod tests {
         let a: Vec<String> = agents("claude, ~/bin/agy --mode plan").unwrap();
         let v = starts(&l, &ids, &a, Path::new("k"), Path::new("s"));
         let text = |id: &str| v.iter().find(|x| x.0 == id).map(|x| x.1.clone());
-        assert_eq!(text("T0"), Some(ghostty::line("KIRI_CELL=1 KIRI_AGENT=claude claude")));
+        assert_eq!(text("T0"), Some(ghostty::line("KIRI_CELL=1 KIRI_AGENT=claude CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude")));
         assert_eq!(text("T1"), Some(ghostty::line("KIRI_CELL=2 KIRI_AGENT=agy ~/bin/agy --mode plan")));
         assert_eq!(text("T3"), Some(ghostty::line("KIRI_CELL=4 KIRI_AGENT=agy ~/bin/agy --mode plan")));
-        assert_eq!(text("T6"), Some(ghostty::line("KIRI_CELL=L KIRI_ROLE=lookout claude --agent kiri:kiri-lookout")));
+        assert_eq!(text("T6"), Some(ghostty::line("KIRI_CELL=L KIRI_ROLE=lookout CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude --agent kiri:kiri-lookout")));
         assert_eq!(agents("claude,,agy"), Err("a command is empty".into()));
         assert_eq!(agent_line("FOO=1 agy", None), "FOO=1 agy");
+        // #224: Claude Code as before its fullscreen renderer, unless the command says otherwise.
+        assert_eq!(agent_line("/opt/bin/claude --model haiku", None), "KIRI_AGENT=claude CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 /opt/bin/claude --model haiku");
+        assert_eq!(agent_line("CLAUDE_CODE_NO_FLICKER=1 claude", None), "CLAUDE_CODE_NO_FLICKER=1 claude");
     }
 
     /// The moves of the issue, in the default grid.
@@ -896,7 +910,7 @@ mod tests {
         e.feed_str("<Space>c");
         let s = sent(&dir);
         assert_eq!(s.matches("direction up").count(), 1);
-        assert!(s.contains("\tinput text \"KIRI_CELL=1 KIRI_AGENT=claude claude\" to t\n") && s.contains("--input-for 'A2' --socket '/tmp/k.sock'") && s.contains("--status --socket '/tmp/k.sock'"), "{s}");
+        assert!(s.contains("\tinput text \"KIRI_CELL=1 KIRI_AGENT=claude CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude\" to t\n") && s.contains("--input-for 'A2' --socket '/tmp/k.sock'") && s.contains("--status --socket '/tmp/k.sock'"), "{s}");
         assert_eq!(rpc(&mut e, &json!({})).unwrap()["cells"][6], json!({"cell": "L", "kind": "lookout", "split": "L", "input": "IL"}));
         // Up from the editing area, the cursor on the left: input 1.
         e.feed_str("<C-w>k");
