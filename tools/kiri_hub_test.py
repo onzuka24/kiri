@@ -10,6 +10,7 @@ opening a kiri's desk there, and Ctrl-C that keeps unsaved edits. Also
 
 import json
 import os
+import select
 import shutil
 import signal
 import subprocess
@@ -132,10 +133,23 @@ def pty(binary):
     """`kiri-hub pty` (#192): a command on a pseudo-terminal, framed both
     ways; the size changes, the typed bytes go in, the exit code comes out;
     and the command is hung up when the hub's end closes."""
-    def frames(p):
-        out = b""
-        while len(head := p.stdout.read(4)) == 4:
-            out += p.stdout.read(int.from_bytes(head, "big"))
+    def exact(p, n, until):
+        data = b""
+        while len(data) < n:
+            if until and not select.select([p.stdout], [], [], max(0, until - time.time()))[0]:
+                raise AssertionError(f"nothing more came in time: {data!r}")
+            if not (chunk := p.stdout.read(n - len(data))):
+                break
+            data += chunk
+        return data
+
+    def frames(p, want=None):
+        """The output to its end, or (with `want`) till `want` shows."""
+        out, until = b"", want and time.time() + 5
+        while len(head := exact(p, 4, until)) == 4:
+            out += exact(p, int.from_bytes(head, "big"), until)
+            if want and want in out:
+                break
         return out
 
     def send(p, data):
@@ -143,12 +157,14 @@ def pty(binary):
         p.stdin.flush()
 
     p = subprocess.Popen([binary, "pty", "--cols", "100", "--rows", "30", "--", "/bin/sh", "-c",
-                          "stty size; read x; stty size; echo got $x; exit 3"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    time.sleep(0.5)
+                          "stty size; read x; stty size; echo got $x; exit 3"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         bufsize=0)
+    # The first size shows before the change (a fixed wait lost it on a busy machine).
+    out = frames(p, b"30 100")
     send(p, b"\x01" + (120).to_bytes(2, "big") + (40).to_bytes(2, "big"))
     time.sleep(0.1)
     send(p, b"\x00hello\r")
-    out = frames(p)
+    out += frames(p)
     assert p.wait(timeout=5) == 3, out
     assert b"30 100" in out and b"40 120" in out and b"got hello" in out, out
     # The hub goes: the command is hung up (no `exit` of its own).
