@@ -140,7 +140,9 @@ expressions).
 ### `rpc-open` `rpc-save`
 
 Open a file (in the background with `"background": true`); write a buffer
-(`"as"` for another name).
+(`"as"` for another name). A file changed on disk since it was read is not
+written: 409 (`"force": true` writes over it). Nobody is asked at the
+screen (#231).
 
 ### `rpc-set_cursor` `rpc-registers`
 
@@ -292,13 +294,16 @@ version now.
 
 ### `kiri_search` `kiri_save`
 
-Find a regular expression in a file; write a file to disk.
+Find a regular expression in a file; write a file to disk. A file changed
+on disk since kiri read it is not written over, unless `force` (#231).
 
 ### `kiri_commit`
 
 Commit to git only the changes this agent made through its bridge. A change
 on top of someone else's uncommitted change is refused (`wait_seconds` waits
-for their commit). Not offered in the deep fog.
+for their commit). Not offered in the deep fog. A file git ignores and
+`HEAD` does not have is left out, and its changes forgotten, as the answer
+says (#230; a person adds one with `git add -f`).
 
 To delete whole files, list them in `remove`: they go from git and from
 the disk in the same commit (the only way the kiri tools delete a file).

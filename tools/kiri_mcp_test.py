@@ -143,6 +143,15 @@ check("bad arguments", c.tool("kiri_read")[1], True)
 check("not on disk before save", open("a.py").read().startswith("def add(a, b):"), True)
 check("save", c.tool("kiri_save", path="a.py")[1], False)
 check("on disk after save", open("a.py").read(), '"""math"""\n\ndef add(a: int, b: int) -> int:\n    return a + b\nprint(add(1, 2))\nprint(add(3, 4))\n')
+# Written outside since kiri read it (a formatter in the shell): not written
+# over, and said so (#231); `force` writes.
+open("a.py", "w").write("# formatted outside\n")
+text, err = c.tool("kiri_replace", path="a.py", old_text="math", new_text="maths", save=True)
+check("save over a file changed outside: refused, the edit in",
+      (err, "changed on disk since kiri read it" in text and "Do not write files with the shell" in text, open("a.py").read()),
+      (True, True, "# formatted outside\n"))
+check("kiri_save too", c.tool("kiri_save", path="a.py")[1], True)
+check("kiri_save with force", (c.tool("kiri_save", path="a.py", force=True)[1], open("a.py").read().startswith('"""maths"""')), (False, True))
 
 # Many changes with one call: several pieces of text, or every match of a
 # regular expression; all of them or none; saved in the same call.
@@ -472,6 +481,25 @@ a.tool("kiri_replace", path="cases.py", old_text="'b'", new_text="'B'")
 text, err = a.tool("kiri_commit", message="A: B")
 check("the draft is no hindrance", (err, "cases.py" in text, git("show", "--name-only", "--format=", "HEAD").split()), (False, True, ["cases.py"]))
 check("the draft is on disk", open(draft).read(), "draft, edited again\n")
+# Files git ignores and HEAD does not have (#230): never committed, and
+# forgotten; one that HEAD has is committed as git would.
+open(".gitignore", "w").write("secret/\n")
+os.makedirs("secret", exist_ok=True)
+open("secret/a.md", "w").write("one\n")
+open("secret/kept.md", "w").write("kept\n")
+git("add", ".gitignore"); git("add", "-f", "secret/kept.md"); git("commit", "-q", "-m", "ignore")
+a.tool("kiri_replace", path="secret/a.md", old_text="one", new_text="one, edited", save=True)
+text, err = a.tool("kiri_commit", message="x")
+check("an ignored file alone: nothing is committed", (err, "git ignores secret/a.md" in text, git("log", "-1", "--format=%s")), (True, True, "ignore\n"))
+check("its change is forgotten", "nothing to commit" in a.tool("kiri_commit", message="x")[0], True)
+a.tool("kiri_replace", path="secret/a.md", old_text="edited", new_text="edited again", save=True)
+a.tool("kiri_replace", path="secret/kept.md", old_text="kept", new_text="kept, edited", save=True)
+a.tool("kiri_replace", path="cases.py", old_text="'B'", new_text="'b'", save=True)
+text, err = a.tool("kiri_commit", message="A: b")
+check("the ignored file is left out, and said",
+      (err, "ignored by git and not in HEAD: secret/a.md" in text, sorted(git("show", "--name-only", "--format=", "HEAD").split())),
+      (False, True, ["cases.py", "secret/kept.md"]))
+check("and stays on disk", open("secret/a.md").read(), "one, edited again\n")
 # An agent changes its own change, and changes it back (#46, second run):
 # what is committed is the net change.
 open("g.py", "w").write("def g():\n    return 1\n\n\ndef h():\n    return 2\n")

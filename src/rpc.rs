@@ -502,8 +502,19 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
         }
         "save" => {
             // `path` is the buffer to save; `as` writes the current one
-            // under another name.
+            // under another name. A file changed on disk since it was read
+            // is not written over, unless `force` (#231): the caller is
+            // told (409), and nobody is asked at the screen.
             let i = target(ed, p)?;
+            let force = p.get("force").and_then(Value::as_bool).unwrap_or(false);
+            #[cfg(feature = "gaslight")]
+            if p.get("as").is_none() && !force && crate::builtin::gaslight::may_write(ed, i).is_err() {
+                let name = ed.bufs[i].path.as_ref().map_or(String::new(), |f| f.display().to_string());
+                return Err(RpcError::new(
+                    409,
+                    format!("{name} changed on disk since kiri read it: nothing written (`force` writes the editor's text over it)"),
+                ));
+            }
             if i != ed.cur {
                 let b = &ed.bufs[i];
                 let file = b.path.clone().ok_or("E32: No file name")?;
@@ -518,6 +529,7 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
             }
             let cmd = match p.get("as").and_then(Value::as_str) {
                 Some(file) => format!("w! {file}"),
+                None if force => "w!".to_string(),
                 None => "w".to_string(),
             };
             dispatch(ed, "ex", &json!({"cmd": cmd})).map(|st| if p.get("path").is_some() { done(ed, i, p) } else { st })
@@ -609,7 +621,10 @@ pub fn handle_request(ed: &mut Editor, req: &Value) -> Option<String> {
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let params = req.get("params").cloned().unwrap_or(json!({}));
 
+    // Nobody at the screen is asked about what a request does (#231).
+    let was = std::mem::replace(&mut ed.in_rpc, true);
     let res = dispatch(ed, method, &params);
+    ed.in_rpc = was;
     let id = id?;
     Some(
         match res {
@@ -859,6 +874,50 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("copy.txt")).unwrap(), "one\ntwo\nthree\n");
         let r = call(&mut ed, &q("get_text", json!({"path": path(&dir.join("no/such/dir/x"))})));
         assert!(r.get("result").is_some(), "a file that does not exist yet is an empty buffer: {r}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file written outside since kiri read it (a formatter in the
+    /// shell): the RPC's save is refused with 409, `:w` from the RPC fails,
+    /// and neither asks at the person's screen (#231); `force` writes.
+    #[cfg(feature = "gaslight")]
+    #[test]
+    fn save_over_a_file_changed_outside() {
+        use crate::editor::Mode;
+        let dir = std::env::temp_dir().join(format!("kiri-rpc-outside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        std::fs::write(&a, "one\n").unwrap();
+        std::fs::write(&b, "bee\n").unwrap();
+        let q = |m: &str, params: Value| json!({"id": 1, "method": m, "params": params}).to_string();
+        let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let mut ed = Editor::new();
+        ed.has_screen = true;
+        ed.open(&a).unwrap();
+        call(&mut ed, &q("open", json!({"path": path(&b), "background": true})));
+        call(&mut ed, &q("set_lines", json!({"start": 0, "end": 1, "lines": ["ONE"]})));
+        call(&mut ed, &q("set_lines", json!({"path": path(&b), "start": 0, "end": 1, "lines": ["BEE"]})));
+        std::fs::write(&a, "one, formatted\n").unwrap();
+        std::fs::write(&b, "bee, formatted\n").unwrap();
+        for f in [&a, &b] {
+            let r = call(&mut ed, &q("save", json!({"path": path(f)})));
+            assert_eq!(r["error"]["code"], 409, "{r}");
+        }
+        let r = call(&mut ed, &q("ex", json!({"cmd": "w"})));
+        assert_eq!(r["error"]["code"], 400, "{r}");
+        assert_eq!(ed.mode, Mode::Normal, "nobody is asked at the screen");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "one, formatted\n");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "bee, formatted\n");
+        for f in [&a, &b] {
+            let r = call(&mut ed, &q("save", json!({"path": path(f), "force": true})));
+            assert!(r.get("result").is_some(), "{r}");
+        }
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "ONE\n");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "BEE\n");
+        // The person's own `:w` still asks.
+        std::fs::write(&a, "one, again outside\n").unwrap();
+        ed.feed_str(":w<CR>");
+        assert_ne!(ed.mode, Mode::Normal);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -105,9 +105,11 @@ pub(crate) fn may_write(ed: &Editor, i: usize) -> Result<(), String> {
     }
 }
 
-/// `text` failed with `CHANGED`: ask, if there is a person to ask.
+/// `text` failed with `CHANGED`: ask, if there is a person to ask. Not
+/// for a command from the RPC (#231): its question would wait on the
+/// person's screen, unasked by them, while the caller heard of success.
 pub(crate) fn ask(ed: &mut Editor, text: &str) -> bool {
-    if !ed.has_screen {
+    if !ed.has_screen || ed.in_rpc {
         return false;
     }
     ed.gaslight.ask = Some(text.to_string());
