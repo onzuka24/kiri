@@ -58,6 +58,12 @@ tabzoom = ["ghostty"]  # #119 the Ghostty splits and the grid hidden away from t
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
+# The debug builds (and the tests) keep only the line numbers of the debug
+# info: a panic's backtrace still says where, a debugger no longer shows the
+# variables. 20% less in target/ (#229).
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 lto = true
 codegen-units = 1
