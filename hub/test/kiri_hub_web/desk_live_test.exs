@@ -179,6 +179,67 @@ defmodule KiriHubWeb.DeskLiveTest do
     end
   end
 
+  test "+ web: an app on this machine in a frame; its address, its answer, reloaded on a save (#225)", c do
+    if c.pty do
+      {view, _} = open()
+      sock = Watcher.current()
+      refute has_element?(view, "#web-address")
+      view |> element("#add-web") |> render_click()
+      assert has_element?(view, ~s(#web-address input[name=url][value="http://localhost:"]))
+
+      # Not another host's.
+      view |> form("#web-address", %{"url" => "http://example.com/"}) |> render_submit()
+      assert render(view) =~ "a web panel shows"
+      refute has_element?(view, "#panel-p8")
+
+      url = app([{"X-Frame-Options", "SAMEORIGIN"}])
+      view |> form("#web-address", %{"url" => url}) |> render_submit()
+      refute has_element?(view, "#web-address")
+      assert has_element?(view, "#panel-p8.panel-web .ptitle", "web " <> String.replace(url, "http://", ""))
+      assert has_element?(view, ~s(#panel-p8 iframe[src="#{url}"][sandbox]))
+      assert has_element?(view, ~s(#panel-p8 a[href="#{url}"][target=_blank]))
+      # Its app keeps out of frames: the panel says so.
+      wait_until(fn -> has_element?(view, "#panel-p8 .webnote", "X-Frame-Options: SAMEORIGIN") end, 5_000)
+
+      # Another address: asked again.
+      other = app([])
+      view |> form("#panel-p8 .webbar", %{"panel" => "p8", "url" => other}) |> render_submit()
+      assert has_element?(view, ~s(#panel-p8 iframe[src="#{other}"]))
+      wait_until(fn -> not has_element?(view, "#panel-p8 .webnote") end, 5_000)
+
+      # Reloaded on a save only when it says so.
+      Phoenix.PubSub.broadcast(KiriHub.PubSub, KiriHub.Kiri.Session.topic(sock), {:kiri, sock, {:saved, "a.txt"}})
+      refute_push_event(view, "reload:p8", %{}, 200)
+      view |> element("#panel-p8 button", "on save") |> render_click()
+      assert has_element?(view, "#panel-p8 button.on", "on save")
+      Phoenix.PubSub.broadcast(KiriHub.PubSub, KiriHub.Kiri.Session.topic(sock), {:kiri, sock, {:saved, "a.txt"}})
+      assert_push_event(view, "reload:p8", %{})
+
+      # No terminal to stop: closed without asking.
+      refute has_element?(view, "#panel-p8 [data-confirm]")
+      render_click(view, "close", %{"id" => "p8"})
+      refute has_element?(view, "#panel-p8")
+    end
+  end
+
+  # An app on this machine: every request answered with `headers`.
+  defp app(headers) do
+    {:ok, l} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(l)
+    spawn_link(fn -> serve(l, headers) end)
+    "http://127.0.0.1:#{port}/"
+  end
+
+  defp serve(l, headers) do
+    with {:ok, c} <- :gen_tcp.accept(l) do
+      _ = :gen_tcp.recv(c, 0, 2_000)
+      more = Enum.map_join(headers, fn {k, v} -> "#{k}: #{v}\r\n" end)
+      :gen_tcp.send(c, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n" <> more <> "\r\nhi")
+      :gen_tcp.close(c)
+      serve(l, headers)
+    end
+  end
+
   test "only the person at this machine has the desk", c do
     if c.pty do
       {:ok, key} = KiriHub.Invites.create("guest", true)

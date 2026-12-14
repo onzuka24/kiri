@@ -1,7 +1,8 @@
 // The desk (#192): panels on one page, moved by their bars and sized by
 // their corners (the Desk hook), some of them terminals (the Term hook,
 // xterm.js) of KiriHub.Term, through each panel's own LiveView
-// (KiriHubWeb.TermLive). Where a panel is goes to the hub as shares of the
+// (KiriHubWeb.TermLive), a web panel a frame of an app on this machine
+// (the Web hook, #225). Where a panel is goes to the hub as shares of the
 // desk's size once it is let go, so that the desk fits any window.
 //
 // window.js makes the LiveSocket and takes the hooks of window.kiriHooks.
@@ -126,4 +127,33 @@ const Desk = {
   },
 };
 
-window.kiriHooks = Object.assign(window.kiriHooks || {}, { Term, Desk });
+// A web panel (#225): its frame loaded again by ⟳ and on a save in kiri
+// (when the panel says so), and the panel brought to the front when its
+// frame is clicked (a frame's clicks do not reach the page: the page only
+// loses the focus to it).
+const Web = {
+  mounted() {
+    this.el.addEventListener("click", (ev) => { if (ev.target.closest("[data-reload]")) this.reload(); });
+    this.handleEvent("reload:" + this.el.dataset.id, () => this.reload());
+    this.blur = () => setTimeout(() => {
+      const frame = this.frame(), panel = this.el.closest(".panel");
+      if (!frame || !panel || document.activeElement !== frame) return;
+      const top = Math.max(0, ...[...document.querySelectorAll(".desk .panel")].map((p) => Number(p.dataset.z) || 0));
+      if (Number(panel.dataset.z) < top) this.pushEvent("front", { id: this.el.dataset.id });
+    });
+    window.addEventListener("blur", this.blur);
+  },
+
+  frame() { return this.el.querySelector("iframe"); },
+
+  // Its address again: a frame of another origin cannot be told to reload
+  // (so a page the app went to in the frame is left for the panel's).
+  reload() {
+    const frame = this.frame();
+    if (frame) frame.src = frame.getAttribute("src");
+  },
+
+  destroyed() { window.removeEventListener("blur", this.blur); },
+};
+
+window.kiriHooks = Object.assign(window.kiriHooks || {}, { Term, Desk, Web });

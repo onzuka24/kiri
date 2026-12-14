@@ -17,7 +17,8 @@ defmodule KiriHub.MixProject do
   def application do
     [
       mod: {KiriHub.Application, []},
-      extra_applications: [:logger, :runtime_tools]
+      # :inets for :httpc (a web panel's app asked whether it may be framed, #225).
+      extra_applications: [:logger, :runtime_tools, :inets]
     ]
   end
 

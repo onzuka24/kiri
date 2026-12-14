@@ -20,6 +20,13 @@ defmodule KiriHubWeb.DeskLive do
   editor, not Vim's keys, saved as it is typed. `+ AI` (#200) opens a strip
   to pick the AI service (`KiriHub.Desk.services/0`) and to write its
   arguments, then starts it; the page keeps the last pick for the next.
+  `+ web` (#225) opens a strip to write the address of a web app running
+  on this machine (`KiriHub.Desk.web_url/1`), shown in a frame of a
+  panel: its bar changes the address, loads it again, reloads it on each
+  save of kiri's (`reload`, off at first: an app with hot reloading does
+  it itself), and opens it in a tab. The hub asks the app once whether it
+  answers and may be framed (`KiriHub.Desk.framing/1`), and the panel
+  says so when not.
 
   Only the person at this machine (the hub's own key, `local`) has the
   desk: its terminals run anything.
@@ -52,7 +59,12 @@ defmodule KiriHubWeb.DeskLive do
         # The strip picking an agent's service (#200), and the last pick.
         picking: false,
         service: "claude",
-        args: ""
+        args: "",
+        # The strip of a web panel's address (#225), the last written, and
+        # what each web panel's app answered: id => {url, answer}.
+        webbing: false,
+        web: "http://localhost:",
+        notes: %{}
       )
 
     if connected?(socket) do
@@ -72,11 +84,32 @@ defmodule KiriHubWeb.DeskLive do
 
   defp open(socket, sock) do
     Phoenix.PubSub.subscribe(KiriHub.PubSub, Desk.topic(sock))
+    # (The saves, for the web panels that reload on them.)
+    Phoenix.PubSub.subscribe(KiriHub.PubSub, KiriHub.Kiri.Session.topic(sock))
 
     case Desk.join(sock) do
       nil -> assign(socket, state: :none)
-      panels -> assign(socket, panels: panels, state: :live)
+      panels -> socket |> assign(panels: panels, state: :live) |> probe()
     end
+  end
+
+  # Each web panel's app asked once for its address (`Desk.framing/1`).
+  defp probe(socket) do
+    Enum.reduce(socket.assigns.panels, socket, fn
+      %{kind: "web", id: id, url: url}, socket ->
+        case socket.assigns.notes[id] do
+          {^url, _} ->
+            socket
+
+          _ ->
+            socket
+            |> assign(notes: Map.put(socket.assigns.notes, id, {url, :asking}))
+            |> start_async({:probe, id, url}, fn -> Desk.framing(url) end)
+        end
+
+      _, socket ->
+        socket
+    end)
   end
 
   @impl true
@@ -113,6 +146,36 @@ defmodule KiriHubWeb.DeskLive do
         end
     end
   end
+
+  def handle_event("web", _, %{assigns: %{state: :live}} = socket),
+    do: {:noreply, assign(socket, webbing: not socket.assigns.webbing, said: nil)}
+
+  def handle_event("add_web", %{"url" => url}, %{assigns: %{state: :live, sock: sock}} = socket) do
+    case Desk.add(sock, "web", url: url) do
+      {:ok, _} -> {:noreply, assign(socket, webbing: false, web: url, said: nil)}
+      {:error, e} -> {:noreply, assign(socket, web: url, said: e)}
+    end
+  end
+
+  def handle_event("go", %{"panel" => id, "url" => url}, %{assigns: %{state: :live, sock: sock}} = socket) do
+    case Desk.go(sock, id, url) do
+      :ok -> {:noreply, assign(socket, said: nil)}
+      {:error, e} -> {:noreply, assign(socket, said: e)}
+    end
+  end
+
+  def handle_event("reload", %{"id" => id}, %{assigns: %{state: :live, sock: sock}} = socket) do
+    case Enum.find(socket.assigns.panels, &(&1.id == id)) do
+      %{kind: "web", reload: on} -> Desk.reload(sock, id, not on)
+      _ -> :ok
+    end
+
+    {:noreply, socket}
+  end
+
+  # Loaded again (the page's hook does it): the app asked again too.
+  def handle_event("probe", %{"id" => id}, %{assigns: %{state: :live}} = socket),
+    do: {:noreply, socket |> assign(notes: Map.delete(socket.assigns.notes, id)) |> probe()}
 
   def handle_event("memo", _, %{assigns: %{state: :live, sock: sock}} = socket) do
     case Desk.memo(sock) do
@@ -162,7 +225,23 @@ defmodule KiriHubWeb.DeskLive do
   def handle_event(_, _, socket), do: {:noreply, socket}
 
   @impl true
-  def handle_info({:desk, panels}, socket), do: {:noreply, assign(socket, panels: panels)}
+  def handle_info({:desk, panels}, socket) do
+    ids = MapSet.new(panels, & &1.id)
+    notes = Map.filter(socket.assigns.notes, fn {id, _} -> MapSet.member?(ids, id) end)
+    {:noreply, socket |> assign(panels: panels, notes: notes) |> probe()}
+  end
+
+  # A save in kiri: the web panels that reload on it load again.
+  def handle_info({:kiri, _, {:saved, _}}, socket) do
+    socket =
+      Enum.reduce(socket.assigns.panels, socket, fn
+        %{kind: "web", reload: true, id: id}, socket -> push_event(socket, "reload:" <> id, %{})
+        _, socket -> socket
+      end)
+
+    {:noreply, socket}
+  end
+
   def handle_info({:desk_focus, id}, socket), do: {:noreply, push_event(socket, "desk-focus", %{id: id})}
 
   def handle_info({:enter, id}, socket) do
@@ -171,6 +250,20 @@ defmodule KiriHubWeb.DeskLive do
   end
 
   def handle_info(_, socket), do: {:noreply, socket}
+
+  @impl true
+  def handle_async({:probe, id, url}, result, socket) do
+    answer =
+      case result do
+        {:ok, answer} -> answer
+        {:exit, _} -> {:down, "it could not be asked"}
+      end
+
+    case socket.assigns.notes[id] do
+      {^url, _} -> {:noreply, assign(socket, notes: Map.put(socket.assigns.notes, id, {url, answer}))}
+      _ -> {:noreply, socket}
+    end
+  end
 
   @impl true
   def render(assigns) do
@@ -191,6 +284,14 @@ defmodule KiriHubWeb.DeskLive do
           </button>
           <button id="add-memo" class="switch" phx-click="memo" title="a new empty file under .kiri/memo/, saved as it is typed">
             + memo
+          </button>
+          <button
+            id="add-web"
+            class={["switch", @webbing && "on"]}
+            phx-click="web"
+            title="a web app running on this machine (localhost), in a panel"
+          >
+            + web
           </button>
         </span>
         <span :if={@said} class="waiting">{@said}</span>
@@ -213,6 +314,22 @@ defmodule KiriHubWeb.DeskLive do
         <button type="submit" class="switch">start</button>
         <button type="button" class="switch" phx-click="pick">cancel</button>
       </form>
+      <form :if={@state == :live and @webbing} id="web-address" class="pickagent" phx-submit="add_web">
+        web app:
+        <input
+          type="text"
+          name="url"
+          value={@web}
+          placeholder="http://localhost:3000"
+          autocomplete="off"
+          spellcheck="false"
+          size="36"
+          phx-mounted={Phoenix.LiveView.JS.focus()}
+        />
+        <button type="submit" class="switch">open</button>
+        <button type="button" class="switch" phx-click="web">cancel</button>
+        <span class="idle">localhost or 127.0.0.1 only</span>
+      </form>
       <div id="desk" class="desk" phx-hook="Desk">
         <section
           :for={p <- @panels}
@@ -234,7 +351,7 @@ defmodule KiriHubWeb.DeskLive do
                 phx-click="close"
                 phx-value-id={p.id}
                 title="close"
-                data-confirm={if p.kind not in ["editor", "status"], do: "Close #{p.title}? Its terminal stops."}
+                data-confirm={if p.kind not in ["editor", "status", "web"], do: "Close #{p.title}? Its terminal stops."}
               >
                 ×
               </button>
@@ -305,7 +422,49 @@ defmodule KiriHubWeb.DeskLive do
     """
   end
 
+  defp body(assigns, %{kind: "web"} = p) do
+    assigns = assign(assigns, p: p, note: web_note(assigns.notes[p.id]))
+
+    ~H"""
+    <div class="webpanel" id={"web-" <> @p.id} phx-hook="Web" data-id={@p.id}>
+      <form class="webbar" phx-submit="go">
+        <input type="hidden" name="panel" value={@p.id} />
+        <input type="text" name="url" value={@p.url} autocomplete="off" spellcheck="false" />
+        <button type="button" class="switch" data-reload phx-click="probe" phx-value-id={@p.id} title="load it again">
+          ⟳
+        </button>
+        <button
+          type="button"
+          class={["switch", @p.reload && "on"]}
+          phx-click="reload"
+          phx-value-id={@p.id}
+          title="load it again on each save in kiri (off for an app that reloads itself)"
+        >
+          on save
+        </button>
+        <a class="switch" href={@p.url} target="_blank" rel="noopener noreferrer" title="open it in a tab of its own">↗</a>
+      </form>
+      <div :if={@note} class="webnote">{@note}</div>
+      <iframe
+        id={"frame-#{@p.id}-#{:erlang.phash2(@p.url)}"}
+        src={@p.url}
+        title={@p.title}
+        sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals allow-downloads"
+        referrerpolicy="no-referrer"
+      >
+      </iframe>
+    </div>
+    """
+  end
+
   defp body(assigns, p), do: term(assigns, p)
+
+  # What a web panel says of its app's answer (`Desk.framing/1`).
+  defp web_note({_, {:refused, why}}),
+    do: "This app keeps out of frames (#{why}): open it in a tab of its own (↗)."
+
+  defp web_note({_, {:down, why}}), do: "No app here: #{why}. ⟳ when it runs."
+  defp web_note(_), do: nil
 
   defp term(assigns, p) do
     session = %{"socket" => assigns.sock, "id" => p.id, "token" => assigns.token}

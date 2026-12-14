@@ -7,7 +7,10 @@ defmodule KiriHub.Desk do
   page (`KiriHubWeb.ViewLive` in the panel), whose agents and lookouts
   bring their panels to the front (`goto/2`, by the cell), and whose files
   open in an editor's panel (`edit/3`). A memo (#199, `memo/1`) is an
-  editor's panel too, of a new empty file under `.kiri/memo/`.
+  editor's panel too, of a new empty file under `.kiri/memo/`. A web
+  panel (#225) shows a web app running on this machine (`url`: http or
+  https on localhost or 127.0.0.1, `web_url/1`) in a frame of the page,
+  reloaded on each save when `reload` is on.
 
   At first the desk is the Ghostty grid's seven cells (#103, `cccc/kksl`):
   four agents above; below, an editor of kiri's file, the status and the
@@ -33,7 +36,7 @@ defmodule KiriHub.Desk do
   alias KiriHub.Kiri.Session
   alias KiriHub.Term
 
-  @kinds ~w(agent lookout status shell editor)
+  @kinds ~w(agent lookout status shell editor web)
 
   # The AI services an agent's panel is started with (#200): the agents
   # kiri knows (`kiri_mcp.AGENTS`), the command of each.
@@ -61,8 +64,8 @@ defmodule KiriHub.Desk do
 
   @doc """
   Adds a panel: `agent` (`cmd`, else the next of the agents' commands),
-  `shell`, `editor` (`path`, else the files to pick from), `lookout` or
-  `status`. Answers `{:ok, id}`.
+  `shell`, `editor` (`path`, else the files to pick from), `lookout`,
+  `status` or `web` (`url`, as `web_url/1` takes it). Answers `{:ok, id}`.
   """
   def add(socket, kind, opts \\ []) when kind in @kinds, do: call(socket, {:add, kind, opts})
 
@@ -88,6 +91,89 @@ defmodule KiriHub.Desk do
 
   @doc "The file of an editor's panel."
   def open(socket, id, path), do: call(socket, {:open, id, path})
+
+  @doc "The address of a web panel (as `web_url/1` takes it)."
+  def go(socket, id, url), do: call(socket, {:go, id, url})
+
+  @doc "Whether a web panel reloads on each save."
+  def reload(socket, id, on) when is_boolean(on), do: call(socket, {:reload, id, on})
+
+  @doc """
+  The address a web panel may show (#225): http or https on localhost or
+  127.0.0.1, at any port (the page's CSP frames these only: an app on
+  another host is #226's). A bare `localhost:3000` is taken as http.
+  `{:ok, url}` or `{:error, why}`.
+  """
+  def web_url(url) when is_binary(url) do
+    url = String.trim(url)
+    url = if url =~ ~r{^[a-z][a-z0-9+.-]*://}i, do: url, else: "http://" <> url
+
+    case if(url =~ ~r/[\x00-\x20\x7f]/, do: :spaces, else: URI.new(url)) do
+      :spaces ->
+        {:error, "an address has no spaces"}
+
+      # The hub's own pages are not framed (and would be its origin).
+      {:ok, %URI{scheme: scheme, host: host, port: port, userinfo: nil}}
+      when scheme in ["http", "https"] and host in ["localhost", "127.0.0.1"] ->
+        if port == KiriHub.port(), do: {:error, "that is the hub itself"}, else: {:ok, url}
+
+      _ ->
+        {:error, "a web panel shows http://localhost:… or http://127.0.0.1:… (an app elsewhere: #226)"}
+    end
+  end
+
+  def web_url(_), do: {:error, "no address"}
+
+  @doc """
+  Whether the app at `url` answers, and lets a page of another origin (the
+  hub's) show it in a frame (#225): `:ok`; `{:refused, why}` when its
+  `X-Frame-Options` or its CSP's `frame-ancestors` keep it out (the
+  browser then shows an error in the frame: the app opens in a tab of its
+  own, or through #226); `{:down, why}` when nothing answers there yet.
+  The hub asks once (a GET, redirects followed) when a web panel shows an
+  address; what the browser does decides in the end.
+  """
+  def framing(url) do
+    {:ok, _} = Application.ensure_all_started(:inets)
+    if String.starts_with?(url, "https:"), do: Application.ensure_all_started(:ssl)
+    # (Only on this machine: a development server's certificate is its own.)
+    opts = [timeout: 3_000, connect_timeout: 2_000, autoredirect: true, ssl: [verify: :verify_none]]
+
+    case :httpc.request(:get, {String.to_charlist(url), [{~c"accept", ~c"text/html"}]}, opts, body_format: :binary) do
+      {:ok, {_status, headers, _body}} -> frame_headers(headers)
+      {:error, {:failed_connect, _}} -> {:down, "nothing answers there (yet?)"}
+      {:error, :timeout} -> {:down, "it did not answer in 3 seconds"}
+      {:error, e} -> {:down, inspect(e)}
+    end
+  end
+
+  # `frame-ancestors` comes before `X-Frame-Options` (browsers do so). The
+  # sources are read loosely: any that names this machine may let it in.
+  defp frame_headers(headers) do
+    h = for {k, v} <- headers, do: {String.downcase(to_string(k)), String.trim(to_string(v))}
+
+    ancestors =
+      for {"content-security-policy", v} <- h,
+          d <- String.split(v, ";"),
+          [name | srcs] <- [String.split(d)],
+          String.downcase(name) == "frame-ancestors",
+          do: srcs
+
+    xfo = for {"x-frame-options", v} <- h, do: String.upcase(v)
+
+    cond do
+      ancestors != [] ->
+        srcs = List.flatten(ancestors)
+        here = Enum.any?(srcs, &(&1 == "*" or &1 =~ ~r/localhost|127\.0\.0\.1|^https?:\*?$/))
+        if here, do: :ok, else: {:refused, "its Content-Security-Policy says frame-ancestors #{Enum.join(srcs, " ")}"}
+
+      Enum.any?(xfo, &(&1 in ["DENY", "SAMEORIGIN"])) ->
+        {:refused, "it says X-Frame-Options: #{hd(xfo)}"}
+
+      true ->
+        :ok
+    end
+  end
 
   @doc "Brings the panel of `cell` (an agent's `1`, the lookout's `L`) to the front, out of the dock: `{:ok, id}`."
   def goto(socket, cell), do: call(socket, {:goto, cell})
@@ -163,7 +249,8 @@ defmodule KiriHub.Desk do
 
   # kiri's own screen (its terminal, `KiriHub.Projects`'), in the dock.
   defp own_kiri(s) do
-    k = %{id: "kiri", kind: "kiri", cell: "K", title: "K kiri", path: nil, line: nil, min: true, max: false}
+    k = %{id: "kiri", kind: "kiri", cell: "K", title: "K kiri", path: nil, line: nil, url: nil, reload: false}
+    k = Map.merge(k, %{min: true, max: false})
     k = Map.merge(k, %{x: 0.1, y: 0.08, w: 0.6, h: 0.7, z: s.z + 1})
     %{s | panels: s.panels ++ [k], z: s.z + 1}
   end
@@ -239,6 +326,23 @@ defmodule KiriHub.Desk do
     update(s, id, fn p -> if p.kind == "editor", do: %{p | path: path, line: nil, title: "edit " <> path}, else: p end)
   end
 
+  def handle_call({:go, id, url}, _, s) do
+    case {find(s, id), web_url(url)} do
+      {%{kind: "web"}, {:ok, url}} -> update(s, id, &%{&1 | url: url, title: web_title(url)})
+      {%{kind: "web"}, {:error, _} = e} -> {:reply, e, s}
+      {nil, _} -> {:reply, {:error, "no such panel"}, s}
+      _ -> {:reply, {:error, "not a web panel"}, s}
+    end
+  end
+
+  def handle_call({:reload, id, on}, _, s) do
+    case find(s, id) do
+      %{kind: "web"} -> update(s, id, &%{&1 | reload: on})
+      nil -> {:reply, {:error, "no such panel"}, s}
+      _ -> {:reply, {:error, "not a web panel"}, s}
+    end
+  end
+
   def handle_call({:goto, cell}, _, s) do
     case Enum.find(s.panels, &(&1.cell != nil and &1.cell == cell)) do
       nil -> {:reply, {:error, "no panel of cell #{cell}"}, s}
@@ -310,7 +414,7 @@ defmodule KiriHub.Desk do
   end
 
   # The panels whose terminals are the desk's (kiri's own is the project's).
-  defp term?(p), do: p.kind not in ["editor", "status", "kiri"]
+  defp term?(p), do: p.kind not in ["editor", "status", "kiri", "web"]
 
   defp update(s, id, fun, more \\ []) do
     case find(s, id) do
@@ -340,7 +444,7 @@ defmodule KiriHub.Desk do
     id = "p#{s.next}"
     n = length(Enum.filter(s.panels, &(&1.kind == kind)))
     at = opts[:at] || %{x: 0.12 + 0.03 * rem(s.next, 8), y: 0.08 + 0.03 * rem(s.next, 8), w: 0.42, h: 0.46}
-    blank = %{min: false, max: false, path: nil, line: nil, cell: nil, title: kind}
+    blank = %{min: false, max: false, path: nil, line: nil, url: nil, reload: false, cell: nil, title: kind}
     panel = Map.merge(at, Map.merge(blank, %{id: id, kind: kind, z: s.z + 1}))
 
     result =
@@ -351,6 +455,9 @@ defmodule KiriHub.Desk do
 
         "status" ->
           {:ok, %{panel | cell: "S", title: "S status"}}
+
+        "web" ->
+          with {:ok, url} <- web_url(opts[:url]), do: {:ok, %{panel | url: url, title: web_title(url)}}
 
         _ ->
           {cell, title, line} = line(s, kind, n, opts)
@@ -368,6 +475,9 @@ defmodule KiriHub.Desk do
       error -> error
     end
   end
+
+  # A web panel's title: the address without the scheme.
+  defp web_title(url), do: "web " <> String.replace(url, ~r{^https?://}, "")
 
   # What is typed into the cell's shell, as the grid's `starts` types it.
   defp line(s, "agent", _, opts) do
