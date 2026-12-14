@@ -10,7 +10,10 @@ defmodule KiriHub.Desk do
   editor's panel too, of a new empty file under `.kiri/memo/`. A web
   panel (#225) shows a web app running on this machine (`url`: http or
   https on localhost or 127.0.0.1, `web_url/1`) in a frame of the page,
-  reloaded on each save when `reload` is on.
+  reloaded on each save when `reload` is on; through the hub's relay
+  (#226, `KiriHub.Relay`) when `relay` is one (`%{pid, port, key}`): for
+  an app that keeps out of frames, or a browser on another machine. A
+  relay is not there at first (nil); `:off` when the person turned it off.
 
   At first the desk is the Ghostty grid's seven cells (#103, `cccc/kksl`):
   four agents above; below, an editor of kiri's file, the status and the
@@ -35,7 +38,7 @@ defmodule KiriHub.Desk do
   use GenServer, restart: :temporary
 
   alias KiriHub.Kiri.Session
-  alias KiriHub.Term
+  alias KiriHub.{Relay, Term}
 
   @kinds ~w(agent lookout status shell editor web)
 
@@ -99,10 +102,13 @@ defmodule KiriHub.Desk do
   @doc "Whether a web panel reloads on each save."
   def reload(socket, id, on) when is_boolean(on), do: call(socket, {:reload, id, on})
 
+  @doc "Whether a web panel shows its app through the hub's relay (#226)."
+  def relay(socket, id, on) when is_boolean(on), do: call(socket, {:relay, id, on})
+
   @doc """
   The address a web panel may show (#225): http or https on localhost or
-  127.0.0.1, at any port (the page's CSP frames these only: an app on
-  another host is #226's). A bare `localhost:3000` is taken as http.
+  127.0.0.1, at any port (the page's CSP frames these only, and the relay
+  of #226 passes to these only). A bare `localhost:3000` is taken as http.
   `{:ok, url}` or `{:error, why}`.
   """
   def web_url(url) when is_binary(url) do
@@ -119,7 +125,7 @@ defmodule KiriHub.Desk do
         if port == KiriHub.port(), do: {:error, "that is the hub itself"}, else: {:ok, url}
 
       _ ->
-        {:error, "a web panel shows http://localhost:… or http://127.0.0.1:… (an app elsewhere: #226)"}
+        {:error, "a web panel shows http://localhost:… or http://127.0.0.1:… (an app on this machine)"}
     end
   end
 
@@ -250,7 +256,8 @@ defmodule KiriHub.Desk do
 
   # kiri's own screen (its terminal, `KiriHub.Projects`'), in the dock.
   defp own_kiri(s) do
-    k = %{id: "kiri", kind: "kiri", cell: "K", title: "K kiri", path: nil, line: nil, url: nil, reload: false}
+    k = %{id: "kiri", kind: "kiri", cell: "K", title: "K kiri", path: nil, line: nil, url: nil}
+    k = Map.merge(k, %{reload: false, relay: nil})
     k = Map.merge(k, %{min: true, max: false})
     k = Map.merge(k, %{x: 0.1, y: 0.08, w: 0.6, h: 0.7, z: s.z + 1})
     %{s | panels: s.panels ++ [k], z: s.z + 1}
@@ -299,6 +306,7 @@ defmodule KiriHub.Desk do
 
       p ->
         if term?(p), do: Term.stop(s.socket, id)
+        unrelay(p)
         {:reply, :ok, tell(%{s | panels: Enum.reject(s.panels, &(&1.id == id))})}
     end
   end
@@ -329,10 +337,18 @@ defmodule KiriHub.Desk do
 
   def handle_call({:go, id, url}, _, s) do
     case {find(s, id), web_url(url)} do
-      {%{kind: "web"}, {:ok, url}} -> update(s, id, &%{&1 | url: url, title: web_title(url)})
-      {%{kind: "web"}, {:error, _} = e} -> {:reply, e, s}
-      {nil, _} -> {:reply, {:error, "no such panel"}, s}
-      _ -> {:reply, {:error, "not a web panel"}, s}
+      {%{kind: "web"} = p, {:ok, url}} ->
+        with %{pid: pid} <- p.relay, do: Relay.retarget(pid, url)
+        update(s, id, &%{&1 | url: url, title: web_title(url)})
+
+      {%{kind: "web"}, {:error, _} = e} ->
+        {:reply, e, s}
+
+      {nil, _} ->
+        {:reply, {:error, "no such panel"}, s}
+
+      _ ->
+        {:reply, {:error, "not a web panel"}, s}
     end
   end
 
@@ -341,6 +357,26 @@ defmodule KiriHub.Desk do
       %{kind: "web"} -> update(s, id, &%{&1 | reload: on})
       nil -> {:reply, {:error, "no such panel"}, s}
       _ -> {:reply, {:error, "not a web panel"}, s}
+    end
+  end
+
+  def handle_call({:relay, id, on}, _, s) do
+    case {find(s, id), on} do
+      {nil, _} ->
+        {:reply, {:error, "no such panel"}, s}
+
+      {%{kind: "web", relay: %{pid: pid}}, true} ->
+        if Process.alive?(pid), do: {:reply, :ok, s}, else: start_relay(s, id)
+
+      {%{kind: "web"}, true} ->
+        start_relay(s, id)
+
+      {%{kind: "web"} = p, false} ->
+        unrelay(p)
+        update(s, id, &%{&1 | relay: :off})
+
+      _ ->
+        {:reply, {:error, "not a web panel"}, s}
     end
   end
 
@@ -411,8 +447,23 @@ defmodule KiriHub.Desk do
   @impl true
   def terminate(_, s) do
     for p <- s.panels, term?(p), do: Term.stop(s.socket, p.id)
+    Enum.each(s.panels, &unrelay/1)
     :ok
   end
+
+  defp start_relay(s, id) do
+    case Relay.start(url: find(s, id).url, owner: self()) do
+      {:ok, pid} ->
+        %{port: port, key: key} = Relay.info(pid)
+        update(s, id, &%{&1 | relay: %{pid: pid, port: port, key: key}})
+
+      {:error, e} ->
+        {:reply, {:error, "the relay did not start: #{inspect(e)}"}, s}
+    end
+  end
+
+  defp unrelay(%{relay: %{pid: pid}}), do: Relay.stop(pid)
+  defp unrelay(_), do: :ok
 
   # The panels whose terminals are the desk's (kiri's own is the project's).
   defp term?(p), do: p.kind not in ["editor", "status", "kiri", "web"]
@@ -445,7 +496,7 @@ defmodule KiriHub.Desk do
     id = "p#{s.next}"
     n = length(Enum.filter(s.panels, &(&1.kind == kind)))
     at = opts[:at] || %{x: 0.12 + 0.03 * rem(s.next, 8), y: 0.08 + 0.03 * rem(s.next, 8), w: 0.42, h: 0.46}
-    blank = %{min: false, max: false, path: nil, line: nil, url: nil, reload: false, cell: nil, title: kind}
+    blank = %{min: false, max: false, path: nil, line: nil, url: nil, reload: false, relay: nil, cell: nil, title: kind}
     panel = Map.merge(at, Map.merge(blank, %{id: id, kind: kind, z: s.z + 1}))
 
     result =

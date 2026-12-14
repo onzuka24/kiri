@@ -26,7 +26,11 @@ defmodule KiriHubWeb.DeskLive do
   save of kiri's (`reload`, off at first: an app with hot reloading does
   it itself), and opens it in a tab. The hub asks the app once whether it
   answers and may be framed (`KiriHub.Desk.framing/1`), and the panel
-  says so when not.
+  says so when not. An app that keeps out of frames is shown through the
+  hub's relay (#226, `KiriHub.Relay`) at once, unless the person turned the
+  panel's `relay` off; it is turned on by hand for a browser on another
+  machine. The relay's address is on the page's host (127.0.0.1 or
+  localhost, as the person opened the hub: one site for its cookie).
 
   Only the person at this machine (the hub's own key, `local`) has the
   desk: its terminals run anything.
@@ -64,7 +68,8 @@ defmodule KiriHubWeb.DeskLive do
         # what each web panel's app answered: id => {url, answer}.
         webbing: false,
         web: "http://localhost:",
-        notes: %{}
+        notes: %{},
+        host: page_host(socket)
       )
 
     if connected?(socket) do
@@ -79,6 +84,14 @@ defmodule KiriHubWeb.DeskLive do
       end
     else
       {:ok, socket}
+    end
+  end
+
+  # The host the person opened the hub at (the relay's addresses are on it).
+  defp page_host(socket) do
+    case get_connect_info(socket, :uri) do
+      %URI{host: host} when host in ["127.0.0.1", "localhost"] -> host
+      _ -> "127.0.0.1"
     end
   end
 
@@ -173,6 +186,19 @@ defmodule KiriHubWeb.DeskLive do
     {:noreply, socket}
   end
 
+  def handle_event("relay", %{"id" => id}, %{assigns: %{state: :live, sock: sock}} = socket) do
+    case Enum.find(socket.assigns.panels, &(&1.id == id)) do
+      %{kind: "web", relay: relay} ->
+        case Desk.relay(sock, id, not is_map(relay)) do
+          :ok -> {:noreply, assign(socket, said: nil)}
+          {:error, e} -> {:noreply, assign(socket, said: e)}
+        end
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
   # Loaded again (the page's hook does it): the app asked again too.
   def handle_event("probe", %{"id" => id}, %{assigns: %{state: :live}} = socket),
     do: {:noreply, socket |> assign(notes: Map.delete(socket.assigns.notes, id)) |> probe()}
@@ -258,6 +284,12 @@ defmodule KiriHubWeb.DeskLive do
         {:ok, answer} -> answer
         {:exit, _} -> {:down, "it could not be asked"}
       end
+
+    # An app that keeps out of frames: through the relay (#226), unless
+    # the person turned it off.
+    with {:refused, _} <- answer, %{relay: nil} <- Enum.find(socket.assigns.panels, &(&1.id == id)) do
+      Desk.relay(socket.assigns.sock, id, true)
+    end
 
     case socket.assigns.notes[id] do
       {^url, _} -> {:noreply, assign(socket, notes: Map.put(socket.assigns.notes, id, {url, answer}))}
@@ -423,7 +455,13 @@ defmodule KiriHubWeb.DeskLive do
   end
 
   defp body(assigns, %{kind: "web"} = p) do
-    assigns = assign(assigns, p: p, note: web_note(assigns.notes[p.id]))
+    {src, relay} =
+      case p.relay do
+        %{port: port, key: key} -> {KiriHub.Relay.address(assigns.host, port, key, p.url), port}
+        _ -> {p.url, nil}
+      end
+
+    assigns = assign(assigns, p: p, src: src, relay: relay, note: web_note(assigns.notes[p.id], relay))
 
     ~H"""
     <div class="webpanel" id={"web-" <> @p.id} phx-hook="Web" data-id={@p.id}>
@@ -442,12 +480,25 @@ defmodule KiriHubWeb.DeskLive do
         >
           on save
         </button>
-        <a class="switch" href={@p.url} target="_blank" rel="noopener noreferrer" title="open it in a tab of its own">↗</a>
+        <button
+          type="button"
+          class={["switch", @relay && "on"]}
+          phx-click="relay"
+          phx-value-id={@p.id}
+          title={
+            if @relay,
+              do: "through the hub at port #{@relay} (from another machine, forward that port too: ssh -L #{@relay}:127.0.0.1:#{@relay})",
+              else: "through the hub: for an app that keeps out of frames, or a browser on another machine"
+          }
+        >
+          {if @relay, do: "relay :#{@relay}", else: "relay"}
+        </button>
+        <a class="switch" href={@src} target="_blank" rel="noopener noreferrer" title="open it in a tab of its own">↗</a>
       </form>
       <div :if={@note} class="webnote">{@note}</div>
       <iframe
-        id={"frame-#{@p.id}-#{:erlang.phash2(@p.url)}"}
-        src={@p.url}
+        id={"frame-#{@p.id}-#{:erlang.phash2({@p.url, @relay})}"}
+        src={@src}
         title={@p.title}
         sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals allow-downloads"
         referrerpolicy="no-referrer"
@@ -460,11 +511,12 @@ defmodule KiriHubWeb.DeskLive do
   defp body(assigns, p), do: term(assigns, p)
 
   # What a web panel says of its app's answer (`Desk.framing/1`).
-  defp web_note({_, {:refused, why}}),
-    do: "This app keeps out of frames (#{why}): open it in a tab of its own (↗)."
+  # (Through the relay, an app's keeping out of frames is taken away.)
+  defp web_note({_, {:refused, why}}, nil),
+    do: "This app keeps out of frames (#{why}): show it through the hub (relay), or in a tab of its own (↗)."
 
-  defp web_note({_, {:down, why}}), do: "No app here: #{why}. ⟳ when it runs."
-  defp web_note(_), do: nil
+  defp web_note({_, {:down, why}}, _), do: "No app here: #{why}. ⟳ when it runs."
+  defp web_note(_, _), do: nil
 
   defp term(assigns, p) do
     session = %{"socket" => assigns.sock, "id" => p.id, "token" => assigns.token}

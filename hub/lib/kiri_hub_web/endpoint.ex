@@ -11,7 +11,8 @@ defmodule KiriHubWeb.Endpoint do
   # through `ssh -L` comes from 127.0.0.1 too.
   socket "/live", Phoenix.LiveView.Socket,
     websocket: [
-      connect_info: [session: @session_options],
+      # (`uri`: the host the page was opened at, for the desk's relay, #226.)
+      connect_info: [:uri, session: @session_options],
       check_origin: ["//127.0.0.1", "//localhost"]
     ],
     longpoll: false

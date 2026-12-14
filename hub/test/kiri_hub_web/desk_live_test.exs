@@ -9,6 +9,7 @@ defmodule KiriHubWeb.DeskLiveTest do
   import Phoenix.ConnTest
   import Phoenix.LiveViewTest
 
+  alias KiriHub.Desk
   alias KiriHub.Kiri.Watcher
   alias KiriHub.Term
   alias KiriHub.Test.Raw
@@ -179,7 +180,8 @@ defmodule KiriHubWeb.DeskLiveTest do
     end
   end
 
-  test "+ web: an app on this machine in a frame; its address, its answer, reloaded on a save (#225)", c do
+  test "+ web: an app on this machine in a frame; its address, its answer, the relay, reloaded on a save (#225, #226)",
+       c do
     if c.pty do
       {view, _} = open()
       sock = Watcher.current()
@@ -196,16 +198,38 @@ defmodule KiriHubWeb.DeskLiveTest do
       view |> form("#web-address", %{"url" => url}) |> render_submit()
       refute has_element?(view, "#web-address")
       assert has_element?(view, "#panel-p8.panel-web .ptitle", "web " <> String.replace(url, "http://", ""))
-      assert has_element?(view, ~s(#panel-p8 iframe[src="#{url}"][sandbox]))
-      assert has_element?(view, ~s(#panel-p8 a[href="#{url}"][target=_blank]))
-      # Its app keeps out of frames: the panel says so.
-      wait_until(fn -> has_element?(view, "#panel-p8 .webnote", "X-Frame-Options: SAMEORIGIN") end, 5_000)
+      assert has_element?(view, "#panel-p8 iframe[sandbox]")
+      assert has_element?(view, "#panel-p8 a[target=_blank]")
+
+      # Its app keeps out of frames: through the relay at once (#226), on
+      # the page's host, with the relay's key (not the hub's).
+      relayed = fn -> Enum.find(Desk.join(sock), &(&1.id == "p8")).relay end
+      wait_until(fn -> is_map(relayed.()) end, 5_000)
+      %{port: rport, key: key} = relayed.()
+      through = "http://127.0.0.1:#{rport}/?kiri_relay=#{key}"
+      wait_until(fn -> has_element?(view, ~s(#panel-p8 iframe[src="#{through}"])) end, 5_000)
+      assert has_element?(view, ~s(#panel-p8 a[href="#{through}"]))
+      assert has_element?(view, "#panel-p8 button.on", "relay :#{rport}")
+      refute has_element?(view, "#panel-p8 .webnote")
+
+      # Turned off: the app's own address, and the panel says why it is not
+      # framed; it stays off for the person's next address.
+      view |> element("#panel-p8 button", "relay") |> render_click()
+      assert has_element?(view, ~s(#panel-p8 iframe[src="#{url}"]))
+      assert has_element?(view, "#panel-p8 .webnote", "X-Frame-Options: SAMEORIGIN")
+      assert relayed.() == :off
 
       # Another address: asked again.
       other = app([])
       view |> form("#panel-p8 .webbar", %{"panel" => "p8", "url" => other}) |> render_submit()
       assert has_element?(view, ~s(#panel-p8 iframe[src="#{other}"]))
       wait_until(fn -> not has_element?(view, "#panel-p8 .webnote") end, 5_000)
+
+      # On by hand (a browser on another machine): the relay to that address.
+      view |> element("#panel-p8 button", "relay") |> render_click()
+      %{port: rport, key: key, pid: relay} = relayed.()
+      assert has_element?(view, ~s(#panel-p8 iframe[src="http://127.0.0.1:#{rport}/?kiri_relay=#{key}"]))
+      ref = Process.monitor(relay)
 
       # Reloaded on a save only when it says so.
       Phoenix.PubSub.broadcast(KiriHub.PubSub, KiriHub.Kiri.Session.topic(sock), {:kiri, sock, {:saved, "a.txt"}})
@@ -219,6 +243,8 @@ defmodule KiriHubWeb.DeskLiveTest do
       refute has_element?(view, "#panel-p8 [data-confirm]")
       render_click(view, "close", %{"id" => "p8"})
       refute has_element?(view, "#panel-p8")
+      # Its relay with it.
+      assert_receive {:DOWN, ^ref, :process, _, _}, 2_000
     end
   end
 
