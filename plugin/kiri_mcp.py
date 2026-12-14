@@ -2033,7 +2033,8 @@ class Bridge:
                     "can, and pass `save: true` with the last one when the file on disk should change. An edit is refused when the "
                     "text it replaces has changed. Do not change these files with the shell (a formatter, a generator): put a "
                     "program's result in with kiri_write. Commit with kiri_commit only; when it refuses, tell the person rather than "
-                    "commit with git."
+                    "commit with git. Do not make or switch branches yourself (git switch, git checkout, git stash): others' work is "
+                    "in the same working tree. When the repository wants a branch of its own for your task, ask the person."
                 ),
             })
         if method == "ping":
