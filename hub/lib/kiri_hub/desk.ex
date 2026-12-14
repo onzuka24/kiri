@@ -16,7 +16,8 @@ defmodule KiriHub.Desk do
   four agents above; below, an editor of kiri's file, the status and the
   lookout. A terminal is a login shell
   (`$SHELL -l`, for the person's PATH) with the cell's line typed into it,
-  as the grid types it: `KIRI_CELL=1 KIRI_AGENT=claude claude`, and
+  as the grid types it (`KIRI_CELL=1 KIRI_AGENT=claude claude`, but not
+  the grid's `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` of #224), and
   KIRI_SOCKET this kiri's. The agents' commands are those of
   `KIRI_HUB_AGENTS` (split by `,`, in turn, the last again), else `claude`;
   one added on the page is the service picked there (`services/0`, #200)
