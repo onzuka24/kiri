@@ -14,7 +14,9 @@ time order).
 
 `kiri --embed` reads requests on its standard input and answers on its
 standard output; there is no screen. One program owns it. Automatic features
-meant for a person (lint on save, checking files changed outside) do not run.
+meant for a person (lint on save, checking files changed outside when you
+switch buffers or come back to the terminal) do not run. Each request still
+checks the file it works on against the disk (see `path` below).
 
 ### `--listen`
 
