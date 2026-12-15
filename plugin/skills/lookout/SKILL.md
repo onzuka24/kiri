@@ -1,23 +1,31 @@
 ---
 name: lookout
-description: Add to or change a project's `.kiri/lookout.md`, the notes that tell kiri's lookouts what else to look for and what to leave alone. Use when the person asks you to have the lookout watch something, or to stop it reporting something, or to write a rule for the lookout.
+description: Have one look as kiri's lookout at the changes now (unsaved ones too) and tell what does not fit together: callers, tests, the README, docs or help still saying the old thing, a pair changed on one side only. Typed to a lookout (`KIRI_ROLE=lookout claude --agent kiri:kiri-lookout`), it looks and tells with kiri_report; typed to another session, a lookout subagent looks and the findings come back to that session. Use when the person types /kiri:lookout, or asks for a lookout's look ("見張りをしましょう").
+argument-hint: "[keep | file or what to look at]"
 ---
 
-# The lookout's notes (`.kiri/lookout.md`)
+# One look as the lookout
 
-A kiri session's lookouts (`kiri:kiri-lookout`, `kiri_lookout.py review`) read `.kiri/lookout.md` (from the session's directory) before every look. It adds to what they always look at (callers, tests, the README and docs still saying the old thing, a pair changed on one side only), or takes away from it. Samples: [example.ja.md](example.ja.md), [example.en.md](example.en.md).
+The arguments (`$ARGUMENTS`) say what to look at: nothing for the changes now; `keep` to keep watching; a path or a few words to look at that only.
 
-## When to write
+First see who you are: **if kiri_report is one of your tools, you are the lookout** (1). If not, you are another session (2).
 
-- When the person asks: "have the lookout check X too", "the lookout need not report Y", "add that to the lookout's notes".
-- When you notice something yourself (a twin you had to fix by hand that no build would have caught, a report of the lookout that was not a problem), tell the person and suggest the line. Write it only once they agree: the file is the project's, shared through git.
+## 1. You are the lookout
 
-## How
+1. Read the project's `.kiri/lookout.md` with `kiri_read` (empty: it says nothing). Where it differs from the lines below, it comes first.
+2. Find what changed: the modified buffers (`kiri_list_buffers`), the files the agents are on (`kiri_agents`), and what the arguments name. Read each change and its surroundings with `kiri_read`.
+3. Look for what a build cannot see: callers, tests, the README, docs, CLAUDE.md, help or comments still saying the old thing; a name renamed in one place and still used in another; a change made in one place and not in its twin. Not style, not taste, not ideas for more work, and nothing you have not read in a file. Leave out what another lookout already tells (`kiri_lookouts`), and half-done work on a file an agent is still busy with (`kiri_agents`).
+4. Tell with `kiri_report`: the whole list now, each item one sentence (what is wrong, and with what) at its file and line. An empty list when all is well: it clears the old one.
+5. Answer the person in their language: how many, and the items in one line each, or that all is well.
 
-- Read it first with `kiri_read` (empty: there is none yet). For a new file, the directory must exist (kiri does not make directories: `mkdir -p .kiri`, or ask the person when you cannot run commands), then write it with `kiri_write`, from the sample's headings and comment, without its example lines. Write in the language the file is in, or the person's.
-- One item, one line, under the heading it fits (pairs to change together, the project's rules, what to leave alone): what to compare with what, by path (globs are fine), and when it matters. Add why in a few words when it is not plain.
-- Only what stays true for the project, not what only today's task needs. Nothing a build, a test, a linter or a formatter already checks, and nothing the lookout always looks at.
-- Fold it into a line that says nearly the same rather than adding another. Take away lines that no longer hold (a file gone, a rule dropped).
-- Keep it short: every look reads all of it. A few dozen lines at most.
-- Save it (`save: true`): `review` reads the disk; `kiri:kiri-lookout` reads it again when it changes.
-- To share it, git must not ignore it: if `.gitignore` ignores `.kiri/`, it needs `/.kiri/*`, `!/.kiri/lookout.md` and `!/.kiri/git.json` instead (the `setup` skill sets all of a repository's kiri settings up at once). Tell the person rather than change `.gitignore` unasked. It is committed like your other changes (`kiri_commit`, or the fog's one commit in a deep fog).
+With `keep`, after that, wait for a change with `kiri_wait_changes`, look again at what changed, and keep the list up to date, until the person tells you to stop. It costs on every look: say so once when you start.
+
+## 2. You are another session
+
+The lookout's look needs a mind not anchored on yours, so do not look yourself.
+
+1. Run a `kiri:kiri-lookout` subagent (Agent tool, `subagent_type: "kiri:kiri-lookout"`) with this brief: it is a lookout having one look at the changes now (pass on what the arguments name, and that `keep` is not for it); it has no kiri_report here, so it answers with the list instead, one line each, `path:line: what does not fit with what`, or "nothing" when all fits; it looks once and does not wait for changes. Give it no ideas of yours about what is wrong.
+2. Show its list to the person as it came, in their language. These findings are not in `kiri_lookouts` (a subagent shares this session's connection, which is not a lookout's): `/kiri:lookout-check` in this conversation goes through them.
+3. If `kiri_agents` shows a lookout in the session (role `lookout`), say that `/kiri:lookout` typed in that lookout's session would put its findings where every session and the hub can see them.
+
+Do not fix anything here: that is `/kiri:lookout-check`.

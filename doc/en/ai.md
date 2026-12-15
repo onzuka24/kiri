@@ -440,20 +440,24 @@ lookout's list at its top. Lookouts were called ghosts before #188; `role`
   `kiri_report`. The lookout's cell of a Ghostty grid (`'ghosttygrid'`)
   starts this one
 
-The agents read what the lookouts find with `kiri_lookouts`. In Claude
-Code, `/kiri:lookouts` (the plugin's `lookouts` skill; give it a file for
-that file only) has the agent check each finding against the text as it is
-now, fix the ones about its own work, and answer with what it fixed, what
-was not a problem and what it left for others.
+The agents read what the lookouts find with `kiri_lookouts`. Claude Code
+has two commands for it (the plugin's skills). `/kiri:lookout` has a
+lookout look: typed in a lookout's session (`kiri:kiri-lookout`), it looks
+at the changes now once and tells with `kiri_report` (`/kiri:lookout keep`
+keeps watching); typed in another session, a lookout subagent looks and
+answers that session (not in `kiri_lookouts`). `/kiri:lookout-check` has the
+agent check each finding against the text as it is now, fix the ones about
+its own work, and answer with what it fixed, what was not a problem and what
+it left for others (give it a file for that file only).
 
 What a lookout looks for can be set for each project in `.kiri/lookout.md`
 (from the session's directory): what to look for besides, such as two files
 that must say the same, or what not to. `review` puts it in what it asks
 Claude Code (read from the disk at each look), and `kiri:kiri-lookout` reads
 it before it looks; where it differs from the lookout's own rules, it comes
-first. An example is in the plugin's `skills/lookout/example.en.md`. To add
-what comes to mind while you work, ask an agent: the plugin's `lookout`
-skill adds it (a lookout cannot write, so it answers with the line to add).
+first. An example is in the plugin's `skills/lookout-notes/example.en.md`. To
+add what comes to mind while you work, ask an agent: the plugin's
+`lookout-notes` skill adds it (a lookout cannot write, so it answers with the line to add).
 Most projects ignore `.kiri/` in git: to share the file, ignore
 `/.kiri/*` and add `!/.kiri/lookout.md` (and `!/.kiri/git.json`, for the
 rules of `kiri_commit`). The plugin's `setup` skill writes them all.

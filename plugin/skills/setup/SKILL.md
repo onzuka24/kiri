@@ -8,7 +8,7 @@ description: Set kiri up for a repository in one go (#202): `.kiri/git.json` (th
 A repository keeps its kiri settings in `.kiri/`, committed for everyone who works on it:
 
 - `.kiri/git.json`: its rules for branches and pull requests (#201). kiri_commit and `kiri_fog_pr.py start` read it from the disk each time; what it does not give is kiri's own (`kiri/<date>` branches, pushed, with a draft pull request).
-- `.kiri/lookout.md`: what its lookouts look at besides what they always do, and what they leave alone (#188; the `lookout` skill says how to write it).
+- `.kiri/lookout.md`: what its lookouts look at besides what they always do, and what they leave alone (#188; the `lookout-notes` skill says how to write it).
 - `.gitignore`: the two above are shared; the rest of `.kiri/` is the machine's own (`.kiri/claude/`, the conversations written out; `.kiri/chat/`; `.kiri/memo/`, the hub's memos).
 
 Make all of it from what the repository does already, show it to the person at once, and write it only when they say yes.
@@ -31,7 +31,7 @@ Make all of it from what the repository does already, show it to the person at o
 - `pr.draft: false` only when the repository says pull requests open ready; `pr.title` only when it has a form for them that holds for any change.
 - Commit message rules have no key: the agents follow the repository's words. Note them for the person if they are not written down where agents read (CLAUDE.md).
 
-**`.kiri/lookout.md`**: as the `lookout` skill says, from its sample's headings (`<plugin>/skills/lookout/example.en.md`, or `example.ja.md`, in the language the repository writes in): pairs to change together, the project's rules no tool checks, what to leave alone. Only what you can point to in the repository (paths, a rule written in its docs), a few lines each; none rather than guesses.
+**`.kiri/lookout.md`**: as the `lookout-notes` skill says, from its sample's headings (`<plugin>/skills/lookout-notes/example.en.md`, or `example.ja.md`, in the language the repository writes in): pairs to change together, the project's rules no tool checks, what to leave alone. Only what you can point to in the repository (paths, a rule written in its docs), a few lines each; none rather than guesses.
 
 **`.gitignore`**: these lines, so that only the two are shared:
 
