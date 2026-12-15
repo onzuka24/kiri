@@ -50,7 +50,7 @@ claude --plugin-dir ~/src/kiri/plugin
   { "permissions": { "deny": ["Edit", "Write", "NotebookEdit"] } }
   ```
 
-- **スキル**: `kiri`（往復を減らす使い方、断られたときの直し方）、`deep-fog`（霧を立てる → 子のエージェントに分ける → テスト → 晴らして差分を見る → まとめてコミット）、`lookout`（見張りの観点 `.kiri/lookout.md` に足す）、`setup`（`/kiri:setup`。リポジトリごとの `.kiri/git.json`、`.kiri/lookout.md`、`.gitignore` の行を、リポジトリの今のやり方から案にして、人が「よい」と言ってから書く）
+- **スキル**: `kiri`（往復を減らす使い方、断られたときの直し方）、`deep-fog`（霧を立てる → 子のエージェントに分ける → テスト → 晴らして差分を見る → まとめてコミット）、`lookout`（見張りの観点 `.kiri/lookout.md` に足す）、`lookouts`（`/kiri:lookouts`。見張りが見つけたものを今の中身と見比べ、自分の作業のものを直して、直したもの・問題でなかったもの・残したものを答える）、`setup`（`/kiri:setup`。リポジトリごとの `.kiri/git.json`、`.kiri/lookout.md`、`.gitignore` の行を、リポジトリの今のやり方から案にして、人が「よい」と言ってから書く）
 - **エージェント**: `kiri:kiri-worker` は kiri の編集の道具（と Grep、Glob）だけを持ち、`kiri_fog`、`kiri_commit`、`kiri_agents` は持ちません。`kiri:kiri-lookout` は読むだけの見張り（下の「[見張り](#見張り)」）です
 - 同じ Claude Code の中のサブエージェントは、ブリッジを 1 つ共有します。そのため、エージェントごとのコミットが分かれるのは、エージェントを別の `claude -p` として起動したときだけです。サブエージェントで分けるときは deep fog を使います
 - 会話を `.kiri/claude/` に Markdown で書き出せます（kirirc に `silent! set claudelog`。`:help 'claudelog'`）

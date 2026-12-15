@@ -440,7 +440,11 @@ lookout's list at its top. Lookouts were called ghosts before #188; `role`
   `kiri_report`. The lookout's cell of a Ghostty grid (`'ghosttygrid'`)
   starts this one
 
-The agents read what the lookouts find with `kiri_lookouts`.
+The agents read what the lookouts find with `kiri_lookouts`. In Claude
+Code, `/kiri:lookouts` (the plugin's `lookouts` skill; give it a file for
+that file only) has the agent check each finding against the text as it is
+now, fix the ones about its own work, and answer with what it fixed, what
+was not a problem and what it left for others.
 
 What a lookout looks for can be set for each project in `.kiri/lookout.md`
 (from the session's directory): what to look for besides, such as two files
