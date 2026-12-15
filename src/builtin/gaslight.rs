@@ -32,6 +32,9 @@ pub struct Disk {
     /// As last looked at (Vim's `b_mtime`): a check that finds the same
     /// says nothing again.
     seen: Option<Stamp>,
+    /// As last looked at for a request of the RPC (#234): the agents are
+    /// told of a change once, and the person too, each on their own.
+    told: Option<Stamp>,
     /// The text as read or written (a Rope copy shares what has not
     /// changed since): what `:Gaslight` compares the file with.
     text: Rope,
@@ -39,7 +42,7 @@ pub struct Disk {
 
 impl Disk {
     pub fn new(stamp: Option<Stamp>, text: Rope) -> Disk {
-        Disk { read: stamp, seen: stamp, text }
+        Disk { read: stamp, seen: stamp, told: stamp, text }
     }
 }
 
@@ -153,37 +156,66 @@ pub fn focus(ed: &mut Editor) {
     }
 }
 
+/// What a look at a buffer's file found.
+enum Found {
+    /// Nothing new: the same stamp as the last look, the file gone
+    /// (Neovim says nothing), or touched but not changed.
+    Nothing,
+    /// The file is there now and was not when the buffer was opened.
+    Made,
+    /// Another text: the file as read now, and how many lines changed.
+    Changed(Box<Buffer>, usize),
+}
+
+/// Look at the file of buffer `b` again (one stat when nothing changed):
+/// for the person (`seen`), or for a request of the RPC (`told`, #234).
+fn look(b: &mut Buffer, rpc: bool) -> Found {
+    let (Some(path), Some(d)) = (b.path.clone(), b.disk.as_mut()) else { return Found::Nothing };
+    let now = stamp(&path);
+    let last = if rpc { &mut d.told } else { &mut d.seen };
+    if now == *last {
+        return Found::Nothing;
+    }
+    let was = std::mem::replace(last, now);
+    if now.is_none() {
+        return Found::Nothing;
+    }
+    if was.is_none() {
+        return Found::Made;
+    }
+    let Ok((new, _)) = Buffer::open(&path) else { return Found::Nothing };
+    if new.text == d.text {
+        d.read = now;
+        return Found::Nothing;
+    }
+    let n = changed(&d.text, &new.text);
+    Found::Changed(Box::new(new), n)
+}
+
+/// Read buffer `i` again from `new`, its file (one undo step), and say so.
+fn read_again(ed: &mut Editor, i: usize, new: Box<Buffer>, name: &str, n: &str) {
+    ed.external_edit_in(i, move |b| b.read_again(*new));
+    let s = ed.set.humor(format!("\"{name}\" shifted in the fog: read again ({n})"), format!("\"{name}\" changed on disk and was read again ({n})"));
+    ed.info(s);
+}
+
 /// Look at the file of buffer `i` again. Changed, and the buffer has no
 /// changes: read it again with 'autoread' (one undo step). Otherwise warn,
 /// once, in Vim's words. A file that was only touched (the same text) is
 /// not a change.
 pub(crate) fn check(ed: &mut Editor, i: usize) {
-    let b = &mut ed.bufs[i];
-    let name = b.display_name();
-    let modified = b.modified();
-    let (Some(path), Some(d)) = (b.path.clone(), b.disk.as_mut()) else { return };
-    let now = stamp(&path);
-    if now == d.seen {
-        return;
-    }
-    let was = std::mem::replace(&mut d.seen, now);
-    if now.is_none() {
-        return; // gone: Neovim says nothing
-    }
-    if was.is_none() {
-        ed.msg = Some((format!("W13: Warning: File \"{name}\" has been created after editing started"), true));
-        return;
-    }
-    let Ok((new, _)) = Buffer::open(&path) else { return };
-    if new.text == d.text {
-        d.read = now;
-        return;
-    }
-    let n = lines(changed(&d.text, &new.text));
+    let name = ed.bufs[i].display_name();
+    let modified = ed.bufs[i].modified();
+    let (new, n) = match look(&mut ed.bufs[i], false) {
+        Found::Nothing => return,
+        Found::Made => {
+            ed.msg = Some((format!("W13: Warning: File \"{name}\" has been created after editing started"), true));
+            return;
+        }
+        Found::Changed(new, n) => (new, lines(n)),
+    };
     if !modified && ed.set.autoread {
-        ed.external_edit_in(i, move |b| b.read_again(new));
-        let s = ed.set.humor(format!("\"{name}\" shifted in the fog: read again ({n})"), format!("\"{name}\" changed on disk and was read again ({n})"));
-        ed.info(s);
+        read_again(ed, i, new, &name, &n);
         return;
     }
     let vim = if modified {
@@ -193,6 +225,31 @@ pub(crate) fn check(ed: &mut Editor, i: usize) {
     };
     let kiri = ed.set.humor(format!("your memory and the file disagree ({n}): :Gaslight shows how"), format!("the file changed on disk ({n}): :Gaslight shows the changes"));
     ed.msg = Some((format!("{vim}\n{kiri}\nPress ENTER to continue"), true));
+}
+
+/// Before a request of the RPC uses buffer `i` (#234): an agent works on
+/// what kiri holds, and nobody may be at the screen to let kiri look at the
+/// disk (`git switch`, a pull, a formatter change files while the person is
+/// away). As `check`, whatever 'gaslight' says (as `:checktime`), but
+/// nothing is asked or warned at the screen: what the caller should know
+/// comes back, once for each change of the file.
+pub(crate) fn refresh(ed: &mut Editor, i: usize) -> Option<String> {
+    let name = ed.bufs[i].display_name();
+    let modified = ed.bufs[i].modified();
+    let (new, n) = match look(&mut ed.bufs[i], true) {
+        Found::Nothing => return None,
+        Found::Made => return Some(format!("{name} was made on disk after kiri opened it: kiri keeps what it holds and did not read the file")),
+        Found::Changed(new, n) => (new, lines(n)),
+    };
+    if !modified && ed.set.autoread {
+        read_again(ed, i, new, &name, &n);
+        return Some(format!("{name} changed on disk outside kiri ({n}) and was read again: what you read of it before is out of date"));
+    }
+    Some(if modified {
+        format!("{name} changed on disk outside kiri ({n}), and kiri holds changes to it that are not saved: it was not read again, and saving it is refused until the person decides which to keep (:Gaslight shows both)")
+    } else {
+        format!("{name} changed on disk outside kiri ({n}) and was not read again ('noautoread')")
+    })
 }
 
 fn lines(n: usize) -> String {

@@ -632,6 +632,10 @@ class Kiri:
         # Set when no shared session was found and a private kiri was
         # started instead (#112): the bridge tells the agent once.
         self.private = None
+        # What kiri found of files changed on disk outside it while it
+        # answered (#234: `git switch`, a pull, a formatter), for the
+        # answer of the tool that called.
+        self.outside = []
 
     def decide(self):
         """With no --socket or --embed: which editor to use, decided once."""
@@ -748,6 +752,7 @@ class Kiri:
             msg = self.read_message()
             if msg.get("id") == self.n:  # anything else is a notification
                 break
+        self.outside += [s for s in msg.get("outside") or [] if s not in self.outside]
         if "error" in msg:
             e = ToolError(msg["error"].get("message", "error"))
             e.code, e.data = msg["error"].get("code"), msg["error"].get("data")
@@ -1520,9 +1525,14 @@ class Bridge:
             text = fp.template(fp.Repo(root))   # the repository's pull request template, if it has one (#201)
         first, _, rest = message.partition("\n")
         part = f"### {self.agent_name()}: {first}\n\n{(body or rest).strip() or '(no more said)'}\n\n"
-        text = text.replace(end, part + end) if end in text else text.rstrip("\n") + "\n\n" + part
-        with open(t["draft"], "w") as f:
-            f.write(text)
+        if self._draft_in_kiri(t["draft"]):
+            unsaved = self._add_part_in_kiri(t["draft"], part, end, text)
+            if unsaved:
+                return unsaved
+        else:
+            text = text.replace(end, part + end) if end in text else text.rstrip("\n") + "\n\n" + part
+            with open(t["draft"], "w") as f:
+                f.write(text)
         view = self._gh(root, "pr", "view", t["branch"], "--json", "url,state")
         try:
             url = json.loads(view.stdout).get("url") if view.returncode == 0 else None
@@ -1540,6 +1550,52 @@ class Bridge:
         kind, then = ("draft ", ", and it stays a draft for the person") if pr["draft"] else ("", "")
         return (f"Opened the shared {kind}pull request {made.stdout.strip().splitlines()[-1]} (description: {t['draft']}); the "
                 f"other agents' commits go on the same branch{then}.")
+
+    def _draft_in_kiri(self, draft):
+        """Whether the description `draft` is open in kiri (#235): then the
+        agents' edits to it are there, and a part goes in through kiri, not
+        past it on the disk (where the buffer would not have it)."""
+        st = self.kiri.call("state")
+        want = os.path.realpath(draft)
+        return any(b["path"] and os.path.realpath(self.full(st, b["path"])) == want for b in st["buffers"])
+
+    def _add_part_in_kiri(self, draft, part, end, fallback):
+        """Put `part` in the description `draft` through kiri, above its
+        `end` line (or at its end), and save it: None, or why the pull
+        request's description cannot be put up. Changes to the draft not
+        saved yet go with it: the description is everyone's. `fallback`: the
+        text for an empty buffer (the file as read, or the template)."""
+        for _ in range(10):
+            r = self.kiri.call("get_text", path=draft)
+            text, v = r["text"], r["version"]
+
+            def at(off):
+                line = text.count("\n", 0, off)
+                return {"line": line, "col": off - (text.rfind("\n", 0, off) + 1)}
+
+            if not text.strip():
+                new = fallback.replace(end, part + end) if end in fallback else fallback.rstrip("\n") + "\n\n" + part
+                s, e, put = 0, len(text), new.rstrip("\n")
+            elif end in text:
+                s = e = text.index(end)
+                put = part
+            else:
+                s, e = len(text.rstrip("\n")), len(text)
+                put = "\n\n" + part.rstrip("\n")
+            try:
+                self.kiri.call("edit", path=draft, start=at(s), end=at(e), text=put, if_version=v)
+                break
+            except ToolError as err:
+                if getattr(err, "code", None) != 409:
+                    raise
+        else:
+            return f"Your part did not go into the description {draft}: it kept changing under kiri_commit; add it there yourself."
+        try:
+            self.kiri.call("save", path=draft)
+        except ToolError as err:
+            return (f"Your part is in the description in kiri ({draft}), but it was not written to disk ({err}), so the pull "
+                    "request's description was not updated: tell the person.")
+        return None
 
     def kiri_replace(self, args):
         path = self.path(args)
@@ -2060,6 +2116,12 @@ class Bridge:
                 text, failed = f"bad arguments for {name}: {e!r}", True
             if not failed and name in FOG_EDITS:
                 text += self.fog_once()
+            if self.kiri.outside:
+                # Files changed on disk under kiri (#234): kiri read again
+                # those with no changes; the agent's earlier reads are out
+                # of date either way.
+                text += "\n\n" + "\n".join(f"(kiri: {s}.)" for s in self.kiri.outside)
+                self.kiri.outside = []
             if self.kiri.private and self.kiri.r is not None:
                 # Once: the agent (and the person, through it) learns that
                 # its edits are not in the kiri on the screen (#112).

@@ -81,6 +81,16 @@ Calls that read or write take `path`: the buffer of that file, opened in the
 background if it is not open (the windows stay as they are). Without `path`
 the call is for the buffer on the screen.
 
+Before such a call uses a buffer, kiri looks at its file (one `stat`), as
+`:checktime` would: files change under kiri while nobody is at its screen
+(`git switch`, a pull, a formatter). A file changed on disk is read again if
+its buffer has no changes and `'autoread'` is on (one undo step); a buffer
+with changes is kept, and writing it over the file is refused until someone
+decides (`rpc-save` with `force`). Nothing is asked at the screen. Once for
+each change, the answer (or the error) says so in `outside`, a list of
+sentences beside `result`. In a build without the feature `gaslight`, kiri
+does not look.
+
 ### `rpc-state`
 
 The editor now: mode, buffers (path, version, modified), windows, cursor.
@@ -317,7 +327,8 @@ say), a `kiri/<date>` branch is made from the same commit first and checked
 out (no file changes); on any other branch, the commit goes on that branch.
 Each agent's commits stay its own, and each adds its part to the
 description (`.git/kiri/pr/<branch>.md`: what `body` says, else the message
-after its first line). `HEAD` and the index move with the commit, so what
+after its first line; through kiri when the description is open in it,
+with the changes to it not saved yet). `HEAD` and the index move with the commit, so what
 is committed no longer shows as a change in the working tree. `sync` runs
 first: once the pull request is merged, it goes back to the default branch,
 and the commit starts a new branch. On a kiri of your own (`--embed`), in a
