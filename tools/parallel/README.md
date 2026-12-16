@@ -618,10 +618,50 @@ brackets:
 - The runs with a deadline were not run: the runs without one had used the
   budget (decided with the user).
 
+### Another model: Haiku
+
+Comparison 6, E7 (#214; `--model haiku`): the three Commit0 libraries, the
+same cells as with Sonnet, three runs each, no deadline (2026-12-14 to 16;
+63 runs, $38.71). Every final score was 0.99 or more. The mean of the three
+runs, the libraries summed (in brackets, Sonnet's "all three" row above):
+
+| Arm | time | cost | score right after the work (median / lowest) |
+|---|---|---|---|
+| one | 1,445 s (1,280) | $1.96 ($3.82) | 1.000 / 0.998 |
+| files: worktree | 992 s (741) | $1.08 ($4.12) | 0.940 / 0.0 |
+| files: kiri | 1,238 s (501) | $1.15 ($3.23) | 0.984 / 0.860 |
+| files: shared | **837 s** (838) | **$1.05** ($4.29) | 0.998 / 0.0 |
+| tests: worktree | 1,923 s (1,284) | $3.19 ($6.86) | 0.998 / 0.981 |
+| tests: kiri | 1,203 s (799) | $2.18 ($4.06) | 0.990 / 0.973 |
+| tests: shared | **1,078 s** (987) | $2.30 ($4.68) | 0.990 / 0.965 |
+
+- **As with Sonnet**: by tests, `worktree` was the slowest and dearest (1.6
+  times `kiri`'s time, 1.5 times its cost; 92 conflict hunks on marshmallow
+  on average). By files, `worktree` merged with no conflicts and still fell
+  right after the merge (two of nine runs below 0.75). Splitting was faster
+  than one agent.
+- **Unlike Sonnet**: `shared` was the fastest by files and by tests, `kiri`
+  second. `kiri` led only on Sonnet's Commit0 (on kiri's own code the two
+  were even).
+- `kiri` by files is slow mostly because of one run (marshmallow, 1,322 s;
+  the other two 385 and 309 s). One agent kept waiting with
+  `kiri_wait_changes` for another agent's file, but that agent had already
+  finished, and the last wait of 900 s ended with nothing changed.
+  `kiri_wait_changes` waits without looking at whether anyone is still at
+  work (#236). Without that run, `kiri` by files is about 910 s.
+- Haiku cost 30 to 50% of Sonnet (about 10% on tinydb). Split by files, it
+  cost less than one agent ($1.05 to $1.15 against $1.96); with Sonnet about
+  the same or more.
+- In one run Haiku's cookiecutter made nested directories under the test
+  fixtures at every test run, deeper than `git clean` can walk; the clean-up
+  now removes untracked directories first. Runs with a deadline and with
+  Opus are not done yet.
+
 ### Next
 
 Separating the reasons for the difference between `kiri` and `shared`
-(on Commit0 `kiri` led; on kiri's own code they were even), with the shell
+(on Sonnet's Commit0 `kiri` led; on kiri's own code they were even; with
+Haiku `shared` led), with the shell
 kept from editing in the arms with the standard tools. Keeping agents from
 leaving their own changes out of `paths` (#213). The to-do list stays as the
 quick version.
