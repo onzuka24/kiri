@@ -293,6 +293,14 @@ this same directory, where files will change under you (`kiri`, `shared`);
 do not commit. `./run_tests` runs pytest with this tree's sources first on
 the path, so each worktree tests its own code.
 
+"No other command" is asked, not enforced. Claude Code lets read-only
+shell commands through without a permission, and with `--permission-mode
+acceptEdits` (the arms with the standard tools) also commands that change
+files in the working directory: one agent alone on kiri's own code (below)
+ran Bash 48 times, `./run_tests` only 10 of them, and edited with `sed -i`.
+The kiri arms run without `acceptEdits`, so only read-only commands get
+through there.
+
 Every agent is a separate `claude -p` (Claude Code, headless) with the
 model `claude-sonnet-5-5`, `--output-format stream-json`, no user or
 project settings (`--setting-sources ""`), only the MCP servers given
@@ -354,9 +362,14 @@ cost is not recorded.
 **Runs not recorded.** A run is stopped and not recorded, to be run again,
 when an agent's answer came from an API error (a usage limit, an expired
 login), two or more answers were cut off mid-stream, or one answer took
-five minutes or more to come (`usable` in `tools/agent_compare.py`). It is
-checked at the end of each phase. Runs that did not stop at the deadline
-because the Mac slept were dropped by hand and run again.
+five minutes or more to come (`usable` in `tools/agent_compare.py`; 900 s
+on kiri's own code, where agents thought for longer: `STALLS`). It is
+checked at the end of each phase. A run during which the Mac slept is
+stopped too: the wall clock and the monotonic clock (which stops in sleep)
+are compared (`Slept`, from 2026-12-08; before that, runs that did not stop
+at the deadline because the Mac slept were dropped by hand). A file the fog
+cleared that cannot be saved (an agent's scratch file outside the
+repository) is skipped and named in the result (`fog_unsaved`).
 
 **Where it ran.** An Apple M3 Mac (24 GB), one run at a time. Claude Code
 2.1.331 in the runs whose transcripts were kept (runs 2 and 3 and the
@@ -535,7 +548,120 @@ together:
   marshmallow's work itself took 691 s with no refusals (not looked into;
   154 s and 119 s in the runs after).
 
+**How often the deadlock comes** (comparison 6, E6, #213; 2026-12-07 to
+09). marshmallow by tests, where the parts overlap the most, six runs with
+each bridge as it was fixed (tinydb and cookiecutter by tests, three runs
+each, had none):
+
+| Bridge | runs that left changes | runs where an agent waited and gave up | commits in the wrong function |
+|---|---|---|---|
+| with #206 | 2 of 6 | 2 | 0 |
+| #216 fixed | 3 of 6 | 3 | 2 (#217) |
+| #217 fixed | 4 of 6 | 3 | 0 |
+
+- Every deadlock was in `exceptions.py` (`messages_dict`, which both
+  agents' tests need).
+- **#206's answer works.** An agent that got it stopped waiting, committed
+  the rest with `paths`, and said in its last reply what it had left.
+- **Most deadlocks start with an agent leaving its own change out of
+  `paths`.** Another agent's change sits on it and waits for a commit that
+  never comes. Since #216 the answer names the changes left out; the agents
+  read past it, and the rate did not change.
+- `kiri_commit` put a change into another function of the same shape in a
+  file of stubbed functions (#217, fixed). It did not happen in the 18 runs
+  of comparison 5 or the 12 runs of E6 before #216.
+- A new kind of deadlock, once: two agents added the same methods at the
+  same place, and one deleted the other's copy as a duplicate. The deleting
+  change (it removes someone else's uncommitted lines) can never apply
+  (#219).
+- Every run ended at 0.9984: the integration committed what was left.
+
+### A task the model does not know: kiri itself
+
+The Commit0 libraries are well known, so the model likely remembers them.
+Comparison 6, E5 (#212; `--repos kiri`, [`tools/kiri_task.py`](../kiri_task.py))
+uses kiri, written from 2026-11-18. In kiri 0aaa849, the bodies of 56
+functions of `motion.rs`, `vblock.rs`, `search.rs` and `format.rs` are
+`todo!()` (about 1,680 lines). The main score is the share of the 721
+differential test cases (`tools/vim_compat.py`) that stop matching Neovim
+without them and match again; the share of the 86 unit tests that fail
+without them is recorded beside it. By tests only (the 721 cases in three
+parts; any file may change), Sonnet, three runs each, no deadline
+(2026-12-08 and 09).
+
+All 15 runs scored 1.0 (the cases 1.0, the unit tests 1.0, and none of the
+cases that matched before broken). Median of the three runs, the range in
+brackets:
+
+| Arm | time | cost |
+|---|---|---|
+| one | 1,853 s (1,684 to 2,125) | **$4.59** (3.97 to 4.93) |
+| worktree | 1,826 s (1,596 to 2,911; merge 293 to 621 s, 119 to 137 conflict hunks) | $8.81 (8.75 to 11.85) |
+| kiri (fog) | 1,218 s (1,171 to 1,465) | $8.79 (8.19 to 10.26) |
+| kiri-commit | 1,266 s (1,146 to 1,337) | $8.18 (7.16 to 8.90) |
+| shared | **1,120 s** (830 to 1,386) | $7.31 (5.87 to 9.32) |
+
+- **One agent reached a full score on code it does not know, given the
+  time** (about 30 minutes).
+- **The three arms that share the tree were 30 to 40% faster than one agent
+  and than worktrees.** All nine of their runs finished before any
+  `worktree` run. The work before the merge was longer with worktrees too
+  (1,258 to 2,242 s).
+- **Splitting cost 1.6 to 2 times one agent's cost in every arm**, more
+  than on Commit0 by tests (`kiri`: 1.06 times).
+- **`kiri` and `shared` did not differ in three runs** (the ranges overlap;
+  the medians lean to `shared`), unlike on Commit0. Two things differ here:
+  the three agents build Rust in one shared target, and the arms with the
+  standard tools could also edit through the shell (above).
+- `kiri-commit` committed all the work per agent in all three runs and left
+  nothing in the tree.
+- The runs with a deadline were not run: the runs without one had used the
+  budget (decided with the user).
+
+### Another model: Haiku
+
+Comparison 6, E7 (#214; `--model haiku`): the three Commit0 libraries, the
+same cells as with Sonnet, three runs each, no deadline (2026-12-14 to 16;
+63 runs, $38.71). Every final score was 0.99 or more. The mean of the three
+runs, the libraries summed (in brackets, Sonnet's "all three" row above):
+
+| Arm | time | cost | score right after the work (median / lowest) |
+|---|---|---|---|
+| one | 1,445 s (1,280) | $1.96 ($3.82) | 1.000 / 0.998 |
+| files: worktree | 992 s (741) | $1.08 ($4.12) | 0.940 / 0.0 |
+| files: kiri | 1,238 s (501) | $1.15 ($3.23) | 0.984 / 0.860 |
+| files: shared | **837 s** (838) | **$1.05** ($4.29) | 0.998 / 0.0 |
+| tests: worktree | 1,923 s (1,284) | $3.19 ($6.86) | 0.998 / 0.981 |
+| tests: kiri | 1,203 s (799) | $2.18 ($4.06) | 0.990 / 0.973 |
+| tests: shared | **1,078 s** (987) | $2.30 ($4.68) | 0.990 / 0.965 |
+
+- **As with Sonnet**: by tests, `worktree` was the slowest and dearest (1.6
+  times `kiri`'s time, 1.5 times its cost; 92 conflict hunks on marshmallow
+  on average). By files, `worktree` merged with no conflicts and still fell
+  right after the merge (two of nine runs below 0.75). Splitting was faster
+  than one agent.
+- **Unlike Sonnet**: `shared` was the fastest by files and by tests, `kiri`
+  second. `kiri` led only on Sonnet's Commit0 (on kiri's own code the two
+  were even).
+- `kiri` by files is slow mostly because of one run (marshmallow, 1,322 s;
+  the other two 385 and 309 s). One agent kept waiting with
+  `kiri_wait_changes` for another agent's file, but that agent had already
+  finished, and the last wait of 900 s ended with nothing changed.
+  `kiri_wait_changes` waits without looking at whether anyone is still at
+  work (#236). Without that run, `kiri` by files is about 910 s.
+- Haiku cost 30 to 50% of Sonnet (about 10% on tinydb). Split by files, it
+  cost less than one agent ($1.05 to $1.15 against $1.96); with Sonnet about
+  the same or more.
+- In one run Haiku's cookiecutter made nested directories under the test
+  fixtures at every test run, deeper than `git clean` can walk; the clean-up
+  now removes untracked directories first. Runs with a deadline and with
+  Opus are not done yet.
+
 ### Next
 
-A deadline score that is less all-or-nothing than marshmallow's, and separating the reasons for the difference
-between `kiri` and `shared`. The to-do list stays as the quick version.
+Separating the reasons for the difference between `kiri` and `shared`
+(on Sonnet's Commit0 `kiri` led; on kiri's own code they were even; with
+Haiku `shared` led), with the shell
+kept from editing in the arms with the standard tools. Keeping agents from
+leaving their own changes out of `paths` (#213). The to-do list stays as the
+quick version.

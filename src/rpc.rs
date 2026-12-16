@@ -146,12 +146,19 @@ fn check_version(ed: &Editor, i: usize, params: &Value) -> Result<(), RpcError> 
 }
 
 /// The buffer a call is for: the one of `path`, opened in the background if
-/// it is not open yet, or the current one.
+/// it is not open yet, or the current one. Its file is looked at first
+/// (#234): changed on disk, a buffer with no changes is read again, and the
+/// answer says what was found.
 fn target(ed: &mut Editor, p: &Value) -> Result<usize, RpcError> {
-    match p.get("path").and_then(Value::as_str) {
-        Some(path) => Ok(ed.open_background(Path::new(path))?),
-        None => Ok(ed.cur),
+    let i = match p.get("path").and_then(Value::as_str) {
+        Some(path) => ed.open_background(Path::new(path))?,
+        None => ed.cur,
+    };
+    #[cfg(feature = "gaslight")]
+    if let Some(said) = crate::builtin::gaslight::refresh(ed, i) {
+        ed.outside.push(said);
     }
+    Ok(i)
 }
 
 /// What a writing call answers: the editor's state as ever, or, for a call
@@ -502,8 +509,19 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
         }
         "save" => {
             // `path` is the buffer to save; `as` writes the current one
-            // under another name.
+            // under another name. A file changed on disk since it was read
+            // is not written over, unless `force` (#231): the caller is
+            // told (409), and nobody is asked at the screen.
             let i = target(ed, p)?;
+            let force = p.get("force").and_then(Value::as_bool).unwrap_or(false);
+            #[cfg(feature = "gaslight")]
+            if p.get("as").is_none() && !force && crate::builtin::gaslight::may_write(ed, i).is_err() {
+                let name = ed.bufs[i].path.as_ref().map_or(String::new(), |f| f.display().to_string());
+                return Err(RpcError::new(
+                    409,
+                    format!("{name} changed on disk since kiri read it: nothing written (`force` writes the editor's text over it)"),
+                ));
+            }
             if i != ed.cur {
                 let b = &ed.bufs[i];
                 let file = b.path.clone().ok_or("E32: No file name")?;
@@ -518,6 +536,7 @@ fn dispatch(ed: &mut Editor, method: &str, p: &Value) -> R {
             }
             let cmd = match p.get("as").and_then(Value::as_str) {
                 Some(file) => format!("w! {file}"),
+                None if force => "w!".to_string(),
                 None => "w".to_string(),
             };
             dispatch(ed, "ex", &json!({"cmd": cmd})).map(|st| if p.get("path").is_some() { done(ed, i, p) } else { st })
@@ -609,16 +628,25 @@ pub fn handle_request(ed: &mut Editor, req: &Value) -> Option<String> {
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let params = req.get("params").cloned().unwrap_or(json!({}));
 
+    // Nobody at the screen is asked about what a request does (#231).
+    let was = std::mem::replace(&mut ed.in_rpc, true);
     let res = dispatch(ed, method, &params);
+    ed.in_rpc = was;
+    // Files found changed on disk (#234), with the answer or the error.
+    #[cfg(feature = "gaslight")]
+    let outside = std::mem::take(&mut ed.outside);
     let id = id?;
-    Some(
-        match res {
-            Ok(v) => json!({"id": id, "result": v}),
-            Err(RpcError(code, message, None)) => json!({"id": id, "error": {"code": code, "message": message}}),
-            Err(RpcError(code, message, Some(data))) => json!({"id": id, "error": {"code": code, "message": message, "data": data}}),
-        }
-        .to_string(),
-    )
+    #[allow(unused_mut)]
+    let mut answer = match res {
+        Ok(v) => json!({"id": id, "result": v}),
+        Err(RpcError(code, message, None)) => json!({"id": id, "error": {"code": code, "message": message}}),
+        Err(RpcError(code, message, Some(data))) => json!({"id": id, "error": {"code": code, "message": message, "data": data}}),
+    };
+    #[cfg(feature = "gaslight")]
+    if !outside.is_empty() {
+        answer["outside"] = json!(outside);
+    }
+    Some(answer.to_string())
 }
 
 pub fn notification(ed: &Editor) -> String {
@@ -860,6 +888,102 @@ mod tests {
         let r = call(&mut ed, &q("get_text", json!({"path": path(&dir.join("no/such/dir/x"))})));
         assert!(r.get("result").is_some(), "a file that does not exist yet is an empty buffer: {r}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file written outside since kiri read it (a formatter in the
+    /// shell): the RPC's save is refused with 409, `:w` from the RPC fails,
+    /// and neither asks at the person's screen (#231); `force` writes.
+    #[cfg(feature = "gaslight")]
+    #[test]
+    fn save_over_a_file_changed_outside() {
+        use crate::editor::Mode;
+        let dir = std::env::temp_dir().join(format!("kiri-rpc-outside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        std::fs::write(&a, "one\n").unwrap();
+        std::fs::write(&b, "bee\n").unwrap();
+        let q = |m: &str, params: Value| json!({"id": 1, "method": m, "params": params}).to_string();
+        let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let mut ed = Editor::new();
+        ed.has_screen = true;
+        ed.open(&a).unwrap();
+        call(&mut ed, &q("open", json!({"path": path(&b), "background": true})));
+        call(&mut ed, &q("set_lines", json!({"start": 0, "end": 1, "lines": ["ONE"]})));
+        call(&mut ed, &q("set_lines", json!({"path": path(&b), "start": 0, "end": 1, "lines": ["BEE"]})));
+        std::fs::write(&a, "one, formatted\n").unwrap();
+        std::fs::write(&b, "bee, formatted\n").unwrap();
+        for f in [&a, &b] {
+            let r = call(&mut ed, &q("save", json!({"path": path(f)})));
+            assert_eq!(r["error"]["code"], 409, "{r}");
+        }
+        let r = call(&mut ed, &q("ex", json!({"cmd": "w"})));
+        assert_eq!(r["error"]["code"], 400, "{r}");
+        assert_eq!(ed.mode, Mode::Normal, "nobody is asked at the screen");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "one, formatted\n");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "bee, formatted\n");
+        for f in [&a, &b] {
+            let r = call(&mut ed, &q("save", json!({"path": path(f), "force": true})));
+            assert!(r.get("result").is_some(), "{r}");
+        }
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "ONE\n");
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "BEE\n");
+        // The person's own `:w` still asks.
+        std::fs::write(&a, "one, again outside\n").unwrap();
+        ed.feed_str(":w<CR>");
+        assert_ne!(ed.mode, Mode::Normal);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Files changed on disk while nobody is at the screen (`git switch`,
+    /// #234): a request reads a buffer with no changes again (one undo
+    /// step) and says so once; a buffer with changes is kept, and the
+    /// answer says that too, with or without a screen.
+    #[cfg(feature = "gaslight")]
+    #[test]
+    fn requests_look_at_the_disk() {
+        use crate::editor::Mode;
+        for screen in [false, true] {
+            let dir = std::env::temp_dir().join(format!("kiri-rpc-look-{}-{screen}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+            std::fs::write(&a, "one\ntwo\n").unwrap();
+            std::fs::write(&b, "bee\n").unwrap();
+            let q = |m: &str, params: Value| json!({"id": 1, "method": m, "params": params}).to_string();
+            let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
+            let mut ed = Editor::new();
+            ed.has_screen = screen;
+            ed.open(&a).unwrap();
+            call(&mut ed, &q("open", json!({"path": path(&b), "background": true})));
+            call(&mut ed, &q("set_lines", json!({"path": path(&b), "start": 0, "end": 1, "lines": ["BEE"]})));
+            let r = call(&mut ed, &q("get_text", json!({"path": path(&a)})));
+            assert!(r.get("outside").is_none(), "nothing changed yet: {r}");
+            std::fs::write(&a, "one\ntwo, on another branch\n").unwrap();
+            std::fs::write(&b, "bee, on another branch\n").unwrap();
+            let r = call(&mut ed, &q("get_text", json!({"path": path(&a)})));
+            assert_eq!(r["result"]["text"], "one\ntwo, on another branch", "{r}");
+            assert!(r["outside"][0].as_str().unwrap().contains("read again"), "{r}");
+            let r = call(&mut ed, &q("get_text", json!({"path": path(&a)})));
+            assert!(r.get("outside").is_none(), "said once: {r}");
+            // One undo step: the person's `u` brings back what kiri held.
+            ed.feed_str("u");
+            assert_eq!(ed.buf().text.to_string(), "one\ntwo");
+            ed.feed_str("<C-r>");
+            // The buffer with changes is kept, the save refused, nobody asked.
+            let r = call(&mut ed, &q("get_text", json!({"path": path(&b)})));
+            assert_eq!(r["result"]["text"], "BEE", "{r}");
+            assert!(r["outside"][0].as_str().unwrap().contains("not saved"), "{r}");
+            let r = call(&mut ed, &q("save", json!({"path": path(&b)})));
+            assert_eq!(r["error"]["code"], 409, "{r}");
+            assert!(r.get("outside").is_none(), "said once: {r}");
+            assert_eq!(ed.mode, Mode::Normal);
+            assert_eq!(std::fs::read_to_string(&b).unwrap(), "bee, on another branch\n");
+            // An edit through the RPC is on the text read again.
+            std::fs::write(&a, "ONE\ntwo, on another branch\n").unwrap();
+            let r = call(&mut ed, &q("edit", json!({"start": {"line": 0, "col": 0}, "end": {"line": 0, "col": 3}, "text": "1", "expect": "one"})));
+            assert_eq!(r["error"]["code"], 409, "what the caller expects is gone from the file: {r}");
+            assert!(r["outside"][0].as_str().unwrap().contains("read again"), "{r}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]

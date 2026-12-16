@@ -9,6 +9,7 @@ defmodule KiriHubWeb.DeskLiveTest do
   import Phoenix.ConnTest
   import Phoenix.LiveViewTest
 
+  alias KiriHub.Desk
   alias KiriHub.Kiri.Watcher
   alias KiriHub.Term
   alias KiriHub.Test.Raw
@@ -176,6 +177,92 @@ defmodule KiriHubWeb.DeskLiveTest do
       view |> element("#ask-p7 button[phx-value-key=focus]") |> render_click()
       assert File.read!(file) == KiriHub.Lookout.template()
       wait_until(fn -> Enum.any?(KiriHub.Desk.join(sock), &(&1.path == KiriHub.Lookout.focus_file())) end, 2_000)
+    end
+  end
+
+  test "+ web: an app on this machine in a frame; its address, its answer, the relay, reloaded on a save (#225, #226)",
+       c do
+    if c.pty do
+      {view, _} = open()
+      sock = Watcher.current()
+      refute has_element?(view, "#web-address")
+      view |> element("#add-web") |> render_click()
+      assert has_element?(view, ~s(#web-address input[name=url][value="http://localhost:"]))
+
+      # Not another host's.
+      view |> form("#web-address", %{"url" => "http://example.com/"}) |> render_submit()
+      assert render(view) =~ "a web panel shows"
+      refute has_element?(view, "#panel-p8")
+
+      url = app([{"X-Frame-Options", "SAMEORIGIN"}])
+      view |> form("#web-address", %{"url" => url}) |> render_submit()
+      refute has_element?(view, "#web-address")
+      assert has_element?(view, "#panel-p8.panel-web .ptitle", "web " <> String.replace(url, "http://", ""))
+      assert has_element?(view, "#panel-p8 iframe[sandbox]")
+      assert has_element?(view, "#panel-p8 a[target=_blank]")
+
+      # Its app keeps out of frames: through the relay at once (#226), on
+      # the page's host, with the relay's key (not the hub's).
+      relayed = fn -> Enum.find(Desk.join(sock), &(&1.id == "p8")).relay end
+      wait_until(fn -> is_map(relayed.()) end, 5_000)
+      %{port: rport, key: key} = relayed.()
+      through = "http://127.0.0.1:#{rport}/?kiri_relay=#{key}"
+      wait_until(fn -> has_element?(view, ~s(#panel-p8 iframe[src="#{through}"])) end, 5_000)
+      assert has_element?(view, ~s(#panel-p8 a[href="#{through}"]))
+      assert has_element?(view, "#panel-p8 button.on", "relay :#{rport}")
+      refute has_element?(view, "#panel-p8 .webnote")
+
+      # Turned off: the app's own address, and the panel says why it is not
+      # framed; it stays off for the person's next address.
+      view |> element("#panel-p8 button", "relay") |> render_click()
+      assert has_element?(view, ~s(#panel-p8 iframe[src="#{url}"]))
+      assert has_element?(view, "#panel-p8 .webnote", "X-Frame-Options: SAMEORIGIN")
+      assert relayed.() == :off
+
+      # Another address: asked again.
+      other = app([])
+      view |> form("#panel-p8 .webbar", %{"panel" => "p8", "url" => other}) |> render_submit()
+      assert has_element?(view, ~s(#panel-p8 iframe[src="#{other}"]))
+      wait_until(fn -> not has_element?(view, "#panel-p8 .webnote") end, 5_000)
+
+      # On by hand (a browser on another machine): the relay to that address.
+      view |> element("#panel-p8 button", "relay") |> render_click()
+      %{port: rport, key: key, pid: relay} = relayed.()
+      assert has_element?(view, ~s(#panel-p8 iframe[src="http://127.0.0.1:#{rport}/?kiri_relay=#{key}"]))
+      ref = Process.monitor(relay)
+
+      # Reloaded on a save only when it says so.
+      Phoenix.PubSub.broadcast(KiriHub.PubSub, KiriHub.Kiri.Session.topic(sock), {:kiri, sock, {:saved, "a.txt"}})
+      refute_push_event(view, "reload:p8", %{}, 200)
+      view |> element("#panel-p8 button", "on save") |> render_click()
+      assert has_element?(view, "#panel-p8 button.on", "on save")
+      Phoenix.PubSub.broadcast(KiriHub.PubSub, KiriHub.Kiri.Session.topic(sock), {:kiri, sock, {:saved, "a.txt"}})
+      assert_push_event(view, "reload:p8", %{})
+
+      # No terminal to stop: closed without asking.
+      refute has_element?(view, "#panel-p8 [data-confirm]")
+      render_click(view, "close", %{"id" => "p8"})
+      refute has_element?(view, "#panel-p8")
+      # Its relay with it.
+      assert_receive {:DOWN, ^ref, :process, _, _}, 2_000
+    end
+  end
+
+  # An app on this machine: every request answered with `headers`.
+  defp app(headers) do
+    {:ok, l} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(l)
+    spawn_link(fn -> serve(l, headers) end)
+    "http://127.0.0.1:#{port}/"
+  end
+
+  defp serve(l, headers) do
+    with {:ok, c} <- :gen_tcp.accept(l) do
+      _ = :gen_tcp.recv(c, 0, 2_000)
+      more = Enum.map_join(headers, fn {k, v} -> "#{k}: #{v}\r\n" end)
+      :gen_tcp.send(c, "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n" <> more <> "\r\nhi")
+      :gen_tcp.close(c)
+      serve(l, headers)
     end
   end
 

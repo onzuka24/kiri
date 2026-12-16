@@ -50,7 +50,7 @@ claude --plugin-dir ~/src/kiri/plugin
   { "permissions": { "deny": ["Edit", "Write", "NotebookEdit"] } }
   ```
 
-- **スキル**: `kiri`（往復を減らす使い方、断られたときの直し方）、`deep-fog`（霧を立てる → 子のエージェントに分ける → テスト → 晴らして差分を見る → まとめてコミット）、`lookout`（見張りの観点 `.kiri/lookout.md` に足す）、`setup`（`/kiri:setup`。リポジトリごとの `.kiri/git.json`、`.kiri/lookout.md`、`.gitignore` の行を、リポジトリの今のやり方から案にして、人が「よい」と言ってから書く）
+- **スキル**: `kiri`（往復を減らす使い方、断られたときの直し方）、`deep-fog`（霧を立てる → 子のエージェントに分ける → テスト → 晴らして差分を見る → まとめてコミット）、`lookout`（`/kiri:lookout`。見張りのセッションで打てば今の変更を 1 回見て `kiri_report` で知らせ、`keep` で見続ける。ほかのセッションで打てば見張りのサブエージェントが見て、そのセッションに答える）、`lookout-check`（`/kiri:lookout-check`。見張りが見つけたものを今の中身と見比べ、自分の作業のものを直して、直したもの・問題でなかったもの・残したものを答える）、`lookout-notes`（見張りの観点 `.kiri/lookout.md` に足す）、`setup`（`/kiri:setup`。リポジトリごとの `.kiri/git.json`、`.kiri/lookout.md`、`.gitignore` の行を、リポジトリの今のやり方から案にして、人が「よい」と言ってから書く）
 - **エージェント**: `kiri:kiri-worker` は kiri の編集の道具（と Grep、Glob）だけを持ち、`kiri_fog`、`kiri_commit`、`kiri_agents` は持ちません。`kiri:kiri-lookout` は読むだけの見張り（下の「[見張り](#見張り)」）です
 - 同じ Claude Code の中のサブエージェントは、ブリッジを 1 つ共有します。そのため、エージェントごとのコミットが分かれるのは、エージェントを別の `claude -p` として起動したときだけです。サブエージェントで分けるときは deep fog を使います
 - 会話を `.kiri/claude/` に Markdown で書き出せます（kirirc に `silent! set claudelog`。`:help 'claudelog'`）
@@ -246,7 +246,7 @@ kiri --status --socket /tmp/k.sock
   ```
 
   `check` は見張り専用の git worktree に作業ツリーと保存していないバッファを重ねてビルドするので、作業ツリーにも人の `target/` にも触りません。`review` は 1 回 1 ドル、合わせて 5 ドルまで（`--max-usd`、`--budget`）です。詳しくは `:help` の「見張り」
-- **プロジェクトごとの観点**: `.kiri/lookout.md` に、ほかに見てほしいものや見なくてよいものを書くと、見張りはそれを先に読みます。kiri のリポジトリでは [.kiri/lookout.md](../.kiri/lookout.md)、サンプルは [plugin/skills/lookout/example.ja.md](../plugin/skills/lookout/example.ja.md) です。エージェントに「見張りに〜も見てもらって」と頼めば、`lookout` スキルが足します。`.kiri/` を git で無視しているなら、`/.kiri/*` と `!/.kiri/lookout.md` にすると共有できます
+- **プロジェクトごとの観点**: `.kiri/lookout.md` に、ほかに見てほしいものや見なくてよいものを書くと、見張りはそれを先に読みます。kiri のリポジトリでは [.kiri/lookout.md](../.kiri/lookout.md)、サンプルは [plugin/skills/lookout-notes/example.ja.md](../plugin/skills/lookout-notes/example.ja.md) です。エージェントに「見張りに〜も見てもらって」と頼めば、`lookout-notes` スキルが足します。`.kiri/` を git で無視しているなら、`/.kiri/*` と `!/.kiri/lookout.md` にすると共有できます
 
 ## RPC
 

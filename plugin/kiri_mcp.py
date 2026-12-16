@@ -253,7 +253,12 @@ TOOLS = [
         "description": "Write a file of the shared kiri editor session to disk. Until then edits are only in the editor (tests and other programs read the disk).",
         "inputSchema": {
             "type": "object",
-            "properties": {"path": {"type": "string", "description": "Path of the file."}},
+            "properties": {
+                "path": {"type": "string", "description": "Path of the file."},
+                "force": {"type": "boolean", "description": (
+                    "Write even though the file changed on disk since kiri read it (something outside kiri wrote it), "
+                    "replacing what is on disk with the editor's text. Only when the person says so. Default: false.")},
+            },
             "required": ["path"],
             "additionalProperties": False,
         },
@@ -478,6 +483,15 @@ CLAUDE_STATES = {
 }
 
 
+# The end of kiri_commit's refusals (#232): a change on disk by a program
+# (a formatter run in the shell, read back by kiri) is someone else's too,
+# and a refusal is never a reason to commit with git.
+BY_A_PROGRAM = ("\nIf that text was written by a program you ran in the shell (a formatter, a generator), kiri read it back as "
+                "someone else's: next time, put the program's result in with kiri_write instead of letting it write the disk. Either "
+                "way, do not commit with `git commit` or a commit built by hand: tell the person why kiri_commit refused, and decide "
+                "with them.")
+
+
 class ToolError(Exception):
     """A failure the agent should read and act on (not a broken bridge)."""
 
@@ -618,6 +632,10 @@ class Kiri:
         # Set when no shared session was found and a private kiri was
         # started instead (#112): the bridge tells the agent once.
         self.private = None
+        # What kiri found of files changed on disk outside it while it
+        # answered (#234: `git switch`, a pull, a formatter), for the
+        # answer of the tool that called.
+        self.outside = []
 
     def decide(self):
         """With no --socket or --embed: which editor to use, decided once."""
@@ -734,6 +752,7 @@ class Kiri:
             msg = self.read_message()
             if msg.get("id") == self.n:  # anything else is a notification
                 break
+        self.outside += [s for s in msg.get("outside") or [] if s not in self.outside]
         if "error" in msg:
             e = ToolError(msg["error"].get("message", "error"))
             e.code, e.data = msg["error"].get("code"), msg["error"].get("data")
@@ -827,9 +846,24 @@ class Bridge:
     def _saved(self, args, path, text):
         """`text`, after saving the file if the call asked for it."""
         if args.get("save"):
-            self.kiri.call("save", path=path)
+            self._save(path, text)
             return text + ", saved"
         return text
+
+    def _save(self, path, done=None, force=False):
+        """Save `path`. A file changed on disk since kiri read it is not
+        written over (#231): said so, with what to do. `done`: what the call
+        did before (an edit that went in, though not to disk)."""
+        try:
+            self.kiri.call("save", path=path, **({"force": True} if force else {}))
+        except ToolError as e:
+            if getattr(e, "code", None) != 409:
+                raise
+            raise ToolError((f"{done}, but not saved: " if done else "Not saved: ") + f"{e}. Something outside kiri wrote the file "
+                            "(a formatter, a code generator, git). Do not write files with the shell while kiri has them open: "
+                            "what is in the editor and what is on disk now differ, and saving would undo one of them. Tell the "
+                            "person, and ask which to keep; kiri_save with `force` writes the editor's text over the disk's "
+                            "(a formatter's result goes in with kiri_write instead).") from None
 
     @staticmethod
     def _pos(text, index):
@@ -1161,6 +1195,21 @@ class Bridge:
                 raise ToolError(f"{p} is outside the repository {root}: commit it separately with `paths`")
             rels[p] = rel
         gone = {p: rels[p] for p in gone}
+        # Files git ignores and HEAD does not have (#230): never committed
+        # (`git add` would refuse them too; a person adds one with -f).
+        # Left out, and forgotten, as the git directory's are.
+        ignored = self._ignored(root, [rels[p] for p in mine])
+        if ignored:
+            for p in [p for p in mine if rels[p] in ignored]:
+                del mine[p]
+                self.mine.pop(p, None)
+            said = ", ".join(sorted(ignored))
+            if not mine and not gone:
+                raise ToolError(f"Nothing was committed: git ignores {said}, and HEAD does not have them, so they are never "
+                                "committed (your changes to them are forgotten; if one belongs in the repository, ask the "
+                                "person to `git add -f` it)")
+            note += (f" Not committed, being ignored by git and not in HEAD: {said} (your changes to them are forgotten; if "
+                     "one belongs in the repository, ask the person to `git add -f` it).")
         # On a shared editor (#141, #145): onto the branch checked out (on
         # the remote's default branch, a new one made there), pushed, with
         # its draft pull request; under a lock, so that the agents' commits
@@ -1184,6 +1233,22 @@ class Bridge:
             return self._commit(root, mine, rels, args, message, note, None, gone, bases, nows)
         with self._pr_lock(root) as d:
             return self._commit(root, mine, rels, args, message, note, self._shared_target(root, d), gone, bases, nows)
+
+    def _ignored(self, root, rels):
+        """Of `rels` (paths in the work tree `root`), those git ignores
+        and HEAD does not have (#230). A file HEAD has is committed as git
+        would, ignored or not."""
+        if not rels:
+            return set()
+        r = self._git(root, "check-ignore", "--no-index", "-z", "--stdin", data="\0".join(rels).encode(), check=False)
+        if r.returncode not in (0, 1):
+            raise ToolError(f"git check-ignore failed: {r.stderr.decode(errors='replace').strip()}")
+        ignored = {p for p in r.stdout.decode(errors="replace").split("\0") if p}
+        if not ignored:
+            return set()
+        r = self._git(root, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", *sorted(ignored), check=False)
+        in_head = {p for p in r.stdout.decode(errors="replace").split("\0") if p} if r.returncode == 0 else set()
+        return ignored - in_head
 
     @staticmethod
     def _taken_out(h, base, now, head):
@@ -1313,12 +1378,12 @@ class Bridge:
                         "yours, so that neither can go first: waiting more may not help. Commit the rest with `paths` (all but "
                         f"{', '.join(rels)}) and leave these changes uncommitted. Tell the person which files and lines they are, and that "
                         "another agent's changes are mixed with yours there: the person commits them, or decides with the other agent "
-                        "who does." + (f" In these files now: {', '.join(there)}." if there else "") + gone_note
+                        "who does." + (f" In these files now: {', '.join(there)}." if there else "") + gone_note + BY_A_PROGRAM
                     )
                 raise ToolError(
                     f"Nothing was committed{waited}.\n" + "\n".join(problems) + "\nThat text is someone else's change (another agent's or the "
                     "user's). Your changes cannot be committed on their own until it is committed: call kiri_commit again with "
-                    "`wait_seconds` (60, say) to wait for their commit." + gone_note
+                    "`wait_seconds` (60, say) to wait for their commit." + gone_note + BY_A_PROGRAM
                 )
             # A private index, so that agents committing at the same time do
             # not take each other's files; HEAD moves only if nobody else
@@ -1376,11 +1441,16 @@ class Bridge:
                 self.stuck = None
             self._forget(mine)
             self._forget(gone)
+            unsaved = []
             for p in mine:
                 try:
                     self.kiri.call("save", path=p)
-                except ToolError:
-                    pass
+                except ToolError as e:
+                    if getattr(e, "code", None) == 409:
+                        unsaved.append(os.path.relpath(p, here()))
+            if unsaved:
+                note += (f" Not written to disk, as something outside kiri wrote it since kiri read it (#231): {', '.join(unsaved)}; "
+                         "the commit has your changes, the disk has the other text. Tell the person.")
             if target:
                 fp = self._fog_pr_module()
                 fp.track(fp.Repo(root), target["remote"], target["branch"])
@@ -1455,9 +1525,14 @@ class Bridge:
             text = fp.template(fp.Repo(root))   # the repository's pull request template, if it has one (#201)
         first, _, rest = message.partition("\n")
         part = f"### {self.agent_name()}: {first}\n\n{(body or rest).strip() or '(no more said)'}\n\n"
-        text = text.replace(end, part + end) if end in text else text.rstrip("\n") + "\n\n" + part
-        with open(t["draft"], "w") as f:
-            f.write(text)
+        if self._draft_in_kiri(t["draft"]):
+            unsaved = self._add_part_in_kiri(t["draft"], part, end, text)
+            if unsaved:
+                return unsaved
+        else:
+            text = text.replace(end, part + end) if end in text else text.rstrip("\n") + "\n\n" + part
+            with open(t["draft"], "w") as f:
+                f.write(text)
         view = self._gh(root, "pr", "view", t["branch"], "--json", "url,state")
         try:
             url = json.loads(view.stdout).get("url") if view.returncode == 0 else None
@@ -1475,6 +1550,52 @@ class Bridge:
         kind, then = ("draft ", ", and it stays a draft for the person") if pr["draft"] else ("", "")
         return (f"Opened the shared {kind}pull request {made.stdout.strip().splitlines()[-1]} (description: {t['draft']}); the "
                 f"other agents' commits go on the same branch{then}.")
+
+    def _draft_in_kiri(self, draft):
+        """Whether the description `draft` is open in kiri (#235): then the
+        agents' edits to it are there, and a part goes in through kiri, not
+        past it on the disk (where the buffer would not have it)."""
+        st = self.kiri.call("state")
+        want = os.path.realpath(draft)
+        return any(b["path"] and os.path.realpath(self.full(st, b["path"])) == want for b in st["buffers"])
+
+    def _add_part_in_kiri(self, draft, part, end, fallback):
+        """Put `part` in the description `draft` through kiri, above its
+        `end` line (or at its end), and save it: None, or why the pull
+        request's description cannot be put up. Changes to the draft not
+        saved yet go with it: the description is everyone's. `fallback`: the
+        text for an empty buffer (the file as read, or the template)."""
+        for _ in range(10):
+            r = self.kiri.call("get_text", path=draft)
+            text, v = r["text"], r["version"]
+
+            def at(off):
+                line = text.count("\n", 0, off)
+                return {"line": line, "col": off - (text.rfind("\n", 0, off) + 1)}
+
+            if not text.strip():
+                new = fallback.replace(end, part + end) if end in fallback else fallback.rstrip("\n") + "\n\n" + part
+                s, e, put = 0, len(text), new.rstrip("\n")
+            elif end in text:
+                s = e = text.index(end)
+                put = part
+            else:
+                s, e = len(text.rstrip("\n")), len(text)
+                put = "\n\n" + part.rstrip("\n")
+            try:
+                self.kiri.call("edit", path=draft, start=at(s), end=at(e), text=put, if_version=v)
+                break
+            except ToolError as err:
+                if getattr(err, "code", None) != 409:
+                    raise
+        else:
+            return f"Your part did not go into the description {draft}: it kept changing under kiri_commit; add it there yourself."
+        try:
+            self.kiri.call("save", path=draft)
+        except ToolError as err:
+            return (f"Your part is in the description in kiri ({draft}), but it was not written to disk ({err}), so the pull "
+                    "request's description was not updated: tell the person.")
+        return None
 
     def kiri_replace(self, args):
         path = self.path(args)
@@ -1903,7 +2024,7 @@ class Bridge:
 
     def kiri_save(self, args):
         path = self.path(args)
-        self.kiri.call("save", path=path)
+        self._save(path, force=bool(args.get("force")))
         return f"saved {path}"
 
     def kiri_wait_changes(self, args):
@@ -1966,7 +2087,10 @@ class Bridge:
                     "kiri_substitute (every match of a regular expression: renames, the same change in many places); kiri_edit and "
                     "kiri_insert work by line number; kiri_write writes a whole file (a new one, or one only you are editing). Each call takes time, so make all the changes of a file with as few calls as you "
                     "can, and pass `save: true` with the last one when the file on disk should change. An edit is refused when the "
-                    "text it replaces has changed."
+                    "text it replaces has changed. Do not change these files with the shell (a formatter, a generator): put a "
+                    "program's result in with kiri_write. Commit with kiri_commit only; when it refuses, tell the person rather than "
+                    "commit with git. Do not make or switch branches yourself (git switch, git checkout, git stash): others' work is "
+                    "in the same working tree. When the repository wants a branch of its own for your task, ask the person."
                 ),
             })
         if method == "ping":
@@ -1992,6 +2116,12 @@ class Bridge:
                 text, failed = f"bad arguments for {name}: {e!r}", True
             if not failed and name in FOG_EDITS:
                 text += self.fog_once()
+            if self.kiri.outside:
+                # Files changed on disk under kiri (#234): kiri read again
+                # those with no changes; the agent's earlier reads are out
+                # of date either way.
+                text += "\n\n" + "\n".join(f"(kiri: {s}.)" for s in self.kiri.outside)
+                self.kiri.outside = []
             if self.kiri.private and self.kiri.r is not None:
                 # Once: the agent (and the person, through it) learns that
                 # its edits are not in the kiri on the screen (#112).

@@ -8,7 +8,7 @@ description: Set kiri up for a repository in one go (#202): `.kiri/git.json` (th
 A repository keeps its kiri settings in `.kiri/`, committed for everyone who works on it:
 
 - `.kiri/git.json`: its rules for branches and pull requests (#201). kiri_commit and `kiri_fog_pr.py start` read it from the disk each time; what it does not give is kiri's own (`kiri/<date>` branches, pushed, with a draft pull request).
-- `.kiri/lookout.md`: what its lookouts look at besides what they always do, and what they leave alone (#188; the `lookout` skill says how to write it).
+- `.kiri/lookout.md`: what its lookouts look at besides what they always do, and what they leave alone (#188; the `lookout-notes` skill says how to write it).
 - `.gitignore`: the two above are shared; the rest of `.kiri/` is the machine's own (`.kiri/claude/`, the conversations written out; `.kiri/chat/`; `.kiri/memo/`, the hub's memos).
 
 Make all of it from what the repository does already, show it to the person at once, and write it only when they say yes.
@@ -26,12 +26,12 @@ Make all of it from what the repository does already, show it to the person at o
 
 **`.kiri/git.json`**: only what differs from kiri's own. Keys: `branch` and `fog_branch` (the branch made on the default branch, by kiri_commit and by the deep fog's `start`; `{date}` 20261203, `{time}` 100103, `{day}` 2026-12-03 and `{agent}`, the bridge's name, are filled in), `push` (`false`: kiri_commit commits on the branch checked out and pushes nothing, on a new `branch` when one is given and it is on the default branch; the deep fog opens no pull request), `pr` (`draft`, `title`).
 
-- `branch` from the names the repository uses: `feature/…` → `"feature/{date}-{agent}"`; `<user>/<topic>` → keep the form with what kiri knows (`"kiri/{agent}-{date}"`). When the names carry an issue number or a topic, kiri cannot know it: say so, and suggest that the agents make the branch themselves (`git switch -c`) before their first commit, as the `kiri` skill says.
+- `branch` from the names the repository uses: `feature/…` → `"feature/{date}-{agent}"`; `<user>/<topic>` → keep the form with what kiri knows (`"kiri/{agent}-{date}"`). When the names carry an issue number or a topic, kiri cannot know it: say so, and that on a shared kiri the agents do not make or switch branches themselves (others' work is in the same working tree): the person makes such a branch before the work, or asks an agent to, and kiri_commit then commits on it.
 - `push: false` when the repository's rules keep agents (or anyone) from pushing or opening pull requests, or when its pull requests are opened another way.
 - `pr.draft: false` only when the repository says pull requests open ready; `pr.title` only when it has a form for them that holds for any change.
 - Commit message rules have no key: the agents follow the repository's words. Note them for the person if they are not written down where agents read (CLAUDE.md).
 
-**`.kiri/lookout.md`**: as the `lookout` skill says, from its sample's headings (`<plugin>/skills/lookout/example.en.md`, or `example.ja.md`, in the language the repository writes in): pairs to change together, the project's rules no tool checks, what to leave alone. Only what you can point to in the repository (paths, a rule written in its docs), a few lines each; none rather than guesses.
+**`.kiri/lookout.md`**: as the `lookout-notes` skill says, from its sample's headings (`<plugin>/skills/lookout-notes/example.en.md`, or `example.ja.md`, in the language the repository writes in): pairs to change together, the project's rules no tool checks, what to leave alone. Only what you can point to in the repository (paths, a rule written in its docs), a few lines each; none rather than guesses.
 
 **`.gitignore`**: these lines, so that only the two are shared:
 

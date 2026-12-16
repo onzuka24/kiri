@@ -155,6 +155,13 @@ pub struct Editor {
     /// There is a screen (the terminal UI): what the deep fog shows when
     /// it clears goes there. False for `--embed` and `--headless`.
     pub has_screen: bool,
+    /// A request from the RPC is running (#231): what it does asks nobody
+    /// at the screen (a write over a file changed outside fails instead).
+    pub in_rpc: bool,
+    /// What the running request of the RPC found of files changed on disk
+    /// (#234): the answer carries it, as `outside`.
+    #[cfg(feature = "gaslight")]
+    pub outside: Vec<String>,
     /// The socket this kiri listens on (`--listen`, `:Listen`, #108),
     /// which the programs it starts get in `KIRI_SOCKET`.
     pub socket: Option<PathBuf>,
@@ -370,6 +377,9 @@ impl Editor {
             tabs: vec![crate::tabpage::Tab::current()],
             tab: 0,
             has_screen: false,
+            in_rpc: false,
+            #[cfg(feature = "gaslight")]
+            outside: Vec::new(),
             socket: None,
             listener: None,
             file_marks: std::collections::HashMap::new(),

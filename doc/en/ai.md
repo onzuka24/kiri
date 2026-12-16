@@ -14,7 +14,9 @@ time order).
 
 `kiri --embed` reads requests on its standard input and answers on its
 standard output; there is no screen. One program owns it. Automatic features
-meant for a person (lint on save, checking files changed outside) do not run.
+meant for a person (lint on save, checking files changed outside when you
+switch buffers or come back to the terminal) do not run. Each request still
+checks the file it works on against the disk (see `path` below).
 
 ### `--listen`
 
@@ -81,6 +83,16 @@ Calls that read or write take `path`: the buffer of that file, opened in the
 background if it is not open (the windows stay as they are). Without `path`
 the call is for the buffer on the screen.
 
+Before such a call uses a buffer, kiri looks at its file (one `stat`), as
+`:checktime` would: files change under kiri while nobody is at its screen
+(`git switch`, a pull, a formatter). A file changed on disk is read again if
+its buffer has no changes and `'autoread'` is on (one undo step); a buffer
+with changes is kept, and writing it over the file is refused until someone
+decides (`rpc-save` with `force`). Nothing is asked at the screen. Once for
+each change, the answer (or the error) says so in `outside`, a list of
+sentences beside `result`. In a build without the feature `gaslight`, kiri
+does not look.
+
 ### `rpc-state`
 
 The editor now: mode, buffers (path, version, modified), windows, cursor.
@@ -140,7 +152,9 @@ expressions).
 ### `rpc-open` `rpc-save`
 
 Open a file (in the background with `"background": true`); write a buffer
-(`"as"` for another name).
+(`"as"` for another name). A file changed on disk since it was read is not
+written: 409 (`"force": true` writes over it). Nobody is asked at the
+screen (#231).
 
 ### `rpc-set_cursor` `rpc-registers`
 
@@ -292,13 +306,16 @@ version now.
 
 ### `kiri_search` `kiri_save`
 
-Find a regular expression in a file; write a file to disk.
+Find a regular expression in a file; write a file to disk. A file changed
+on disk since kiri read it is not written over, unless `force` (#231).
 
 ### `kiri_commit`
 
 Commit to git only the changes this agent made through its bridge. A change
 on top of someone else's uncommitted change is refused (`wait_seconds` waits
-for their commit). Not offered in the deep fog.
+for their commit). Not offered in the deep fog. A file git ignores and
+`HEAD` does not have is left out, and its changes forgotten, as the answer
+says (#230; a person adds one with `git add -f`).
 
 To delete whole files, list them in `remove`: they go from git and from
 the disk in the same commit (the only way the kiri tools delete a file).
@@ -312,7 +329,8 @@ say), a `kiri/<date>` branch is made from the same commit first and checked
 out (no file changes); on any other branch, the commit goes on that branch.
 Each agent's commits stay its own, and each adds its part to the
 description (`.git/kiri/pr/<branch>.md`: what `body` says, else the message
-after its first line). `HEAD` and the index move with the commit, so what
+after its first line; through kiri when the description is open in it,
+with the changes to it not saved yet). `HEAD` and the index move with the commit, so what
 is committed no longer shows as a change in the working tree. `sync` runs
 first: once the pull request is merged, it goes back to the default branch,
 and the commit starts a new branch. On a kiri of your own (`--embed`), in a
@@ -422,16 +440,24 @@ lookout's list at its top. Lookouts were called ghosts before #188; `role`
   `kiri_report`. The lookout's cell of a Ghostty grid (`'ghosttygrid'`)
   starts this one
 
-The agents read what the lookouts find with `kiri_lookouts`.
+The agents read what the lookouts find with `kiri_lookouts`. Claude Code
+has two commands for it (the plugin's skills). `/kiri:lookout` has a
+lookout look: typed in a lookout's session (`kiri:kiri-lookout`), it looks
+at the changes now once and tells with `kiri_report` (`/kiri:lookout keep`
+keeps watching); typed in another session, a lookout subagent looks and
+answers that session (not in `kiri_lookouts`). `/kiri:lookout-check` has the
+agent check each finding against the text as it is now, fix the ones about
+its own work, and answer with what it fixed, what was not a problem and what
+it left for others (give it a file for that file only).
 
 What a lookout looks for can be set for each project in `.kiri/lookout.md`
 (from the session's directory): what to look for besides, such as two files
 that must say the same, or what not to. `review` puts it in what it asks
 Claude Code (read from the disk at each look), and `kiri:kiri-lookout` reads
 it before it looks; where it differs from the lookout's own rules, it comes
-first. An example is in the plugin's `skills/lookout/example.en.md`. To add
-what comes to mind while you work, ask an agent: the plugin's `lookout`
-skill adds it (a lookout cannot write, so it answers with the line to add).
+first. An example is in the plugin's `skills/lookout-notes/example.en.md`. To
+add what comes to mind while you work, ask an agent: the plugin's
+`lookout-notes` skill adds it (a lookout cannot write, so it answers with the line to add).
 Most projects ignore `.kiri/` in git: to share the file, ignore
 `/.kiri/*` and add `!/.kiri/lookout.md` (and `!/.kiri/git.json`, for the
 rules of `kiri_commit`). The plugin's `setup` skill writes them all.

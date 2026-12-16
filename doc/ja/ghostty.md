@@ -16,7 +16,7 @@ kiri の端末の上に Ghostty の分割を開き（中ではシェルが動く
 
 ## `:Agent` `:Claude`
 
-`:Agent {コマンド}` は、新しい分割を開き、そのシェルで AI のエージェント `{コマンド}` を起動して（`:Agent agy`）、入力欄へ移る。コマンドを省くと `'gridagents'` の最初のもの。エージェントには、その種類（プログラムのファイル名。`agy`、`claude`）を `KIRI_AGENT` で渡す。`:Claude` は `:Agent claude` と同じで、`:ClaudeCode` が動いている間は、Claude Code にそのポートも渡す（[ide.md](ide.md)）。kiri がまだ聞いていなければ先に聞き始め（`:Listen`）、分割にソケットを `KIRI_SOCKET` で渡すので、エージェントの kiri の道具はこのセッションを使う（[ai.md](ai.md)）。
+`:Agent {コマンド}` は、新しい分割を開き、そのシェルで AI のエージェント `{コマンド}` を起動して（`:Agent agy`）、入力欄へ移る。コマンドを省くと `'gridagents'` の最初のもの。エージェントには、その種類（プログラムのファイル名。`agy`、`claude`）を `KIRI_AGENT` で渡す。Claude Code は `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` で、全画面ではない前の描き方で起動する（会話が端末の履歴に残り、入力欄のスクロールと `:GhosttyLog` で読めるため）。コマンドが自分で環境変数を書いていれば（`:Agent CLAUDE_CODE_NO_FLICKER=1 claude`）、何も足さずにそのまま打つ。`:Claude` は `:Agent claude` と同じで、`:ClaudeCode` が動いている間は、Claude Code にそのポートも渡す（[ide.md](ide.md)）。kiri がまだ聞いていなければ先に聞き始め（`:Listen`）、分割にソケットを `KIRI_SOCKET` で渡すので、エージェントの kiri の道具はこのセッションを使う（[ai.md](ai.md)）。
 
 ## `:GhosttyRun` `<Plug>(kiri-ghostty-run)`
 
@@ -119,7 +119,7 @@ nmap <leader>ft <Plug>(kiri-grid-shell)
 
 ### `<Plug>(kiri-grid-agents)` `<Plug>(kiri-grid-shell)` `<Plug>(kiri-grid-claude)`
 
-kiri の Ghostty の窓に、すべてのマスを一度に作る。kiri の端末は `k` の位置になり、フォーカスは kiri に残る。エージェントのマスと見張りのマスは、プログラムの分割と、その下の入力欄の小さな分割（5 行ほど）の組。エージェントは `KIRI_CELL={番号} KIRI_AGENT={種類} {コマンド}`（`KIRI_CELL=1 KIRI_AGENT=claude claude`）で起動し、フックと kiri の道具がどのマスかを kiri に伝える。`<Plug>(kiri-grid-claude)` は `<Plug>(kiri-grid-agents)` の前の名前で、同じことをする。見張りのマスでは、Claude Code を kiri のプラグインの見張りとして起動する（`KIRI_CELL=L KIRI_ROLE=lookout claude --agent kiri:kiri-lookout`。kiri は書き込みを断る）。プラグインがあればどのプロジェクトでも動く。見張りは何も頼まれていない間は何もしないので、入力欄から見てほしいことを頼む。見つけたものは管理用のマスに出る。`<Plug>(kiri-grid-shell)` では、エージェントと見張りのマスはシェルのまま。並んでいれば、最後にいた入力欄へ移る。既定のキーはない。
+kiri の Ghostty の窓に、すべてのマスを一度に作る。kiri の端末は `k` の位置になり、フォーカスは kiri に残る。エージェントのマスと見張りのマスは、プログラムの分割と、その下の入力欄の小さな分割（5 行ほど）の組。エージェントは `KIRI_CELL={番号} KIRI_AGENT={種類} {コマンド}`（`KIRI_CELL=1 KIRI_AGENT=claude CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude`。Claude Code の描き方は `:Agent` と同じ）で起動し、フックと kiri の道具がどのマスかを kiri に伝える。`<Plug>(kiri-grid-claude)` は `<Plug>(kiri-grid-agents)` の前の名前で、同じことをする。見張りのマスでは、Claude Code を kiri のプラグインの見張りとして起動する（`KIRI_CELL=L KIRI_ROLE=lookout CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude --agent kiri:kiri-lookout`。kiri は書き込みを断る）。プラグインがあればどのプロジェクトでも動く。見張りは何も頼まれていない間は何もしないので、入力欄から見てほしいことを頼む。見つけたものは管理用のマスに出る。`<Plug>(kiri-grid-shell)` では、エージェントと見張りのマスはシェルのまま。並んでいれば、最後にいた入力欄へ移る。既定のキーはない。
 
 ### `:GhosttyGridClose`
 

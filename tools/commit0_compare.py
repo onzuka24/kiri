@@ -467,6 +467,12 @@ def put_tests_back(lib, repo, base):
     pc.git(repo, "checkout", base, "--", lib.tests)
     for f in pc.git(repo, "diff", "--name-only", "--diff-filter=A", base, "--", lib.tests).split():
         pc.git(repo, "rm", "-q", "-f", "--", f)
+    # Untracked directories go first, by Python: an agent's cookiecutter made
+    # fake-project/fake-project/... under the fixtures at each test run, deeper
+    # than git can walk ("File name too long"; Haiku, E7 of #214).
+    for d in pc.git(repo, "ls-files", "--others", "--directory", "-z", "--", lib.tests).split("\0"):
+        if d.endswith("/"):
+            shutil.rmtree(os.path.join(repo, d), ignore_errors=True)
     pc.git(repo, "clean", "-q", "-f", "-d", "--", lib.tests)
     return changed
 

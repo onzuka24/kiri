@@ -31,11 +31,14 @@ defmodule KiriHub.DeskTest do
     panels
   end
 
+  # (The desk may be ending with its kiri already.)
   defp stop(socket) do
     case Registry.lookup(KiriHub.Kiri.Registry, {:desk, socket}) do
       [{pid, _}] -> GenServer.stop(pid)
       [] -> :ok
     end
+  catch
+    :exit, _ -> :ok
   end
 
   # What terminal `id` has shown, once `text` is in it.

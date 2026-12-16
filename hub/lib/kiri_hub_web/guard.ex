@@ -55,6 +55,8 @@ defmodule KiriHubWeb.Guard do
           "img-src 'self' data:",
           "font-src data:",
           "connect-src 'self' #{ws}",
+          # The desk's web panels (#225): apps on this machine only.
+          "frame-src http://localhost:* http://127.0.0.1:* https://localhost:* https://127.0.0.1:*",
           "base-uri 'none'",
           "form-action 'none'",
           "frame-ancestors 'none'"
