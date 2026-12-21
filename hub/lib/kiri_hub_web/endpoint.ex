@@ -13,7 +13,9 @@ defmodule KiriHubWeb.Endpoint do
     websocket: [
       # (`uri`: the host the page was opened at, for the desk's relay, #226.)
       connect_info: [:uri, session: @session_options],
-      check_origin: ["//127.0.0.1", "//localhost"]
+      check_origin: ["//127.0.0.1", "//localhost"],
+      # (Its line has the page's key, `t`, in the parameters: #241.)
+      log: :debug
     ],
     longpoll: false
 
@@ -32,7 +34,7 @@ defmodule KiriHubWeb.Endpoint do
   end
 
   plug Plug.RequestId
-  plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
+  plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint], log: {__MODULE__, :log_level, []}
 
   plug Plug.Parsers,
     parsers: [:json],
@@ -42,6 +44,11 @@ defmodule KiriHubWeb.Endpoint do
   plug Plug.Head
   plug Plug.Session, @session_options
   plug KiriHubWeb.Router
+
+  # A request's line, but `/raw/<key>/…`'s: the path has a key in it (#241).
+  @doc false
+  def log_level(%{path_info: ["raw" | _]}), do: :debug
+  def log_level(_), do: :info
 
   defp local_only(conn, opts), do: KiriHubWeb.Guard.local_only(conn, opts)
   defp mermaid(conn, opts), do: KiriHubWeb.Guard.mermaid(conn, opts)

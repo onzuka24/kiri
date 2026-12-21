@@ -22,6 +22,10 @@ config :kiri_hub, :kiri, watch: true
 if config_env() == :dev do
   config :kiri_hub, KiriHubWeb.Endpoint, code_reloader: true, debug_errors: true
 
+  # kiri-hub starts the hub as this (`mix phx.server`), for days: not every
+  # LiveView event and its parameters, the pages' keys among them (#241).
+  config :logger, level: :info
+
   # The editor (#159) is built again as assets/ changes, once `mix setup`
   # has fetched what it is built from.
   assets = Path.expand("../assets", __DIR__)

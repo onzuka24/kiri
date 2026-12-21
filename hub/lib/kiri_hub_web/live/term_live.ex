@@ -8,9 +8,11 @@ defmodule KiriHubWeb.TermLive do
   terminals: from one, anything runs. What is pushed to the hook is named
   for the panel (`out:<id>`): a page's pushed events go to every hook of the
   page, the other panels' too.
+
+  Nothing of it is logged (#241): an event is what is typed, passwords too.
   """
 
-  use KiriHubWeb, :live_view
+  use KiriHubWeb, {:live_view, log: false}
 
   alias KiriHub.Term
 
