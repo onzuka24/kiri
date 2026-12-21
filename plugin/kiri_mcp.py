@@ -682,7 +682,7 @@ class Kiri:
             who = {"name": self.name or f"{self.role}-{os.getpid()}", "role": self.role}
             if self.role in ("agent", "lookout"):
                 pid, kind = agent_pid()
-                who.update(agent_pid=pid, agent=kind, cell=os.environ.get("KIRI_CELL"))
+                who.update(agent_pid=pid, agent=kind, cell=os.environ.get("KIRI_CELL"), place=os.environ.get("KIRI_PLACE"))
             try:
                 self.call("hello", **who)
             except ToolError:

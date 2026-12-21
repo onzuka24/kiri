@@ -325,10 +325,12 @@ pub struct Conn {
     pub file: Option<String>,
     /// From `hello`: the AI agent's process the bridge runs under, which
     /// ties it to the state its hooks send (#104, #167), the kind of agent
-    /// (`claude`, `agy`, ...), and `KIRI_CELL` (#103).
+    /// (`claude`, `agy`, ...), `KIRI_CELL` (#103) and `KIRI_PLACE` (`desk`
+    /// for a cell of the hub's desk, #192).
     pub agent_pid: Option<u32>,
     pub agent: Option<String>,
     pub cell: Option<String>,
+    pub place: Option<String>,
 }
 
 /// What a connection is, from `hello`.
@@ -505,7 +507,7 @@ impl Hub {
             Request::Subscribe(conn, s) => self.subscribers.push((conn, s)),
             Request::Open(conn) => {
                 let since = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                self.conns.insert(conn, Conn { name: None, role: Role::Agent, report: Vec::new(), since, last: Instant::now(), file: None, agent_pid: None, agent: None, cell: None });
+                self.conns.insert(conn, Conn { name: None, role: Role::Agent, report: Vec::new(), since, last: Instant::now(), file: None, agent_pid: None, agent: None, cell: None, place: None });
                 self.conns_changed = true;
             }
             Request::Close(conn) => {
@@ -611,6 +613,7 @@ impl Hub {
                             c.agent_pid = pid_param(&params);
                             c.agent = kind_param(&params);
                             c.cell = params.get("cell").and_then(Value::as_str).map(str::to_string);
+                            c.place = params.get("place").and_then(Value::as_str).map(str::to_string);
                         }
                         self.conns_changed = true;
                         Ok(json!({"connection": conn}))
@@ -659,7 +662,7 @@ impl Hub {
     /// agents have the same keys (null when unknown).
     pub fn list(&self, ed: &Editor) -> Vec<Value> {
         let secs = |i: Instant| (i.elapsed().as_secs_f64() * 10.0).round() / 10.0;
-        let with_state = |mut row: Value, pid: Option<u32>, agent: Option<&String>, cell: Option<&String>| {
+        let with_state = |mut row: Value, pid: Option<u32>, agent: Option<&String>, cell: Option<&String>, place: Option<&String>| {
             let cl = pid.and_then(|p| self.sessions.get(&p));
             row["agent_pid"] = json!(pid);
             row["agent"] = json!(agent.or(cl.and_then(|c| c.agent.as_ref())));
@@ -668,7 +671,7 @@ impl Hub {
             row["state_s"] = json!(cl.map(|c| secs(c.changed)));
             row["session_id"] = json!(cl.and_then(|c| c.session_id.as_ref()));
             row["cwd"] = json!(cl.and_then(|c| c.cwd.as_ref()));
-            row["place"] = json!(cl.and_then(|c| c.place.as_ref()));
+            row["place"] = json!(place.or(cl.and_then(|c| c.place.as_ref())));
             row
         };
         let mut rows: Vec<Value> = self
@@ -680,12 +683,12 @@ impl Hub {
                 if c.role == Role::Lookout {
                     v["report"] = json!(c.report);
                 }
-                with_state(v, c.agent_pid, c.agent.as_ref(), c.cell.as_ref())
+                with_state(v, c.agent_pid, c.agent.as_ref(), c.cell.as_ref(), c.place.as_ref())
             })
             .collect();
         for pid in self.sessions.keys().filter(|p| !self.conns.values().any(|c| c.agent_pid == Some(**p))) {
             let row = json!({"connection": null, "name": null, "role": "agent", "since": null, "idle_s": null, "file": null, "fog": false});
-            rows.push(with_state(row, Some(*pid), None, None));
+            rows.push(with_state(row, Some(*pid), None, None, None));
         }
         rows
     }
@@ -1363,6 +1366,14 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0]["name"].clone(), rows[0]["state"].clone(), rows[0]["cell"].clone(), rows[0]["agent"].clone()), (json!("worker"), json!("reply"), json!("c1"), json!("agy")));
         assert!(rows[0]["idle_s"].is_number() && rows[0]["state_s"].is_number());
+        assert_eq!(rows[0]["place"], Value::Null);
+        // A bridge in a panel of the hub's desk says so (#192).
+        hub.handle(&mut ed, Request::Open(3));
+        ask(&mut hub, &mut ed, 3, "hello", json!({"name": "desk-2", "cell": "2", "place": "desk"}));
+        let rows = agents(&mut hub, &mut ed);
+        let desk = rows.iter().find(|r| r["name"] == "desk-2").unwrap();
+        assert_eq!((desk["cell"].clone(), desk["place"].clone()), (json!("2"), json!("desk")));
+        hub.handle(&mut ed, Request::Close(3));
         // A prompt: at work. The same state again (PostToolUse) tells nobody.
         heard(&mut hub, &ed);
         state(&mut hub, &mut ed, me, "working");
