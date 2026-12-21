@@ -138,6 +138,9 @@ pub struct Settings {
     /// the last again for the rest, split by `,` (#166, `builtin::grid`);
     /// the first is `:Agent`'s without one. kiri only; `claude`.
     pub gridagents: String,
+    /// The agents of a Ghostty grid made again go on with the conversations
+    /// of the one before (`builtin::grid`, `.kiri/grid.json`). kiri only; on.
+    pub gridresume: bool,
     /// The language servers (#143, `builtin::lsp`): a buffer whose
     /// 'filetype' has one in 'lspservers' starts it. kiri only (`silent!
     /// set …`); off. A build without the lsp feature takes it and does
@@ -335,6 +338,7 @@ impl Default for Settings {
             helplang: helplang_default(),
             ghosttygrid: "cccc/kksl".into(),
             gridagents: "claude".into(),
+            gridresume: true,
             lsp: false,
             lspservers: "rust:rust-analyzer".into(),
             buf: BufOpts::default(),
@@ -363,7 +367,7 @@ pub const ALL: &[&str] = &[
     "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks", "showagents",
     "makeprg", "errorformat", "lint", "signcolumn", "termguicolors", "imeauto", "imeabc", "imecmd",
     "autoread", "humor", "fogfocus", "fogstyle", "fogdrift", "gaslight", "brainfog", "claudelog", "explorerdotfiles", "openprg", "diagramprg", "diagramtext", "hubprg", "imageprotocol",
-    "helplang", "ghosttygrid", "gridagents", "lsp", "lspservers",
+    "helplang", "ghosttygrid", "gridagents", "gridresume", "lsp", "lspservers",
 ];
 
 /// A set of options that `:set` arguments can be applied to.
@@ -537,6 +541,7 @@ impl Options for Settings {
             "helplang" | "hlg" => ("helplang", Opt::Str(&mut self.helplang)),
             "ghosttygrid" => ("ghosttygrid", Opt::Str(&mut self.ghosttygrid)),
             "gridagents" => ("gridagents", Opt::Str(&mut self.gridagents)),
+            "gridresume" => ("gridresume", Opt::Bool(&mut self.gridresume)),
             "lsp" => ("lsp", Opt::Bool(&mut self.lsp)),
             "lspservers" => ("lspservers", Opt::Str(&mut self.lspservers)),
             _ => return None,

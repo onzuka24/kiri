@@ -25,6 +25,14 @@ pub enum Owner {
     /// The switches (`builtin::toggles`, #43), in the order of its table.
     #[cfg(feature = "toggles")]
     Toggles,
+    /// The AI agents to start (`builtin::grid`, #245): the command of each
+    /// item.
+    #[cfg(feature = "ghostty")]
+    Agents(Vec<String>),
+    /// The cell of the Ghostty grid to start the command in: the label of
+    /// each item.
+    #[cfg(feature = "ghostty")]
+    AgentCell(String, Vec<String>),
     /// A language server's hover (`builtin::lsp`, #143): any key but those
     /// that move in it closes it, and does what it does.
     #[cfg(feature = "lsp")]
@@ -237,6 +245,10 @@ impl Editor {
             }
             #[cfg(feature = "toggles")]
             Owner::Toggles => {}
+            #[cfg(feature = "ghostty")]
+            Owner::Agents(cmds) => crate::builtin::grid::picked(self, cmds[i].clone()),
+            #[cfg(feature = "ghostty")]
+            Owner::AgentCell(cmd, cells) => self.enter_cmdline(crate::editor::CmdKind::Ex, format!("Agent {} {cmd}", cells[i])),
             #[cfg(feature = "lsp")]
             o @ (Owner::Hover | Owner::LspActions(..) | Owner::LspSymbols(..)) => return crate::builtin::lsp::chosen(self, o, i),
         }

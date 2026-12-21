@@ -24,7 +24,8 @@ defmodule KiriHubWeb.ViewLive do
   In the desk's status panel (#192, `live_render`, `embed`) it is the same
   page without its bar and keys: an agent or a lookout, by name or state,
   brings its own panel to the front (`KiriHub.Desk.goto/2`, by the cell,
-  when the desk has a panel of that cell), and a file, a lookout's report
+  when it is the desk's, `place` `desk`, and the desk has a panel of that
+  cell; an agent of the Ghostty grid's cell of the same name is not), and a file, a lookout's report
   or a line of a diff opens in an editor's panel there (`KiriHub.Desk.edit/3`).
   """
 
@@ -321,7 +322,7 @@ defmodule KiriHubWeb.ViewLive do
       <section class="vnow">
         <div :if={waiting(@agents) != [] or open_notices(@notices) != []} class="vwaiting">
           <b>waiting for you:</b>
-          <.goto :for={a <- waiting(@agents)} cell={a["cell"]} cells={@cells} class="waiting">
+          <.goto :for={a <- waiting(@agents)} cell={a["cell"]} place={a["place"]} cells={@cells} class="waiting">
             {who(a)}: {if a["state"] == "permission", do: "allow?", else: "your turn"}
           </.goto>
           <span :for={n <- open_notices(@notices)} class="notice">{n["label"]}: {n["count"]}</span>
@@ -335,7 +336,7 @@ defmodule KiriHubWeb.ViewLive do
         <div class="vagents">
           <span>{agents_head(@agents)}</span>
           <span :for={a <- by_cell(Enum.filter(@agents, &(&1["role"] == "agent")))} class="agent">
-            <.goto cell={a["cell"]} cells={@cells}>
+            <.goto cell={a["cell"]} place={a["place"]} cells={@cells}>
               <b :if={a["cell"]} class="cell">{a["cell"]}</b> {who(a)}{if a["fog"], do: " [fog]"}
             </.goto>
             <.file :if={a["file"]} path={a["file"]} label={a["shown"]} /><span :if={a["idle_s"]} class="idle"> {idle(
@@ -343,7 +344,7 @@ defmodule KiriHubWeb.ViewLive do
               @agents_at,
               @now
             )}s</span>
-            <.goto :if={a["state"]} cell={a["cell"]} cells={@cells} class={state_class(a["state"])}>
+            <.goto :if={a["state"]} cell={a["cell"]} place={a["place"]} cells={@cells} class={state_class(a["state"])}>
               {state_label(a["state"])}
             </.goto>
           </span>
@@ -351,7 +352,7 @@ defmodule KiriHubWeb.ViewLive do
         </div>
         <div class="vlookouts">
           <div :for={g <- Enum.filter(@agents, &KiriHub.lookout?/1)}>
-            <.goto cell={g["cell"]} cells={@cells}>
+            <.goto cell={g["cell"]} place={g["place"]} cells={@cells}>
               <b>lookout {g["name"] || "#" <> to_string(g["connection"])}:</b>
             </.goto>
             <span class="idle">{found(g["report"])}</span>
@@ -478,14 +479,18 @@ defmodule KiriHubWeb.ViewLive do
   end
 
   attr :cell, :string, default: nil
+  attr :place, :string, default: nil
   attr :cells, :any, required: true
   attr :class, :any, default: nil
   slot :inner_block, required: true
 
-  # A name or a state that brings its panel to the front (#192), when the
-  # desk has a panel of its cell; else only the text.
+  # A name or a state that brings its panel to the front (#192), when it is
+  # an agent of the desk (`place`, from `KIRI_PLACE`: one of the Ghostty
+  # grid's cells has the same name) and the desk has a panel of its cell;
+  # else only the text.
   defp goto(assigns) do
-    assigns = assign(assigns, :here, assigns.cell != nil and MapSet.member?(assigns.cells, assigns.cell))
+    here = assigns.place == "desk" and assigns.cell != nil and MapSet.member?(assigns.cells, assigns.cell)
+    assigns = assign(assigns, :here, here)
 
     ~H"""
     <button

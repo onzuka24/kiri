@@ -6,6 +6,7 @@ defmodule KiriHub.DeskTest do
 
   alias KiriHub.{Desk, Term}
   alias KiriHub.Kiri.Session
+  alias KiriHub.Test.Raw
 
   setup do
     unless File.exists?(Term.program()) do
@@ -78,6 +79,48 @@ defmodule KiriHub.DeskTest do
       shown(c, Enum.at(panels, 6).id, "KIRI_CELL=L KIRI_ROLE=lookout claude --agent kiri:kiri-lookout")
       # Side by side, above and below, within the desk.
       assert Enum.all?(panels, &(&1.x >= 0 and &1.x + &1.w <= 1 and &1.y >= 0 and &1.y + &1.h <= 1))
+    end
+  end
+
+  test "the first agents go on with the desk's conversations; the record follows kiri's agents", c do
+    if c.pty do
+      record = Path.join(c.dir, ".kiri/desk.json")
+      File.mkdir_p!(Path.dirname(record))
+      cells = %{"1" => %{"agent" => "claude", "session_id" => "s-1"}, "2" => %{"agent" => "agy", "session_id" => "s-2"}}
+      lookout = %{"agent" => "claude", "session_id" => "it's"}
+      File.write!(record, Jason.encode!(%{"cells" => Map.put(cells, "L", lookout)}))
+      panels = desk(c, layout: :grid, agents: "claude, agy --x", shell: c.shown)
+      [p1, p2 | _] = panels
+      shown(c, p1.id, "KIRI_CELL=1 KIRI_AGENT=claude claude --resume 's-1'")
+      # Another kind of agent starts anew.
+      refute shown(c, p2.id, "KIRI_CELL=2 KIRI_AGENT=agy agy --x") =~ "--resume"
+      shown(c, Enum.at(panels, 6).id, "KIRI_ROLE=lookout claude --agent kiri:kiri-lookout --resume 'it'\\''s'")
+      # One added on the page starts anew.
+      {:ok, a} = Desk.add(c.kiri.socket, "agent", cmd: "claude")
+      refute shown(c, a, "KIRI_CELL=5 KIRI_AGENT=claude claude") =~ "--resume"
+
+      # The hooks tell kiri: the desk's cells (`place`) are recorded, the grid's are not.
+      raw = Raw.start!(c.kiri.socket)
+      # An agent's process each (kiri forgets the sessions of processes gone).
+      alive = fn ->
+        {:os_pid, pid} = Port.open({:spawn_executable, "/bin/sleep"}, args: ["30"]) |> Port.info(:os_pid)
+        pid
+      end
+
+      [a, b, g] = [alive.(), alive.(), alive.()]
+      state = &Raw.call(raw, "agent_state", Map.merge(%{agent_pid: &1, agent: "claude", state: "reply"}, &2))
+      {:ok, _} = state.(a, %{session_id: "s-1b", cell: "1", place: "desk"})
+      read = fn -> Desk.read_record(c.dir) end
+      wait_until(fn -> read.()["1"]["session_id"] == "s-1b" end, 3_000)
+      assert read.()["2"] == cells["2"]
+      {:ok, _} = state.(g, %{session_id: "g-1", cell: "1"})
+      {:ok, _} = state.(b, %{session_id: "s-3", cell: "3", place: "desk"})
+      wait_until(fn -> read.()["3"] != nil end, 3_000)
+      assert read.()["1"]["session_id"] == "s-1b"
+      # Its agent ended: out.
+      {:ok, _} = state.(b, %{state: "ended"})
+      wait_until(fn -> read.()["3"] == nil end, 3_000)
+      assert Map.keys(read.()) == ["1", "2", "L"]
     end
   end
 

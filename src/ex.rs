@@ -35,7 +35,7 @@ pub const COMMANDS: &[&str] = &[
     "vu[nmap]", "vmapc[lear]", "xm[ap]", "xn[oremap]", "xu[nmap]", "xmapc[lear]", "om[ap]", "ono[remap]", "ou[nmap]",
     "omapc[lear]", "im[ap]", "ino[remap]", "iu[nmap]", "imapc[lear]", "cm[ap]", "cno[remap]", "cu[nmap]", "cmapc[lear]",
     // kiri's own.
-    "Agent", "BrainFog", "Buffers", "Claude", "ClaudeCode", "ClaudeCodeAdd", "ClaudeCodeDiffAccept", "ClaudeCodeDiffDeny", "ClaudeCodeSend", "Diagram", "Ex[plore]", "Files", "Fog", "FogOfWar", "G", "Gaslight", "Gdiffsplit", "Ghostty",
+    "Agent", "Agents", "BrainFog", "Buffers", "Claude", "ClaudeCode", "ClaudeCodeAdd", "ClaudeCodeDiffAccept", "ClaudeCodeDiffDeny", "ClaudeCodeSend", "Diagram", "Ex[plore]", "Files", "Fog", "FogOfWar", "G", "Gaslight", "Gdiffsplit", "Ghostty",
     "GhosttyGridClose", "GhosttyLog", "GhosttyRun", "Git", "Gread", "Hub",
     "Gvdiffsplit", "Gwrite", "Lex[plore]", "Listen", "Preview", "Toggles",
 ];

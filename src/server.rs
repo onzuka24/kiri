@@ -325,10 +325,12 @@ pub struct Conn {
     pub file: Option<String>,
     /// From `hello`: the AI agent's process the bridge runs under, which
     /// ties it to the state its hooks send (#104, #167), the kind of agent
-    /// (`claude`, `agy`, ...), and `KIRI_CELL` (#103).
+    /// (`claude`, `agy`, ...), `KIRI_CELL` (#103) and `KIRI_PLACE` (`desk`
+    /// for a cell of the hub's desk, #192).
     pub agent_pid: Option<u32>,
     pub agent: Option<String>,
     pub cell: Option<String>,
+    pub place: Option<String>,
 }
 
 /// What a connection is, from `hello`.
@@ -379,6 +381,10 @@ pub struct Session {
     pub session_id: Option<String>,
     pub cwd: Option<String>,
     pub cell: Option<String>,
+    /// Where its cell is, from `KIRI_PLACE`: `desk` for a panel of the
+    /// hub's desk (#192), whose cells have the Ghostty grid's names; none
+    /// for the Ghostty grid.
+    pub place: Option<String>,
     /// When the state last changed.
     pub changed: Instant,
 }
@@ -501,7 +507,7 @@ impl Hub {
             Request::Subscribe(conn, s) => self.subscribers.push((conn, s)),
             Request::Open(conn) => {
                 let since = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                self.conns.insert(conn, Conn { name: None, role: Role::Agent, report: Vec::new(), since, last: Instant::now(), file: None, agent_pid: None, agent: None, cell: None });
+                self.conns.insert(conn, Conn { name: None, role: Role::Agent, report: Vec::new(), since, last: Instant::now(), file: None, agent_pid: None, agent: None, cell: None, place: None });
                 self.conns_changed = true;
             }
             Request::Close(conn) => {
@@ -528,15 +534,28 @@ impl Hub {
         let state = p.get("state").and_then(Value::as_str).unwrap_or("");
         let text = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
         if state == "ended" {
-            self.conns_changed |= self.sessions.remove(&pid).is_some();
+            let gone = self.sessions.remove(&pid);
+            // Its cell of the Ghostty grid has no conversation to go on with.
+            #[cfg(feature = "ghostty")]
+            if let Some(s) = gone.as_ref().filter(|s| s.place.is_none()) {
+                if let Some(cell) = s.cell.as_deref() {
+                    crate::builtin::grid::ended(ed, cell, s.session_id.as_deref());
+                }
+            }
+            self.conns_changed |= gone.is_some();
         } else {
             let Some(state) = AGENT_STATES.iter().find(|s| **s == state) else {
                 return Err(format!("state is one of {}, or ended; not {state:?}", AGENT_STATES.join(", ")));
             };
-            let (agent, session_id, cwd, cell) = (kind_param(p), text("session_id"), text("cwd"), text("cell"));
-            let same = self.sessions.get(&pid).is_some_and(|c| c.state == *state && c.agent == agent && c.session_id == session_id && c.cwd == cwd && c.cell == cell);
+            let (agent, session_id, cwd, cell, place) = (kind_param(p), text("session_id"), text("cwd"), text("cell"), text("place"));
+            let same = self.sessions.get(&pid).is_some_and(|c| c.state == *state && c.agent == agent && c.session_id == session_id && c.cwd == cwd && c.cell == cell && c.place == place);
             if !same {
-                self.sessions.insert(pid, Session { state, agent, session_id, cwd, cell, changed: Instant::now() });
+                // The conversation its cell of the Ghostty grid goes on with.
+                #[cfg(feature = "ghostty")]
+                if let (Some(c), Some(a), Some(s), None) = (&cell, &agent, &session_id, &place) {
+                    crate::builtin::grid::session(ed, c, Some(crate::builtin::grid::Resume { agent: a.clone(), session: s.clone() }));
+                }
+                self.sessions.insert(pid, Session { state, agent, session_id, cwd, cell, place, changed: Instant::now() });
                 self.conns_changed = true;
             }
         }
@@ -596,6 +615,7 @@ impl Hub {
                             c.agent_pid = pid_param(&params);
                             c.agent = kind_param(&params);
                             c.cell = params.get("cell").and_then(Value::as_str).map(str::to_string);
+                            c.place = params.get("place").and_then(Value::as_str).map(str::to_string);
                         }
                         self.conns_changed = true;
                         Ok(json!({"connection": conn}))
@@ -644,7 +664,7 @@ impl Hub {
     /// agents have the same keys (null when unknown).
     pub fn list(&self, ed: &Editor) -> Vec<Value> {
         let secs = |i: Instant| (i.elapsed().as_secs_f64() * 10.0).round() / 10.0;
-        let with_state = |mut row: Value, pid: Option<u32>, agent: Option<&String>, cell: Option<&String>| {
+        let with_state = |mut row: Value, pid: Option<u32>, agent: Option<&String>, cell: Option<&String>, place: Option<&String>| {
             let cl = pid.and_then(|p| self.sessions.get(&p));
             row["agent_pid"] = json!(pid);
             row["agent"] = json!(agent.or(cl.and_then(|c| c.agent.as_ref())));
@@ -653,6 +673,7 @@ impl Hub {
             row["state_s"] = json!(cl.map(|c| secs(c.changed)));
             row["session_id"] = json!(cl.and_then(|c| c.session_id.as_ref()));
             row["cwd"] = json!(cl.and_then(|c| c.cwd.as_ref()));
+            row["place"] = json!(place.or(cl.and_then(|c| c.place.as_ref())));
             row
         };
         let mut rows: Vec<Value> = self
@@ -664,12 +685,12 @@ impl Hub {
                 if c.role == Role::Lookout {
                     v["report"] = json!(c.report);
                 }
-                with_state(v, c.agent_pid, c.agent.as_ref(), c.cell.as_ref())
+                with_state(v, c.agent_pid, c.agent.as_ref(), c.cell.as_ref(), c.place.as_ref())
             })
             .collect();
         for pid in self.sessions.keys().filter(|p| !self.conns.values().any(|c| c.agent_pid == Some(**p))) {
             let row = json!({"connection": null, "name": null, "role": "agent", "since": null, "idle_s": null, "file": null, "fog": false});
-            rows.push(with_state(row, Some(*pid), None, None));
+            rows.push(with_state(row, Some(*pid), None, None, None));
         }
         rows
     }
@@ -1347,6 +1368,14 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0]["name"].clone(), rows[0]["state"].clone(), rows[0]["cell"].clone(), rows[0]["agent"].clone()), (json!("worker"), json!("reply"), json!("c1"), json!("agy")));
         assert!(rows[0]["idle_s"].is_number() && rows[0]["state_s"].is_number());
+        assert_eq!(rows[0]["place"], Value::Null);
+        // A bridge in a panel of the hub's desk says so (#192).
+        hub.handle(&mut ed, Request::Open(3));
+        ask(&mut hub, &mut ed, 3, "hello", json!({"name": "desk-2", "cell": "2", "place": "desk"}));
+        let rows = agents(&mut hub, &mut ed);
+        let desk = rows.iter().find(|r| r["name"] == "desk-2").unwrap();
+        assert_eq!((desk["cell"].clone(), desk["place"].clone()), (json!("2"), json!("desk")));
+        hub.handle(&mut ed, Request::Close(3));
         // A prompt: at work. The same state again (PostToolUse) tells nobody.
         heard(&mut hub, &ed);
         state(&mut hub, &mut ed, me, "working");
@@ -1373,7 +1402,7 @@ mod tests {
         let mut child = std::process::Command::new("true").spawn().unwrap();
         let dead = child.id();
         child.wait().unwrap();
-        hub.sessions.insert(dead, Session { state: "permission", agent: None, session_id: None, cwd: None, cell: None, changed: Instant::now() });
+        hub.sessions.insert(dead, Session { state: "permission", agent: None, session_id: None, cwd: None, cell: None, place: None, changed: Instant::now() });
         assert_eq!(agents(&mut hub, &mut ed).len(), 1);
         assert!(hub.sessions.is_empty());
         assert!(heard(&mut hub, &ed));
@@ -1413,9 +1442,23 @@ mod tests {
         assert_eq!(r["log"]["grid"], Value::Null, "no grid open");
         #[cfg(feature = "ghostty")]
         {
-            ed.ghostty.grid.table = Some(crate::builtin::grid::Table { layout: crate::builtin::grid::parse("kc").unwrap(), ids: Vec::new(), agents: vec!["claude".into()], last: None, opened: 1764051000 });
+            ed.ghostty.grid.table = Some(crate::builtin::grid::Table { layout: crate::builtin::grid::parse("kc").unwrap(), ids: Vec::new(), agents: vec!["claude".into()], cmds: Default::default(), last: None, opened: 1764051000, sessions: Default::default(), record: None });
             assert_eq!(state(&mut hub, &mut ed, json!({}))["log"]["grid"], 1764051000);
             assert_eq!(state(&mut hub, &mut ed, json!({"cell": null}))["log"]["grid"], Value::Null, "not in a cell");
+            // The conversation of the cell is recorded for the grid made again; one ended is not.
+            let record = dir.join("grid.json");
+            ed.ghostty.grid.table.as_mut().unwrap().record = Some(record.clone());
+            state(&mut hub, &mut ed, json!({"session_id": "s2"}));
+            assert_eq!(crate::builtin::grid::read_record(&record)["1"].session, "s2");
+            // A panel of the hub's desk of the same name is not that cell (#192).
+            state(&mut hub, &mut ed, json!({"session_id": "s3", "place": "desk"}));
+            assert_eq!(crate::builtin::grid::read_record(&record)["1"].session, "s2");
+            assert_eq!(hub.list(&ed).last().unwrap()["place"], "desk");
+            state(&mut hub, &mut ed, json!({"state": "ended", "place": "desk"}));
+            assert_eq!(crate::builtin::grid::read_record(&record)["1"].session, "s2");
+            state(&mut hub, &mut ed, json!({"session_id": "s2"}));
+            state(&mut hub, &mut ed, json!({"state": "ended"}));
+            assert!(!record.exists(), "its conversation ended");
         }
         // Open in two windows: one at the last line, one above it.
         ed.run_ex(&format!("e {}", log.display()));

@@ -132,11 +132,16 @@ defmodule KiriHubWeb.DeskLiveTest do
   test "the status panel: the hub's page; an agent brings up its panel, a file its editor", c do
     if c.pty do
       agent = Raw.start!(c.kiri.socket)
-      {:ok, _} = Raw.call(agent, "hello", %{name: "ann", role: "agent", cell: "2"})
+      {:ok, _} = Raw.call(agent, "hello", %{name: "ann", role: "agent", cell: "2", place: "desk"})
       {:ok, _} = Raw.call(agent, "get_lines", %{path: "a.txt", start: 0, end: 1})
+      # An agent of the Ghostty grid's cell 3: the desk's panel 3 is not its.
+      grid = Raw.start!(c.kiri.socket)
+      {:ok, _} = Raw.call(grid, "hello", %{name: "bob", role: "agent", cell: "3"})
       {view, _} = open()
       status = find_live_child(view, "live-p6")
       wait_until(fn -> has_element?(status, "button.goto[phx-value-cell='2']", "ann") end, 5_000)
+      assert render(status) =~ "bob"
+      refute has_element?(status, "button.goto[phx-value-cell='3']")
       render_click(view, "min", %{"id" => "p2"})
       assert has_element?(view, "#panel-p2.min")
 

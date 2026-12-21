@@ -18,6 +18,12 @@ kiri の端末の上に Ghostty の分割を開き（中ではシェルが動く
 
 `:Agent {コマンド}` は、新しい分割を開き、そのシェルで AI のエージェント `{コマンド}` を起動して（`:Agent agy`）、入力欄へ移る。コマンドを省くと `'gridagents'` の最初のもの。エージェントには、その種類（プログラムのファイル名。`agy`、`claude`）を `KIRI_AGENT` で渡す。Claude Code は `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` で、全画面ではない前の描き方で起動する（会話が端末の履歴に残り、入力欄のスクロールと `:GhosttyLog` で読めるため）。コマンドが自分で環境変数を書いていれば（`:Agent CLAUDE_CODE_NO_FLICKER=1 claude`）、何も足さずにそのまま打つ。`:Claude` は `:Agent claude` と同じで、`:ClaudeCode` が動いている間は、Claude Code にそのポートも渡す（[ide.md](ide.md)）。kiri がまだ聞いていなければ先に聞き始め（`:Listen`）、分割にソケットを `KIRI_SOCKET` で渡すので、エージェントの kiri の道具はこのセッションを使う（[ai.md](ai.md)）。
 
+`:Agent {マス} {コマンド}` は、代わりに並べたマスのうち、そのエージェントのマスにエージェントを置き（`:Agent 3 claude --model sonnet`）、並べたときと同じくマスの番号を渡して、そのマスの入力欄へ移る。先に、そこで動いているものを止める。マスのシェルで前に動いているプログラムに TERM を送り（3 秒で KILL）、同じシェルに新しい行を打つので、分割はそのまま。こうして止めた Claude Code の会話は裏に残し、`:Agents` で選ぶと、どのマスでも続きから始められる。Ghostty は動いている端末をほかの分割へ移せないので、動いたまま裏で待つことはない。会話を続けられないエージェント（`agy` など）は止めるだけ。
+
+## `:Agents` `<Plug>(kiri-agents)`
+
+起動する AI を、ハブの机の `+ AI` と同じく、ポップアップの一覧から選ぶ。並ぶのは、Claude Code（`claude`）、Antigravity（`agy`）、Codex CLI（`codex`）、`'gridagents'` のほかのコマンド、裏に残した会話（`back  claude of cell 3, 5 min ago`）。それぞれのサービスには、`:Agent` で前に付けた引数が付いている。文字を打つと `:Files` と同じく絞り込み、`<CR>` で選ぶ。マスを並べていれば、次のポップアップで置くマスを選ぶ。各マスで動いているものと、会話が裏に残るか（`(kept back)`）が出る。最後に、コマンド行に `:Agent {マス} {コマンド}`（並べていなければ `:Agent {コマンド}`）が入るので、引数などを直して `<CR>` で実行する。既定のキーはないので、kirirc で割り当てる（`nmap <Space>a <Plug>(kiri-agents)`）。
+
 ## `:GhosttyRun` `<Plug>(kiri-ghostty-run)`
 
 カーソルの行（`:{範囲}GhosttyRun` はその行、ビジュアルモードでは選択範囲）を分割へ送って実行する。どのバッファからでも使える。分割がなければ開く。
@@ -117,13 +123,24 @@ nmap <leader>ft <Plug>(kiri-grid-shell)
 
 文字列、全体、`claude`。kiri だけのオプション。エージェントのマス（`c`）で起動するコマンドを `,` で区切って並べる。1 つ目をマス 1 で、2 つ目をマス 2 で、と順に使い、足りなければ最後のものを繰り返す。1 つのコマンドはシェルに打つ行で、引数も書ける（`,` は書けない）。`set gridagents=claude,agy` なら、マス 1 が Claude Code、ほかが Antigravity。見張りのマスはどれでも Claude Code。空のコマンドは、設定したときにエラーになる。1 つ目は、コマンドを省いた `:Agent` でも使う。
 
+### `'gridresume'`
+
+真偽値、全体、オン。kiri だけのオプション。マスを並べ直したときに、エージェントに前の会話を続けさせる。kiri を終えるとマスも閉じるので、次に `<Plug>(kiri-grid-agents)` で並べたとき、各マスの Claude Code は前と同じ会話で起動する（`claude --resume {セッション}`。見張りのマスも同じ）。どのマスがどの会話かは、Claude Code のフック（kiri のプラグイン）が知らせたもので、kiri の作業ディレクトリの `.kiri/grid.json` に書いておく。オフにすると前の会話を続けずに新しく始める（記録は新しい会話で書き直す）。
+
+- 続けるのは Claude Code だけ。ほかのエージェント（`agy` など）は新しく始める
+- マスで `/exit` したり、入力欄で `:q` してマスを閉じたりすると、そのマスの会話は記録から消える（`/clear` は新しい会話に置き換わる）
+- `:GhosttyGridClose` で閉じると記録をすべて（`:Agent {マス}` で裏に残した会話も）消すので、次は新しい会話で始まる。kiri を終えたときは消さない
+- 裏に残した会話（`:Agent {マス}`）も同じファイルの `back` にあり、新しい 20 まで持つ。`:Agents` で選んで続けたものは外れる
+- `<Plug>(kiri-grid-shell)` で並べたシェルのマスでは、記録を読みも書きもしない
+- ハブの机のパネルは、マスと同じ番号でも別の会話で、ハブが `.kiri/desk.json` に記録する。ハブが起動した kiri（大元のハブで開いたプロジェクト）の机は、マスと同じ並びのエージェントと見張りのパネルで始まり、それらが前の会話を続ける（このオプションは見ない）。端末で起動した kiri を `:Hub` で開いた机は、エディタと管理用のパネルだけで始まるので、続ける会話はない。ページで足したパネルは、どちらでも新しく始める
+
 ### `<Plug>(kiri-grid-agents)` `<Plug>(kiri-grid-shell)` `<Plug>(kiri-grid-claude)`
 
 kiri の Ghostty の窓に、すべてのマスを一度に作る。kiri の端末は `k` の位置になり、フォーカスは kiri に残る。エージェントのマスと見張りのマスは、プログラムの分割と、その下の入力欄の小さな分割（5 行ほど）の組。エージェントは `KIRI_CELL={番号} KIRI_AGENT={種類} {コマンド}`（`KIRI_CELL=1 KIRI_AGENT=claude CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude`。Claude Code の描き方は `:Agent` と同じ）で起動し、フックと kiri の道具がどのマスかを kiri に伝える。`<Plug>(kiri-grid-claude)` は `<Plug>(kiri-grid-agents)` の前の名前で、同じことをする。見張りのマスでは、Claude Code を kiri のプラグインの見張りとして起動する（`KIRI_CELL=L KIRI_ROLE=lookout CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude --agent kiri:kiri-lookout`。kiri は書き込みを断る）。プラグインがあればどのプロジェクトでも動く。見張りは何も頼まれていない間は何もしないので、入力欄から見てほしいことを頼む。見つけたものは管理用のマスに出る。`<Plug>(kiri-grid-shell)` では、エージェントと見張りのマスはシェルのまま。並んでいれば、最後にいた入力欄へ移る。既定のキーはない。
 
 ### `:GhosttyGridClose`
 
-並べたマスをすべて閉じる（kiri の端末は残る）。kiri を終えたときも閉じる。1 つのマスだけを閉じると（入力欄で `:q` すると、上のプログラムも閉じる）、そのマスは空いたままになり、作り直さない。
+並べたマスをすべて閉じる（kiri の端末は残る）。エージェントの会話の記録（`'gridresume'`）も消すので、次に並べたときは新しい会話で始まる。kiri を終えたときもマスは閉じるが、記録は残り、次に並べたときに会話を続ける。1 つのマスだけを閉じると（入力欄で `:q` すると、上のプログラムも閉じる）、そのマスは空いたままになり、作り直さない。
 
 ### マスの間を動く
 

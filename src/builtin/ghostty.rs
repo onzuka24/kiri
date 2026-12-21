@@ -644,19 +644,31 @@ pub fn focus_self(ed: &mut Editor) {
 /// shell, so that it gets the PATH of the shell), told its kind
 /// (`KIRI_AGENT`), and the input line; without a command, the first of
 /// 'gridagents'. `:Claude` is `:Agent claude`. kiri listens first, for the
-/// agent's kiri tools to use this session.
+/// agent's kiri tools to use this session. `:Agent {cell} {command}` puts
+/// it in that cell of the grid instead (#245, `grid::place`).
 pub fn agent(ed: &mut Editor, cmd: &str) -> Result<(), String> {
-    let cmd = match cmd.trim() {
+    let arg = cmd.trim();
+    let (cell, rest) = match arg.split_once(char::is_whitespace).unwrap_or((arg, "")) {
+        (w, r) if !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit()) => (Some(w), r.trim()),
+        _ => (None, arg),
+    };
+    let cmd = match rest {
         "" => grid::agents(&ed.set.gridagents).map_err(|e| format!("gridagents: {e}"))?.swap_remove(0),
         c => c.to_string(),
     };
     ready(ed)?;
     listen(ed)?;
-    split(ed, true)?;
-    let typed = grid::agent_line(&cmd, None);
+    let typed = grid::agent_line(&cmd, cell);
     // With `:ClaudeCode` running, Claude Code connects to it by itself (#17).
     #[cfg(feature = "claude")]
     let typed = if grid::agent_name(&cmd) == Some("claude") { crate::builtin::claude::command(ed, &typed) } else { typed };
+    if let Some(cell) = cell {
+        grid::place(ed, cell, &cmd, &typed)?;
+        grid::started(ed, &cmd);
+        return Ok(());
+    }
+    split(ed, true)?;
+    grid::started(ed, &cmd);
     submit(ed, Job::Send(line(&typed)));
     inputline::open(ed, Owner::Ghostty)?;
     #[cfg(feature = "tabzoom")]
@@ -753,8 +765,9 @@ pub fn log(ed: &mut Editor) -> Result<(), String> {
 /// line without one).
 pub fn ex(ed: &mut Editor, name: &str, range: Option<(usize, usize)>, arg: &str) -> Option<Result<(), String>> {
     let res = match name {
-        "Ghostty" | "Claude" | "GhosttyLog" | "GhosttyGridClose" if !arg.is_empty() => Err(format!("{name}: takes no argument")),
+        "Ghostty" | "Claude" | "GhosttyLog" | "GhosttyGridClose" | "Agents" if !arg.is_empty() => Err(format!("{name}: takes no argument")),
         "GhosttyGridClose" => grid::close(ed),
+        "Agents" => grid::pick(ed),
         "Ghostty" => open(ed),
         "Agent" => agent(ed, arg),
         "Claude" => agent(ed, "claude"),
@@ -786,7 +799,7 @@ pub fn key(ed: &mut Editor, key: Key) -> bool {
         return true;
     }
     let Key::Builtin(b) = key else { return false };
-    if !matches!(b, Builtin::GhosttyOpen | Builtin::GhosttyRun | Builtin::GhosttyInterrupt | Builtin::GhosttyPassthrough | Builtin::GridAgents | Builtin::GridShell) {
+    if !matches!(b, Builtin::GhosttyOpen | Builtin::GhosttyRun | Builtin::GhosttyInterrupt | Builtin::GhosttyPassthrough | Builtin::GridAgents | Builtin::GridShell | Builtin::Agents) {
         return false;
     }
     ed.pending.clear();
@@ -804,6 +817,7 @@ pub fn key(ed: &mut Editor, key: Key) -> bool {
         Builtin::GhosttyInterrupt => interrupt(ed),
         Builtin::GridAgents => grid::open(ed, true),
         Builtin::GridShell => grid::open(ed, false),
+        Builtin::Agents => grid::pick(ed),
         _ => split(ed, false).map(|_| inputline::pass_through(ed, Owner::Ghostty)),
     };
     if let Err(e) = res {
