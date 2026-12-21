@@ -117,13 +117,22 @@ String, global, `cccc/kksl`. kiri only. The cells, row by row, the rows split by
 
 String, global, `claude`. kiri only. The commands of the agents' cells (`c`), split by `,`: the first in cell 1, the second in cell 2, and so on, the last again in the cells after it. Each is a line for the shell, arguments too (no `,`). `set gridagents=claude,agy` puts Claude Code in cell 1 and Antigravity in the others. The lookout's cell is Claude Code's in any case. An empty command is refused when set. The first is also `:Agent`'s without a command.
 
+### `'gridresume'`
+
+Boolean, global, on. kiri only. When the grid is made again, its agents go on with the conversations they had. Quitting kiri closes the cells; the next `<Plug>(kiri-grid-agents)` starts each cell's Claude Code in the same conversation as before (`claude --resume {session}`; the lookout's cell too). Which cell had which conversation is what Claude Code's hooks (the kiri plugin's) told kiri, written in `.kiri/grid.json` of kiri's working directory. Off: the agents start anew (the record is written again with their new conversations).
+
+- Only Claude Code goes on. Other agents (`agy`, ...) start anew
+- `/exit` in a cell, or closing it (`:q` in its input line), takes its conversation out of the record (`/clear` puts the new one in its place)
+- `:GhosttyGridClose` removes the whole record: the next grid starts anew. Quitting kiri keeps it
+- A grid of shells (`<Plug>(kiri-grid-shell)`) neither reads nor writes the record
+
 ### `<Plug>(kiri-grid-agents)` `<Plug>(kiri-grid-shell)` `<Plug>(kiri-grid-claude)`
 
 Makes every cell at once in kiri's Ghostty window, kiri's terminal where `k` is; the focus stays in kiri. Each agent's cell and the lookout's are a split for the program and, under it, a small split (about 5 rows) for its input line. An agent starts as `KIRI_CELL={n} KIRI_AGENT={kind} {command}` (`KIRI_CELL=1 KIRI_AGENT=claude CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude`; Claude Code draws as with `:Agent`), so that its hooks and its kiri tools tell kiri which cell it is in. `<Plug>(kiri-grid-claude)` is the old name of `<Plug>(kiri-grid-agents)`, and does the same. In the lookout's cell, Claude Code starts as the kiri plugin's lookout (`KIRI_CELL=L KIRI_ROLE=lookout CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude --agent kiri:kiri-lookout`; kiri refuses its writes), which works in any project that has the plugin. The lookout does nothing until asked: tell it what to look at in its input line. What it finds shows in the status cell. `<Plug>(kiri-grid-shell)` leaves shells in the agents' and the lookout's cells. When the grid is open, goes to the input line you were in last. No default keys.
 
 ### `:GhosttyGridClose`
 
-Closes every cell of the grid (kiri's terminal stays). Quitting kiri closes them too. A cell closed by itself (`:q` in its input line closes its program too) leaves its place empty; it is not made again.
+Closes every cell of the grid (kiri's terminal stays), and removes the record of the agents' conversations (`'gridresume'`): the next grid starts anew. Quitting kiri closes the cells too, but keeps the record, and the next grid goes on with the conversations. A cell closed by itself (`:q` in its input line closes its program too) leaves its place empty; it is not made again.
 
 ### Moving between cells
 

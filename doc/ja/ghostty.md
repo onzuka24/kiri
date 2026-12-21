@@ -117,13 +117,22 @@ nmap <leader>ft <Plug>(kiri-grid-shell)
 
 文字列、全体、`claude`。kiri だけのオプション。エージェントのマス（`c`）で起動するコマンドを `,` で区切って並べる。1 つ目をマス 1 で、2 つ目をマス 2 で、と順に使い、足りなければ最後のものを繰り返す。1 つのコマンドはシェルに打つ行で、引数も書ける（`,` は書けない）。`set gridagents=claude,agy` なら、マス 1 が Claude Code、ほかが Antigravity。見張りのマスはどれでも Claude Code。空のコマンドは、設定したときにエラーになる。1 つ目は、コマンドを省いた `:Agent` でも使う。
 
+### `'gridresume'`
+
+真偽値、全体、オン。kiri だけのオプション。マスを並べ直したときに、エージェントに前の会話を続けさせる。kiri を終えるとマスも閉じるので、次に `<Plug>(kiri-grid-agents)` で並べたとき、各マスの Claude Code は前と同じ会話で起動する（`claude --resume {セッション}`。見張りのマスも同じ）。どのマスがどの会話かは、Claude Code のフック（kiri のプラグイン）が知らせたもので、kiri の作業ディレクトリの `.kiri/grid.json` に書いておく。オフにすると前の会話を続けずに新しく始める（記録は新しい会話で書き直す）。
+
+- 続けるのは Claude Code だけ。ほかのエージェント（`agy` など）は新しく始める
+- マスで `/exit` したり、入力欄で `:q` してマスを閉じたりすると、そのマスの会話は記録から消える（`/clear` は新しい会話に置き換わる）
+- `:GhosttyGridClose` で閉じると記録をすべて消すので、次は新しい会話で始まる。kiri を終えたときは消さない
+- `<Plug>(kiri-grid-shell)` で並べたシェルのマスでは、記録を読みも書きもしない
+
 ### `<Plug>(kiri-grid-agents)` `<Plug>(kiri-grid-shell)` `<Plug>(kiri-grid-claude)`
 
 kiri の Ghostty の窓に、すべてのマスを一度に作る。kiri の端末は `k` の位置になり、フォーカスは kiri に残る。エージェントのマスと見張りのマスは、プログラムの分割と、その下の入力欄の小さな分割（5 行ほど）の組。エージェントは `KIRI_CELL={番号} KIRI_AGENT={種類} {コマンド}`（`KIRI_CELL=1 KIRI_AGENT=claude CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude`。Claude Code の描き方は `:Agent` と同じ）で起動し、フックと kiri の道具がどのマスかを kiri に伝える。`<Plug>(kiri-grid-claude)` は `<Plug>(kiri-grid-agents)` の前の名前で、同じことをする。見張りのマスでは、Claude Code を kiri のプラグインの見張りとして起動する（`KIRI_CELL=L KIRI_ROLE=lookout CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude --agent kiri:kiri-lookout`。kiri は書き込みを断る）。プラグインがあればどのプロジェクトでも動く。見張りは何も頼まれていない間は何もしないので、入力欄から見てほしいことを頼む。見つけたものは管理用のマスに出る。`<Plug>(kiri-grid-shell)` では、エージェントと見張りのマスはシェルのまま。並んでいれば、最後にいた入力欄へ移る。既定のキーはない。
 
 ### `:GhosttyGridClose`
 
-並べたマスをすべて閉じる（kiri の端末は残る）。kiri を終えたときも閉じる。1 つのマスだけを閉じると（入力欄で `:q` すると、上のプログラムも閉じる）、そのマスは空いたままになり、作り直さない。
+並べたマスをすべて閉じる（kiri の端末は残る）。エージェントの会話の記録（`'gridresume'`）も消すので、次に並べたときは新しい会話で始まる。kiri を終えたときもマスは閉じるが、記録は残り、次に並べたときに会話を続ける。1 つのマスだけを閉じると（入力欄で `:q` すると、上のプログラムも閉じる）、そのマスは空いたままになり、作り直さない。
 
 ### マスの間を動く
 

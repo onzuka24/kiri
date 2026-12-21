@@ -528,7 +528,13 @@ impl Hub {
         let state = p.get("state").and_then(Value::as_str).unwrap_or("");
         let text = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
         if state == "ended" {
-            self.conns_changed |= self.sessions.remove(&pid).is_some();
+            let gone = self.sessions.remove(&pid);
+            // Its cell of the Ghostty grid has no conversation to go on with.
+            #[cfg(feature = "ghostty")]
+            if let Some(cell) = gone.as_ref().and_then(|s| s.cell.as_deref()) {
+                crate::builtin::grid::session(ed, cell, None);
+            }
+            self.conns_changed |= gone.is_some();
         } else {
             let Some(state) = AGENT_STATES.iter().find(|s| **s == state) else {
                 return Err(format!("state is one of {}, or ended; not {state:?}", AGENT_STATES.join(", ")));
@@ -536,6 +542,11 @@ impl Hub {
             let (agent, session_id, cwd, cell) = (kind_param(p), text("session_id"), text("cwd"), text("cell"));
             let same = self.sessions.get(&pid).is_some_and(|c| c.state == *state && c.agent == agent && c.session_id == session_id && c.cwd == cwd && c.cell == cell);
             if !same {
+                // The conversation its cell of the Ghostty grid goes on with.
+                #[cfg(feature = "ghostty")]
+                if let (Some(c), Some(a), Some(s)) = (&cell, &agent, &session_id) {
+                    crate::builtin::grid::session(ed, c, Some(crate::builtin::grid::Resume { agent: a.clone(), session: s.clone() }));
+                }
                 self.sessions.insert(pid, Session { state, agent, session_id, cwd, cell, changed: Instant::now() });
                 self.conns_changed = true;
             }
@@ -1413,9 +1424,16 @@ mod tests {
         assert_eq!(r["log"]["grid"], Value::Null, "no grid open");
         #[cfg(feature = "ghostty")]
         {
-            ed.ghostty.grid.table = Some(crate::builtin::grid::Table { layout: crate::builtin::grid::parse("kc").unwrap(), ids: Vec::new(), agents: vec!["claude".into()], last: None, opened: 1764051000 });
+            ed.ghostty.grid.table = Some(crate::builtin::grid::Table { layout: crate::builtin::grid::parse("kc").unwrap(), ids: Vec::new(), agents: vec!["claude".into()], last: None, opened: 1764051000, sessions: Default::default(), record: None });
             assert_eq!(state(&mut hub, &mut ed, json!({}))["log"]["grid"], 1764051000);
             assert_eq!(state(&mut hub, &mut ed, json!({"cell": null}))["log"]["grid"], Value::Null, "not in a cell");
+            // The conversation of the cell is recorded for the grid made again; one ended is not.
+            let record = dir.join("grid.json");
+            ed.ghostty.grid.table.as_mut().unwrap().record = Some(record.clone());
+            state(&mut hub, &mut ed, json!({"session_id": "s2"}));
+            assert_eq!(crate::builtin::grid::read_record(&record)["1"].session, "s2");
+            state(&mut hub, &mut ed, json!({"state": "ended"}));
+            assert!(!record.exists(), "its conversation ended");
         }
         // Open in two windows: one at the last line, one above it.
         ed.run_ex(&format!("e {}", log.display()));

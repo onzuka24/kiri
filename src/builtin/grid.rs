@@ -15,6 +15,7 @@
 //! `close_script`) that the tests check; they go to Ghostty through the
 //! thread of `builtin::ghostty`.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -62,6 +63,57 @@ pub fn agent_line(cmd: &str, cell: Option<&str>) -> String {
         None => String::new(),
     };
     format!("{cell}{kind}{cmd}")
+}
+
+/// The conversation an agent's cell had last, as its hook told (#104): to
+/// go on with when the grid is made again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resume {
+    /// The kind of agent (`claude`, `agy`, ...).
+    pub agent: String,
+    pub session: String,
+}
+
+/// `cmd` going on with the conversation `r`, when it can: Claude Code's
+/// `--resume`, for a command that starts Claude Code (after variables of
+/// its own too) where Claude Code was. None for other kinds of agents.
+pub fn resumed(cmd: &str, r: &Resume) -> Option<String> {
+    let program = cmd.split_whitespace().find(|w| !w.contains('='))?.rsplit('/').next()?;
+    (program == "claude" && r.agent == "claude").then(|| format!("{cmd} --resume {}", sh_quote(&r.session)))
+}
+
+/// Where the agents' conversations are recorded: `.kiri/grid.json` of the
+/// directory kiri is in (beside the logs of #113). None in the unit tests,
+/// which run in the repository.
+fn default_record() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    Some(std::env::current_dir().ok()?.join(".kiri").join("grid.json"))
+}
+
+/// The record of the agents' conversations, by cell; empty when there is
+/// none or it cannot be read.
+pub fn read_record(path: &Path) -> BTreeMap<String, Resume> {
+    let Some(v) = std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) else { return BTreeMap::new() };
+    let Some(cells) = v.get("cells").and_then(Value::as_object) else { return BTreeMap::new() };
+    let text = |c: &Value, k: &str| c.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    cells.iter().filter_map(|(k, c)| Some((k.clone(), Resume { agent: text(c, "agent")?, session: text(c, "session_id")? }))).collect()
+}
+
+/// Write the record; with no conversation, remove it.
+fn write_record(path: &Path, cells: &BTreeMap<String, Resume>) -> std::io::Result<()> {
+    if cells.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let cells: serde_json::Map<String, Value> = cells.iter().map(|(k, r)| (k.clone(), json!({"agent": r.agent, "session_id": r.session}))).collect();
+    std::fs::write(path, format!("{:#}\n", json!({ "cells": cells })))
 }
 /// The rows the input line's split keeps: three lines of text, the status
 /// line and the command line of its kiri.
@@ -361,22 +413,24 @@ pub fn sh_quote(s: &str) -> String {
 
 /// What is typed in each terminal once the grid is made: the agents of
 /// 'gridagents' in turn, the last again (in their shells, for the shells'
-/// PATH), told their cell and kind; in the lookout's cell Claude Code as
+/// PATH), told their cell and kind, going on with the conversation of
+/// `resume` where they can (`resumed`); in the lookout's cell Claude Code as
 /// the plugin's read-only lookout (#102: any project with the kiri plugin
 /// has it), the input lines' and the status cell's kiris (with `exec`:
 /// when they quit, their split closes). A grid of shells types nothing in
 /// the agents' and the lookout's cells.
-pub fn starts(l: &Layout, ids: &[(String, Option<String>)], agents: &[String], exe: &Path, sock: &Path) -> Vec<(String, Vec<Act>)> {
+pub fn starts(l: &Layout, ids: &[(String, Option<String>)], agents: &[String], resume: &BTreeMap<String, Resume>, exe: &Path, sock: &Path) -> Vec<(String, Vec<Act>)> {
     let (exe, sock) = (sh_quote(&exe.to_string_lossy()), sh_quote(&sock.to_string_lossy()));
     let mut v = Vec::new();
     let mut n = 0;
     for (c, (top, input)) in l.cells.iter().zip(ids) {
+        let again = |cmd: &str| resume.get(&c.label).and_then(|r| resumed(cmd, r)).unwrap_or_else(|| cmd.to_string());
         let program = match c.kind {
             Kind::Agent if !agents.is_empty() => {
                 n += 1;
-                Some(agent_line(&agents[(n - 1).min(agents.len() - 1)], Some(&c.label)))
+                Some(agent_line(&again(&agents[(n - 1).min(agents.len() - 1)]), Some(&c.label)))
             }
-            Kind::Lookout if !agents.is_empty() => Some(format!("KIRI_CELL={} KIRI_ROLE=lookout {CLAUDE_CLASSIC} claude --agent kiri:kiri-lookout", c.label)),
+            Kind::Lookout if !agents.is_empty() => Some(format!("KIRI_CELL={} KIRI_ROLE=lookout {CLAUDE_CLASSIC} {}", c.label, again("claude --agent kiri:kiri-lookout"))),
             Kind::Status => Some(format!("exec {exe} --status --socket {sock}")),
             _ => None,
         };
@@ -438,6 +492,12 @@ pub struct Table {
     /// When it was opened (seconds since the epoch): the hooks name the
     /// directory of its Claude Code logs after it (#113).
     pub opened: u64,
+    /// By cell, the conversation its agent had last: the record's when it
+    /// was opened, then as the hooks tell (`session`).
+    pub sessions: BTreeMap<String, Resume>,
+    /// Where `sessions` is written at each change; none for a grid of
+    /// shells.
+    pub record: Option<PathBuf>,
 }
 
 /// An input-line kiri's way to the editing kiri: its socket, asked when
@@ -453,6 +513,9 @@ pub struct Grid {
     pub table: Option<Table>,
     /// This kiri is the input line of a cell (`--input-for`).
     pub peer: Option<Peer>,
+    /// The record of the conversations instead of `.kiri/grid.json` (the
+    /// tests).
+    pub record: Option<PathBuf>,
 }
 
 /// `<Plug>(kiri-grid-agents)` / `<Plug>(kiri-grid-shell)`: make every cell
@@ -482,15 +545,26 @@ pub fn open(ed: &mut Editor, agents: bool) -> Result<(), String> {
     // The input lines are made small by their own kiris (`fit_input`).
     let script = open_script(&tty, &layout, 0, &sock);
     let opened = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    // The agents go on with their conversations of the grid before.
+    let record = if agents.is_empty() { None } else { ed.ghostty.grid.record.clone().or_else(default_record) };
+    let sessions = match &record {
+        Some(p) if ed.set.gridresume => read_record(p),
+        _ => BTreeMap::new(),
+    };
     #[cfg(feature = "tabzoom")]
     crate::builtin::tabzoom::own(ed);
-    ed.ghostty.grid.table = Some(Table { layout, ids: Vec::new(), agents, last: None, opened });
+    ed.ghostty.grid.table = Some(Table { layout, ids: Vec::new(), agents, last: None, opened, sessions, record });
     ghostty::submit(ed, Job::Grid(script, Step::Open));
     Ok(())
 }
 
-/// `:GhosttyGridClose`: every cell closes (kiri's own terminal stays).
+/// `:GhosttyGridClose`: every cell closes (kiri's own terminal stays), and
+/// their conversations are not gone on with: the record goes (quitting
+/// kiri keeps it).
 pub fn close(ed: &mut Editor) -> Result<(), String> {
+    if let Some(p) = ed.ghostty.grid.table.as_ref().and_then(|t| t.record.as_ref()) {
+        let _ = write_record(p, &BTreeMap::new());
+    }
     let script = closing(ed).ok_or("no Ghostty grid is open")?;
     // Shown again before they close (#119).
     #[cfg(feature = "tabzoom")]
@@ -503,6 +577,26 @@ pub fn close(ed: &mut Editor) -> Result<(), String> {
 pub fn closing(ed: &mut Editor) -> Option<String> {
     let t = ed.ghostty.grid.table.take()?;
     Some(close_script(&cell_ids(&t)))
+}
+
+/// An agent's hook told the hub of the conversation in cell `cell` (#104):
+/// `now`, or none when it ended (`/exit`, its cell closed; `/clear` ends
+/// one and starts another). The record follows.
+pub fn session(ed: &mut Editor, cell: &str, now: Option<Resume>) {
+    let Some(t) = &mut ed.ghostty.grid.table else { return };
+    let Some(path) = t.record.clone() else { return };
+    if !t.layout.cells.iter().any(|c| c.label == cell && c.has_input()) {
+        return;
+    }
+    let changed = match now {
+        Some(r) => t.sessions.insert(cell.to_string(), r.clone()) != Some(r),
+        None => t.sessions.remove(cell).is_some(),
+    };
+    if changed {
+        if let Err(e) = write_record(&path, &t.sessions) {
+            ed.msg = Some((format!("{}: {e}", path.display()), true));
+        }
+    }
 }
 
 /// The terminals of the grid but kiri's, the input lines first.
@@ -525,7 +619,7 @@ pub fn done(ed: &mut Editor, step: Step, res: Result<String, String>) {
                     t.ids = ids;
                     let exe = std::env::current_exe().unwrap_or_else(|_| "kiri".into());
                     let sock = ed.socket.clone().unwrap_or_default();
-                    let v = starts(&t.layout, &t.ids, &t.agents, &exe, &sock);
+                    let v = starts(&t.layout, &t.ids, &t.agents, &t.sessions, &exe, &sock);
                     ghostty::submit(ed, Job::Grid(ghostty::send_all_script(&v), Step::Start));
                 }
                 Err(e) => {
@@ -806,7 +900,8 @@ mod tests {
     fn starting() {
         let l = parse(DEFAULT).unwrap();
         let ids: Vec<(String, Option<String>)> = (0..7).map(|i| (format!("T{i}"), l.cells[i].has_input().then(|| format!("I{i}")))).collect();
-        let v = starts(&l, &ids, &["claude".into()], Path::new("/bin/ki ri"), Path::new("/tmp/s.sock"));
+        let none = BTreeMap::new();
+        let v = starts(&l, &ids, &["claude".into()], &none, Path::new("/bin/ki ri"), Path::new("/tmp/s.sock"));
         let text = |id: &str| v.iter().find(|x| x.0 == id).map(|x| x.1.clone());
         assert_eq!(text("T0"), Some(ghostty::line("KIRI_CELL=1 KIRI_AGENT=claude CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude")));
         assert_eq!(text("I3"), Some(ghostty::line("exec env KIRI_CELL=4 '/bin/ki ri' --input-for 'T3' --socket '/tmp/s.sock'")));
@@ -815,12 +910,12 @@ mod tests {
         assert_eq!(text("T6"), Some(ghostty::line("KIRI_CELL=L KIRI_ROLE=lookout CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude --agent kiri:kiri-lookout")));
         assert_eq!(text("I6"), Some(ghostty::line("exec env KIRI_CELL=L '/bin/ki ri' --input-for 'T6' --socket '/tmp/s.sock'")));
         // Shells: nothing typed in the agents' cells nor the lookout's.
-        let v = starts(&l, &ids, &[], Path::new("k"), Path::new("s"));
+        let v = starts(&l, &ids, &[], &none, Path::new("k"), Path::new("s"));
         assert!(!v.iter().any(|x| x.0 == "T0" || x.0 == "T6"));
         assert!(v.iter().any(|x| x.0 == "I6"));
         // 'gridagents' (#166): in turn, the last again; the lookout stays Claude Code's.
         let a: Vec<String> = agents("claude, ~/bin/agy --mode plan").unwrap();
-        let v = starts(&l, &ids, &a, Path::new("k"), Path::new("s"));
+        let v = starts(&l, &ids, &a, &none, Path::new("k"), Path::new("s"));
         let text = |id: &str| v.iter().find(|x| x.0 == id).map(|x| x.1.clone());
         assert_eq!(text("T0"), Some(ghostty::line("KIRI_CELL=1 KIRI_AGENT=claude CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude")));
         assert_eq!(text("T1"), Some(ghostty::line("KIRI_CELL=2 KIRI_AGENT=agy ~/bin/agy --mode plan")));
@@ -831,6 +926,70 @@ mod tests {
         // #224: Claude Code as before its fullscreen renderer, unless the command says otherwise.
         assert_eq!(agent_line("/opt/bin/claude --model haiku", None), "KIRI_AGENT=claude CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 /opt/bin/claude --model haiku");
         assert_eq!(agent_line("CLAUDE_CODE_NO_FLICKER=1 claude", None), "CLAUDE_CODE_NO_FLICKER=1 claude");
+        // The conversations of the grid before: Claude Code's go on, others start anew.
+        let r = |a: &str, s: &str| Resume { agent: a.into(), session: s.into() };
+        let resume = BTreeMap::from([("1".to_string(), r("claude", "s-1")), ("2".into(), r("agy", "s-2")), ("L".into(), r("claude", "it's"))]);
+        let v = starts(&l, &ids, &a, &resume, Path::new("k"), Path::new("s"));
+        let text = |id: &str| v.iter().find(|x| x.0 == id).map(|x| x.1.clone());
+        assert_eq!(text("T0"), Some(ghostty::line("KIRI_CELL=1 KIRI_AGENT=claude CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude --resume 's-1'")));
+        assert_eq!(text("T1"), Some(ghostty::line("KIRI_CELL=2 KIRI_AGENT=agy ~/bin/agy --mode plan")));
+        assert_eq!(text("T6"), Some(ghostty::line("KIRI_CELL=L KIRI_ROLE=lookout CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude --agent kiri:kiri-lookout --resume 'it'\\''s'")));
+        assert_eq!(resumed("CLAUDE_CODE_NO_FLICKER=1 /opt/claude --model haiku", &r("claude", "x")).as_deref(), Some("CLAUDE_CODE_NO_FLICKER=1 /opt/claude --model haiku --resume 'x'"));
+        assert_eq!(resumed("agy", &r("claude", "x")), None);
+    }
+
+    /// The record of the conversations (`.kiri/grid.json`): written as the
+    /// hooks tell, read when the grid is made again, kept when kiri quits,
+    /// gone with `:GhosttyGridClose`.
+    #[test]
+    fn resume_record() {
+        let dir = tmp("resume");
+        let mut e = editor(&dir);
+        let record = dir.join(".kiri").join("grid.json");
+        e.ghostty.grid.record = Some(record.clone());
+        e.socket = Some("/tmp/k.sock".into());
+        e.run_ex("nmap <Space>c <Plug>(kiri-grid-agents)");
+        e.run_ex("nmap <Space>t <Plug>(kiri-grid-shell)");
+        e.feed_str("<Space>c");
+        assert!(sent(&dir).contains("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude\" to t"));
+        assert!(!sent(&dir).contains("--resume"));
+        let r = |a: &str, s: &str| Some(Resume { agent: a.into(), session: s.into() });
+        session(&mut e, "1", r("claude", "s-1"));
+        session(&mut e, "3", r("claude", "s-3"));
+        session(&mut e, "L", r("claude", "s-L"));
+        // Not a cell with an agent.
+        session(&mut e, "S", r("claude", "s-S"));
+        session(&mut e, "9", r("claude", "s-9"));
+        // `/clear`: one ends, another starts; `/exit`: it ends.
+        session(&mut e, "1", None);
+        session(&mut e, "1", r("claude", "s-1b"));
+        session(&mut e, "3", None);
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
+        assert_eq!(v, json!({"cells": {"1": {"agent": "claude", "session_id": "s-1b"}, "L": {"agent": "claude", "session_id": "s-L"}}}));
+        // kiri quits: kept; the next grid goes on with them.
+        ghostty::quit(&mut e);
+        assert!(record.exists());
+        e.feed_str("<Space>c");
+        let s = sent(&dir);
+        assert!(s.contains("\tinput text \"KIRI_CELL=1 KIRI_AGENT=claude CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude --resume 's-1b'\" to t\n"), "{s}");
+        assert!(s.contains("\tinput text \"KIRI_CELL=2 KIRI_AGENT=claude CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude\" to t\n"), "{s}");
+        assert!(s.contains("claude --agent kiri:kiri-lookout --resume 's-L'\" to t\n"), "{s}");
+        // A grid of shells leaves it as it is.
+        ghostty::quit(&mut e);
+        e.feed_str("<Space>t");
+        session(&mut e, "1", None);
+        assert_eq!(e.exec_ex("GhosttyGridClose"), Ok(()));
+        assert_eq!(read_record(&record).len(), 2);
+        // 'nogridresume': anew, and the record follows the new ones.
+        e.run_ex("set nogridresume");
+        e.feed_str("<Space>c");
+        assert_eq!(sent(&dir).matches("--resume 's-1b'").count(), 1);
+        session(&mut e, "2", r("claude", "s-2"));
+        assert_eq!(read_record(&record).keys().collect::<Vec<_>>(), ["2"]);
+        // `:GhosttyGridClose`: gone.
+        assert_eq!(e.exec_ex("GhosttyGridClose"), Ok(()));
+        assert!(!record.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The moves of the issue, in the default grid.
