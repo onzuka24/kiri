@@ -16,7 +16,8 @@ subagents (with `agent_id`) are not looked at: the state is the session's.
 
 Which session: kiri matches the state with the bridge (kiri_mcp.py) by the
 pid of the `claude` process both run under, since neither knows the other's
-session. `KIRI_CELL` (#103), if set, goes too.
+session. `KIRI_CELL` (#103), if set, goes too, and `KIRI_PLACE` (`desk` in
+a panel of the hub's desk, #192, whose cells have the Ghostty grid's names).
 
 PostToolUse comes after every tool. So the last state of each session is
 kept in a small file, and a PostToolUse while it is `working` stops there,
@@ -219,7 +220,7 @@ def main(agent="claude"):
     if not pid:
         return guide
     params = {"agent_pid": pid, "agent": kind, "session_id": event.get("session_id"), "state": state,
-              "cwd": event.get("cwd"), "cell": os.environ.get("KIRI_CELL")}
+              "cwd": event.get("cwd"), "cell": os.environ.get("KIRI_CELL"), "place": os.environ.get("KIRI_PLACE")}
     try:
         s = connect_unix(sock)
         s.settimeout(1)

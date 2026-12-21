@@ -379,6 +379,10 @@ pub struct Session {
     pub session_id: Option<String>,
     pub cwd: Option<String>,
     pub cell: Option<String>,
+    /// Where its cell is, from `KIRI_PLACE`: `desk` for a panel of the
+    /// hub's desk (#192), whose cells have the Ghostty grid's names; none
+    /// for the Ghostty grid.
+    pub place: Option<String>,
     /// When the state last changed.
     pub changed: Instant,
 }
@@ -531,7 +535,7 @@ impl Hub {
             let gone = self.sessions.remove(&pid);
             // Its cell of the Ghostty grid has no conversation to go on with.
             #[cfg(feature = "ghostty")]
-            if let Some(cell) = gone.as_ref().and_then(|s| s.cell.as_deref()) {
+            if let Some(cell) = gone.as_ref().filter(|s| s.place.is_none()).and_then(|s| s.cell.as_deref()) {
                 crate::builtin::grid::session(ed, cell, None);
             }
             self.conns_changed |= gone.is_some();
@@ -539,15 +543,15 @@ impl Hub {
             let Some(state) = AGENT_STATES.iter().find(|s| **s == state) else {
                 return Err(format!("state is one of {}, or ended; not {state:?}", AGENT_STATES.join(", ")));
             };
-            let (agent, session_id, cwd, cell) = (kind_param(p), text("session_id"), text("cwd"), text("cell"));
-            let same = self.sessions.get(&pid).is_some_and(|c| c.state == *state && c.agent == agent && c.session_id == session_id && c.cwd == cwd && c.cell == cell);
+            let (agent, session_id, cwd, cell, place) = (kind_param(p), text("session_id"), text("cwd"), text("cell"), text("place"));
+            let same = self.sessions.get(&pid).is_some_and(|c| c.state == *state && c.agent == agent && c.session_id == session_id && c.cwd == cwd && c.cell == cell && c.place == place);
             if !same {
                 // The conversation its cell of the Ghostty grid goes on with.
                 #[cfg(feature = "ghostty")]
-                if let (Some(c), Some(a), Some(s)) = (&cell, &agent, &session_id) {
+                if let (Some(c), Some(a), Some(s), None) = (&cell, &agent, &session_id, &place) {
                     crate::builtin::grid::session(ed, c, Some(crate::builtin::grid::Resume { agent: a.clone(), session: s.clone() }));
                 }
-                self.sessions.insert(pid, Session { state, agent, session_id, cwd, cell, changed: Instant::now() });
+                self.sessions.insert(pid, Session { state, agent, session_id, cwd, cell, place, changed: Instant::now() });
                 self.conns_changed = true;
             }
         }
@@ -664,6 +668,7 @@ impl Hub {
             row["state_s"] = json!(cl.map(|c| secs(c.changed)));
             row["session_id"] = json!(cl.and_then(|c| c.session_id.as_ref()));
             row["cwd"] = json!(cl.and_then(|c| c.cwd.as_ref()));
+            row["place"] = json!(cl.and_then(|c| c.place.as_ref()));
             row
         };
         let mut rows: Vec<Value> = self
@@ -1384,7 +1389,7 @@ mod tests {
         let mut child = std::process::Command::new("true").spawn().unwrap();
         let dead = child.id();
         child.wait().unwrap();
-        hub.sessions.insert(dead, Session { state: "permission", agent: None, session_id: None, cwd: None, cell: None, changed: Instant::now() });
+        hub.sessions.insert(dead, Session { state: "permission", agent: None, session_id: None, cwd: None, cell: None, place: None, changed: Instant::now() });
         assert_eq!(agents(&mut hub, &mut ed).len(), 1);
         assert!(hub.sessions.is_empty());
         assert!(heard(&mut hub, &ed));
@@ -1432,6 +1437,13 @@ mod tests {
             ed.ghostty.grid.table.as_mut().unwrap().record = Some(record.clone());
             state(&mut hub, &mut ed, json!({"session_id": "s2"}));
             assert_eq!(crate::builtin::grid::read_record(&record)["1"].session, "s2");
+            // A panel of the hub's desk of the same name is not that cell (#192).
+            state(&mut hub, &mut ed, json!({"session_id": "s3", "place": "desk"}));
+            assert_eq!(crate::builtin::grid::read_record(&record)["1"].session, "s2");
+            assert_eq!(hub.list(&ed).last().unwrap()["place"], "desk");
+            state(&mut hub, &mut ed, json!({"state": "ended", "place": "desk"}));
+            assert_eq!(crate::builtin::grid::read_record(&record)["1"].session, "s2");
+            state(&mut hub, &mut ed, json!({"session_id": "s2"}));
             state(&mut hub, &mut ed, json!({"state": "ended"}));
             assert!(!record.exists(), "its conversation ended");
         }
