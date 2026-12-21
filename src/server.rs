@@ -537,8 +537,10 @@ impl Hub {
             let gone = self.sessions.remove(&pid);
             // Its cell of the Ghostty grid has no conversation to go on with.
             #[cfg(feature = "ghostty")]
-            if let Some(cell) = gone.as_ref().filter(|s| s.place.is_none()).and_then(|s| s.cell.as_deref()) {
-                crate::builtin::grid::session(ed, cell, None);
+            if let Some(s) = gone.as_ref().filter(|s| s.place.is_none()) {
+                if let Some(cell) = s.cell.as_deref() {
+                    crate::builtin::grid::ended(ed, cell, s.session_id.as_deref());
+                }
             }
             self.conns_changed |= gone.is_some();
         } else {
@@ -1440,7 +1442,7 @@ mod tests {
         assert_eq!(r["log"]["grid"], Value::Null, "no grid open");
         #[cfg(feature = "ghostty")]
         {
-            ed.ghostty.grid.table = Some(crate::builtin::grid::Table { layout: crate::builtin::grid::parse("kc").unwrap(), ids: Vec::new(), agents: vec!["claude".into()], last: None, opened: 1764051000, sessions: Default::default(), record: None });
+            ed.ghostty.grid.table = Some(crate::builtin::grid::Table { layout: crate::builtin::grid::parse("kc").unwrap(), ids: Vec::new(), agents: vec!["claude".into()], cmds: Default::default(), last: None, opened: 1764051000, sessions: Default::default(), record: None });
             assert_eq!(state(&mut hub, &mut ed, json!({}))["log"]["grid"], 1764051000);
             assert_eq!(state(&mut hub, &mut ed, json!({"cell": null}))["log"]["grid"], Value::Null, "not in a cell");
             // The conversation of the cell is recorded for the grid made again; one ended is not.

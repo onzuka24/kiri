@@ -82,6 +82,22 @@ pub fn resumed(cmd: &str, r: &Resume) -> Option<String> {
     (program == "claude" && r.agent == "claude").then(|| format!("{cmd} --resume {}", sh_quote(&r.session)))
 }
 
+/// A conversation kept back (#245): its agent was stopped to put another
+/// in its cell. Chosen in `:Agents`, it goes on (`resumed`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Back {
+    pub resume: Resume,
+    /// The command its agent was started with.
+    pub cmd: String,
+    /// The cell it was in.
+    pub cell: String,
+    /// When it was put back (seconds since the epoch).
+    pub at: u64,
+}
+
+/// At most this many conversations are kept back; the oldest go.
+const BACK: usize = 20;
+
 /// Where the agents' conversations are recorded: `.kiri/grid.json` of the
 /// directory kiri is in (beside the logs of #113). None in the unit tests,
 /// which run in the repository.
@@ -92,18 +108,37 @@ fn default_record() -> Option<PathBuf> {
     Some(std::env::current_dir().ok()?.join(".kiri").join("grid.json"))
 }
 
+fn read_json(path: &Path) -> Option<Value> {
+    std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok())
+}
+
+fn text(c: &Value, k: &str) -> Option<String> {
+    c.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
 /// The record of the agents' conversations, by cell; empty when there is
 /// none or it cannot be read.
 pub fn read_record(path: &Path) -> BTreeMap<String, Resume> {
-    let Some(v) = std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) else { return BTreeMap::new() };
+    let Some(v) = read_json(path) else { return BTreeMap::new() };
     let Some(cells) = v.get("cells").and_then(Value::as_object) else { return BTreeMap::new() };
-    let text = |c: &Value, k: &str| c.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
     cells.iter().filter_map(|(k, c)| Some((k.clone(), Resume { agent: text(c, "agent")?, session: text(c, "session_id")? }))).collect()
 }
 
-/// Write the record; with no conversation, remove it.
-fn write_record(path: &Path, cells: &BTreeMap<String, Resume>) -> std::io::Result<()> {
-    if cells.is_empty() {
+/// The conversations kept back in the record (#245), the newest first.
+pub fn read_back(path: &Path) -> Vec<Back> {
+    let Some(v) = read_json(path) else { return Vec::new() };
+    let Some(back) = v.get("back").and_then(Value::as_array) else { return Vec::new() };
+    let one = |b: &Value| {
+        let resume = Resume { agent: text(b, "agent")?, session: text(b, "session_id")? };
+        Some(Back { resume, cmd: text(b, "cmd")?, cell: text(b, "cell").unwrap_or_default(), at: b.get("at").and_then(Value::as_u64).unwrap_or(0) })
+    };
+    back.iter().filter_map(one).collect()
+}
+
+/// Write the record: the cells' conversations and those kept back; with
+/// none, remove it.
+fn write_record(path: &Path, cells: &BTreeMap<String, Resume>, back: &[Back]) -> std::io::Result<()> {
+    if cells.is_empty() && back.is_empty() {
         return match std::fs::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -113,7 +148,15 @@ fn write_record(path: &Path, cells: &BTreeMap<String, Resume>) -> std::io::Resul
         std::fs::create_dir_all(d)?;
     }
     let cells: serde_json::Map<String, Value> = cells.iter().map(|(k, r)| (k.clone(), json!({"agent": r.agent, "session_id": r.session}))).collect();
-    std::fs::write(path, format!("{:#}\n", json!({ "cells": cells })))
+    let mut v = json!({ "cells": cells });
+    if !back.is_empty() {
+        v["back"] = back.iter().map(|b| json!({"agent": b.resume.agent, "session_id": b.resume.session, "cmd": b.cmd, "cell": b.cell, "at": b.at})).collect();
+    }
+    std::fs::write(path, format!("{v:#}\n"))
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 /// The rows the input line's split keeps: three lines of text, the status
 /// line and the command line of its kiri.
@@ -328,6 +371,46 @@ pub fn focus_script(id: &str) -> String {
     format!("tell application \"Ghostty\"\n{}\tfocus t\nend tell\n", ghostty::find("id", id))
 }
 
+/// What stops the program in the foreground of a cell's shell (#245), run
+/// by `sh` with the terminal's tty as `$0`: the process group in the
+/// foreground, when it is not the shell's, gets TERM, and KILL after 3 s.
+/// The shell is the leader of the terminal's session, or the child of a
+/// `login` that leads it (a login shell shows `+` when nothing runs, and
+/// is not the leader). Done when the shell has the terminal again; an
+/// error after 5 s.
+const STOP: &str = r#"t=${0#/dev/}
+i=0
+while [ $i -lt 50 ]; do
+  g=$(ps -t "$t" -o pid=,ppid=,pgid=,stat=,comm= | awk '{p[NR] = $1; pp[NR] = $2; g[NR] = $3; s[NR] = $4; c[NR] = $5}
+    END {for (i = 1; i <= NR; i++) if (s[i] ~ /s/) {if (c[i] ~ /login$/) l = p[i]; else sh = p[i]}
+      if (l != "") for (i = 1; i <= NR; i++) if (pp[i] == l) sh = p[i]
+      if (sh == "") exit
+      for (i = 1; i <= NR; i++) if (s[i] ~ /[+]/ && g[i] != sh) {print g[i]; exit}}')
+  [ -z "$g" ] && exit 0
+  [ $i = 0 ] && kill -TERM -- "-$g" 2>/dev/null
+  [ $i = 30 ] && kill -KILL -- "-$g" 2>/dev/null
+  sleep 0.1
+  i=$((i+1))
+done
+echo 'the program in the cell did not stop' >&2
+exit 1"#;
+
+/// Put the agent's line `line` in the cell whose program's split is `top`
+/// (#245): what runs there stopped (`STOP`), the line typed in its shell,
+/// and the focus to the cell's input line `input`.
+pub fn place_script(top: &str, input: Option<&str>, line: &str) -> String {
+    let mut s = format!(
+        "tell application \"Ghostty\"\n{}\tset p to tty of t\nend tell\ndo shell script \"sh -c \" & quoted form of {} & \" \" & quoted form of p\n",
+        ghostty::find("id", top),
+        ghostty::quote(STOP)
+    );
+    s.push_str(&ghostty::send_script(top, &ghostty::line(line)));
+    if let Some(i) = input {
+        s.push_str(&focus_script(i));
+    }
+    s
+}
+
 /// Close the terminals `ids`, those already closed passed over.
 pub fn close_script(ids: &[String]) -> String {
     let mut s = String::from("tell application \"Ghostty\"\n");
@@ -472,6 +555,8 @@ pub enum Step {
     Open,
     Start,
     Focus,
+    /// An agent put in a cell (#245, `place_script`).
+    Place,
     Close,
     /// kiri's terminal zoomed or back (#119, `tabzoom::zoom_script`).
     #[cfg(feature = "tabzoom")]
@@ -487,6 +572,10 @@ pub struct Table {
     /// The commands of the agents' cells ('gridagents' when it was opened),
     /// none for shells.
     pub agents: Vec<String>,
+    /// By agent's cell, the command its agent was started with (none for
+    /// shells): what its conversation goes on with when it is put back
+    /// (#245).
+    pub cmds: BTreeMap<String, String>,
     /// The cell whose input line kiri went to last.
     pub last: Option<usize>,
     /// When it was opened (seconds since the epoch): the hooks name the
@@ -516,6 +605,9 @@ pub struct Grid {
     /// The record of the conversations instead of `.kiri/grid.json` (the
     /// tests).
     pub record: Option<PathBuf>,
+    /// By AI service (`SERVICES`), the arguments `:Agent` gave it last:
+    /// `:Agents` offers them again (#245), as the hub's desk does.
+    pub args: BTreeMap<String, String>,
 }
 
 /// `<Plug>(kiri-grid-agents)` / `<Plug>(kiri-grid-shell)`: make every cell
@@ -544,7 +636,7 @@ pub fn open(ed: &mut Editor, agents: bool) -> Result<(), String> {
     };
     // The input lines are made small by their own kiris (`fit_input`).
     let script = open_script(&tty, &layout, 0, &sock);
-    let opened = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let opened = now();
     // The agents go on with their conversations of the grid before.
     let record = if agents.is_empty() { None } else { ed.ghostty.grid.record.clone().or_else(default_record) };
     let sessions = match &record {
@@ -553,7 +645,8 @@ pub fn open(ed: &mut Editor, agents: bool) -> Result<(), String> {
     };
     #[cfg(feature = "tabzoom")]
     crate::builtin::tabzoom::own(ed);
-    ed.ghostty.grid.table = Some(Table { layout, ids: Vec::new(), agents, last: None, opened, sessions, record });
+    let cmds = agent_cmds(&layout, &agents);
+    ed.ghostty.grid.table = Some(Table { layout, ids: Vec::new(), agents, cmds, last: None, opened, sessions, record });
     ghostty::submit(ed, Job::Grid(script, Step::Open));
     Ok(())
 }
@@ -563,7 +656,7 @@ pub fn open(ed: &mut Editor, agents: bool) -> Result<(), String> {
 /// kiri keeps it).
 pub fn close(ed: &mut Editor) -> Result<(), String> {
     if let Some(p) = ed.ghostty.grid.table.as_ref().and_then(|t| t.record.as_ref()) {
-        let _ = write_record(p, &BTreeMap::new());
+        let _ = write_record(p, &BTreeMap::new(), &[]);
     }
     let script = closing(ed).ok_or("no Ghostty grid is open")?;
     // Shown again before they close (#119).
@@ -593,10 +686,182 @@ pub fn session(ed: &mut Editor, cell: &str, now: Option<Resume>) {
         None => t.sessions.remove(cell).is_some(),
     };
     if changed {
-        if let Err(e) = write_record(&path, &t.sessions) {
+        if let Err(e) = write_record(&path, &t.sessions, &read_back(&path)) {
             ed.msg = Some((format!("{}: {e}", path.display()), true));
         }
     }
+}
+
+/// The agent of the conversation `id` in cell `cell` ended (`SessionEnd`):
+/// the record forgets the cell's conversation when it is still that one.
+/// An agent stopped to put another in its cell (#245) ends when the new
+/// one may have started already.
+pub fn ended(ed: &mut Editor, cell: &str, id: Option<&str>) {
+    let now = ed.ghostty.grid.table.as_ref().and_then(|t| t.sessions.get(cell)).map(|r| r.session.as_str());
+    if id.is_none() || now == id {
+        session(ed, cell, None);
+    }
+}
+
+/// The command each agent's cell of `l` starts: 'gridagents' in turn, the
+/// last again, as `starts` types them.
+fn agent_cmds(l: &Layout, agents: &[String]) -> BTreeMap<String, String> {
+    let Some(last) = agents.len().checked_sub(1) else { return BTreeMap::new() };
+    l.cells.iter().filter(|c| c.kind == Kind::Agent).enumerate().map(|(n, c)| (c.label.clone(), agents[n.min(last)].clone())).collect()
+}
+
+/// The conversation `cmd` goes on with (`--resume {id}`, the id as
+/// `sh_quote` wrote it or bare).
+fn resume_id(cmd: &str) -> Option<String> {
+    let mut w = cmd.split_whitespace().skip_while(|w| *w != "--resume");
+    w.next()?;
+    w.next().map(|id| id.trim_matches('\'').to_string()).filter(|id| !id.is_empty())
+}
+
+/// `cmd` without its `--resume {id}`: the command it was started with.
+fn without_resume(cmd: &str) -> String {
+    let mut v = Vec::new();
+    let mut w = cmd.split_whitespace();
+    while let Some(x) = w.next() {
+        if x == "--resume" {
+            w.next();
+        } else {
+            v.push(x);
+        }
+    }
+    v.join(" ")
+}
+
+/// Where the record is (the grid's own, or the one it would have).
+fn record_path(ed: &Editor) -> Option<PathBuf> {
+    ed.ghostty.grid.record.clone().or_else(default_record)
+}
+
+/// `:Agent {cell} {command}` (#245): the agent `cmd` (the line `typed`)
+/// in the agent's cell `cell` of the grid, in place of what runs there.
+/// That is stopped, its conversation kept back (`:Agents` offers it, to go
+/// on with), and the line is typed in the same shell: the splits stay as
+/// they are. Ghostty cannot move a terminal to another split, so nothing
+/// can wait running behind. The focus goes to the cell's input line.
+pub fn place(ed: &mut Editor, cell: &str, cmd: &str, typed: &str) -> Result<(), String> {
+    let t = ed.ghostty.grid.table.as_mut().ok_or("no Ghostty grid is open: :Agent {cell} puts an agent in one of its cells")?;
+    let i = t.layout.cells.iter().position(|c| c.label == cell && c.kind == Kind::Agent).ok_or_else(|| format!("{cell} is not an agent's cell of the Ghostty grid"))?;
+    let Some((top, input)) = t.ids.get(i).cloned() else { return Err("the Ghostty grid is still being made".into()) };
+    let gone = t.sessions.remove(cell);
+    let mut said = None;
+    if let (Some(r), Some(path)) = (gone, t.record.clone()) {
+        let was = t.cmds.get(cell).cloned().unwrap_or_else(|| r.agent.clone());
+        let mut back = read_back(&path);
+        if resumed(&was, &r).is_some() {
+            back.retain(|b| b.resume.session != r.session);
+            back.insert(0, Back { resume: r, cmd: was, cell: cell.to_string(), at: now() });
+            back.truncate(BACK);
+        }
+        if let Err(e) = write_record(&path, &t.sessions, &back) {
+            said = Some(format!("{}: {e}", path.display()));
+        }
+    }
+    t.cmds.insert(cell.to_string(), without_resume(cmd));
+    t.last = Some(i);
+    if let Some(m) = said {
+        ed.msg = Some((m, true));
+    }
+    #[cfg(feature = "tabzoom")]
+    crate::builtin::tabzoom::own(ed);
+    ghostty::submit(ed, Job::Grid(place_script(&top, input.as_deref(), typed), Step::Place));
+    Ok(())
+}
+
+/// The AI services `:Agents` offers, as the hub's desk does
+/// (`KiriHub.Desk.services`, #200): the command and its name.
+const SERVICES: [(&str, &str); 3] = [("claude", "Claude Code"), ("agy", "Antigravity"), ("codex", "Codex CLI")];
+
+/// `:Agent` started `cmd`: the arguments it gives its service are offered
+/// with it next time; a conversation it goes on with is not kept back any
+/// more.
+pub fn started(ed: &mut Editor, cmd: &str) {
+    let mut w = cmd.split_whitespace();
+    if let (Some(first), None) = (w.next(), resume_id(cmd)) {
+        if SERVICES.iter().any(|s| s.0 == first) {
+            ed.ghostty.grid.args.insert(first.to_string(), w.collect::<Vec<_>>().join(" "));
+        }
+    }
+    let (Some(id), Some(path)) = (resume_id(cmd), record_path(ed)) else { return };
+    let mut back = read_back(&path);
+    let n = back.len();
+    back.retain(|b| b.resume.session != id);
+    if back.len() != n {
+        if let Err(e) = write_record(&path, &read_record(&path), &back) {
+            ed.msg = Some((format!("{}: {e}", path.display()), true));
+        }
+    }
+}
+
+fn ago(secs: u64) -> String {
+    match secs {
+        s if s < 60 => "just now".into(),
+        s if s < 3600 => format!("{} min ago", s / 60),
+        s if s < 86400 => format!("{} h ago", s / 3600),
+        s => format!("{} d ago", s / 86400),
+    }
+}
+
+/// `:Agents` and `<Plug>(kiri-agents)` (#245): the AI to start, in a
+/// popup: the services (with the arguments given each last), the other
+/// commands of 'gridagents', and the conversations kept back. Taking one
+/// asks for the cell when the grid is open (`picked`), then puts `:Agent
+/// …` on the command line, to change and run.
+pub fn pick(ed: &mut Editor) -> Result<(), String> {
+    ghostty::ready(ed)?;
+    let (mut items, mut cmds) = (Vec::new(), Vec::new());
+    for (c, name) in SERVICES {
+        let cmd = match ed.ghostty.grid.args.get(c) {
+            Some(a) if !a.is_empty() => format!("{c} {a}"),
+            _ => c.to_string(),
+        };
+        items.push(format!("{name}  {cmd}"));
+        cmds.push(cmd);
+    }
+    for c in agents(&ed.set.gridagents).unwrap_or_default() {
+        if !SERVICES.iter().any(|s| Some(s.0) == c.split_whitespace().next()) && !cmds.contains(&c) {
+            items.push(c.clone());
+            cmds.push(c);
+        }
+    }
+    let at = now();
+    for b in record_path(ed).map(|p| read_back(&p)).unwrap_or_default() {
+        if let Some(cmd) = resumed(&b.cmd, &b.resume) {
+            items.push(format!("back  {} of cell {}, {}", b.resume.agent, b.cell, ago(at.saturating_sub(b.at))));
+            cmds.push(cmd);
+        }
+    }
+    let mut p = crate::popup::Popup::new("Agents", crate::popup::Owner::Agents(cmds), items);
+    p.tail = false;
+    ed.open_popup(p);
+    Ok(())
+}
+
+/// `<CR>` on the command `cmd` in `:Agents`: with the grid open, the cell
+/// to put it in (what runs there, and whether its conversation is kept
+/// back); then `:Agent …` on the command line.
+pub fn picked(ed: &mut Editor, cmd: String) {
+    if let Some(t) = &ed.ghostty.grid.table {
+        let cells: Vec<&Cell> = t.layout.cells.iter().filter(|c| c.kind == Kind::Agent).collect();
+        if !cells.is_empty() {
+            let item = |c: &&Cell| {
+                let now = t.cmds.get(&c.label).map_or("shell", String::as_str);
+                let kept = t.sessions.get(&c.label).is_some_and(|r| resumed(now, r).is_some());
+                format!("{}  {now}{}", c.label, if kept { "  (kept back)" } else { "" })
+            };
+            let items = cells.iter().map(item).collect();
+            let labels = cells.iter().map(|c| c.label.clone()).collect();
+            let mut p = crate::popup::Popup::new("Cell", crate::popup::Owner::AgentCell(cmd, labels), items);
+            p.tail = false;
+            ed.open_popup(p);
+            return;
+        }
+    }
+    ed.enter_cmdline(crate::editor::CmdKind::Ex, format!("Agent {cmd}"));
 }
 
 /// The terminals of the grid but kiri's, the input lines first.
@@ -632,8 +897,8 @@ pub fn done(ed: &mut Editor, step: Step, res: Result<String, String>) {
             ed.ghostty.grid.table = None;
             ed.msg = Some((ghostty::failure(&e), true));
         }
-        (Step::Focus, Err(e)) if e.contains(ghostty::GONE) => ed.msg = Some(("that cell of the Ghostty grid is closed".into(), true)),
-        (Step::Start | Step::Focus, Err(e)) => ed.msg = Some((ghostty::failure(&e), true)),
+        (Step::Focus | Step::Place, Err(e)) if e.contains(ghostty::GONE) => ed.msg = Some(("that cell of the Ghostty grid is closed".into(), true)),
+        (Step::Start | Step::Focus | Step::Place, Err(e)) => ed.msg = Some((ghostty::failure(&e), true)),
         #[cfg(feature = "tabzoom")]
         (Step::Zoom, Err(e)) => ed.msg = Some((ghostty::failure(&e), true)),
         _ => {}
@@ -989,6 +1254,78 @@ mod tests {
         // `:GhosttyGridClose`: gone.
         assert_eq!(e.exec_ex("GhosttyGridClose"), Ok(()));
         assert!(!record.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `:Agent {cell} {command}` and `:Agents` (#245): the agent put in a
+    /// cell in place of what runs there, whose conversation is kept back and
+    /// offered again; the services with the arguments given last.
+    #[test]
+    fn placing() {
+        let dir = tmp("place");
+        let mut e = editor(&dir);
+        let record = dir.join(".kiri").join("grid.json");
+        e.ghostty.grid.record = Some(record.clone());
+        e.socket = Some("/tmp/k.sock".into());
+        assert_eq!(e.exec_ex("Agent 3 claude"), Err("no Ghostty grid is open: :Agent {cell} puts an agent in one of its cells".into()));
+        e.run_ex("nmap <Space>c <Plug>(kiri-grid-agents)");
+        e.run_ex("nmap <Space>a <Plug>(kiri-agents)");
+        e.feed_str("<Space>c");
+        let r = |a: &str, s: &str| Some(Resume { agent: a.into(), session: s.into() });
+        session(&mut e, "1", r("claude", "s-1"));
+        session(&mut e, "3", r("claude", "s-3"));
+        assert_eq!(e.exec_ex("Agent 5 claude"), Err("5 is not an agent's cell of the Ghostty grid".into()));
+        assert_eq!(e.exec_ex("Agents x"), Err("Agents: takes no argument".into()));
+        // In cell 3: what ran there stopped, the line in its shell, the focus to its input line.
+        let n = sent(&dir).len();
+        assert_eq!(e.exec_ex("Agent 3 claude --model haiku"), Ok(()));
+        let typed = "KIRI_CELL=3 KIRI_AGENT=claude CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude --model haiku";
+        assert_eq!(sent(&dir)[n..], format!("----\n{}", place_script("A3", Some("I3"), typed)));
+        let s = place_script("A3", Some("I3"), typed);
+        assert!(s.contains("\tset p to tty of t\nend tell\ndo shell script \"sh -c \" & quoted form of \"t=${0#/dev/}\\ni=0\\n"), "{s}");
+        assert!(s.ends_with(&format!("{}{}", ghostty::send_script("A3", &ghostty::line(typed)), focus_script("I3"))), "{s}");
+        // Its conversation kept back; the cell's record waits for the new one.
+        let back = read_back(&record);
+        assert_eq!((back.len(), back[0].resume.session.as_str(), back[0].cmd.as_str(), back[0].cell.as_str()), (1, "s-3", "claude", "3"));
+        assert_eq!(read_record(&record).keys().collect::<Vec<_>>(), ["1"]);
+        session(&mut e, "3", r("claude", "s-new"));
+        // The one stopped ends after: the new one's record stays.
+        ended(&mut e, "3", Some("s-3"));
+        assert_eq!(read_record(&record).get("3"), r("claude", "s-new").as_ref());
+        ended(&mut e, "3", Some("s-new"));
+        assert_eq!(read_record(&record).get("3"), None);
+        // `:Agents`: the services, Claude Code with the arguments of last time, the conversation kept back.
+        e.feed_str("<Space>a");
+        let items = e.popup.as_ref().unwrap().items.clone();
+        assert_eq!(items, ["Claude Code  claude --model haiku", "Antigravity  agy", "Codex CLI  codex", "back  claude of cell 3, just now"]);
+        // Then the cell, saying what runs there and whether it is kept back.
+        e.feed_str("back<CR>");
+        let p = e.popup.as_ref().unwrap();
+        assert_eq!((p.title.as_str(), p.items.clone()), ("Cell", vec!["1  claude  (kept back)".to_string(), "2  claude".into(), "3  claude --model haiku".into(), "4  claude".into()]));
+        e.feed_str("<C-n><CR>");
+        assert_eq!((e.mode, e.cmdline.as_str(), e.popup.is_none()), (Mode::Command, "Agent 2 claude --resume 's-3'", true));
+        e.feed_str("<CR>");
+        assert!(sent(&dir).contains("\tinput text \"KIRI_CELL=2 KIRI_AGENT=claude CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude --resume 's-3'\" to t\n"));
+        // Gone on with: not kept back any more.
+        assert_eq!(read_back(&record), []);
+        assert_eq!(e.ghostty.grid.table.as_ref().unwrap().cmds["2"], "claude");
+        // Put back again: as the command it was started with.
+        session(&mut e, "2", r("claude", "s-3"));
+        assert_eq!(e.exec_ex("Agent 2 agy"), Ok(()));
+        assert_eq!(read_back(&record)[0].cmd, "claude");
+        // An agent that cannot go on is only stopped.
+        assert_eq!(e.exec_ex("Agent 2 codex"), Ok(()));
+        assert_eq!(read_back(&record).len(), 1);
+        // Without a grid: no cell asked; `:GhosttyGridClose` takes the kept ones too.
+        assert_eq!(e.exec_ex("GhosttyGridClose"), Ok(()));
+        assert!(!record.exists());
+        e.feed_str("<Space>a<CR>");
+        assert_eq!((e.mode, e.cmdline.as_str()), (Mode::Command, "Agent claude --model haiku"));
+        e.feed_str("<Esc>");
+        assert_eq!(resume_id("claude --model x --resume 'a-b'").as_deref(), Some("a-b"));
+        assert_eq!(without_resume("claude --resume 'a' --model x"), "claude --model x");
+        assert_eq!(ago(59), "just now");
+        assert_eq!(ago(7200), "2 h ago");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

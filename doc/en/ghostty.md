@@ -18,6 +18,12 @@ Opens a Ghostty split above kiri's terminal (your shell runs in it) and kiri's i
 
 `:Agent {command}` opens a new split, starts the AI agent `{command}` in its shell (`:Agent agy`), and goes to the input line. Without a command, the first of `'gridagents'`. The agent is told its kind in `KIRI_AGENT`: the file name of its program (`agy`, `claude`). Claude Code starts with `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`, drawing as before its fullscreen renderer (the conversation stays in the terminal's history, for the input line's scrolling and `:GhosttyLog` to read). A command that sets variables of its own (`:Agent CLAUDE_CODE_NO_FLICKER=1 claude`) is typed as it is, with nothing added. `:Claude` is `:Agent claude`; while `:ClaudeCode` runs, Claude Code also gets its port ([ide.md](ide.md)). kiri listens first if it does not yet (`:Listen`); the split gets its socket in `KIRI_SOCKET`, and the agent's kiri tools use this session ([ai.md](ai.md)).
 
+`:Agent {cell} {command}` puts the agent in that agent's cell of the grid instead (`:Agent 3 claude --model sonnet`), told the cell as the grid's agents are, and goes to the cell's input line. What runs there is stopped first: kiri sends TERM to the program in the foreground of the cell's shell (KILL after 3 seconds), and types the new line in the same shell, so the splits stay as they are. A Claude Code conversation stopped this way is kept back: `:Agents` offers it, to go on with in any cell. Ghostty cannot move a running terminal to another split, so nothing waits running behind. An agent that cannot go on with a conversation (`agy`, ...) is only stopped.
+
+## `:Agents` `<Plug>(kiri-agents)`
+
+The AI to start, in a popup, as the hub's desk's `+ AI` offers them: Claude Code (`claude`), Antigravity (`agy`), Codex CLI (`codex`), the other commands of `'gridagents'`, and the conversations kept back (`back  claude of cell 3, 5 min ago`). Each service comes with the arguments `:Agent` gave it last. Typing narrows the list as in `:Files`; `<CR>` takes one. With the grid open, a second popup asks for the cell, saying what runs in each and whether its conversation would be kept back (`(kept back)`). Then the command line holds `:Agent {cell} {command}` (without the grid, `:Agent {command}`) to change, the arguments for instance, and run with `<CR>`. No default key: map it in the kirirc (`nmap <Space>a <Plug>(kiri-agents)`).
+
 ## `:GhosttyRun` `<Plug>(kiri-ghostty-run)`
 
 Sends the cursor line (`:{range}GhosttyRun`: those lines; in Visual mode: the selection) to the split and runs it, from any buffer. Opens the split when there is none.
@@ -123,7 +129,8 @@ Boolean, global, on. kiri only. When the grid is made again, its agents go on wi
 
 - Only Claude Code goes on. Other agents (`agy`, ...) start anew
 - `/exit` in a cell, or closing it (`:q` in its input line), takes its conversation out of the record (`/clear` puts the new one in its place)
-- `:GhosttyGridClose` removes the whole record: the next grid starts anew. Quitting kiri keeps it
+- `:GhosttyGridClose` removes the whole record, the conversations kept back by `:Agent {cell}` too: the next grid starts anew. Quitting kiri keeps it
+- The conversations kept back (`:Agent {cell}`) are in the same file, under `back`: the newest 20. One gone on with from `:Agents` leaves it
 - A grid of shells (`<Plug>(kiri-grid-shell)`) neither reads nor writes the record
 - The panels of the hub's desk have conversations of their own, even with the cells' numbers, which the hub records in `.kiri/desk.json`. The desk of a kiri the hub started (a project opened in the shared hub) begins with the grid's agents' and lookout's panels, and they go on with those conversations (this option is not looked at). A desk opened with `:Hub` from a kiri started in a terminal begins with an editor and the status only, so there is nothing to go on with. A panel added on the page starts anew on either
 

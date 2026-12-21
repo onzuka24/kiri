@@ -90,6 +90,9 @@ pub enum Builtin {
     GridAgents,
     #[cfg(feature = "ghostty")]
     GridShell,
+    /// The AI agents to start, in a popup (#245, `:Agents`).
+    #[cfg(feature = "ghostty")]
+    Agents,
     /// `CTRL-]` in the help: the topic under the cursor (#94).
     #[cfg(feature = "help")]
     HelpFollow,
@@ -181,6 +184,8 @@ impl Builtin {
         (Builtin::GridAgents, "kiri-grid-claude"),
         #[cfg(feature = "ghostty")]
         (Builtin::GridShell, "kiri-grid-shell"),
+        #[cfg(feature = "ghostty")]
+        (Builtin::Agents, "kiri-agents"),
         #[cfg(feature = "help")]
         (Builtin::HelpFollow, "kiri-help-follow"),
         #[cfg(feature = "toggles")]
