@@ -10,4 +10,18 @@ defmodule KiriHubWeb.EndpointTest do
   test "has a secret of its own at every start" do
     assert byte_size(KiriHubWeb.Endpoint.config(:secret_key_base)) >= 64
   end
+
+  # kiri-hub's hub runs as dev for days: no line per event, and none with
+  # what a terminal is typed or a page's key (#241).
+  test "logs no keys, and nothing typed into a terminal" do
+    dev = Config.Reader.read!("config/config.exs", env: :dev)
+    assert dev[:logger][:level] == :info
+    assert KiriHubWeb.TermLive.__live__()[:log] == false
+
+    [{"/live", Phoenix.LiveView.Socket, opts}] = KiriHubWeb.Endpoint.__sockets__()
+    assert opts[:websocket][:log] == :debug
+
+    assert KiriHubWeb.Endpoint.log_level(%Plug.Conn{path_info: ["raw", "key", "a.html"]}) == :debug
+    assert KiriHubWeb.Endpoint.log_level(%Plug.Conn{path_info: ["desk"]}) == :info
+  end
 end

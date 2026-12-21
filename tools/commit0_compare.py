@@ -137,6 +137,20 @@ TEST_SPLITS = {
     },
 }
 SPLIT_KINDS = ["files", "tests"]
+# Or three parts that do not touch each other (E1 of #208, only when asked:
+# `--split independent`): the original tree with only the parts' files
+# stubbed, each part's tests broken by its own stubs alone (found by stubbing
+# one module at a time on 2026-12-16; the other libraries' modules call each
+# other). Part: (source files, test paths under the test directory).
+INDEPENDENT = {
+    "cookiecutter": {
+        "cli": (["cli.py"], ["test_cli.py", "test_cookiecutter_invocation.py"]),
+        "vcs": (["vcs.py"], ["vcs"]),
+        # One test of test_cookiecutter_local_no_input.py unzips a template.
+        "zipfile": (["zipfile.py"], ["zipfile", "test_cookiecutter_local_no_input.py"]),
+    },
+}
+INDEPENDENT_ARMS = ["one", "worktree", "kiri-commit", "shared"]
 # The time a run has with --deadline, in seconds, the same for every model
 # and arm: about half of what one Sonnet agent took to a full score on
 # 2026-12-01 (tinydb 195 s, marshmallow 494 s, cookiecutter 515 s), so that
@@ -185,7 +199,44 @@ class Library:
     @property
     def parts(self):
         """The three parts, by the split of the run (`self.split`)."""
-        return (SPLITS if self.split == "files" else TEST_SPLITS)[self.name]
+        return {"files": SPLITS, "tests": TEST_SPLITS, "independent": INDEPENDENT}[self.split][self.name]
+
+    def start(self):
+        """The tree a run starts from: the stubs, or (independent) the
+        original with only the parts' files stubbed."""
+        if self.split != "independent":
+            return self.base
+        tree = os.path.join(CACHE, "independent", self.name)
+        if not os.path.isdir(tree):
+            shutil.copytree(self.ref, tree + ".new")
+            for f in self.files():
+                shutil.copy2(os.path.join(self.base, f), os.path.join(tree + ".new", f))
+            os.rename(tree + ".new", tree)
+        return tree
+
+    def broken(self):
+        """Independent: the tests that pass on the original and fail on the
+        start, all and by part (each part's stubs alone on the original)."""
+        path = os.path.join(CACHE, "independent", f"{self.name}.broken.json")
+        if not os.path.exists(path):
+            want = self.reference()
+            out = {"all": sorted(want - self.passing_copy(self.start())), "parts": {}}
+            for p in self.parts:
+                with tempfile.TemporaryDirectory() as t:
+                    tree = os.path.join(t, self.name)
+                    shutil.copytree(self.ref, tree)
+                    for f in self.files(p):
+                        shutil.copy2(os.path.join(self.base, f), os.path.join(tree, f))
+                    out["parts"][p] = sorted(want - self.passing(tree))
+            json.dump(out, open(path, "w"), indent=0)
+        b = json.load(open(path))
+        return set(b["all"]), {p: set(x) for p, x in b["parts"].items()}
+
+    def passing_copy(self, tree):
+        with tempfile.TemporaryDirectory() as t:
+            copy = os.path.join(t, self.name)
+            shutil.copytree(tree, copy)
+            return self.passing(copy)
 
     def ready(self):
         if not os.path.isdir(self.clone):
@@ -299,16 +350,34 @@ exec "{self.env}/bin/python" -m pytest -p no:cacheprovider {' '.join(extra)} "$@
 
     def score(self, tree):
         want = self.reference()
-        return round(len(self.passing(tree) & want) / len(want), 4)
+        ok = self.passing(tree)
+        if self.split != "independent":
+            return round(len(ok & want) / len(want), 4)
+        # The share of the tests the stubs broke that pass again; beside it,
+        # each part's, the whole suite's, and the tests broken anew.
+        broken, parts = self.broken()
+        self.last = {"parts": {p: round(len(ok & b) / len(b), 4) for p, b in parts.items()},
+                     "whole": round(len(ok & want) / len(want), 4), "regressed": len(want - broken - ok)}
+        return round(len(ok & broken) / len(broken), 4)
+
+    def extra(self):
+        return getattr(self, "last", {}) if self.split == "independent" else {}
 
     def files(self, part=None):
-        """The source files of a part of the files split (all of them: None)."""
-        parts = SPLITS[self.name]
+        """The source files of a part of the files split, or of the
+        independent one (all of them: None)."""
+        if self.split == "independent":
+            parts = {p: x[0] for p, x in INDEPENDENT[self.name].items()}
+        else:
+            parts = SPLITS[self.name]
         names = [f for p in parts.values() for f in p] if part is None else parts[part]
         return [os.path.join(self.src, f) for f in names]
 
     def test_files(self, part):
-        """The test files of a part of the tests split."""
+        """The test files of a part of the tests split (or the test paths of
+        a part of the independent one)."""
+        if self.split == "independent":
+            return [os.path.join(self.tests, f) for f in INDEPENDENT[self.name][part][1]]
         top = os.path.join(self.base, self.tests)
         every = sorted(os.path.relpath(os.path.join(r, f), top) for r, _, fs in os.walk(top) for f in fs
                        if f.startswith("test") and f.endswith(".py"))
@@ -318,7 +387,7 @@ exec "{self.env}/bin/python" -m pytest -p no:cacheprovider {' '.join(extra)} "$@
         return [os.path.join(self.tests, f) for f in mine]
 
     def part_paths(self, part):
-        return self.files(part) if self.split == "files" else self.test_files(part)
+        return self.test_files(part) if self.split == "tests" else self.files(part)
 
     def stubbed_files(self):
         """The files of the stubbed tree with a function that is only `pass`."""
@@ -338,14 +407,15 @@ exec "{self.env}/bin/python" -m pytest -p no:cacheprovider {' '.join(extra)} "$@
 
     def repo(self, d):
         """A git repository of the stubs, with one commit; its hash."""
-        shutil.copytree(self.base, d)
+        shutil.copytree(self.start(), d)
         pc.git(d, "init", "-q", "-b", "main")
         pc.git(d, "config", "user.name", "comparison")
         pc.git(d, "config", "user.email", "comparison@example.invalid")
         with open(os.path.join(d, ".git", "info", "exclude"), "a") as f:
             f.write("/run_tests\n")
         pc.git(d, "add", "-A")
-        pc.git(d, "commit", "-q", "-m", f"{self.row['original_repo']}, stubbed")
+        what = f"{', '.join(self.files())} stubbed" if self.split == "independent" else "stubbed"
+        pc.git(d, "commit", "-q", "-m", f"{self.row['original_repo']}, {what}")
         self.runner(d)
         return pc.git(d, "rev-parse", "HEAD").strip()
 
@@ -354,6 +424,10 @@ exec "{self.env}/bin/python" -m pytest -p no:cacheprovider {' '.join(extra)} "$@
 def about(lib):
     if isinstance(lib, KiriTask):
         return lib.about()
+    if lib.split == "independent":
+        return (f"This repository is the Python library {lib.row['original_repo']} with the bodies of the functions of"
+                f" {', '.join(lib.files())} taken out (they are `pass`); the rest of it is as it was. Its tests are in"
+                f" {lib.tests}/; what each function does is in its docstring, the tests and the documentation.")
     return (f"This repository is the Python library {lib.row['original_repo']} with the bodies of its functions taken out (they are "
             f"`pass`). Its tests are in {lib.tests}/; what each function does is in its docstring, the tests and the documentation.")
 
@@ -363,6 +437,8 @@ def the_part(lib, part):
         return lib.the_part(part)
     if lib.split == "files":
         return f"the code of {', '.join(lib.part_paths(part))}"
+    if lib.split == "independent":
+        return f"the code of {', '.join(lib.files(part))} (its tests: {', '.join(lib.test_files(part))})"
     return f"what makes {', '.join(lib.part_paths(part))} pass"
 
 def run_short(lib):
@@ -371,8 +447,13 @@ def run_short(lib):
 def work_prompt(lib, part, how):
     if isinstance(lib, KiriTask):
         job = lib.job(part) + lib.test_hint
+    elif part is None and lib.split == "independent":
+        job = f"{about(lib)} Implement again the code of {', '.join(lib.files())}, so that the tests pass."
     elif part is None:
         job = f"{about(lib)} Implement the library again, so that its tests pass."
+    elif lib.split == "independent":
+        job = (f"{about(lib)} Implement again the code of {', '.join(lib.files(part))}; its tests are"
+               f" {', '.join(lib.test_files(part))}.")
     elif lib.split == "files":
         job = f"{about(lib)} Implement again the code of these files: {', '.join(lib.part_paths(part))}."
     else:
@@ -383,8 +464,8 @@ def work_prompt(lib, part, how):
                 " and no other command. Do not change the tests.")
     if part is not None:
         others = "; ".join(the_part(lib, p) for p in lib.parts if p != part)
-        mind = (" Change other files only where your part needs it." if lib.split == "files"
-                else " They may change the same files as you.")
+        mind = (" They may change the same files as you." if lib.split == "tests"
+                else " Change other files only where your part needs it.")
         if how == "worktree":
             job += (f" Two other agents implement the rest ({others}) at the same time, each in a copy of its own;"
                     f" their work and yours will be merged afterwards.{mind}")
@@ -512,6 +593,8 @@ def run_arm(opts, lib, arm, d, limit=None):
         for p, w in trees.items():
             pc.commit_all(w, f"Implement {p}")
         merges, phases["merge"] = merge(opts, d, lib, repo, clock)
+        if lib.split == "independent":
+            branches = {p: (pc.git(w, "rev-parse", "HEAD").strip(), w) for p, w in trees.items()}
     elif arm == "kiri-commit":
         # No fog: each agent commits its own changes on HEAD (no push, no
         # pull request: --commit-head).
@@ -571,7 +654,7 @@ def run_arm(opts, lib, arm, d, limit=None):
     pc.commit_all(repo, "The work")
     after_work = lib.score(repo)
     final = after_work
-    more = {"after_work": extra(lib)} if isinstance(lib, KiriTask) else {}
+    more = {"after_work": extra(lib)} if extra(lib) else {}
     if after_work < 1 and clock.go():
         phases["integrate"] = pc.agents(opts, d, [("integrate", integrate_prompt(lib, HOW[arm]), repo, "standard", None, [TESTS])])
         tests_changed = put_tests_back(lib, repo, base) or tests_changed
@@ -580,9 +663,21 @@ def run_arm(opts, lib, arm, d, limit=None):
         if more:
             more["final"] = extra(lib)
     wall = round(time.time() - t, 1)
+    # Independent: each branch alone, scored after the clock stopped (its
+    # own part's tests should pass on it, the others' parts still stubbed).
+    alone = None
+    if arm == "worktree" and lib.split == "independent":
+        alone = {}
+        for p, (sha, w) in branches.items():
+            put_tests_back(lib, w, base)
+            pc.git(w, "checkout", "-q", "--detach", sha)
+            lib.runner(w)
+            alone[p] = {"commit": sha[:9], "score": lib.score(w), **extra(lib)}
     return {
         **({"kiri_commit": own_commits(lib, d, repo, own)} if arm == "kiri-commit" else {}),
-        "repo": lib.name, "arm": arm, "split": None if arm == "one" else lib.split, "model": opts.model, "limit_s": limit,
+        **({"branches_alone": alone} if alone else {}),
+        "repo": lib.name, "arm": arm, "split": None if arm == "one" and lib.split != "independent" else lib.split,
+        "model": opts.model, "limit_s": limit,
         "wall_s": wall,
         "cost_usd": round(sum(p["cost_usd"] for p in phases.values()), 4), "turns": sum(p["turns"] for p in phases.values()),
         "tool_errors": sum(p["tool_errors"] for p in phases.values()), "score_after_work": after_work, "score": final,
@@ -654,16 +749,49 @@ def own_commits(lib, d, repo, own):
 
 def extra(lib):
     """What the last score of `lib` saw besides it (kiri: whether it built,
-    the unit tests, the cases that stopped matching)."""
-    return lib.extra() if isinstance(lib, KiriTask) else {}
+    the unit tests, the cases that stopped matching; independent: each
+    part's score, the whole suite's, the tests broken anew)."""
+    return lib.extra()
 
-def selfcheck(libs):
+def selfcheck_independent(lib):
+    """The independent parts: each part's stubs break only tests under its
+    own test paths, no test is broken by two parts, and the start breaks
+    exactly what the parts do one by one."""
+    lib.split = "independent"
+    broken, parts = lib.broken()
+    bad = []
+    for p, b in parts.items():
+        mods = tuple(f[:-3].replace("/", ".") if f.endswith(".py") else f.replace("/", ".") for f in lib.test_files(p))
+        outside = sorted(i for i in b if not i.startswith(mods))
+        if outside:
+            bad.append(f"{p}: {len(outside)} of its tests are outside its test paths ({outside[:3]})")
+        for q, c in parts.items():
+            if p < q and b & c:
+                bad.append(f"{p} and {q} break the same {len(b & c)} tests")
+    union = set().union(*parts.values())
+    if union != broken:
+        bad.append(f"the start breaks {len(broken - union)} tests no part does alone, and {len(union - broken)} it does not")
+    with tempfile.TemporaryDirectory() as t:
+        lib.repo(os.path.join(t, "r"))
+        stubs = lib.score(os.path.join(t, "r"))
+    print(f"{lib.name} independent: the start breaks {len(broken)} tests; by part "
+          f"{', '.join(f'{p} {len(b)}' for p, b in parts.items())}; the start scores {stubs}; {'; '.join(bad) or 'ok'}", flush=True)
+    return bool(bad) or stubs > 0 or not broken
+
+def selfcheck(libs, split=""):
     bad = False
     for lib in libs:
         if isinstance(lib, KiriTask):
             bad |= not lib.selfcheck()
             continue
         lib.ready()
+        if "independent" in split.split(","):
+            if lib.name not in INDEPENDENT:
+                print(f"{lib.name}: no independent parts (INDEPENDENT)", flush=True)
+                bad = True
+            else:
+                bad |= selfcheck_independent(lib)
+            continue
         stubbed = set(lib.stubbed_files())
         parts = {f for p in SPLITS[lib.name].values() for f in p}
         missing = sorted(stubbed - parts)
@@ -702,7 +830,10 @@ def main():
     rows = dataset()
     libs = [KiriTask() if n == "kiri" else Library(n, rows[n]) for n in opts.repos.split(",")]
     if opts.selfcheck:
-        return selfcheck(libs)
+        return selfcheck(libs, opts.split)
+    missing = [lib.name for lib in libs if "independent" in opts.split.split(",") and lib.name not in INDEPENDENT]
+    if missing:
+        ap.error(f"no independent parts for {', '.join(missing)} (INDEPENDENT)")
     if not opts.results:
         ap.error("give the kiri to use and a directory for the results")
     os.environ.pop("KIRI_SOCKET", None)
@@ -721,9 +852,15 @@ def main():
             # One agent does not split; the others run once per split.
             # An extra arm only when `--only` names it.
             arms = [a for a in ARMS if a != "one"] + [a for a in EXTRA_ARMS if opts.only and f"/{a}/" in opts.only]
-            runs = [("one", None)] + [(arm, s) for s in opts.split.split(",") for arm in arms]
+            kinds = [s for s in opts.split.split(",") if s != "independent"]
+            runs = ([("one", None)] if kinds else []) + [(arm, s) for s in kinds for arm in arms]
+            # Independent parts start from another tree: one agent too.
+            if "independent" in opts.split.split(","):
+                runs += [(arm, "independent") for arm in INDEPENDENT_ARMS]
             for arm, split in runs:
                 name = f"commit0/{lib.name}/{arm}/{rep}" if split is None else f"commit0/{lib.name}/{split}/{arm}/{rep}"
+                if split == "independent" and lib.name not in INDEPENDENT:
+                    continue
                 if name in done or (opts.only and opts.only not in name):
                     continue
                 lib.split = split or "files"

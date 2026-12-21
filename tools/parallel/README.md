@@ -657,6 +657,43 @@ runs, the libraries summed (in brackets, Sonnet's "all three" row above):
   now removes untracked directories first. Runs with a deadline and with
   Opus are not done yet.
 
+### Parts that do not touch each other
+
+The parts above are tied together (even by files, one part's code is used by
+another part's tests). Comparison 6, E1 (#208; `--split independent`) asks
+whether sharing the tree costs anything when the parts are unrelated. It
+starts from cookiecutter's original with only `cli.py`, `vcs.py` and
+`zipfile.py` stubbed (about 190, 90 and 100 lines), one to each agent; their
+stubs break 87 tests (41, 30, 16), no test by two parts (`--selfcheck
+--split independent` checks this). Of nine libraries looked at on
+2026-12-16, this was the only such set of a fair size (in the others the
+modules call each other, or the parts were a few lines). Arms: one,
+`worktree`, `kiri-commit`, `shared`; Sonnet, five runs each (20 runs,
+$4.84). Every run made all 87 pass:
+
+| Arm | time (median, range of five) | cost (median) |
+|---|---|---|
+| one | 72 s (71 to 97) | $0.19 |
+| worktree | 45 s (43 to 54; merge 0 s, no conflicts) | $0.26 |
+| kiri-commit | **40 s** (32 to 48) | **$0.20** |
+| shared | 49 s (42 to 58) | $0.28 |
+
+- **Sharing cost nothing.** `kiri-commit` was the fastest of the arms that
+  split, at about one agent's cost; `shared` was about as fast as
+  `worktree`.
+- **Per-agent commits are units that can be tested.** In all five
+  `kiri-commit` runs the three agents committed once each and left nothing;
+  at each commit the tests of the parts committed so far all passed (unlike
+  the tied parts above, where the commits before the last failed). Each
+  `worktree` branch alone passed its own part's tests too, but for one test
+  that needs a fixture file git does not track (a worktree does not have
+  it).
+- **No agent saw another part's tests fail.** Of the agents' `./run_tests`
+  calls (`kiri-commit` 30, `shared` 54, `worktree` 46), none showed another
+  part's test failing: they ran their own part's tests.
+- A small task (about a minute a run), and one library; the differences are
+  seconds.
+
 ### Next
 
 Separating the reasons for the difference between `kiri` and `shared`
