@@ -403,7 +403,7 @@ trunk-based 開発に近い形になった。
 ### 実際の開発で使った記録
 
 kiri 自身の機能を、kiri の deep fog の中で 3〜5 つのエージェント（Opus）に同時に作らせた
-記録（`tools/agent_dogfood.py`。CLAUDE.md の「kiri で kiri 自身を直させる」）:
+記録（`tools/agent_dogfood.py`。[dev/commits.md](dev/commits.md) の「kiri で kiri 自身を直させる」）:
 
 - #14・#15・#16 の最初の段階（新しい機能 3 つ、2,400 行ほど）: 15.8 分・$14。`editor.rs`
   `ex.rs` `settings.rs` README を同時に直したが、晴らした差分は手を加えずに全部の確認を
@@ -619,6 +619,6 @@ Claude Code や Codex CLI などが Zed の中で動く）
 | モデルが覚えていない題材（比較 6 の E5） | `tools/commit0_compare.py --repos kiri`、`tools/kiri_task.py`、#212 |
 | `kiri_commit` の行き止まり（比較 6 の E6） | `tools/commit0_compare.py --only /kiri-commit/`、#213 |
 | PR の途中で壊れていた時間（比較 6 の E2） | `tools/ci_history.py`、#209 |
-| kiri 自身の開発での記録 | `tools/agent_dogfood.py`、CLAUDE.md |
+| kiri 自身の開発での記録 | `tools/agent_dogfood.py`、[dev/commits.md](dev/commits.md) |
 | 似た研究 | [tools/parallel/README.md](../tools/parallel/README.md) の「Related work」 |
 | デモの台本 | [tools/parallel/demo.ja.md](../tools/parallel/demo.ja.md) |

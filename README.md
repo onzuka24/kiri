@@ -241,7 +241,7 @@ kiri は、C（Vim）や C と Lua（Neovim）から Rust に置き換えると�
 | [docs/effects.md](docs/effects.md) | エージェントと使ったときの効果と限界（測った数字と、効かない場面） |
 | [hub/README.md](hub/README.md) | ブラウザのハブ |
 | [docs/](docs/README.md) | 構成図、形式検証、経緯 |
-| [CLAUDE.md](CLAUDE.md) | 開発の引き継ぎ。守っている不変条件と、変更したら回す検証の手順 |
+| [CLAUDE.md](CLAUDE.md) | 開発の引き継ぎ。方針、どこを直しても効く不変条件、変更したら回す検証の手順。分野ごとの細かい話は [docs/dev/](docs/dev/) |
 
 ## ライセンス
 
