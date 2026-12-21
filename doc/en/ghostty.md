@@ -125,6 +125,7 @@ Boolean, global, on. kiri only. When the grid is made again, its agents go on wi
 - `/exit` in a cell, or closing it (`:q` in its input line), takes its conversation out of the record (`/clear` puts the new one in its place)
 - `:GhosttyGridClose` removes the whole record: the next grid starts anew. Quitting kiri keeps it
 - A grid of shells (`<Plug>(kiri-grid-shell)`) neither reads nor writes the record
+- The panels of the hub's desk (`:Hub`) have conversations of their own, even with the cells' numbers, which the hub records in `.kiri/desk.json`. When the desk opens again, its first agents' and lookout's panels go on with them (this option is not looked at; a panel added on the page starts anew)
 
 ### `<Plug>(kiri-grid-agents)` `<Plug>(kiri-grid-shell)` `<Plug>(kiri-grid-claude)`
 

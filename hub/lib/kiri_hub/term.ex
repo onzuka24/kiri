@@ -64,9 +64,12 @@ defmodule KiriHub.Term do
   The environment of a terminal of the kiri at `socket`: its socket, and
   nothing of the hub's or of the terminal the hub was started in (a kiri
   started here must not think it is in Ghostty and split Ghostty's window).
+  `KIRI_PLACE=desk`: the hooks of an agent started here tell kiri that its
+  cell is the desk's, not the Ghostty grid's of the same name.
   """
   def env(socket) do
     [{"KIRI_SOCKET", socket}, {"TERM", "xterm-256color"}, {"COLORTERM", "truecolor"}, {"TERM_PROGRAM", "kiri-hub"}] ++
+      [{"KIRI_PLACE", "desk"}] ++
       for k <- ~w(KIRI_HUB_SOCKET KIRI_HUB_PORT KIRI_HUB_ONCE KIRI_HUB_DIR KIRI_HUB_PTY KIRI_CELL KIRI_ROLE KIRI_AGENT
                   TERM_PROGRAM_VERSION GHOSTTY_RESOURCES_DIR GHOSTTY_BIN_DIR TERM_SESSION_ID MIX_ENV),
           do: {k, false}

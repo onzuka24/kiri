@@ -26,6 +26,14 @@ defmodule KiriHub.Desk do
   one added on the page is the service picked there (`services/0`, #200)
   with the arguments written.
 
+  The first agents and the lookout go on with the conversations of the
+  desk before (as the grid's 'gridresume'): Claude Code's with `--resume`.
+  Which cell of the desk had which conversation is what the agents' hooks
+  told kiri (kiri's `agents`, the rows whose `place` is `desk`: the
+  desk's terminals have `KIRI_PLACE=desk`), kept in `.kiri/desk.json` of
+  kiri's working directory. A cell whose agent ended (`/exit`, its panel
+  closed) goes from it; the desk's end (kiri's, the hub's) keeps it.
+
   Where a panel is, is a share of the desk's width and height (`x` `y` `w`
   `h`, from 0 to 1), so that it fits a window of any size; `min` and `max`
   hide it in the dock and fill the desk with it; `z` is its order. The
@@ -50,6 +58,7 @@ defmodule KiriHub.Desk do
     %{cmd: "codex", label: "Codex CLI"}
   ]
   @memo_dir ".kiri/memo"
+  @record ".kiri/desk.json"
 
   def start_link(opts) do
     socket = Keyword.fetch!(opts, :socket)
@@ -223,10 +232,14 @@ defmodule KiriHub.Desk do
     case Registry.lookup(KiriHub.Kiri.Registry, socket) do
       [{session, _}] ->
         Process.monitor(session)
+        Phoenix.PubSub.subscribe(KiriHub.PubSub, Session.topic(socket))
         snap = Session.snapshot(session)
         cwd = snap.state["cwd"] || File.cwd!()
         file = snap.state["path"] && Path.relative_to(Path.expand(snap.state["path"], cwd), cwd)
+        # The conversations to go on with, and what is recorded from now.
+        record = read_record(cwd)
         s = %{socket: socket, cwd: cwd, panels: [], next: 1, z: 0}
+        s = Map.merge(s, %{resume: record, sessions: record, seen: desk_cells(snap.agents)})
         # The terminals start under the same supervisor as the desk: once
         # the desk has started (the supervisor waits for init).
         {:ok, s, {:continue, {:first, file}}}
@@ -271,13 +284,13 @@ defmodule KiriHub.Desk do
   # The Ghostty grid's cells (cccc/kksl), with a little room between them.
   defp grid(s, file) do
     places = [
-      {"agent", [], {0.0, 0.0, 0.25, 0.5}},
-      {"agent", [], {0.25, 0.0, 0.25, 0.5}},
-      {"agent", [], {0.5, 0.0, 0.25, 0.5}},
-      {"agent", [], {0.75, 0.0, 0.25, 0.5}},
+      {"agent", [resume: true], {0.0, 0.0, 0.25, 0.5}},
+      {"agent", [resume: true], {0.25, 0.0, 0.25, 0.5}},
+      {"agent", [resume: true], {0.5, 0.0, 0.25, 0.5}},
+      {"agent", [resume: true], {0.75, 0.0, 0.25, 0.5}},
       {"editor", [path: file], {0.0, 0.5, 0.5, 0.5}},
       {"status", [], {0.5, 0.5, 0.25, 0.5}},
-      {"lookout", [], {0.75, 0.5, 0.25, 0.5}}
+      {"lookout", [resume: true], {0.75, 0.5, 0.25, 0.5}}
     ]
 
     Enum.reduce(places, s, &place/2)
@@ -442,7 +455,66 @@ defmodule KiriHub.Desk do
 
   @impl true
   def handle_info({:DOWN, _, :process, _, _}, s), do: {:stop, :normal, s}
+  def handle_info({:kiri, _, {:agents, rows}}, s), do: {:noreply, follow(s, rows)}
   def handle_info(_, s), do: {:noreply, s}
+
+  # kiri's agents now: the desk's cells' conversations recorded, a cell
+  # whose agent was there and is not now taken out (`/clear` ends one and
+  # starts another: out, then in again).
+  defp follow(s, rows) do
+    now = desk_rows(rows)
+
+    sessions =
+      for {cell, r} <- now, is_binary(r["agent"]) and is_binary(r["session_id"]), reduce: s.sessions do
+        acc -> Map.put(acc, cell, %{"agent" => r["agent"], "session_id" => r["session_id"]})
+      end
+
+    seen = MapSet.new(Map.keys(now))
+    sessions = Map.drop(sessions, MapSet.to_list(MapSet.difference(s.seen, seen)))
+    if sessions != s.sessions, do: write_record(s.cwd, sessions)
+    %{s | sessions: sessions, seen: seen}
+  end
+
+  defp desk_rows(rows) do
+    for r <- rows, r["place"] == "desk", is_binary(r["cell"]), into: %{}, do: {r["cell"], r}
+  end
+
+  defp desk_cells(rows), do: MapSet.new(Map.keys(desk_rows(rows)))
+
+  @doc "The desk's record of its cells' conversations under `cwd`: `%{cell => %{\"agent\", \"session_id\"}}`."
+  def read_record(cwd) do
+    with {:ok, text} <- File.read(Path.join(cwd, @record)),
+         {:ok, %{"cells" => cells}} when is_map(cells) <- Jason.decode(text) do
+      for {cell, %{"agent" => a, "session_id" => id}} <- cells,
+          is_binary(a) and is_binary(id) and id != "",
+          into: %{} do
+        {cell, %{"agent" => a, "session_id" => id}}
+      end
+    else
+      _ -> %{}
+    end
+  end
+
+  # Written at each change; with no conversation, removed.
+  defp write_record(cwd, sessions) when map_size(sessions) == 0, do: File.rm(Path.join(cwd, @record))
+
+  defp write_record(cwd, sessions) do
+    path = Path.join(cwd, @record)
+    File.mkdir_p(Path.dirname(path))
+    File.write(path, Jason.encode!(%{"cells" => sessions}, pretty: true) <> "\n")
+  end
+
+  @doc """
+  `cmd` going on with the conversation `r` (`read_record/1`'s) when it can:
+  Claude Code's `--resume`, for a command that starts Claude Code where
+  Claude Code was. Else `cmd` as it is.
+  """
+  def resumed(cmd, %{"agent" => "claude", "session_id" => id}) do
+    program = cmd |> String.split() |> Enum.find("", &(not String.contains?(&1, "="))) |> Path.basename()
+    if program == "claude", do: cmd <> " --resume '" <> String.replace(id, "'", "'\\''") <> "'", else: cmd
+  end
+
+  def resumed(cmd, _), do: cmd
 
   @impl true
   def terminate(_, s) do
@@ -537,13 +609,17 @@ defmodule KiriHub.Desk do
     cmd = opts[:cmd] || agent_cmd(cell)
     kind = first(cmd)
     agent = if kind =~ ~r/^[A-Za-z0-9._-]+$/, do: " KIRI_AGENT=#{kind}", else: ""
+    cmd = again(s, to_string(cell), cmd, opts)
     {to_string(cell), "#{cell} #{kind}", "KIRI_CELL=#{cell}#{agent} #{cmd}\r"}
   end
 
-  defp line(_, "lookout", _, _),
-    do: {"L", "L lookout", "KIRI_CELL=L KIRI_ROLE=lookout claude --agent kiri:kiri-lookout\r"}
+  defp line(s, "lookout", _, opts),
+    do: {"L", "L lookout", "KIRI_CELL=L KIRI_ROLE=lookout #{again(s, "L", "claude --agent kiri:kiri-lookout", opts)}\r"}
 
   defp line(_, "shell", n, _), do: {nil, "shell #{n + 1}", nil}
+
+  # The first panels go on with the desk's conversations of before.
+  defp again(s, cell, cmd, opts), do: if(opts[:resume], do: resumed(cmd, s.resume[cell]), else: cmd)
 
   defp n({n, ""}), do: n
   defp n(_), do: 0

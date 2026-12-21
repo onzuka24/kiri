@@ -125,6 +125,7 @@ nmap <leader>ft <Plug>(kiri-grid-shell)
 - マスで `/exit` したり、入力欄で `:q` してマスを閉じたりすると、そのマスの会話は記録から消える（`/clear` は新しい会話に置き換わる）
 - `:GhosttyGridClose` で閉じると記録をすべて消すので、次は新しい会話で始まる。kiri を終えたときは消さない
 - `<Plug>(kiri-grid-shell)` で並べたシェルのマスでは、記録を読みも書きもしない
+- ハブの机（`:Hub`）のパネルは、マスと同じ番号でも別の会話で、ハブが `.kiri/desk.json` に記録する。次に机を開いたとき、最初に並ぶエージェントと見張りのパネルが前の会話を続ける（このオプションは見ない。ページで足したパネルは新しく始める）
 
 ### `<Plug>(kiri-grid-agents)` `<Plug>(kiri-grid-shell)` `<Plug>(kiri-grid-claude)`
 
