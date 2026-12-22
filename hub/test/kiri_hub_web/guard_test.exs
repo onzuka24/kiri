@@ -11,6 +11,14 @@ defmodule KiriHubWeb.GuardTest do
     assert %{conn | host: "localhost"} |> get("/?t=#{KiriHub.token()}") |> response(200)
   end
 
+  test "the page's icon is kiri's mark, served as an asset", %{conn: conn} do
+    html = conn |> local() |> get("/?t=#{KiriHub.token()}") |> html_response(200)
+    assert html =~ ~s(<link rel="icon" type="image/svg+xml" href="/assets/favicon.svg")
+    icon = conn |> local() |> get("/assets/favicon.svg")
+    assert response(icon, 200) =~ "<svg"
+    assert hd(get_resp_header(icon, "content-type")) =~ "image/svg+xml"
+  end
+
   test "the page needs the token", %{conn: conn} do
     assert conn |> local() |> get("/") |> response(403) =~ "token"
     assert conn |> local() |> get("/?t=wrong") |> response(403) =~ "token"

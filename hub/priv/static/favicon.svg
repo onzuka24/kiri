@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- kiri's mark: a k, and the fog rising over it from below. -->
+  <defs>
+    <clipPath id="r"><rect width="32" height="32" rx="7"/></clipPath>
+    <linearGradient id="f" x1="0" y1="0" x2="0" y2="1">
+      <stop offset=".4" stop-color="#8a93a6" stop-opacity="0"/>
+      <stop offset=".72" stop-color="#8a93a6" stop-opacity=".75"/>
+      <stop offset="1" stop-color="#c8ced8" stop-opacity=".9"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#r)">
+    <rect width="32" height="32" fill="#15181d"/>
+    <path d="M10 5v22M10 18l11-9M14 15l8 12" fill="none" stroke="#e5c07b" stroke-width="4"
+      stroke-linecap="round" stroke-linejoin="round"/>
+    <rect width="32" height="32" fill="url(#f)"/>
+  </g>
+</svg>
