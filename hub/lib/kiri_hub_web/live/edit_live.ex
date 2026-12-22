@@ -112,6 +112,7 @@ defmodule KiriHubWeb.EditLive do
         confirm: nil,
         said: nil
       )
+      |> KiriHubWeb.Title.put("files", sock, params["path"])
 
     if connected?(socket) do
       t = if socket.assigns.embed, do: params["t"], else: get_connect_params(socket)["t"]

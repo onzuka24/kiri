@@ -44,6 +44,7 @@ defmodule KiriHubWeb.DocLive do
         filter: "",
         why: nil
       )
+      |> KiriHubWeb.Title.put("docs", sock, params["path"])
 
     if connected?(socket) do
       t = get_connect_params(socket)["t"]

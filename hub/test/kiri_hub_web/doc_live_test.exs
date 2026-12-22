@@ -5,7 +5,7 @@ defmodule KiriHubWeb.DocLiveTest do
   import Plug.Conn, only: [get_resp_header: 2]
   import Phoenix.LiveViewTest
 
-  alias KiriHub.Kiri.Watcher
+  alias KiriHub.Kiri.{Finder, Watcher}
   alias KiriHub.Test.Raw
 
   @endpoint KiriHubWeb.Endpoint
@@ -77,6 +77,15 @@ defmodule KiriHubWeb.DocLiveTest do
     assert html =~ ~s(path=flow.mmd")
     refute html =~ "notes.txt"
     assert html =~ ~s(<b class="here">docs</b>)
+  end
+
+  test "the tab's title: kiri's project, then the page or the file open (#249)", %{dir: dir} do
+    project = Path.basename(Finder.real(dir))
+    assert page_title(open([])) == project <> " · docs"
+    assert page_title(open(path: "docs/b.md")) == project <> " · b.md"
+
+    html = build_conn() |> Map.put(:host, "127.0.0.1") |> get("/doc?t=#{KiriHub.token()}") |> html_response(200)
+    assert html =~ ~s(<title data-default="kiri hub">#{project} · docs</title>)
   end
 
   test "Markdown as HTML with its diagrams, links to the hub's pages, no raw HTML" do

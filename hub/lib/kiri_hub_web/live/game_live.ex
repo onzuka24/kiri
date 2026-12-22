@@ -42,6 +42,7 @@ defmodule KiriHubWeb.GameLive do
         rooms: [],
         typing: MapSet.new()
       )
+      |> KiriHubWeb.Title.put("game", sock)
 
     if connected?(socket) do
       case KiriHub.Invites.find(get_connect_params(socket)["t"]) do

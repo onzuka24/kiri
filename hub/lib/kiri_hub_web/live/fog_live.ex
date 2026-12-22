@@ -46,6 +46,8 @@ defmodule KiriHubWeb.FogLive do
         now: now()
       )
 
+    socket = KiriHubWeb.Title.put(socket, "fog", sock)
+
     cond do
       not connected?(socket) ->
         {:ok, socket}
@@ -61,7 +63,7 @@ defmodule KiriHubWeb.FogLive do
     end
   end
 
-  defp follow(socket, nil), do: assign(socket, state: :none, sock: nil)
+  defp follow(socket, nil), do: assign(socket, state: :none, sock: nil) |> KiriHubWeb.Title.put("fog", nil)
 
   defp follow(socket, sock) do
     if old = socket.assigns.sock, do: Phoenix.PubSub.unsubscribe(KiriHub.PubSub, View.topic(old))
@@ -71,6 +73,7 @@ defmodule KiriHubWeb.FogLive do
          w when w != nil <- View.watch(sock) do
       socket
       |> assign(state: :live, sock: sock, cwd: snap.cwd, agents: snap.agents, fog: snap.fog)
+      |> KiriHubWeb.Title.put("fog", sock)
       |> assign(windows: w.windows, fog_lines: w.fog_lines, since: w.fog_since)
       |> files(snap.order, snap.files)
     else

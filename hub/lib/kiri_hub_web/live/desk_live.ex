@@ -71,6 +71,7 @@ defmodule KiriHubWeb.DeskLive do
         notes: %{},
         host: page_host(socket)
       )
+      |> KiriHubWeb.Title.put("desk", sock)
 
     if connected?(socket) do
       t = get_connect_params(socket)["t"]
