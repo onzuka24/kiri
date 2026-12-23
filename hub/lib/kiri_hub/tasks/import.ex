@@ -45,7 +45,7 @@ defmodule KiriHub.Tasks.Import do
               &%{id: &1["id"], content: &1["content"], done: &1["completed_at"], note: &1["interruption_note"]}
             )
 
-          %{id: t["id"], title: t["title"], steps: steps}
+          %{id: t["id"], title: t["title"], steps: steps, project: nil}
         end
 
       known = MapSet.new(for t <- tasks, st <- t.steps, do: {t.id, st.id})
@@ -73,7 +73,8 @@ defmodule KiriHub.Tasks.Import do
          here: here,
          ideas: Enum.map(ideas, &%{id: &1["id"], content: &1["content"], created: &1["created_at"]}),
          settings: settings,
-         work_imported: false
+         work_imported: false,
+         places: %{}
        }}
     end
   end

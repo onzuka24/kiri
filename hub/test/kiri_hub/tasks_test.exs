@@ -132,11 +132,11 @@ defmodule KiriHub.TasksTest do
     test "an idea promoted goes with the task made of it" do
       {:ok, s} = State.capture(State.new(), "x", @t0)
       [%{id: id}] = s.ideas
-      assert {:error, _} = State.create(s, "", "x", false, @t1, id)
-      {:ok, s2} = State.create(s, "x", "x", false, @t1, id)
+      assert {:error, _} = State.create(s, "", "x", false, @t1, from: id)
+      {:ok, s2} = State.create(s, "x", "x", false, @t1, from: id)
       assert s2.ideas == [] and contents(s2) == ["x"]
       # One gone already: the task is made all the same.
-      {:ok, s3} = State.create(s, "y", "y", false, @t1, "gone")
+      {:ok, s3} = State.create(s, "y", "y", false, @t1, from: "gone")
       assert length(s3.ideas) == 1
     end
 
@@ -180,7 +180,7 @@ defmodule KiriHub.TasksTest do
       assert {:error, _} = Tasks.capture("  ")
       assert :ok = Tasks.capture("もう一つ")
       [_, %{id: id}] = Tasks.view().state.ideas
-      assert :ok = Tasks.create("もう一つ", "もう一つ", false, id)
+      assert :ok = Tasks.create("もう一つ", "もう一つ", false, from: id)
       assert Enum.map(Tasks.view().state.ideas, & &1.id) == ["new"]
     end
 
@@ -320,6 +320,23 @@ defmodule KiriHub.TasksTest do
       view |> form("#tedit", %{title: "書く", step: %{one.id => "下書きする"}, more: "出す"}) |> render_submit()
       assert has_element?(view, "#tnote .tstep", "下書きする")
       assert has_element?(view, "#tnote .tpos", "step 1 of 3")
+    end
+
+    test "a task's project (#256): chosen when made, changed when edited, named in the list" do
+      dir = tmp_dir!()
+      :ok = Tasks.create("seed", "x", false, project: dir)
+      view = open(KiriHub.token())
+      view |> element("#tasks button", "new task") |> render_click()
+      assert has_element?(view, ~s(#tcreate select[name=project] option[value="#{dir}"]))
+      view |> form("#tcreate", %{title: "書く", steps: "下書き", project: dir}) |> render_submit(%{"do" => "start"})
+      assert List.last(Tasks.view().state.tasks).project == dir
+      view |> element("#tnote button", "tasks") |> render_click()
+      assert has_element?(view, "#tlist .ttitle .tproject", Path.basename(dir))
+
+      view |> element("#tlist button.switch", "edit") |> render_click()
+      assert has_element?(view, ~s(#tedit option[value="#{dir}"][selected]))
+      view |> form("#tedit", %{title: "書く", project: ""}) |> render_submit()
+      assert List.last(Tasks.view().state.tasks).project == nil
     end
 
     test "an idea put down, shown at the end of the list, made a task" do

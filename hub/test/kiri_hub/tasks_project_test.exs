@@ -1,0 +1,114 @@
+defmodule KiriHub.TasksProjectTest do
+  # Tasks and projects (#256): a task's project, the step each project was
+  # last on, and the line its kiri's status cells show.
+  use ExUnit.Case, async: true
+
+  alias KiriHub.Tasks.State
+
+  @t "2026-12-23T03:00:00.000Z"
+
+  defp make(s, title, text, start, project) do
+    {:ok, s} = State.create(s, title, text, start, @t, project: project)
+    {State.remember(s), List.last(s.tasks)}
+  end
+
+  test "a task's project: chosen when made, changed, kept or taken away when edited, kept in the file" do
+    {s, a} = make(State.new(), "a", "one", false, "/p/kiri/")
+    assert a.project == "/p/kiri"
+    {s, b} = make(s, "b", "x", false, " ")
+    assert b.project == nil
+    {:ok, s} = State.edit(s, a.id, "a", %{}, "")
+    assert hd(s.tasks).project == "/p/kiri"
+    {:ok, s} = State.edit(s, a.id, "a", %{}, "", "/p/other")
+    assert hd(s.tasks).project == "/p/other"
+    {:ok, s} = State.edit(s, a.id, "a", %{}, "", "")
+    assert hd(s.tasks).project == nil
+    {:ok, s} = State.edit(s, a.id, "a", %{}, "", "/p/kiri")
+    {:ok, s} = State.select(s, hd(a.steps).id, @t)
+    s = State.remember(s)
+    assert s.places == %{"/p/kiri" => hd(a.steps).id}
+    assert {:ok, ^s} = s |> State.to_json() |> Jason.encode!() |> Jason.decode!() |> State.from_json()
+    # A file from before #256.
+    steps = [%{"id" => "s", "content" => "c"}]
+    {:ok, old} = State.from_json(%{"tasks" => [%{"id" => "t", "title" => "t", "steps" => steps}]})
+    assert hd(old.tasks).project == nil and old.places == %{}
+  end
+
+  test "the project of a kiri: the deepest one that is its directory or holds it" do
+    {s, _} = make(State.new(), "a", "one", false, "/p/kiri")
+    {s, _} = make(s, "b", "x", false, "/p/kiri/hub")
+    assert State.project_of(s, "/p/kiri") == "/p/kiri"
+    assert State.project_of(s, "/p/kiri/src") == "/p/kiri"
+    assert State.project_of(s, "/p/kiri/hub/lib") == "/p/kiri/hub"
+    assert State.project_of(s, "/p/kiri-other") == nil
+    assert State.project_of(s, nil) == nil
+  end
+
+  test "where a project is: the current step in it, else the step it was last on; the line" do
+    {s, a} = make(State.new(), "エディタ見直し", "Qiita記事作成\n見直す", true, "/p/kiri")
+    assert State.line_for(s, "/p/kiri") == "エディタ見直し ▸ Qiita記事作成"
+    {:ok, s, :moved} = State.switch(s, "", "", @t)
+    s = State.remember(s)
+    assert State.line_for(s, "/p/kiri/src") == "エディタ見直し ▸ 見直す"
+    # Elsewhere now: the project keeps its last step; the other has none yet.
+    {s, _} = make(s, "私用", "買い物", true, nil)
+    assert State.current(s).task.title == "私用"
+    assert State.line_for(s, "/p/kiri") == "エディタ見直し ▸ 見直す"
+    {s, b} = make(s, "別", "x", false, "/p/other")
+    assert State.line_for(s, "/p/other") == nil
+    {:ok, s} = State.select(s, hd(b.steps).id, @t)
+    s = State.remember(s)
+    assert State.line_for(s, "/p/other") == "別 ▸ x"
+    assert State.line_for(s, "/p/kiri") == "エディタ見直し ▸ 見直す"
+    # The task taken out of the project: its old place shows nothing.
+    {:ok, s} = State.edit(s, a.id, a.title, %{}, "", "/p/elsewhere")
+    assert State.line_for(s, "/p/kiri") == nil
+    assert State.line_for(s, "/nowhere") == nil
+    # At most 200 characters (kiri's limit).
+    {s, _} = make(s, String.duplicate("長", 150), String.duplicate("い", 100), true, "/p/long")
+    assert String.length(State.line_for(s, "/p/long")) == 200
+  end
+end
+
+defmodule KiriHub.TasksProjectKiriTest do
+  # The hub's note in a real kiri (#256): the task of kiri's project, in the
+  # status cells (`agents`), following the task manager.
+  use KiriHub.KiriCase, async: false
+
+  alias KiriHub.Kiri.Session
+  alias KiriHub.Tasks
+
+  defp note(pid) do
+    Enum.find_value(Session.snapshot(pid).agents, fn a -> a["name"] == "kiri hub" && {:ok, a["note"]} end)
+  end
+
+  test "the hub's note is the task of kiri's project, and follows it" do
+    dir = tmp_dir!()
+    kiri = start_kiri(dir)
+    start_supervised!({Tasks, file: Path.join(dir, "tasks.json"), db: Path.join(dir, "none.sqlite3"), tick: false})
+    pid = start_supervised!({Session, socket: kiri.socket})
+    cwd = Session.snapshot(pid).state["cwd"]
+    assert note(pid) == {:ok, nil}
+
+    :ok = Tasks.create("書く", "下書き\n見直す", true, project: cwd)
+    wait_until(fn -> note(pid) == {:ok, "書く ▸ 下書き"} end, 5_000)
+    {:ok, :moved} = Tasks.switch("", "")
+    wait_until(fn -> note(pid) == {:ok, "書く ▸ 見直す"} end, 5_000)
+
+    # Another task, of no project: kiri's project keeps its last step.
+    :ok = Tasks.create("私用", "買い物", true)
+    Process.sleep(200)
+    assert note(pid) == {:ok, "書く ▸ 見直す"}
+
+    # Out of the project: no note.
+    [t | _] = Tasks.view().state.tasks
+    :ok = Tasks.edit(t.id, t.title, %{}, "", "")
+    wait_until(fn -> note(pid) == {:ok, nil} end, 5_000)
+
+    # A session that comes later asks for the view.
+    :ok = Tasks.edit(t.id, t.title, %{}, "", cwd)
+    stop_supervised!(Session)
+    pid = start_supervised!({Session, socket: kiri.socket})
+    wait_until(fn -> note(pid) == {:ok, "書く ▸ 見直す"} end, 5_000)
+  end
+end

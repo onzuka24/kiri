@@ -56,9 +56,12 @@ defmodule KiriHub.Tasks do
   """
   def view(server \\ __MODULE__), do: GenServer.call(server, :view)
 
-  @doc "A new task (`State.create/6`; `from`: the idea it promotes): `:ok` or `{:error, why}`."
-  def create(title, text, start, from \\ nil, server \\ __MODULE__),
-    do: change(server, &State.create(&1, title, text, start, &2, from))
+  @doc """
+  A new task (`State.create/6`; options `from`, the idea it promotes, and
+  `project`): `:ok` or `{:error, why}`.
+  """
+  def create(title, text, start, opts \\ [], server \\ __MODULE__),
+    do: change(server, &State.create(&1, title, text, start, &2, opts))
 
   @doc "An idea put down (`State.capture/3`)."
   def capture(text, server \\ __MODULE__), do: change(server, &State.capture(&1, text, &2))
@@ -72,9 +75,15 @@ defmodule KiriHub.Tasks do
   @doc "Moving to a step of the list (`State.select/3`)."
   def select(step, server \\ __MODULE__), do: change(server, &State.select(&1, step, &2))
 
-  @doc "Editing a task's words (`State.edit/5`)."
-  def edit(task, title, contents, more, server \\ __MODULE__),
-    do: change(server, fn s, _ -> State.edit(s, task, title, contents, more) end)
+  @doc "Editing a task's words and project (`State.edit/6`)."
+  def edit(task, title, contents, more, project \\ :keep, server \\ __MODULE__),
+    do: change(server, fn s, _ -> State.edit(s, task, title, contents, more, project) end)
+
+  @doc """
+  The view sent to `pid` as `{:tasks, view}`, without waiting: for a
+  process that the task manager may call (`KiriHub.Kiri.Session`, #256).
+  """
+  def send_view(pid, server \\ __MODULE__), do: GenServer.cast(server, {:send_view, pid})
 
   @doc "Resting (`Clock.rest/3`)."
   def rest(server \\ __MODULE__), do: timing(server, &Clock.rest/3)
@@ -248,6 +257,8 @@ defmodule KiriHub.Tasks do
 
   # The change saved, then made and told; not saved, not made.
   defp commit(s, state, clock, reply) do
+    state = State.remember(state)
+
     if state == s.state do
       {:reply, reply, tell(follow(%{s | clock: clock}))}
     else
@@ -256,6 +267,12 @@ defmodule KiriHub.Tasks do
         {:error, _} = e -> {:reply, e, s}
       end
     end
+  end
+
+  @impl true
+  def handle_cast({:send_view, pid}, s) do
+    send(pid, {:tasks, view_of(s)})
+    {:noreply, s}
   end
 
   @impl true
@@ -335,6 +352,7 @@ defmodule KiriHub.Tasks do
     s = resumed(s, now)
     ai = if s.clock.wait, do: s.ai.(), else: MapSet.new()
     {clock, state, raised} = Clock.tick(s.clock, s.state, now, ai)
+    state = State.remember(state)
     if state != s.state, do: save(s.file, state)
     s = follow(%{s | clock: clock, state: state})
 

@@ -59,7 +59,24 @@ defmodule KiriHubWeb.TasksPanel do
     st = socket.assigns.view.state
     editing = socket.assigns.editing
     task = editing && Enum.find(st.tasks, &(&1.id == editing))
-    assign(socket, cur: State.current(st), task: task, here: st.here, tips: @tips, rest_tips: @rest_tips)
+    socket = assign(socket, cur: State.current(st), task: task, here: st.here, tips: @tips, rest_tips: @rest_tips)
+    assign(socket, projects: projects(st))
+  end
+
+  # The projects a task may belong to (#256): the tasks', the kiri the hub
+  # follows and the hub's recent ones, as kiri tells its directory (links
+  # followed: `/private/var/…`, not `/var/…`).
+  defp projects(st) do
+    kiri = for %{cwd: c} <- KiriHub.Kiri.Watcher.sessions(KiriHubWeb.Pick.watcher()), is_binary(c), do: c
+    others = for d <- kiri ++ KiriHub.Projects.recent(), p = State.project(d), p != nil, do: KiriHub.Kiri.Finder.real(p)
+
+    (Enum.map(st.tasks, & &1.project) ++ others)
+    |> Enum.map(&State.project/1)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq()
+    |> Enum.sort_by(&{Path.basename(&1), &1})
+  catch
+    :exit, _ -> []
   end
 
   # After a change, the task manager's state now (its message to the page comes after).
@@ -175,7 +192,7 @@ defmodule KiriHubWeb.TasksPanel do
 
     from = socket.assigns.promoting && socket.assigns.promoting.id
 
-    case Tasks.create(p["title"], p["steps"], start, from) do
+    case Tasks.create(p["title"], p["steps"], start, from: from, project: p["project"]) do
       :ok when start -> {:noreply, socket |> assign(promoting: nil) |> to(:next, "Created, and on its first step.")}
       :ok -> {:noreply, socket |> assign(promoting: nil) |> to(socket.assigns.back_to, "Created.")}
       {:error, m} -> {:noreply, assign(socket, said: m)}
@@ -183,7 +200,7 @@ defmodule KiriHubWeb.TasksPanel do
   end
 
   def handle_event("save", p, socket) do
-    case Tasks.edit(p["task"], p["title"], p["step"] || %{}, p["more"]) do
+    case Tasks.edit(p["task"], p["title"], p["step"] || %{}, p["more"], p["project"] || :keep) do
       :ok -> {:noreply, to(socket, socket.assigns.back_to, "Saved.")}
       {:error, m} -> {:noreply, assign(socket, said: m)}
     end
@@ -207,6 +224,21 @@ defmodule KiriHubWeb.TasksPanel do
       {:error, m} ->
         {:noreply, assign(socket, said: m)}
     end
+  end
+
+  # The project of a task (#256): its kiri's status cells show where it is.
+  defp project_choice(assigns) do
+    ~H"""
+    <label class="tprojectchoice">
+      project
+      <select name="project" aria-label="project">
+        <option value="">none</option>
+        <option :for={p <- @projects} value={p} selected={p == @chosen} title={p}>
+          {Path.basename(p)} — {p}
+        </option>
+      </select>
+    </label>
+    """
   end
 
   defp csv_url(token, from, to),
@@ -336,7 +368,11 @@ defmodule KiriHubWeb.TasksPanel do
             phx-value-task={t.id}
             phx-target={@myself}
           >
-            <span class="there">{if here_task?(@here, t), do: "●"}</span>{t.title}
+            <span class="there">{if here_task?(@here, t), do: "●"}</span>{t.title}<span
+              :if={t.project}
+              class="tproject"
+              title={t.project}
+            >{Path.basename(t.project)}</span>
           </button>
           <button
             :if={t.id == @open}
@@ -436,6 +472,7 @@ defmodule KiriHubWeb.TasksPanel do
           spellcheck="false"
           placeholder="one line, one step"
         >{@promoting && @promoting.content}</textarea>
+        <.project_choice projects={@projects} chosen={@cur && @cur.task.project} />
         <div class="tbuttons">
           <button type="submit" name="do" value="create" class="switch">create</button>
           <button type="submit" name="do" value="start" class="switch">create and start</button>
@@ -459,6 +496,7 @@ defmodule KiriHubWeb.TasksPanel do
           spellcheck="false"
           placeholder="steps to add at the end: one line, one step (may stay empty)"
         ></textarea>
+        <.project_choice projects={@projects} chosen={@task.project} />
         <div class="tbuttons">
           <button type="submit" class="switch">save</button>
           <button type="button" class="switch" phx-click="back" phx-target={@myself}>cancel</button>

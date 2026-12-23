@@ -218,6 +218,16 @@ or leaves, …) are refused with 403; what reads (`state`, `get_text`,
 `search`, `agents`, a bare `fog`, …) and `subscribe` are answered. A lookout
 stays a lookout.
 
+### `rpc-note`
+
+A connection puts one line about itself: `{"text": "Editor review ▸ Write
+the article"}`. A connection of any role may (a lookout too). Line breaks and
+runs of spaces become one space; at most 200 characters. An empty text or
+`null` takes it away, and so does the connection going; nothing of it is
+kept. It is the `note` of the connection's row of `agents`, and a change sends
+`agents_changed`. The status cell (`kiri --status`) shows the notes at its
+top. The hub puts there the task (the step now) of the kiri's project (#256).
+
 ### `rpc-fog`
 
 The deep fog ([fog.md](fog.md)): `{"enter": true}` brings it, `{}` says

@@ -24,13 +24,17 @@ defmodule KiriHub.Tasks.State do
     (`expire/2`). It is never edited, reordered or deleted by hand.
   - Settings are strings of seconds (my-task-manager's `setting` table);
     a value missing, not a whole number or not positive is the default.
+  - A task may belong to a project (#256): a directory, chosen when it is
+    made or edited, or none. The position stays one; each project keeps
+    the step of its tasks it was last on (`places`, `remember/1`), which
+    the status cells of its kiri show (`line_for/2`).
 
   Times are UTC ISO 8601 strings with milliseconds, as my-task-manager
   wrote them (its data comes in as it is, `KiriHub.Tasks.Import`).
   """
 
   @type step :: %{id: String.t(), content: String.t(), done: String.t() | nil, note: String.t() | nil}
-  @type task :: %{id: String.t(), title: String.t(), steps: [step]}
+  @type task :: %{id: String.t(), title: String.t(), steps: [step], project: String.t() | nil}
   @type here :: %{task: String.t(), step: String.t(), active: boolean, since: String.t()}
   @type idea :: %{id: String.t(), content: String.t(), created: String.t()}
   @type t :: %{
@@ -38,12 +42,77 @@ defmodule KiriHub.Tasks.State do
           here: here | nil,
           ideas: [idea],
           settings: %{String.t() => String.t()},
-          work_imported: boolean
+          work_imported: boolean,
+          places: %{String.t() => String.t()}
         }
 
   @idea_lifetime 14 * 24 * 60 * 60
 
-  def new, do: %{tasks: [], here: nil, ideas: [], settings: %{}, work_imported: false}
+  def new, do: %{tasks: [], here: nil, ideas: [], settings: %{}, work_imported: false, places: %{}}
+
+  @doc "A project as the state keeps it: a directory without a trailing slash, or nil."
+  def project(dir) do
+    case String.trim(to_string(dir || "")) do
+      "" -> nil
+      d -> Path.expand(d)
+    end
+  end
+
+  @doc "The projects' places: the current step remembered for its task's project, if it has one."
+  def remember(%{here: %{task: t, step: st}} = s) do
+    case find_task(s, t) do
+      {_, %{project: p}} when is_binary(p) -> %{s | places: Map.put(s.places, p, st)}
+      _ -> s
+    end
+  end
+
+  def remember(s), do: s
+
+  @doc """
+  The project of a kiri working in `cwd`: the deepest one of the tasks'
+  that is `cwd` or holds it, or nil.
+  """
+  def project_of(s, cwd) when is_binary(cwd) do
+    cwd = Path.expand(cwd)
+
+    s.tasks
+    |> Enum.map(& &1.project)
+    |> Enum.filter(&(is_binary(&1) and (cwd == &1 or String.starts_with?(cwd, String.trim_trailing(&1, "/") <> "/"))))
+    |> Enum.max_by(&String.length/1, fn -> nil end)
+  end
+
+  def project_of(_, _), do: nil
+
+  @doc """
+  Where a project is (#256): the current step if it is in one of its tasks,
+  else the one its tasks were last on: `%{task, step, n, m}`, or nil.
+  """
+  def place(s, project) do
+    here = current(s)
+
+    cond do
+      project == nil -> nil
+      here != nil and here.task.project == project -> here
+      true -> at(s, Map.get(s.places, project), project)
+    end
+  end
+
+  defp at(_, nil, _), do: nil
+
+  defp at(s, step_id, project) do
+    Enum.find_value(s.tasks, fn t ->
+      n = t.project == project && Enum.find_index(t.steps, &(&1.id == step_id))
+      if is_integer(n), do: %{task: t, step: Enum.at(t.steps, n), n: n + 1, m: length(t.steps)}
+    end)
+  end
+
+  @doc "What the status cells of a kiri in `cwd` show (#256): `task ▸ step`, or nil."
+  def line_for(s, cwd) do
+    case place(s, project_of(s, cwd)) do
+      nil -> nil
+      %{task: t, step: st} -> String.slice(t.title <> " ▸ " <> st.content, 0, 200)
+    end
+  end
 
   @doc "A setting in seconds: its value when a positive whole number, else `default`."
   def seconds(s, key, default) do
@@ -142,12 +211,13 @@ defmodule KiriHub.Tasks.State do
 
   @doc """
   A new task from a title and its steps' lines; with `start`, the position
-  moves to its first step. With `from`, an idea promoted: it goes (if it
-  is still there).
+  moves to its first step. Options: `from`, an idea promoted (it goes, if
+  it is still there); `project`, the task's project (#256).
   """
-  def create(s, title, text, start, now, from \\ nil) do
+  def create(s, title, text, start, now, opts \\ []) do
     title = String.trim(title || "")
     steps = lines(text)
+    from = opts[:from]
 
     cond do
       title == "" ->
@@ -157,7 +227,8 @@ defmodule KiriHub.Tasks.State do
         {:error, "a task needs a step: one line, one step"}
 
       true ->
-        task = %{id: id(), title: title, steps: Enum.map(steps, &%{id: id(), content: &1, done: nil, note: nil})}
+        steps = Enum.map(steps, &%{id: id(), content: &1, done: nil, note: nil})
+        task = %{id: id(), title: title, steps: steps, project: project(opts[:project])}
         s = %{s | tasks: s.tasks ++ [task], ideas: Enum.reject(s.ideas, &(from != nil and &1.id == from))}
         if start, do: select(s, hd(task.steps).id, now), else: {:ok, s}
     end
@@ -195,9 +266,10 @@ defmodule KiriHub.Tasks.State do
   @doc """
   Editing a task's words: its title, its steps' contents (`%{step id =>
   content}`) and steps added at its end (lines). A step is not emptied:
-  steps are not deleted. The position, completion and notes stay.
+  steps are not deleted. The position, completion and notes stay. Its
+  project (#256) changes when `project` is not `:keep` (nil or "": none).
   """
-  def edit(s, task_id, title, contents, more) do
+  def edit(s, task_id, title, contents, more, project \\ :keep) do
     title = String.trim(title || "")
     contents = Map.new(contents || %{}, fn {k, v} -> {k, String.trim(v || "")} end)
 
@@ -214,7 +286,8 @@ defmodule KiriHub.Tasks.State do
         else
           steps = Enum.map(task.steps, &%{&1 | content: Map.get(contents, &1.id, &1.content)})
           added = Enum.map(lines(more), &%{id: id(), content: &1, done: nil, note: nil})
-          {:ok, put_task(s, %{task | title: title, steps: steps ++ added})}
+          project = if project == :keep, do: task.project, else: project(project)
+          {:ok, put_task(s, %{task | title: title, steps: steps ++ added, project: project})}
         end
     end
   end
@@ -257,6 +330,7 @@ defmodule KiriHub.Tasks.State do
           %{
             "id" => t.id,
             "title" => t.title,
+            "project" => t.project,
             "steps" =>
               Enum.map(t.steps, &%{"id" => &1.id, "content" => &1.content, "done" => &1.done, "note" => &1.note})
           }
@@ -265,7 +339,8 @@ defmodule KiriHub.Tasks.State do
         s.here && %{"task" => s.here.task, "step" => s.here.step, "active" => s.here.active, "since" => s.here.since},
       "ideas" => Enum.map(s.ideas, &%{"id" => &1.id, "content" => &1.content, "created" => &1.created}),
       "settings" => s.settings,
-      "work_imported" => s.work_imported
+      "work_imported" => s.work_imported,
+      "places" => s.places
     }
   end
 
@@ -276,7 +351,8 @@ defmodule KiriHub.Tasks.State do
       here: here_of(j["here"]),
       ideas: Enum.map(j["ideas"] || [], &%{id: &1["id"], content: &1["content"], created: &1["created"]}),
       settings: Map.new(j["settings"] || %{}, fn {k, v} -> {to_string(k), to_string(v)} end),
-      work_imported: j["work_imported"] == true
+      work_imported: j["work_imported"] == true,
+      places: for({k, v} when is_binary(k) and is_binary(v) <- j["places"] || %{}, into: %{}, do: {k, v})
     }
 
     if Enum.all?(s.tasks, &(&1.steps != [])), do: {:ok, s}, else: :error
@@ -286,10 +362,11 @@ defmodule KiriHub.Tasks.State do
 
   def from_json(_), do: :error
 
-  defp task_of(%{"id" => id, "title" => title, "steps" => steps}) when is_binary(id) and is_binary(title) do
+  defp task_of(%{"id" => id, "title" => title, "steps" => steps} = j) when is_binary(id) and is_binary(title) do
     %{
       id: id,
       title: title,
+      project: if(is_binary(j["project"]), do: j["project"]),
       steps:
         Enum.map(steps, fn %{"id" => sid, "content" => c} = st when is_binary(sid) and is_binary(c) ->
           %{id: sid, content: c, done: st["done"], note: st["note"]}

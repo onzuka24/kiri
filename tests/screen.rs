@@ -1362,5 +1362,15 @@ fn status_cell() {
     // Nobody, no fog.
     let f = Status::default().frame(20, 2, &pal, 0.0);
     assert_eq!(text(&f), "agents 0\nno agents");
+    // A connection's note (#256), a viewer's too, first; cut to the width.
+    let st = Status {
+        agents: vec![
+            json!({"connection": 5, "name": "kiri hub", "role": "viewer", "idle_s": 0.0, "note": "エディタ見直し ▸ Qiita記事作成"}),
+            json!({"connection": 2, "name": "w", "role": "agent", "cell": "1", "idle_s": 1.0, "note": null}),
+        ],
+        ..Status::default()
+    };
+    let f = st.frame(24, 3, &pal, 0.0);
+    assert_eq!(text(&f), "エディタ見直し ▸ Qiita…\nagents 1\n 1 w    -             1s");
 }
 

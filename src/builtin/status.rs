@@ -1,8 +1,8 @@
 //! The status cell of the Ghostty grid (#103): `kiri --status`. A small
 //! kiri with no buffer and no kirirc: it connects to the editing kiri's
 //! socket as a `viewer` and draws, as text, the agents by cell (with the
-//! state Claude Code's hooks tell, #104), the deep fog (#75, #88) and the
-//! lookouts' problems (#102). It only reads. It draws again when
+//! state Claude Code's hooks tell, #104), the deep fog (#75, #88), the
+//! lookouts' problems (#102) and the connections' notes (#256). It only reads. It draws again when
 //! `agents_changed` or `changed` comes, and once a second for the idle
 //! seconds (only the rows that changed reach the terminal).
 
@@ -99,7 +99,10 @@ impl Status {
             head.push(("  ".into(), Hl::Normal));
             head.push((fog, Hl::KiriDeepFog));
         }
-        let mut out = vec![head];
+        // The connections' notes first (#256; the hub's is the task of this
+        // kiri's project), a line each: viewers' too.
+        let mut out: Vec<Line> = self.agents.iter().filter_map(|a| a["note"].as_str()).map(|n| vec![(fit(n, w), Hl::Title)]).collect();
+        out.push(head);
         if rows.is_empty() {
             out.push(vec![("no agents".into(), Hl::Comment)]);
         }

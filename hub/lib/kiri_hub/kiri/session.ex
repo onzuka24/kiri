@@ -20,6 +20,13 @@ defmodule KiriHub.Kiri.Session do
   This is what `tools/kiri_view.py` did for itself. `call/3` sends any
   request and waits for the answer: what may go through the hub, its
   callers decide (`KiriHub.ToolSocket`).
+
+  Its connection's `note` (#256) is the task of kiri's project
+  (`KiriHub.Tasks.State.line_for/2` of kiri's `cwd`), which kiri's status
+  cells show: it follows the task manager's changes (`KiriHub.Tasks.topic`)
+  and kiri's directory, and is sent only when it changes. The task manager
+  calls this process (`KiriHub.Tasks.ai_waiting/0`), so this one never
+  calls it: it asks for the view with a cast.
   """
 
   use GenServer, restart: :temporary
@@ -40,6 +47,8 @@ defmodule KiriHub.Kiri.Session do
     :batch,
     :fog_timer,
     :changed,
+    :tasks,
+    :note,
     buf: "",
     n: 0,
     pending: %{},
@@ -75,6 +84,8 @@ defmodule KiriHub.Kiri.Session do
          {:ok, s} <- handshake(%__MODULE__{socket: socket, sock: sock, heard: now()}) do
       :ok = :inet.setopts(sock, active: true)
       :timer.send_interval(@quiet, :quiet)
+      Phoenix.PubSub.subscribe(KiriHub.PubSub, KiriHub.Tasks.topic())
+      if KiriHub.Tasks.running?(), do: KiriHub.Tasks.send_view(self())
       {:ok, s}
     else
       {:error, reason} -> {:stop, {:kiri, socket, reason}}
@@ -173,6 +184,18 @@ defmodule KiriHub.Kiri.Session do
     {:noreply, if(s.fog_due, do: ask_fog(s), else: s)}
   end
 
+  def handle_info({:tasks, view}, s), do: {:noreply, noted(%{s | tasks: view.state})}
+
+  def handle_info(_, s), do: {:noreply, s}
+
+  # The note: the task of kiri's project, sent when it changes (none: "").
+  defp noted(%{tasks: nil} = s), do: s
+
+  defp noted(s) do
+    line = KiriHub.Tasks.State.line_for(s.tasks, s.state["cwd"]) || ""
+    if line == (s.note || ""), do: s, else: %{ask(s, :note, "note", %{text: line}) | note: line}
+  end
+
   defp line(text, s) do
     case Jason.decode(text) do
       {:ok, %{"id" => id} = msg} when is_integer(id) -> answer(s, id, msg)
@@ -241,7 +264,7 @@ defmodule KiriHub.Kiri.Session do
       publish(s, {:saved, path})
     end
 
-    s = %{s | state: st, mods: now_mods}
+    s = noted(%{s | state: st, mods: now_mods})
 
     if (st["deepfog"] || false) != (s.fog["deepfog"] || false),
       do: want_fog(%{s | fog_at: now() - @fog_every}),
