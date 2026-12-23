@@ -132,6 +132,10 @@ defmodule KiriHub.DeskTest do
       {:ok, a} = Desk.add(sock, "agent", cmd: "echo \"at=$KIRI_SOCKET\"")
       assert_receive {:desk, [%{id: ^a, kind: "agent", cell: "1", title: "1 echo"}]}
       shown(c, a, "at=#{sock}")
+      # The cell's shell knows its cell, for an agent started by hand after
+      # the one typed has quit (its conversation goes in the record).
+      Term.input(sock, a, "echo cell-${KIRI_CELL:-none}-\r")
+      shown(c, a, "cell-1-")
 
       {:ok, e} = Desk.add(sock, "editor")
       assert_receive {:desk, [_, %{id: ^e, path: nil, title: "edit"}]}
@@ -152,8 +156,8 @@ defmodule KiriHub.DeskTest do
 
       {:ok, s} = Desk.add(sock, "shell")
       assert_receive {:desk, [_, _, %{id: ^s, title: "shell 1", cell: nil}]}
-      Term.input(sock, s, "echo shell-$((40+2))\r")
-      shown(c, s, "shell-42")
+      Term.input(sock, s, "echo shell-$((40+2)) cell-${KIRI_CELL:-none}-\r")
+      shown(c, s, "shell-42 cell-none-")
 
       :ok = Desk.close(sock, a)
       assert_receive {:desk, [%{id: ^e}, %{id: ^s}]}

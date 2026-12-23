@@ -21,7 +21,10 @@ defmodule KiriHub.Desk do
   (`$SHELL -l`, for the person's PATH) with the cell's line typed into it,
   as the grid types it (`KIRI_CELL=1 KIRI_AGENT=claude claude`, but not
   the grid's `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` of #224), and
-  KIRI_SOCKET this kiri's. The agents' commands are those of
+  KIRI_SOCKET this kiri's. The shell of an agent's or the lookout's cell
+  has its `KIRI_CELL` too, as the grid's splits do: an agent started there
+  by hand, after the one typed has quit (its conversation gone), is still
+  the cell's, and its conversation goes in the record. The agents' commands are those of
   `KIRI_HUB_AGENTS` (split by `,`, in turn, the last again), else `claude`;
   one added on the page is the service picked there (`services/0`, #200)
   with the arguments written.
@@ -586,7 +589,8 @@ defmodule KiriHub.Desk do
         _ ->
           {cell, title, line} = line(s, kind, n, opts)
 
-          term = [socket: s.socket, id: id, argv: [shell(), "-l"], cwd: s.cwd, env: Term.env(s.socket), type: line]
+          env = Term.env(s.socket) |> List.keystore("KIRI_CELL", 0, {"KIRI_CELL", cell || false})
+          term = [socket: s.socket, id: id, argv: [shell(), "-l"], cwd: s.cwd, env: env, type: line]
 
           case Term.start(term) do
             {:ok, _} -> {:ok, %{panel | cell: cell, title: title}}
