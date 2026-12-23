@@ -841,9 +841,12 @@ end tabsOf
         format!("tell application id \"{CHROME}\"\n\tset w to first window whose id is {id}\n{tab}\tset index of w to 1\n\tactivate\nend tell\n")
     }
 
-    /// `url` in a new window of Chrome's.
+    /// `url` in a new window of Chrome's: the window made, not `front
+    /// window`, which with Chrome's windows in full screen Spaces is still
+    /// another one a moment after (2026-12-23: the URL replaced another
+    /// project's desk, and the new window stayed empty).
     pub fn new_window_script(url: &str) -> String {
-        format!("tell application id \"{CHROME}\"\n\tmake new window\n\tset URL of active tab of front window to {}\n\tactivate\nend tell\n", quote(url))
+        format!("tell application id \"{CHROME}\"\n\tset w to make new window\n\tset URL of active tab of w to {}\n\tset index of w to 1\n\tactivate\nend tell\n", quote(url))
     }
 
     /// The focus to kiri `s`'s terminal in Ghostty: the one on its tty, else
