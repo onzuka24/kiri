@@ -199,6 +199,9 @@ a.preview { margin: 0 6px; padding: 0 6px; border: 1px solid #2c313a; border-rad
 .tasks .tpending { margin: 6px 0; padding: 4px 6px; background: #3a3320; border-left: 3px solid #e5c07b; color: #e5c07b; }
 .tasks .tpending span { margin-right: 8px; }
 .tasks input.tminutes { width: 5em; }
+.tasks .tworklog { margin-top: 10px; padding-top: 6px; border-top: 1px solid #2c313a; color: #9aa3b2; }
+.tasks .tworklog input[type=date] { width: auto; }
+.tasks a.switch { font: inherit; color: #9aa3b2; background: #2c313a; border: 1px solid #3a4250; border-radius: 3px; padding: 0 6px; text-decoration: none; }
 .tasks .tideas { margin-top: 8px; }
 .tasks .tideashead { color: #9aa3b2; }
 .tasks .tideas .trow { display: block; margin-left: 1.2em; }

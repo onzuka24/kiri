@@ -23,12 +23,18 @@ defmodule KiriHub.Tasks do
   `display notification`: it shows with no page open) and the pages; the
   answers are the panel's buttons. While waiting, it asks every kiri the
   hub follows for its AI sessions waiting for the person (#104).
+
+  The work log (#255, `KiriHub.Tasks.WorkLog`): the segment that counts is
+  open here (never saved), and closes into its month's file when what
+  counts changes (after each change and tick), after sleep, and when the
+  hub stops (`terminate/2`). Its CSV is `csv/2` (`/worklog.csv`).
+  my-task-manager's segments come in once (`import_work/0`).
   """
 
   use GenServer
 
   alias KiriHub.Kiri.{Finder, Session, Watcher}
-  alias KiriHub.Tasks.{Clock, Import, State}
+  alias KiriHub.Tasks.{Clock, Import, State, WorkLog}
 
   @topic "tasks"
   @every :timer.hours(1)
@@ -90,6 +96,12 @@ defmodule KiriHub.Tasks do
   @doc "my-task-manager's data in (`{:ok, tasks}`), only while there is no task."
   def import(server \\ __MODULE__), do: GenServer.call(server, :import, 15_000)
 
+  @doc "my-task-manager's work segments in (`{:ok, segments}`), once."
+  def import_work(server \\ __MODULE__), do: GenServer.call(server, :import_work, 15_000)
+
+  @doc "The work log's CSV of the local days `from`..`to` (`Date`s, both in): `{:ok, csv}`."
+  def csv(from, to, server \\ __MODULE__), do: GenServer.call(server, {:csv, from, to}, 15_000)
+
   defp change(server, fun), do: GenServer.call(server, {:change, fun})
   defp timing(server, fun), do: GenServer.call(server, {:timing, fun})
 
@@ -128,6 +140,8 @@ defmodule KiriHub.Tasks do
   # sends `:tick`).
   @impl true
   def init(opts) do
+    # The open work segment is written when the hub stops.
+    Process.flag(:trap_exit, true)
     file = opts[:file] || Path.join(Finder.state_dir(), "hub-tasks.json")
     {state, broken} = load(file)
     now = opts[:now] || fn -> System.os_time(:millisecond) end
@@ -144,11 +158,26 @@ defmodule KiriHub.Tasks do
       now: now,
       ai: opts[:ai] || (&ai_waiting/0),
       notify: opts[:notify] || (&notify/2),
-      every: every
+      every: every,
+      dir: Path.dirname(file),
+      open: nil
     }
 
-    {:ok, fresh(s)}
+    {:ok, s |> fresh() |> follow()}
   end
+
+  # The work segment open made the one that should be (#255).
+  defp follow(s) do
+    now = s.now.()
+    want = WorkLog.desired(s.state, s.clock.wait)
+    {closed, open} = WorkLog.shift(s.open, want, WorkLog.closing(reference(s), now), now)
+    WorkLog.append(s.dir, List.wrap(closed))
+    %{s | open: open}
+  end
+
+  # The last time known awake: the last tick, or the segment's start if later.
+  defp reference(%{open: nil} = s), do: s.clock.last
+  defp reference(s), do: max(s.open.start, s.clock.last)
 
   # The ideas past their lifetime gone, saved and told. Not saved, they are
   # still gone from the view, and go from the file with the next save.
@@ -208,6 +237,7 @@ defmodule KiriHub.Tasks do
       state: s.state,
       importable: s.state.tasks == [] and File.exists?(s.db),
       broken: s.broken,
+      work_importable: not s.state.work_imported and File.exists?(s.db),
       resting: State.resting?(s.state),
       wait: c.wait && %{label: c.wait.label},
       pending: c.pending,
@@ -219,10 +249,10 @@ defmodule KiriHub.Tasks do
   # The change saved, then made and told; not saved, not made.
   defp commit(s, state, clock, reply) do
     if state == s.state do
-      {:reply, reply, tell(%{s | clock: clock})}
+      {:reply, reply, tell(follow(%{s | clock: clock}))}
     else
       case save(s.file, state) do
-        :ok -> {:reply, reply, tell(%{s | state: state, clock: clock})}
+        :ok -> {:reply, reply, tell(follow(%{s | state: state, clock: clock}))}
         {:error, _} = e -> {:reply, e, s}
       end
     end
@@ -263,16 +293,34 @@ defmodule KiriHub.Tasks do
     if s.state.tasks != [] do
       {:reply, {:error, "the task manager has tasks already: my-task-manager's come in only before the first"}, s}
     else
-      case Import.read(s.db) do
-        {:ok, state} ->
-          now = s.now.()
-          state = State.expire(state, State.iso(now))
-          commit(s, state, Clock.sync(s.clock, state, now), {:ok, length(state.tasks)})
-
-        {:error, _} = e ->
-          {:reply, e, s}
+      with {:ok, state} <- Import.read(s.db),
+           {:ok, segs} <- Import.segments(s.db),
+           :ok <- WorkLog.append(s.dir, segs) do
+        now = s.now.()
+        state = %{State.expire(state, State.iso(now)) | work_imported: true}
+        commit(s, state, Clock.sync(s.clock, state, now), {:ok, length(state.tasks)})
+      else
+        {:error, why} -> {:reply, {:error, "not brought in: #{why}"}, s}
       end
     end
+  end
+
+  def handle_call(:import_work, _, s) do
+    if s.state.work_imported do
+      {:reply, {:error, "my-task-manager's work log came in already"}, s}
+    else
+      with {:ok, segs} <- Import.segments(s.db),
+           :ok <- WorkLog.append(s.dir, segs) do
+        commit(s, %{s.state | work_imported: true}, s.clock, {:ok, length(segs)})
+      else
+        {:error, why} -> {:reply, {:error, "not brought in: #{why}"}, s}
+      end
+    end
+  end
+
+  def handle_call({:csv, from, to}, _, s) do
+    {lo, hi} = WorkLog.range(from, to)
+    {:reply, {:ok, WorkLog.csv(WorkLog.read(s.dir, lo, hi), s.state, from, to)}, s}
   end
 
   @impl true
@@ -283,10 +331,12 @@ defmodule KiriHub.Tasks do
 
   def handle_info(:tick, s) do
     if s.every, do: Process.send_after(self(), :tick, s.every)
+    now = s.now.()
+    s = resumed(s, now)
     ai = if s.clock.wait, do: s.ai.(), else: MapSet.new()
-    {clock, state, raised} = Clock.tick(s.clock, s.state, s.now.(), ai)
+    {clock, state, raised} = Clock.tick(s.clock, s.state, now, ai)
     if state != s.state, do: save(s.file, state)
-    s = %{s | clock: clock, state: state}
+    s = follow(%{s | clock: clock, state: state})
 
     if raised do
       {text, _, _} = Clock.prompt(raised, clock.by_ai)
@@ -298,4 +348,31 @@ defmodule KiriHub.Tasks do
   end
 
   def handle_info(_, s), do: {:noreply, s}
+
+  # After sleep, the open segment closes at the tick before it, and opens again now.
+  defp resumed(%{open: nil} = s, _), do: s
+
+  defp resumed(s, now) do
+    ref = reference(s)
+
+    if Clock.slept(now - ref) > 0 do
+      WorkLog.append(s.dir, List.wrap(WorkLog.close(s.open, ref)))
+      %{s | open: %{s.open | start: now}}
+    else
+      s
+    end
+  end
+
+  @impl true
+  def terminate(_, s) do
+    if s.open do
+      now = s.now.()
+      WorkLog.append(s.dir, List.wrap(WorkLog.close(s.open, WorkLog.closing(reference(s), now))))
+    end
+
+    :ok
+  catch
+    # (A test's clock may be gone first.)
+    :exit, _ -> :ok
+  end
 end

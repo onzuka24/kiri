@@ -6,8 +6,9 @@ defmodule KiriHub.Tasks.Import do
   the hub reads it with the `sqlite3` command (no SQLite library in the
   hub), with `PRAGMA query_only` as my-task-manager's own export script
   does: it may be read while my-task-manager runs. Its switch records are
-  left (nothing shows them), and its work segments come with the work log
-  (#255).
+  left (nothing shows them). Its work segments (#255, `segments/1`) come
+  in once too, with the tasks or by themselves (the tasks may have come
+  before the work log was made).
   """
 
   @doc "Where my-task-manager keeps its database."
@@ -71,8 +72,38 @@ defmodule KiriHub.Tasks.Import do
          tasks: tasks,
          here: here,
          ideas: Enum.map(ideas, &%{id: &1["id"], content: &1["content"], created: &1["created_at"]}),
-         settings: settings
+         settings: settings,
+         work_imported: false
        }}
+    end
+  end
+
+  @doc """
+  The work segments of the database at `db` (`KiriHub.Tasks.WorkLog`'s,
+  times in ms): `{:ok, segments}` (none for a database older than the
+  work log) or `{:error, why}`.
+  """
+  def segments(db) do
+    with true <- File.exists?(db) || {:error, "no my-task-manager database at #{db}"},
+         sqlite when is_binary(sqlite) <- System.find_executable("sqlite3") || {:error, "sqlite3 is not on PATH"} do
+      sql = "SELECT kind, task_id, step_id, label, started_at, ended_at FROM work_segment ORDER BY started_at"
+
+      case query(sqlite, db, sql) do
+        {:ok, rows} ->
+          {:ok,
+           for r <- rows,
+               a = KiriHub.Tasks.State.ms(r["started_at"]),
+               b = KiriHub.Tasks.State.ms(r["ended_at"]),
+               r["kind"] in ["step", "wait"] and b > a do
+             %{kind: r["kind"], task: r["task_id"], step: r["step_id"], label: r["label"], start: a, end: b}
+           end}
+
+        {:error, "sqlite3 failed: " <> why} ->
+          if why =~ "no such table", do: {:ok, []}, else: {:error, "sqlite3 failed: " <> why}
+
+        e ->
+          e
+      end
     end
   end
 

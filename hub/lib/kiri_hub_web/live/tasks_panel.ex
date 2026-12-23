@@ -47,7 +47,9 @@ defmodule KiriHubWeb.TasksPanel do
 
   @impl true
   def mount(socket) do
-    {:ok, assign(socket, surface: :next, open: nil, editing: nil, promoting: nil, back_to: :next, said: nil)}
+    today = KiriHub.Tasks.WorkLog.local().day.(System.os_time(:millisecond))
+    socket = assign(socket, surface: :next, open: nil, editing: nil, promoting: nil, back_to: :next, said: nil)
+    {:ok, assign(socket, from: Date.to_iso8601(Date.beginning_of_month(today)), to: Date.to_iso8601(today))}
   end
 
   @impl true
@@ -187,6 +189,16 @@ defmodule KiriHubWeb.TasksPanel do
     end
   end
 
+  # The work log's days (#255): the download's link follows them.
+  def handle_event("range", p, socket), do: {:noreply, assign(socket, from: p["from"] || "", to: p["to"] || "")}
+
+  def handle_event("import_work", _, socket) do
+    case Tasks.import_work() do
+      {:ok, n} -> {:noreply, to(socket, :list, "Brought in #{n} work segments from my-task-manager.")}
+      {:error, m} -> {:noreply, assign(socket, said: m)}
+    end
+  end
+
   def handle_event("import", _, socket) do
     case Tasks.import() do
       {:ok, n} ->
@@ -196,6 +208,9 @@ defmodule KiriHubWeb.TasksPanel do
         {:noreply, assign(socket, said: m)}
     end
   end
+
+  defp csv_url(token, from, to),
+    do: "/worklog.csv?" <> URI.encode_query(%{"t" => token, "from" => from, "to" => to})
 
   defp here_task?(here, task), do: here != nil and here.task == task.id
   defp here_step?(here, step), do: here != nil and here.step == step.id
@@ -366,6 +381,23 @@ defmodule KiriHubWeb.TasksPanel do
           <button type="button" class="switch" phx-click="new" phx-target={@myself}>new task</button>
           <button type="button" class="switch" phx-click="back" phx-target={@myself}>back</button>
         </div>
+        <form id="tworklog" class="tworklog" phx-change="range" phx-submit="range" phx-target={@myself}>
+          work log (CSV of the active time, day by step):
+          <input type="date" name="from" value={@from} aria-label="from" />
+          to <input type="date" name="to" value={@to} aria-label="to" />
+          <a id="tcsv" class="switch" href={csv_url(@token, @from, @to)} download>download</a>
+          <button
+            :if={@view.work_importable}
+            id="timportwork"
+            type="button"
+            class="switch"
+            phx-click="import_work"
+            phx-target={@myself}
+            data-confirm="Bring in my-task-manager's work log? (Once; its database is only read.)"
+          >
+            import my-task-manager's work log
+          </button>
+        </form>
       </div>
 
       <form :if={@surface == :wait} id="twait" class="tform" phx-submit="startwait" phx-target={@myself}>

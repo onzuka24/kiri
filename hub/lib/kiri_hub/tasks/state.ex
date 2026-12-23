@@ -33,11 +33,17 @@ defmodule KiriHub.Tasks.State do
   @type task :: %{id: String.t(), title: String.t(), steps: [step]}
   @type here :: %{task: String.t(), step: String.t(), active: boolean, since: String.t()}
   @type idea :: %{id: String.t(), content: String.t(), created: String.t()}
-  @type t :: %{tasks: [task], here: here | nil, ideas: [idea], settings: %{String.t() => String.t()}}
+  @type t :: %{
+          tasks: [task],
+          here: here | nil,
+          ideas: [idea],
+          settings: %{String.t() => String.t()},
+          work_imported: boolean
+        }
 
   @idea_lifetime 14 * 24 * 60 * 60
 
-  def new, do: %{tasks: [], here: nil, ideas: [], settings: %{}}
+  def new, do: %{tasks: [], here: nil, ideas: [], settings: %{}, work_imported: false}
 
   @doc "A setting in seconds: its value when a positive whole number, else `default`."
   def seconds(s, key, default) do
@@ -258,7 +264,8 @@ defmodule KiriHub.Tasks.State do
       "here" =>
         s.here && %{"task" => s.here.task, "step" => s.here.step, "active" => s.here.active, "since" => s.here.since},
       "ideas" => Enum.map(s.ideas, &%{"id" => &1.id, "content" => &1.content, "created" => &1.created}),
-      "settings" => s.settings
+      "settings" => s.settings,
+      "work_imported" => s.work_imported
     }
   end
 
@@ -268,7 +275,8 @@ defmodule KiriHub.Tasks.State do
       tasks: Enum.map(tasks, &task_of/1),
       here: here_of(j["here"]),
       ideas: Enum.map(j["ideas"] || [], &%{id: &1["id"], content: &1["content"], created: &1["created"]}),
-      settings: Map.new(j["settings"] || %{}, fn {k, v} -> {to_string(k), to_string(v)} end)
+      settings: Map.new(j["settings"] || %{}, fn {k, v} -> {to_string(k), to_string(v)} end),
+      work_imported: j["work_imported"] == true
     }
 
     if Enum.all?(s.tasks, &(&1.steps != [])), do: {:ok, s}, else: :error

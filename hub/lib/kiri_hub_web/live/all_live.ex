@@ -258,7 +258,7 @@ defmodule KiriHubWeb.AllLive do
         </div>
       </div>
     </div>
-    <.live_component :if={@local and @tasks != nil} module={KiriHubWeb.TasksPanel} id="tasks" view={@tasks} />
+    <.live_component :if={@local and @tasks != nil} module={KiriHubWeb.TasksPanel} id="tasks" view={@tasks} token={@token} />
     <div id="sessions">
       <section
         :for={p <- ordered(@panels)}

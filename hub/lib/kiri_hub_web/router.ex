@@ -37,6 +37,8 @@ defmodule KiriHubWeb.Router do
     pipe_through :file
 
     get "/file", FileController, :show
+    # The task manager's work log (#255).
+    get "/worklog.csv", WorkLogController, :show
   end
 
   # An HTML page by itself, the editor's preview: the URL's own key, not
