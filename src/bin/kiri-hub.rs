@@ -511,13 +511,39 @@ mod pair {
 
     /// The temporary directory the hubs' and kiri's sockets are in, when
     /// `TMPDIR` does not say it: macOS's Shortcuts runs a script without the
-    /// terminal's `TMPDIR`. Its `kiri` directory must be there, and
-    /// `KIRI_HUB_SOCKET` must not name the hub (the tests).
-    pub fn temp_dir_for(tmpdir: Option<&Path>, user: Option<&Path>, named: bool) -> Option<PathBuf> {
-        if named || tmpdir.is_some_and(|t| t.join("kiri").is_dir()) {
+    /// terminal's `TMPDIR`, or with one of its own. Among `candidates`, the
+    /// first with the hub of every kiri's socket, else (`TMPDIR` without
+    /// kiri's directory) the first with kiri's directory. None while
+    /// `TMPDIR` has the hub's socket, or `KIRI_HUB_SOCKET` names the hub
+    /// (the tests).
+    pub fn temp_dir_for(tmpdir: Option<&Path>, candidates: &[PathBuf], named: bool) -> Option<PathBuf> {
+        if named || tmpdir.is_some_and(|t| t.join("kiri").join("hub.sock").exists()) {
             return None;
         }
-        user.filter(|u| u.join("kiri").is_dir()).map(Path::to_path_buf)
+        let with = |name: &str| candidates.iter().find(|c| c.join("kiri").join(name).exists()).cloned();
+        with("hub.sock").or_else(|| if tmpdir.is_some_and(|t| t.join("kiri").is_dir()) { None } else { with("") })
+    }
+
+    /// A temporary directory of macOS's (`/var/folders/xx/yyy/T/…`) up to
+    /// its `T`: an application's own (Shortcuts') is under the user's.
+    pub fn up_to_t(p: &Path) -> Option<PathBuf> {
+        let n = p.components().position(|c| c.as_os_str() == "T")?;
+        Some(p.components().take(n + 1).collect())
+    }
+
+    /// Where the sockets may be: macOS's temporary directory of this user,
+    /// both cut at their `T`, and the directory above each kiri's socket
+    /// (`$TMPDIR/kiri/<pid>.sock`, from its session's file: kiri's state is
+    /// under `HOME`, which Shortcuts keeps).
+    fn candidates(tmpdir: Option<&Path>, ss: &[Session]) -> Vec<PathBuf> {
+        let mut c: Vec<PathBuf> = Vec::new();
+        let user = user_temp_dir();
+        c.extend(user.clone());
+        c.extend(user.as_deref().and_then(up_to_t));
+        c.extend(tmpdir.and_then(up_to_t));
+        c.extend(ss.iter().filter_map(|s| Some(Path::new(&s.socket).parent()?.parent()?.to_path_buf())));
+        c.dedup();
+        c
     }
 
     #[derive(Debug, Clone, PartialEq)]
@@ -857,24 +883,40 @@ end tabsOf
                 return ExitCode::from(2);
             }
         };
-        let tmpdir = super::env("TMPDIR").map(PathBuf::from);
-        if let Some(t) = temp_dir_for(tmpdir.as_deref(), user_temp_dir().as_deref(), super::env("KIRI_HUB_SOCKET").is_some()) {
+        let given = super::env("TMPDIR");
+        let tmpdir = given.as_deref().map(PathBuf::from);
+        let ss = sessions(&state_dir().join("sessions"));
+        let found = temp_dir_for(tmpdir.as_deref(), &candidates(tmpdir.as_deref(), &ss), super::env("KIRI_HUB_SOCKET").is_some());
+        if let Some(t) = &found {
             // Before any thread: what `sockets_dir` reads.
             std::env::set_var("TMPDIR", t);
         }
-        match if all { run_all() } else { run() } {
+        let count = ss.len();
+        match if all { run_all() } else { run(ss) } {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("kiri-hub pair: {e}");
+                // A key of Shortcuts shows little: what went wrong, and where
+                // it looked, for the person to read.
+                let env = |k: &str| super::env(k).unwrap_or_else(|| "(none)".into());
+                let log = format!(
+                    "kiri-hub pair{}: {e}\nTMPDIR {}\nused {}\nHOME {}\nPATH {}\nsessions {}\n",
+                    if all { " --all" } else { "" },
+                    given.as_deref().unwrap_or("(none)"),
+                    found.as_deref().map_or_else(|| "(as given)".into(), |p| p.display().to_string()),
+                    env("HOME"),
+                    env("PATH"),
+                    count
+                );
+                let _ = std::fs::write(state_dir().join("pair.log"), log);
                 ExitCode::FAILURE
             }
         }
     }
 
-    fn run() -> Result<(), String> {
+    fn run(ss: Vec<Session>) -> Result<(), String> {
         let out = osascript(&front_script())?;
         let front = parse_front(&out).ok_or_else(|| format!("osascript answered {out:?}"))?;
-        let ss = sessions(&state_dir().join("sessions"));
         match front {
             Front::Ghostty { tty, dir, tabs } => {
                 let s = of_terminal(&ss, &tty, &dir).ok_or_else(|| format!("no kiri works in {dir}"))?;
@@ -1025,18 +1067,29 @@ end tabsOf
         #[test]
         fn temp_dir_without_tmpdir() {
             let d = std::env::temp_dir().join(format!("kiri-hub-pair-{}", std::process::id()));
-            let (user, other) = (d.join("user"), d.join("other"));
+            let (user, other, hub) = (d.join("user"), d.join("other"), d.join("hub"));
             std::fs::create_dir_all(user.join("kiri")).unwrap();
             std::fs::create_dir_all(&other).unwrap();
-            // No TMPDIR, or one without kiri's directory (Shortcuts): the user's.
-            assert_eq!(temp_dir_for(None, Some(&user), false), Some(user.clone()));
-            assert_eq!(temp_dir_for(Some(&other), Some(&user), false), Some(user.clone()));
-            // TMPDIR with kiri's directory, a hub named, or no user's with kiri's: as it is.
-            assert_eq!(temp_dir_for(Some(&user), Some(&other), false), None);
-            assert_eq!(temp_dir_for(None, Some(&user), true), None);
-            assert_eq!(temp_dir_for(None, Some(&other), false), None);
-            assert_eq!(temp_dir_for(None, None, false), None);
+            std::fs::create_dir_all(hub.join("kiri")).unwrap();
+            std::fs::write(hub.join("kiri").join("hub.sock"), "").unwrap();
+            // No TMPDIR, or one without kiri's directory (Shortcuts'): the
+            // candidate with the hub's socket, else with kiri's directory.
+            assert_eq!(temp_dir_for(None, &[other.clone(), user.clone(), hub.clone()], false), Some(hub.clone()));
+            assert_eq!(temp_dir_for(Some(&other), &[other.clone(), user.clone()], false), Some(user.clone()));
+            // TMPDIR with kiri's directory but no hub: another's hub, or as it is.
+            let one = std::slice::from_ref;
+            assert_eq!(temp_dir_for(Some(&user), one(&hub), false), Some(hub.clone()));
+            assert_eq!(temp_dir_for(Some(&user), one(&other), false), None);
+            // TMPDIR with the hub, a hub named, nothing found: as it is.
+            assert_eq!(temp_dir_for(Some(&hub), one(&user), false), None);
+            assert_eq!(temp_dir_for(None, one(&hub), true), None);
+            assert_eq!(temp_dir_for(None, one(&other), false), None);
+            assert_eq!(temp_dir_for(None, &[], false), None);
             std::fs::remove_dir_all(&d).unwrap();
+            // An application's own temporary directory: the user's above it.
+            let app = Path::new("/var/folders/02/abc/T/com.apple.WorkflowKit.BackgroundShortcutRunner/");
+            assert_eq!(up_to_t(app), Some(PathBuf::from("/var/folders/02/abc/T")));
+            assert_eq!(up_to_t(Path::new("/tmp")), None);
         }
 
         #[test]
