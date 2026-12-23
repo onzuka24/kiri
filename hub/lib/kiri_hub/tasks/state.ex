@@ -65,11 +65,31 @@ defmodule KiriHub.Tasks.State do
     %{s | ideas: Enum.reject(s.ideas, &(t > (ms(&1.created) || t) + life))}
   end
 
-  # A time in milliseconds since the epoch, or nil when it is not one.
-  defp ms(time) do
+  @doc "A time in milliseconds since the epoch, or nil when it is not one."
+  def ms(time) do
     case DateTime.from_iso8601(to_string(time)) do
       {:ok, dt, _} -> DateTime.to_unix(dt, :millisecond)
       _ -> nil
+    end
+  end
+
+  @doc "Milliseconds since the epoch, as the state writes times."
+  def iso(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
+
+  @doc "Whether the position is kept but inactive: resting (#254)."
+  def resting?(s), do: s.here != nil and not s.here.active
+
+  @doc "Resting: the position kept, inactive (continuous work is not counted)."
+  def rest(%{here: %{} = here} = s), do: %{s | here: %{here | active: false}}
+
+  @doc "Active again from `now`: continuous work counted from then."
+  def wake(%{here: %{} = here} = s, now), do: %{s | here: %{here | active: true, since: now}}
+
+  @doc "The note field put on the current step (no step: nothing changes)."
+  def note(s, text, shown) do
+    case noted(s, text, shown) do
+      {:ok, s, _, _} -> s
+      _ -> s
     end
   end
 

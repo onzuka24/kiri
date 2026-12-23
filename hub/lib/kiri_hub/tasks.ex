@@ -16,12 +16,19 @@ defmodule KiriHub.Tasks do
 
   Ideas past their lifetime (#253) go at the start, before each change and
   each view, and every hour: silently, as in my-task-manager.
+
+  Rest, the interventions and waiting (#254) are `KiriHub.Tasks.Clock`'s:
+  this process ticks it every 10 seconds, and when it raises an
+  intervention, tells the person with a notification (`osascript`'s
+  `display notification`: it shows with no page open) and the pages; the
+  answers are the panel's buttons. While waiting, it asks every kiri the
+  hub follows for its AI sessions waiting for the person (#104).
   """
 
   use GenServer
 
-  alias KiriHub.Kiri.Finder
-  alias KiriHub.Tasks.{Import, State}
+  alias KiriHub.Kiri.{Finder, Session, Watcher}
+  alias KiriHub.Tasks.{Clock, Import, State}
 
   @topic "tasks"
   @every :timer.hours(1)
@@ -35,9 +42,11 @@ defmodule KiriHub.Tasks do
   def running?(server \\ __MODULE__), do: GenServer.whereis(server) != nil
 
   @doc """
-  What the panel shows: `%{state, importable, broken}` (`importable`: there
-  is no task and my-task-manager's database is there; `broken`: the file
-  set aside, or nil).
+  What the panel shows: `%{state, importable, broken, resting, wait,
+  pending, by_ai, wait_minutes}` (`importable`: there is no task and
+  my-task-manager's database is there; `broken`: the file set aside, or
+  nil; `wait`: `%{label}` while waiting; `pending`: the intervention
+  showing, `by_ai` when an AI raised it).
   """
   def view(server \\ __MODULE__), do: GenServer.call(server, :view)
 
@@ -61,33 +70,103 @@ defmodule KiriHub.Tasks do
   def edit(task, title, contents, more, server \\ __MODULE__),
     do: change(server, fn s, _ -> State.edit(s, task, title, contents, more) end)
 
+  @doc "Resting (`Clock.rest/3`)."
+  def rest(server \\ __MODULE__), do: timing(server, &Clock.rest/3)
+
+  @doc "Ending the rest (`Clock.wake/3`)."
+  def wake(server \\ __MODULE__), do: timing(server, &Clock.wake/3)
+
+  @doc "Waiting (`Clock.wait/6`)."
+  def wait(minutes, label, server \\ __MODULE__), do: GenServer.call(server, {:wait, minutes, label}, 15_000)
+
+  @doc "Back to the main work (`Clock.back_to_work/4`)."
+  def back(note, shown, server \\ __MODULE__),
+    do: timing(server, fn c, s, _ -> Clock.back_to_work(c, s, note, shown) end)
+
+  @doc "An answer to the intervention showing: `:yes` or `:no` (`Clock.answer/4`)."
+  def answer(choice, server \\ __MODULE__) when choice in [:yes, :no],
+    do: timing(server, &Clock.answer(&1, &2, choice, &3))
+
   @doc "my-task-manager's data in (`{:ok, tasks}`), only while there is no task."
   def import(server \\ __MODULE__), do: GenServer.call(server, :import, 15_000)
 
   defp change(server, fun), do: GenServer.call(server, {:change, fun})
+  defp timing(server, fun), do: GenServer.call(server, {:timing, fun})
 
-  # Options (the tests'): `:file` (the state's) and `:db` (my-task-manager's).
+  @doc "The AI sessions waiting for the person (#104), in every kiri the hub follows."
+  def ai_waiting do
+    for %{socket: sock} <- Watcher.sessions(KiriHubWeb.Pick.watcher()),
+        [{pid, _}] <- [Registry.lookup(KiriHub.Kiri.Registry, sock)],
+        a <- agents(pid),
+        a["state"] in ["permission", "reply"],
+        into: MapSet.new(),
+        do: {sock, a["session_id"] || a["agent_pid"] || a["connection"]}
+  catch
+    :exit, _ -> MapSet.new()
+  end
+
+  defp agents(pid) do
+    Session.snapshot(pid).agents || []
+  catch
+    :exit, _ -> []
+  end
+
+  @doc "A notification of macOS (`osascript`), with a sound: nothing where there is none."
+  def notify(title, text) do
+    if exe = System.find_executable("osascript") do
+      script = ~s[display notification (item 2 of argv) with title (item 1 of argv) sound name "Glass"]
+      args = ["-e", "on run argv", "-e", script, "-e", "end run", title, text]
+      Task.start(fn -> System.cmd(exe, args, stderr_to_stdout: true) end)
+    end
+
+    :ok
+  end
+
+  # Options (the tests'): `:file` (the state's), `:db` (my-task-manager's),
+  # `:now` (the time in milliseconds), `:ai` (`ai_waiting/0`), `:notify`
+  # (`notify/2`) and `:tick` (the interval; `false`: no ticks, the test
+  # sends `:tick`).
   @impl true
   def init(opts) do
     file = opts[:file] || Path.join(Finder.state_dir(), "hub-tasks.json")
     {state, broken} = load(file)
+    now = opts[:now] || fn -> System.os_time(:millisecond) end
+    every = Keyword.get(opts, :tick, Clock.interval())
     Process.send_after(self(), :expire, @every)
-    {:ok, fresh(%{file: file, db: opts[:db] || Import.default_db(), state: state, broken: broken})}
+    if every, do: Process.send_after(self(), :tick, every)
+
+    s = %{
+      file: file,
+      db: opts[:db] || Import.default_db(),
+      state: state,
+      broken: broken,
+      clock: Clock.new(state, now.()),
+      now: now,
+      ai: opts[:ai] || (&ai_waiting/0),
+      notify: opts[:notify] || (&notify/2),
+      every: every
+    }
+
+    {:ok, fresh(s)}
   end
 
   # The ideas past their lifetime gone, saved and told. Not saved, they are
   # still gone from the view, and go from the file with the next save.
   defp fresh(s) do
-    state = State.expire(s.state, State.now())
+    state = State.expire(s.state, State.iso(s.now.()))
 
     if state == s.state do
       s
     else
       s = %{s | state: state}
       save(s.file, state)
-      Phoenix.PubSub.broadcast(KiriHub.PubSub, @topic, {:tasks, view_of(s)})
-      s
+      tell(s)
     end
+  end
+
+  defp tell(s) do
+    Phoenix.PubSub.broadcast(KiriHub.PubSub, @topic, {:tasks, view_of(s)})
+    s
   end
 
   defp load(file) do
@@ -123,19 +202,29 @@ defmodule KiriHub.Tasks do
   end
 
   defp view_of(s) do
-    %{state: s.state, importable: s.state.tasks == [] and File.exists?(s.db), broken: s.broken}
+    c = s.clock
+
+    %{
+      state: s.state,
+      importable: s.state.tasks == [] and File.exists?(s.db),
+      broken: s.broken,
+      resting: State.resting?(s.state),
+      wait: c.wait && %{label: c.wait.label},
+      pending: c.pending,
+      by_ai: c.by_ai,
+      wait_minutes: div(Clock.settings(s.state).wait, 60_000)
+    }
   end
 
   # The change saved, then made and told; not saved, not made.
-  defp commit(s, state, reply) do
-    case save(s.file, state) do
-      :ok ->
-        s = %{s | state: state}
-        Phoenix.PubSub.broadcast(KiriHub.PubSub, @topic, {:tasks, view_of(s)})
-        {:reply, reply, s}
-
-      {:error, _} = e ->
-        {:reply, e, s}
+  defp commit(s, state, clock, reply) do
+    if state == s.state do
+      {:reply, reply, tell(%{s | clock: clock})}
+    else
+      case save(s.file, state) do
+        :ok -> {:reply, reply, tell(%{s | state: state, clock: clock})}
+        {:error, _} = e -> {:reply, e, s}
+      end
     end
   end
 
@@ -147,10 +236,25 @@ defmodule KiriHub.Tasks do
 
   def handle_call({:change, fun}, _, s) do
     s = fresh(s)
+    now = s.now.()
 
-    case fun.(s.state, State.now()) do
-      {:ok, state} -> commit(s, state, :ok)
-      {:ok, state, info} -> commit(s, state, {:ok, info})
+    case fun.(s.state, State.iso(now)) do
+      {:ok, state} -> commit(s, state, Clock.sync(s.clock, state, now), :ok)
+      {:ok, state, info} -> commit(s, state, Clock.sync(s.clock, state, now), {:ok, info})
+      {:error, _} = e -> {:reply, e, s}
+    end
+  end
+
+  def handle_call({:timing, fun}, _, s) do
+    case fun.(s.clock, s.state, s.now.()) do
+      {:ok, clock, state} -> commit(s, state, clock, :ok)
+      {:error, _} = e -> {:reply, e, s}
+    end
+  end
+
+  def handle_call({:wait, minutes, label}, _, s) do
+    case Clock.wait(s.clock, s.state, minutes, label, s.now.(), s.ai.()) do
+      {:ok, clock, state} -> commit(s, state, clock, :ok)
       {:error, _} = e -> {:reply, e, s}
     end
   end
@@ -160,8 +264,13 @@ defmodule KiriHub.Tasks do
       {:reply, {:error, "the task manager has tasks already: my-task-manager's come in only before the first"}, s}
     else
       case Import.read(s.db) do
-        {:ok, state} -> commit(s, State.expire(state, State.now()), {:ok, length(state.tasks)})
-        {:error, _} = e -> {:reply, e, s}
+        {:ok, state} ->
+          now = s.now.()
+          state = State.expire(state, State.iso(now))
+          commit(s, state, Clock.sync(s.clock, state, now), {:ok, length(state.tasks)})
+
+        {:error, _} = e ->
+          {:reply, e, s}
       end
     end
   end
@@ -170,6 +279,22 @@ defmodule KiriHub.Tasks do
   def handle_info(:expire, s) do
     Process.send_after(self(), :expire, @every)
     {:noreply, fresh(s)}
+  end
+
+  def handle_info(:tick, s) do
+    if s.every, do: Process.send_after(self(), :tick, s.every)
+    ai = if s.clock.wait, do: s.ai.(), else: MapSet.new()
+    {clock, state, raised} = Clock.tick(s.clock, s.state, s.now.(), ai)
+    if state != s.state, do: save(s.file, state)
+    s = %{s | clock: clock, state: state}
+
+    if raised do
+      {text, _, _} = Clock.prompt(raised, clock.by_ai)
+      s.notify.("kiri: tasks", text)
+      {:noreply, tell(s)}
+    else
+      {:noreply, s}
+    end
   end
 
   def handle_info(_, s), do: {:noreply, s}

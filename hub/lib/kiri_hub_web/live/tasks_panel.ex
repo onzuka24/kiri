@@ -11,7 +11,9 @@ defmodule KiriHubWeb.TasksPanel do
   one), `:create` and `:edit` (a task's words only), `:idea` (one line put
   down, #253: it touches nothing else; the ideas show only at the end of
   the list, and one chosen there opens `:create` with its words, to become
-  a task). Which surface is open
+  a task), `:wait` (#254: the minutes and what is waited for). While
+  resting, `:next` says only that the position is kept. An intervention
+  (#254) shows above every surface until it is answered. Which surface is open
   is the page's own, forgotten when it closes; the state is the task
   manager's, the same on every page (`AllLive` hands it in again at each
   change, `{:tasks, view}`).
@@ -32,6 +34,17 @@ defmodule KiriHubWeb.TasksPanel do
     "Take a breath and settle before you move on"
   ]
 
+  # my-task-manager's resting tips (against tension headaches).
+  @rest_tips [
+    "Look far away (6 m or more, out of a window) for about 20 seconds",
+    "Drink a glass of water",
+    "Leave your phone: looking down strains the neck, a near screen the eyes",
+    "Shrug your shoulders, hold them for 5 seconds, and drop them (3 times)",
+    "Tilt your head slowly to the left and to the right, stretching",
+    "Unclench your teeth and breathe out slowly",
+    "Stand up and walk a little"
+  ]
+
   @impl true
   def mount(socket) do
     {:ok, assign(socket, surface: :next, open: nil, editing: nil, promoting: nil, back_to: :next, said: nil)}
@@ -44,7 +57,7 @@ defmodule KiriHubWeb.TasksPanel do
     st = socket.assigns.view.state
     editing = socket.assigns.editing
     task = editing && Enum.find(st.tasks, &(&1.id == editing))
-    assign(socket, cur: State.current(st), task: task, here: st.here, tips: @tips)
+    assign(socket, cur: State.current(st), task: task, here: st.here, tips: @tips, rest_tips: @rest_tips)
   end
 
   # After a change, the task manager's state now (its message to the page comes after).
@@ -72,7 +85,44 @@ defmodule KiriHubWeb.TasksPanel do
     end
   end
 
+  def handle_event("step", %{"do" => "back"} = p, socket) do
+    case Tasks.back(p["note"], p["shown"]) do
+      :ok -> {:noreply, to(socket, :next, "Back to the main work.")}
+      {:error, m} -> {:noreply, assign(socket, said: m)}
+    end
+  end
+
   def handle_event("step", _, socket), do: {:noreply, socket}
+
+  def handle_event("rest", _, socket) do
+    case Tasks.rest() do
+      :ok -> {:noreply, to(socket, :next, nil)}
+      {:error, m} -> {:noreply, assign(socket, said: m)}
+    end
+  end
+
+  def handle_event("wake", _, socket) do
+    case Tasks.wake() do
+      :ok -> {:noreply, to(socket, :next, "The rest is over: continuous work counts from now.")}
+      {:error, m} -> {:noreply, assign(socket, said: m)}
+    end
+  end
+
+  def handle_event("wait", _, socket), do: {:noreply, assign(socket, surface: :wait, said: nil)}
+
+  def handle_event("startwait", p, socket) do
+    case Tasks.wait(p["minutes"], p["label"]) do
+      :ok -> {:noreply, to(socket, :next, nil)}
+      {:error, m} -> {:noreply, assign(socket, said: m)}
+    end
+  end
+
+  def handle_event("answer", %{"choice" => choice}, socket) when choice in ["yes", "no"] do
+    case Tasks.answer(String.to_existing_atom(choice)) do
+      :ok -> {:noreply, to(socket, :next, nil)}
+      {:error, m} -> {:noreply, assign(socket, said: m)}
+    end
+  end
 
   def handle_event("list", _, socket) do
     open = socket.assigns.here && socket.assigns.here.task
@@ -161,6 +211,34 @@ defmodule KiriHubWeb.TasksPanel do
       <div :if={@view.broken} class="waiting">
         The task manager's file could not be read, and was set aside: {@view.broken}
       </div>
+      <div :if={@view.pending} id="tpending" class="tpending">
+        <% {text, yes, no} = KiriHub.Tasks.Clock.prompt(@view.pending, @view.by_ai) %>
+        <span>{text}</span>
+        <button type="button" class="switch" phx-click="answer" phx-value-choice="yes" phx-target={@myself}>
+          {yes}
+        </button>
+        <button type="button" class="switch" phx-click="answer" phx-value-choice="no" phx-target={@myself}>
+          {no}
+        </button>
+      </div>
+
+      <div :if={@surface == :next and @cur != nil and @view.resting} id="trest" class="tnext">
+        <p class="tstep">Resting.</p>
+        <p class="tpos">The current step is kept; continuous work is not counted.</p>
+        <div class="tbuttons">
+          <button type="button" class="switch" phx-click="wake" phx-target={@myself}>end the rest</button>
+          <button type="button" class="switch" phx-click="idea" phx-target={@myself}>idea</button>
+          <span class="tgap"></span>
+          <button type="button" class="switch" phx-click="new" phx-target={@myself}>new task</button>
+          <button type="button" class="switch" phx-click="list" phx-target={@myself}>tasks</button>
+        </div>
+        <details id="trtips" phx-update="ignore">
+          <summary>resting tips</summary>
+          <ul>
+            <li :for={t <- @rest_tips}>{t}</li>
+          </ul>
+        </details>
+      </div>
 
       <div :if={@surface == :next and @cur == nil} class="tnext">
         <p class="tstep idle">No current step: not started.</p>
@@ -181,9 +259,18 @@ defmodule KiriHubWeb.TasksPanel do
         </div>
       </div>
 
-      <form :if={@surface == :next and @cur != nil} id="tnote" class="tnext" phx-submit="step" phx-target={@myself}>
+      <form
+        :if={@surface == :next and @cur != nil and not @view.resting}
+        id="tnote"
+        class="tnext"
+        phx-submit="step"
+        phx-target={@myself}
+      >
         <p class="tstep">{@cur.step.content}</p>
         <p class="tpos">step {@cur.n} of {@cur.m}</p>
+        <p :if={@view.wait} id="twaiting" class="tpos">
+          waiting{if @view.wait.label, do: ": " <> @view.wait.label}
+        </p>
         <input type="hidden" name="shown" value={@cur.step.note || ""} />
         <textarea
           id={"tnote-" <> @cur.step.id}
@@ -196,12 +283,26 @@ defmodule KiriHubWeb.TasksPanel do
           <button type="submit" name="do" value="done" class="switch">done</button>
           <button type="submit" name="do" value="switch" class="switch">switch</button>
           <button type="button" class="switch" phx-click="idea" phx-target={@myself}>idea</button>
+          <button :if={@view.wait} type="submit" name="do" value="back" class="switch">back to the main work</button>
+          <button
+            :if={!@view.wait}
+            type="button"
+            class="switch"
+            phx-click="wait"
+            phx-target={@myself}
+            title="wait for an AI or anything else, doing something short meanwhile"
+          >
+            wait
+          </button>
           <span class="tgap"></span>
           <button type="button" class="switch" phx-click="new" phx-target={@myself}>new task</button>
           <button type="button" class="switch" phx-click="edit" phx-value-task={@cur.task.id} phx-target={@myself}>
             edit task
           </button>
           <button type="button" class="switch" phx-click="list" phx-target={@myself}>tasks</button>
+        </div>
+        <div class="tbuttons">
+          <button type="button" class="switch" phx-click="rest" phx-target={@myself}>rest</button>
         </div>
         <details id="ttips" phx-update="ignore">
           <summary>switching tips</summary>
@@ -266,6 +367,18 @@ defmodule KiriHubWeb.TasksPanel do
           <button type="button" class="switch" phx-click="back" phx-target={@myself}>back</button>
         </div>
       </div>
+
+      <form :if={@surface == :wait} id="twait" class="tform" phx-submit="startwait" phx-target={@myself}>
+        <div class="idle">
+          Back when the minutes are up, or when an AI starts waiting for you. The current step now is where you come back to.
+        </div>
+        <label>minutes <input name="minutes" autocomplete="off" value={@view.wait_minutes} class="tminutes" /></label>
+        <input name="label" autocomplete="off" placeholder="what you wait for (may stay empty)" />
+        <div class="tbuttons">
+          <button type="submit" class="switch">wait</button>
+          <button type="button" class="switch" phx-click="back" phx-target={@myself}>cancel</button>
+        </div>
+      </form>
 
       <form :if={@surface == :idea} id="tidea" class="tform" phx-submit="capture" phx-target={@myself}>
         <input name="idea" autocomplete="off" placeholder="an idea, in one line: put it down and let it go" />

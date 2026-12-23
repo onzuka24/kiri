@@ -184,6 +184,42 @@ defmodule KiriHub.TasksTest do
       assert Enum.map(Tasks.view().state.ideas, & &1.id) == ["new"]
     end
 
+    test "the tick raises an intervention: a notification, the panel's buttons answer it" do
+      dir = tmp_dir!()
+      {:ok, clock} = Agent.start_link(fn -> 1_789_000_000_000 end)
+      on_exit(fn -> if Process.alive?(clock), do: Agent.stop(clock) end)
+      me = self()
+
+      start_supervised!(
+        {Tasks,
+         file: Path.join(dir, "tasks.json"),
+         db: Path.join(dir, "none.sqlite3"),
+         now: fn -> Agent.get(clock, & &1) end,
+         notify: fn title, text -> send(me, {:notified, title, text}) end,
+         ai: fn -> MapSet.new([:someone]) end,
+         tick: false}
+      )
+
+      :ok = Tasks.create("a", "one", true)
+      tick = fn ms -> Agent.update(clock, &(&1 + ms)) && send(Tasks, :tick) && Tasks.view() end
+
+      # Ticks of 10 seconds up to the threshold (a longer jump would be sleep).
+      for _ <- 1..299, do: tick.(10_000)
+      refute_received {:notified, _, _}
+      %{pending: :rest} = tick.(10_000)
+      assert_received {:notified, "kiri: tasks", "You have been working for a while" <> _}
+
+      assert :ok = Tasks.answer(:yes)
+      assert %{resting: true, pending: nil} = Tasks.view()
+      assert :ok = Tasks.wake()
+
+      # An AI already waiting when the wait begins does not end it.
+      assert :ok = Tasks.wait("5", "")
+      %{pending: nil, wait: %{label: nil}} = tick.(10_000)
+      assert :ok = Tasks.back("", "")
+      assert %{wait: nil} = Tasks.view()
+    end
+
     test "a file that cannot be read is set aside, never written over" do
       dir = tmp_dir!()
       file = Path.join(dir, "tasks.json")
@@ -312,6 +348,37 @@ defmodule KiriHub.TasksTest do
       assert has_element?(view, "#tlist .ttitle", "調べる")
       refute has_element?(view, "#tideas")
       assert Tasks.view().state.ideas == []
+    end
+
+    test "rest, waiting and back, from the panel" do
+      view = open(KiriHub.token())
+      :ok = Tasks.create("a", "one", true)
+      :ok = Tasks.create("b", "x", false)
+      wait_until(fn -> has_element?(view, "#tnote") end, 2_000)
+
+      view |> element("#tnote button", "rest") |> render_click()
+      assert has_element?(view, "#trest", "Resting.")
+      refute has_element?(view, "#tnote")
+      view |> element("#trest button", "end the rest") |> render_click()
+      assert has_element?(view, "#tnote .tstep", "one")
+
+      view |> element("#tnote button", "wait") |> render_click()
+      assert has_element?(view, "#twait input[name=minutes][value='5']")
+      view |> form("#twait", %{minutes: "x", label: ""}) |> render_submit()
+      assert has_element?(view, "#tsaid", "the minutes")
+      view |> form("#twait", %{minutes: "3", label: "CI"}) |> render_submit()
+      assert has_element?(view, "#twaiting", "waiting: CI")
+
+      # Another task meanwhile, then back: the note goes on the step left.
+      view |> element("#tnote button", "tasks") |> render_click()
+      view |> element("#tlist .ttitle", "b") |> render_click()
+      view |> element("#tlist .trow", "x") |> render_click()
+      assert has_element?(view, "#tnote .tstep", "x")
+      view |> form("#tnote", %{note: "途中"}) |> render_submit(%{"do" => "back"})
+      assert has_element?(view, "#tnote .tstep", "one")
+      refute has_element?(view, "#twaiting")
+      [_, b] = Tasks.view().state.tasks
+      assert hd(b.steps).note == "途中"
     end
 
     test "only the person at this machine has it" do
