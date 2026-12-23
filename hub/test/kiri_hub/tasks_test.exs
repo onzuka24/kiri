@@ -106,10 +106,44 @@ defmodule KiriHub.TasksTest do
       assert s.here.step == two.id
     end
 
+    test "an idea: one line, touching nothing else; the newest first" do
+      s = task("a", "one", true)
+      assert {:error, _} = State.capture(s, " \n ", @t0)
+      {:ok, s2} = State.capture(s, "  書く\nこと ", @t0)
+      assert [%{content: "書く こと", created: @t0}] = s2.ideas
+      assert %{s2 | ideas: []} == s
+      {:ok, s3} = State.capture(s2, "後", @t1)
+      assert Enum.map(State.ideas(s3), & &1.content) == ["後", "書く こと"]
+    end
+
+    test "an idea goes once its lifetime is past, not at the very moment" do
+      {:ok, s} = State.capture(State.new(), "x", @t0)
+      at = "2027-01-06T00:00:00.000Z"
+      assert length(State.expire(s, at).ideas) == 1
+      assert State.expire(s, "2027-01-06T00:00:00.001Z").ideas == []
+      # Its own lifetime, when a positive whole number.
+      assert State.expire(%{s | settings: %{"idea_lifetime_seconds" => "60"}}, "2026-12-23T00:01:00.001Z").ideas == []
+
+      for bad <- ["0", "-5", "1.5", "x", ""] do
+        assert length(State.expire(%{s | settings: %{"idea_lifetime_seconds" => bad}}, at).ideas) == 1
+      end
+    end
+
+    test "an idea promoted goes with the task made of it" do
+      {:ok, s} = State.capture(State.new(), "x", @t0)
+      [%{id: id}] = s.ideas
+      assert {:error, _} = State.create(s, "", "x", false, @t1, id)
+      {:ok, s2} = State.create(s, "x", "x", false, @t1, id)
+      assert s2.ideas == [] and contents(s2) == ["x"]
+      # One gone already: the task is made all the same.
+      {:ok, s3} = State.create(s, "y", "y", false, @t1, "gone")
+      assert length(s3.ideas) == 1
+    end
+
     test "the file's JSON gives the state back" do
       s = task("a", "one\ntwo", true)
       {:ok, s, :moved} = State.switch(s, "memo", "", @t1)
-      s = %{s | ideas: [%{id: "i", content: "idea", created: @t0}]}
+      s = %{s | ideas: [%{id: "i", content: "idea", created: @t0}], settings: %{"idea_lifetime_seconds" => "60"}}
       assert {:ok, ^s} = s |> State.to_json() |> Jason.encode!() |> Jason.decode!() |> State.from_json()
       assert State.from_json(%{"tasks" => [%{"id" => "x", "title" => "t", "steps" => []}]}) == :error
       assert State.from_json(%{"nope" => 1}) == :error
@@ -133,6 +167,23 @@ defmodule KiriHub.TasksTest do
       assert %{n: 2, task: %{title: "t"}} = State.current(Tasks.view().state)
     end
 
+    test "an idea past its lifetime goes at the start, from the file too" do
+      dir = tmp_dir!()
+      file = Path.join(dir, "tasks.json")
+      old = %{id: "old", content: "古い", created: "2020-01-01T00:00:00.000Z"}
+      new = %{id: "new", content: "新しい", created: State.now()}
+      File.write!(file, Jason.encode!(State.to_json(%{State.new() | ideas: [old, new]})))
+      start_supervised!({Tasks, file: file, db: Path.join(dir, "none.sqlite3")})
+      assert Enum.map(Tasks.view().state.ideas, & &1.id) == ["new"]
+      assert [%{"id" => "new"}] = Jason.decode!(File.read!(file))["ideas"]
+
+      assert {:error, _} = Tasks.capture("  ")
+      assert :ok = Tasks.capture("もう一つ")
+      [_, %{id: id}] = Tasks.view().state.ideas
+      assert :ok = Tasks.create("もう一つ", "もう一つ", false, id)
+      assert Enum.map(Tasks.view().state.ideas, & &1.id) == ["new"]
+    end
+
     test "a file that cannot be read is set aside, never written over" do
       dir = tmp_dir!()
       file = Path.join(dir, "tasks.json")
@@ -149,6 +200,7 @@ defmodule KiriHub.TasksTest do
       if sqlite do
         dir = tmp_dir!()
         db = Path.join(dir, "state.sqlite3")
+        fresh = State.now()
 
         sql = """
         CREATE TABLE task (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL) STRICT;
@@ -157,11 +209,13 @@ defmodule KiriHub.TasksTest do
         CREATE TABLE current_position (id INTEGER PRIMARY KEY NOT NULL, task_id TEXT NOT NULL, step_id TEXT NOT NULL,
           is_active INTEGER NOT NULL, activated_at TEXT NOT NULL) STRICT;
         CREATE TABLE idea (id TEXT PRIMARY KEY NOT NULL, content TEXT NOT NULL, created_at TEXT NOT NULL) STRICT;
+        CREATE TABLE setting (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL) STRICT;
+        INSERT INTO setting VALUES ('rest_threshold_seconds', '3000');
         INSERT INTO task VALUES ('t1', '題名'), ('t2', 'もう一つ');
         INSERT INTO step VALUES ('s2', 't1', 2, '二つ目', NULL, NULL), ('s1', 't1', 1, '一つ目', '#{@t0}', 'メモ'),
           ('s3', 't2', 1, 'x', NULL, NULL);
         INSERT INTO current_position VALUES (1, 't1', 's2', 0, '#{@t1}');
-        INSERT INTO idea VALUES ('i1', '思いつき', '#{@t0}');
+        INSERT INTO idea VALUES ('i1', '思いつき', '#{fresh}'), ('i0', '古い', '2020-01-01T00:00:00.000Z');
         """
 
         {_, 0} = System.cmd(sqlite, [db, sql])
@@ -173,7 +227,9 @@ defmodule KiriHub.TasksTest do
         assert contents(s) == ["一つ目", "二つ目", "x"]
         assert hd(hd(s.tasks).steps) == %{id: "s1", content: "一つ目", done: @t0, note: "メモ"}
         assert s.here == %{task: "t1", step: "s2", active: false, since: @t1}
-        assert s.ideas == [%{id: "i1", content: "思いつき", created: @t0}]
+        # An idea past its lifetime does not come in.
+        assert s.ideas == [%{id: "i1", content: "思いつき", created: fresh}]
+        assert s.settings == %{"rest_threshold_seconds" => "3000"}
         assert {:error, _} = Tasks.import()
       end
     end
@@ -228,6 +284,34 @@ defmodule KiriHub.TasksTest do
       view |> form("#tedit", %{title: "書く", step: %{one.id => "下書きする"}, more: "出す"}) |> render_submit()
       assert has_element?(view, "#tnote .tstep", "下書きする")
       assert has_element?(view, "#tnote .tpos", "step 1 of 3")
+    end
+
+    test "an idea put down, shown at the end of the list, made a task" do
+      view = open(KiriHub.token())
+      :ok = Tasks.create("a", "one", true)
+      wait_until(fn -> has_element?(view, "#tnote") end, 2_000)
+
+      view |> element("#tnote button", "idea") |> render_click()
+      view |> form("#tidea", %{idea: "あとで調べる"}) |> render_submit()
+      assert has_element?(view, "#tsaid", "Idea put down.")
+      # Not in the next move: no count, no words.
+      refute render(view) =~ "あとで調べる"
+
+      view |> element("#tnote button", "tasks") |> render_click()
+      assert has_element?(view, "#tideas .trow", "あとで調べる")
+      view |> element("#tideas .trow", "あとで調べる") |> render_click()
+      assert has_element?(view, "#tcreate input[name=title][value='あとで調べる']")
+      assert has_element?(view, "#tcreate textarea", "あとで調べる")
+
+      # Leaving the create surface keeps the idea.
+      view |> element("#tcreate button", "cancel") |> render_click()
+      assert has_element?(view, "#tideas .trow", "あとで調べる")
+
+      view |> element("#tideas .trow", "あとで調べる") |> render_click()
+      view |> form("#tcreate", %{title: "調べる", steps: "探す\nまとめる"}) |> render_submit(%{"do" => "create"})
+      assert has_element?(view, "#tlist .ttitle", "調べる")
+      refute has_element?(view, "#tideas")
+      assert Tasks.view().state.ideas == []
     end
 
     test "only the person at this machine has it" do

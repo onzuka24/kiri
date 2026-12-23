@@ -17,6 +17,13 @@ defmodule KiriHub.Tasks.State do
     (the note stays), emptied (the note goes), written.
   - The list shows every task but those whose steps are all done, unless
     the current position is in it (`visible/1`).
+  - An idea (#253) is one line put down to let it go: it touches nothing
+    else, shows only at the end of the list (the newest first, no count,
+    no age), becomes a task (promoted: it goes in the same change) or goes
+    silently once its lifetime (`idea_lifetime_seconds`, 14 days) is past
+    (`expire/2`). It is never edited, reordered or deleted by hand.
+  - Settings are strings of seconds (my-task-manager's `setting` table);
+    a value missing, not a whole number or not positive is the default.
 
   Times are UTC ISO 8601 strings with milliseconds, as my-task-manager
   wrote them (its data comes in as it is, `KiriHub.Tasks.Import`).
@@ -25,9 +32,46 @@ defmodule KiriHub.Tasks.State do
   @type step :: %{id: String.t(), content: String.t(), done: String.t() | nil, note: String.t() | nil}
   @type task :: %{id: String.t(), title: String.t(), steps: [step]}
   @type here :: %{task: String.t(), step: String.t(), active: boolean, since: String.t()}
-  @type t :: %{tasks: [task], here: here | nil, ideas: [map]}
+  @type idea :: %{id: String.t(), content: String.t(), created: String.t()}
+  @type t :: %{tasks: [task], here: here | nil, ideas: [idea], settings: %{String.t() => String.t()}}
 
-  def new, do: %{tasks: [], here: nil, ideas: []}
+  @idea_lifetime 14 * 24 * 60 * 60
+
+  def new, do: %{tasks: [], here: nil, ideas: [], settings: %{}}
+
+  @doc "A setting in seconds: its value when a positive whole number, else `default`."
+  def seconds(s, key, default) do
+    case Integer.parse(String.trim(to_string(s.settings[key] || ""))) do
+      {n, ""} when n > 0 -> n
+      _ -> default
+    end
+  end
+
+  @doc "The ideas, the newest first."
+  def ideas(s), do: Enum.sort_by(s.ideas, &ms(&1.created), :desc)
+
+  @doc "An idea put down (one line; nothing else changes)."
+  def capture(s, text, now) do
+    case text |> to_string() |> String.replace(~r/\s+/, " ") |> String.trim() do
+      "" -> {:error, "nothing to put down: write the idea in one line"}
+      t -> {:ok, %{s | ideas: s.ideas ++ [%{id: id(), content: t, created: now}]}}
+    end
+  end
+
+  @doc "The ideas whose lifetime is past (strictly after: not yet at the very moment) gone."
+  def expire(s, now) do
+    life = seconds(s, "idea_lifetime_seconds", @idea_lifetime) * 1000
+    t = ms(now)
+    %{s | ideas: Enum.reject(s.ideas, &(t > (ms(&1.created) || t) + life))}
+  end
+
+  # A time in milliseconds since the epoch, or nil when it is not one.
+  defp ms(time) do
+    case DateTime.from_iso8601(to_string(time)) do
+      {:ok, dt, _} -> DateTime.to_unix(dt, :millisecond)
+      _ -> nil
+    end
+  end
 
   @doc "Now, as the state writes times."
   def now, do: DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
@@ -70,8 +114,12 @@ defmodule KiriHub.Tasks.State do
     Enum.filter(s.tasks, &(not Enum.all?(&1.steps, fn st -> st.done end) or &1.id == here))
   end
 
-  @doc "A new task from a title and its steps' lines; with `start`, the position moves to its first step."
-  def create(s, title, text, start, now) do
+  @doc """
+  A new task from a title and its steps' lines; with `start`, the position
+  moves to its first step. With `from`, an idea promoted: it goes (if it
+  is still there).
+  """
+  def create(s, title, text, start, now, from \\ nil) do
     title = String.trim(title || "")
     steps = lines(text)
 
@@ -84,7 +132,7 @@ defmodule KiriHub.Tasks.State do
 
       true ->
         task = %{id: id(), title: title, steps: Enum.map(steps, &%{id: id(), content: &1, done: nil, note: nil})}
-        s = %{s | tasks: s.tasks ++ [task]}
+        s = %{s | tasks: s.tasks ++ [task], ideas: Enum.reject(s.ideas, &(from != nil and &1.id == from))}
         if start, do: select(s, hd(task.steps).id, now), else: {:ok, s}
     end
   end
@@ -189,7 +237,8 @@ defmodule KiriHub.Tasks.State do
         end),
       "here" =>
         s.here && %{"task" => s.here.task, "step" => s.here.step, "active" => s.here.active, "since" => s.here.since},
-      "ideas" => Enum.map(s.ideas, &%{"id" => &1.id, "content" => &1.content, "created" => &1.created})
+      "ideas" => Enum.map(s.ideas, &%{"id" => &1.id, "content" => &1.content, "created" => &1.created}),
+      "settings" => s.settings
     }
   end
 
@@ -198,7 +247,8 @@ defmodule KiriHub.Tasks.State do
     s = %{
       tasks: Enum.map(tasks, &task_of/1),
       here: here_of(j["here"]),
-      ideas: Enum.map(j["ideas"] || [], &%{id: &1["id"], content: &1["content"], created: &1["created"]})
+      ideas: Enum.map(j["ideas"] || [], &%{id: &1["id"], content: &1["content"], created: &1["created"]}),
+      settings: Map.new(j["settings"] || %{}, fn {k, v} -> {to_string(k), to_string(v)} end)
     }
 
     if Enum.all?(s.tasks, &(&1.steps != [])), do: {:ok, s}, else: :error

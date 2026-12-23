@@ -196,6 +196,9 @@ a.preview { margin: 0 6px; padding: 0 6px; border: 1px solid #2c313a; border-rad
 .tasks .tsteps .trow { display: block; }
 .tasks .tsteps .trow.here { color: #61afef; }
 .tasks .there, .tasks .tmark { display: inline-block; width: 1.2em; }
+.tasks .tideas { margin-top: 8px; }
+.tasks .tideashead { color: #9aa3b2; }
+.tasks .tideas .trow { display: block; margin-left: 1.2em; }
 .panel.lit { box-shadow: 0 0 0 2px #e5c07b, 0 4px 16px rgba(0, 0, 0, .45); transition: box-shadow .2s; }
 /* The status panel: the top page in the panel; names bring their panels up. */
 .vpanel { height: 100%; overflow: auto; }

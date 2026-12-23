@@ -13,6 +13,9 @@ defmodule KiriHub.Tasks do
   (`hub-tasks.json.broken-<time>`), never written over, and the panel says
   so. my-task-manager's database comes in once, while the task manager has
   no task (`import/1`, `KiriHub.Tasks.Import`).
+
+  Ideas past their lifetime (#253) go at the start, before each change and
+  each view, and every hour: silently, as in my-task-manager.
   """
 
   use GenServer
@@ -21,6 +24,7 @@ defmodule KiriHub.Tasks do
   alias KiriHub.Tasks.{Import, State}
 
   @topic "tasks"
+  @every :timer.hours(1)
 
   @doc "The PubSub topic of the task manager's changes: `{:tasks, view}`."
   def topic, do: @topic
@@ -37,8 +41,12 @@ defmodule KiriHub.Tasks do
   """
   def view(server \\ __MODULE__), do: GenServer.call(server, :view)
 
-  @doc "A new task (`State.create/5`): `:ok` or `{:error, why}`."
-  def create(title, text, start, server \\ __MODULE__), do: change(server, &State.create(&1, title, text, start, &2))
+  @doc "A new task (`State.create/6`; `from`: the idea it promotes): `:ok` or `{:error, why}`."
+  def create(title, text, start, from \\ nil, server \\ __MODULE__),
+    do: change(server, &State.create(&1, title, text, start, &2, from))
+
+  @doc "An idea put down (`State.capture/3`)."
+  def capture(text, server \\ __MODULE__), do: change(server, &State.capture(&1, text, &2))
 
   @doc "Switching (`State.switch/4`): `{:ok, :moved | :last}` or `{:error, why}`."
   def switch(note, shown, server \\ __MODULE__), do: change(server, &State.switch(&1, note, shown, &2))
@@ -63,7 +71,23 @@ defmodule KiriHub.Tasks do
   def init(opts) do
     file = opts[:file] || Path.join(Finder.state_dir(), "hub-tasks.json")
     {state, broken} = load(file)
-    {:ok, %{file: file, db: opts[:db] || Import.default_db(), state: state, broken: broken}}
+    Process.send_after(self(), :expire, @every)
+    {:ok, fresh(%{file: file, db: opts[:db] || Import.default_db(), state: state, broken: broken})}
+  end
+
+  # The ideas past their lifetime gone, saved and told. Not saved, they are
+  # still gone from the view, and go from the file with the next save.
+  defp fresh(s) do
+    state = State.expire(s.state, State.now())
+
+    if state == s.state do
+      s
+    else
+      s = %{s | state: state}
+      save(s.file, state)
+      Phoenix.PubSub.broadcast(KiriHub.PubSub, @topic, {:tasks, view_of(s)})
+      s
+    end
   end
 
   defp load(file) do
@@ -116,9 +140,14 @@ defmodule KiriHub.Tasks do
   end
 
   @impl true
-  def handle_call(:view, _, s), do: {:reply, view_of(s), s}
+  def handle_call(:view, _, s) do
+    s = fresh(s)
+    {:reply, view_of(s), s}
+  end
 
   def handle_call({:change, fun}, _, s) do
+    s = fresh(s)
+
     case fun.(s.state, State.now()) do
       {:ok, state} -> commit(s, state, :ok)
       {:ok, state, info} -> commit(s, state, {:ok, info})
@@ -131,9 +160,17 @@ defmodule KiriHub.Tasks do
       {:reply, {:error, "the task manager has tasks already: my-task-manager's come in only before the first"}, s}
     else
       case Import.read(s.db) do
-        {:ok, state} -> commit(s, state, {:ok, length(state.tasks)})
+        {:ok, state} -> commit(s, State.expire(state, State.now()), {:ok, length(state.tasks)})
         {:error, _} = e -> {:reply, e, s}
       end
     end
   end
+
+  @impl true
+  def handle_info(:expire, s) do
+    Process.send_after(self(), :expire, @every)
+    {:noreply, fresh(s)}
+  end
+
+  def handle_info(_, s), do: {:noreply, s}
 end

@@ -8,7 +8,10 @@ defmodule KiriHubWeb.TasksPanel do
 
   Surfaces: `:next` (the current step), `:list` (every task's title, the
   steps of one task at a time; a step chosen there becomes the current
-  one), `:create` and `:edit` (a task's words only). Which surface is open
+  one), `:create` and `:edit` (a task's words only), `:idea` (one line put
+  down, #253: it touches nothing else; the ideas show only at the end of
+  the list, and one chosen there opens `:create` with its words, to become
+  a task). Which surface is open
   is the page's own, forgotten when it closes; the state is the task
   manager's, the same on every page (`AllLive` hands it in again at each
   change, `{:tasks, view}`).
@@ -31,7 +34,7 @@ defmodule KiriHubWeb.TasksPanel do
 
   @impl true
   def mount(socket) do
-    {:ok, assign(socket, surface: :next, open: nil, editing: nil, back_to: :next, said: nil)}
+    {:ok, assign(socket, surface: :next, open: nil, editing: nil, promoting: nil, back_to: :next, said: nil)}
   end
 
   @impl true
@@ -86,7 +89,24 @@ defmodule KiriHubWeb.TasksPanel do
   end
 
   def handle_event("new", _, socket) do
-    {:noreply, assign(socket, surface: :create, back_to: socket.assigns.surface, said: nil)}
+    {:noreply, assign(socket, surface: :create, promoting: nil, back_to: socket.assigns.surface, said: nil)}
+  end
+
+  # An idea of the list to a task: the create surface with its words.
+  def handle_event("promote", %{"idea" => id}, socket) do
+    case Enum.find(socket.assigns.view.state.ideas, &(&1.id == id)) do
+      nil -> {:noreply, assign(socket, said: "That idea is gone.")}
+      idea -> {:noreply, assign(socket, surface: :create, promoting: idea, back_to: :list, said: nil)}
+    end
+  end
+
+  def handle_event("idea", _, socket), do: {:noreply, assign(socket, surface: :idea, said: nil)}
+
+  def handle_event("capture", %{"idea" => text}, socket) do
+    case Tasks.capture(text) do
+      :ok -> {:noreply, to(socket, :next, "Idea put down.")}
+      {:error, m} -> {:noreply, assign(socket, said: m)}
+    end
   end
 
   def handle_event("edit", %{"task" => id}, socket) do
@@ -95,15 +115,17 @@ defmodule KiriHubWeb.TasksPanel do
 
   def handle_event("back", _, socket) do
     back = if socket.assigns.surface in [:create, :edit], do: socket.assigns.back_to, else: :next
-    {:noreply, assign(socket, surface: back, said: nil)}
+    {:noreply, assign(socket, surface: back, promoting: nil, said: nil)}
   end
 
   def handle_event("create", p, socket) do
     start = p["do"] == "start"
 
-    case Tasks.create(p["title"], p["steps"], start) do
-      :ok when start -> {:noreply, to(socket, :next, "Created, and on its first step.")}
-      :ok -> {:noreply, to(socket, socket.assigns.back_to, "Created.")}
+    from = socket.assigns.promoting && socket.assigns.promoting.id
+
+    case Tasks.create(p["title"], p["steps"], start, from) do
+      :ok when start -> {:noreply, socket |> assign(promoting: nil) |> to(:next, "Created, and on its first step.")}
+      :ok -> {:noreply, socket |> assign(promoting: nil) |> to(socket.assigns.back_to, "Created.")}
       {:error, m} -> {:noreply, assign(socket, said: m)}
     end
   end
@@ -173,6 +195,7 @@ defmodule KiriHubWeb.TasksPanel do
         <div class="tbuttons">
           <button type="submit" name="do" value="done" class="switch">done</button>
           <button type="submit" name="do" value="switch" class="switch">switch</button>
+          <button type="button" class="switch" phx-click="idea" phx-target={@myself}>idea</button>
           <span class="tgap"></span>
           <button type="button" class="switch" phx-click="new" phx-target={@myself}>new task</button>
           <button type="button" class="switch" phx-click="edit" phx-value-task={@cur.task.id} phx-target={@myself}>
@@ -224,15 +247,50 @@ defmodule KiriHubWeb.TasksPanel do
           </div>
         </div>
         <p :if={State.visible(@view.state) == []} class="idle">No tasks yet.</p>
+        <div :if={@view.state.ideas != []} id="tideas" class="tideas">
+          <div class="tideashead">ideas</div>
+          <button
+            :for={i <- State.ideas(@view.state)}
+            type="button"
+            class="trow"
+            phx-click="promote"
+            phx-value-idea={i.id}
+            phx-target={@myself}
+            title="make a task of it"
+          >
+            {i.content}
+          </button>
+        </div>
         <div class="tbuttons">
           <button type="button" class="switch" phx-click="new" phx-target={@myself}>new task</button>
           <button type="button" class="switch" phx-click="back" phx-target={@myself}>back</button>
         </div>
       </div>
 
+      <form :if={@surface == :idea} id="tidea" class="tform" phx-submit="capture" phx-target={@myself}>
+        <input name="idea" autocomplete="off" placeholder="an idea, in one line: put it down and let it go" />
+        <div class="tbuttons">
+          <button type="submit" class="switch">put down</button>
+          <button type="button" class="switch" phx-click="back" phx-target={@myself}>cancel</button>
+        </div>
+      </form>
+
       <form :if={@surface == :create} id="tcreate" class="tform" phx-submit="create" phx-target={@myself}>
-        <input name="title" autocomplete="off" placeholder="the task's title" />
-        <textarea name="steps" rows="5" spellcheck="false" placeholder="one line, one step"></textarea>
+        <div :if={@promoting} class="idle">from an idea: it goes once the task is made</div>
+        <input
+          id={"tcreate-title-" <> ((@promoting && @promoting.id) || "new")}
+          name="title"
+          autocomplete="off"
+          placeholder="the task's title"
+          value={@promoting && @promoting.content}
+        />
+        <textarea
+          id={"tcreate-steps-" <> ((@promoting && @promoting.id) || "new")}
+          name="steps"
+          rows="5"
+          spellcheck="false"
+          placeholder="one line, one step"
+        >{@promoting && @promoting.content}</textarea>
         <div class="tbuttons">
           <button type="submit" name="do" value="create" class="switch">create</button>
           <button type="submit" name="do" value="start" class="switch">create and start</button>

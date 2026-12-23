@@ -2,7 +2,7 @@ defmodule KiriHub.Tasks.Import do
   @moduledoc """
   my-task-manager's data, read once into the task manager (#252): its
   tasks, steps (with their completion and interruption notes), current
-  position and ideas, ids and times as they were. Its database is SQLite;
+  position, ideas and settings, ids and times as they were. Its database is SQLite;
   the hub reads it with the `sqlite3` command (no SQLite library in the
   hub), with `PRAGMA query_only` as my-task-manager's own export script
   does: it may be read while my-task-manager runs. Its switch records are
@@ -59,11 +59,19 @@ defmodule KiriHub.Tasks.Import do
             nil
         end
 
+      # (A database older than the settings has none.)
+      settings =
+        case query(sqlite, db, "SELECT key, value FROM setting") do
+          {:ok, rows} -> Map.new(rows, &{to_string(&1["key"]), to_string(&1["value"])})
+          _ -> %{}
+        end
+
       {:ok,
        %{
          tasks: tasks,
          here: here,
-         ideas: Enum.map(ideas, &%{id: &1["id"], content: &1["content"], created: &1["created_at"]})
+         ideas: Enum.map(ideas, &%{id: &1["id"], content: &1["content"], created: &1["created_at"]}),
+         settings: settings
        }}
     end
   end
