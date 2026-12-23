@@ -485,6 +485,39 @@ mod pair {
 
     extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;
+        #[cfg(target_os = "macos")]
+        fn confstr(name: i32, buf: *mut std::ffi::c_char, len: usize) -> usize;
+    }
+
+    /// macOS's temporary directory of this user (`getconf
+    /// DARWIN_USER_TEMP_DIR`): where `TMPDIR` points in a terminal.
+    #[cfg(target_os = "macos")]
+    fn user_temp_dir() -> Option<PathBuf> {
+        const CS_DARWIN_USER_TEMP_DIR: i32 = 65537;
+        let mut buf = vec![0u8; 1024];
+        // SAFETY: buf is writable for its length; confstr writes at most that, ending with a NUL.
+        let n = unsafe { confstr(CS_DARWIN_USER_TEMP_DIR, buf.as_mut_ptr().cast(), buf.len()) };
+        if n == 0 || n > buf.len() {
+            return None;
+        }
+        buf.truncate(n - 1);
+        String::from_utf8(buf).ok().map(PathBuf::from)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn user_temp_dir() -> Option<PathBuf> {
+        None
+    }
+
+    /// The temporary directory the hubs' and kiri's sockets are in, when
+    /// `TMPDIR` does not say it: macOS's Shortcuts runs a script without the
+    /// terminal's `TMPDIR`. Its `kiri` directory must be there, and
+    /// `KIRI_HUB_SOCKET` must not name the hub (the tests).
+    pub fn temp_dir_for(tmpdir: Option<&Path>, user: Option<&Path>, named: bool) -> Option<PathBuf> {
+        if named || tmpdir.is_some_and(|t| t.join("kiri").is_dir()) {
+            return None;
+        }
+        user.filter(|u| u.join("kiri").is_dir()).map(Path::to_path_buf)
     }
 
     #[derive(Debug, Clone, PartialEq)]
@@ -824,6 +857,11 @@ end tabsOf
                 return ExitCode::from(2);
             }
         };
+        let tmpdir = super::env("TMPDIR").map(PathBuf::from);
+        if let Some(t) = temp_dir_for(tmpdir.as_deref(), user_temp_dir().as_deref(), super::env("KIRI_HUB_SOCKET").is_some()) {
+            // Before any thread: what `sockets_dir` reads.
+            std::env::set_var("TMPDIR", t);
+        }
         match if all { run_all() } else { run() } {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -982,6 +1020,23 @@ end tabsOf
             assert_eq!(tab_of(&tabs, "http://127.0.0.1:4100/all?t=k"), None);
             assert_eq!(tab_of(&tabs[..2], "http://127.0.0.1:4000/all?t=k"), None);
             assert_eq!(tab_of(&tabs[3..], "http://127.0.0.1:4000/all?t=k"), None);
+        }
+
+        #[test]
+        fn temp_dir_without_tmpdir() {
+            let d = std::env::temp_dir().join(format!("kiri-hub-pair-{}", std::process::id()));
+            let (user, other) = (d.join("user"), d.join("other"));
+            std::fs::create_dir_all(user.join("kiri")).unwrap();
+            std::fs::create_dir_all(&other).unwrap();
+            // No TMPDIR, or one without kiri's directory (Shortcuts): the user's.
+            assert_eq!(temp_dir_for(None, Some(&user), false), Some(user.clone()));
+            assert_eq!(temp_dir_for(Some(&other), Some(&user), false), Some(user.clone()));
+            // TMPDIR with kiri's directory, a hub named, or no user's with kiri's: as it is.
+            assert_eq!(temp_dir_for(Some(&user), Some(&other), false), None);
+            assert_eq!(temp_dir_for(None, Some(&user), true), None);
+            assert_eq!(temp_dir_for(None, Some(&other), false), None);
+            assert_eq!(temp_dir_for(None, None, false), None);
+            std::fs::remove_dir_all(&d).unwrap();
         }
 
         #[test]
