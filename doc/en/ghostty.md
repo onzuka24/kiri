@@ -129,7 +129,7 @@ Boolean, global, on. kiri only. When the grid is made again, its agents go on wi
 
 - Only Claude Code goes on. Other agents (`agy`, ...) start anew
 - `/exit` in a cell, or closing it (`:q` in its input line), takes its conversation out of the record (`/clear` puts the new one in its place)
-- A cell's shell knows its cell (`KIRI_CELL`). When Claude Code no longer has the conversation before, and the cell is back at its shell, a `claude` started there by hand goes in the record, and the next grid goes on with it
+- A cell's shell knows its cell (`KIRI_CELL`). When Claude Code no longer has the conversation before, and the cell is back at its shell, a `claude` started there by hand goes in the record, and the next grid goes on with it. In the lookout's cell (`L`), only a conversation started as a lookout (`KIRI_ROLE=lookout claude --agent kiri:kiri-lookout`) goes in the record
 - `:GhosttyGridClose` removes the whole record, the conversations kept back by `:Agent {cell}` too: the next grid starts anew. Quitting kiri keeps it
 - The conversations kept back (`:Agent {cell}`) are in the same file, under `back`: the newest 20. One gone on with from `:Agents` leaves it
 - A grid of shells (`<Plug>(kiri-grid-shell)`) neither reads nor writes the record
