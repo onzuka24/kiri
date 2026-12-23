@@ -130,8 +130,13 @@ defmodule KiriHub.TasksProjectKiriTest do
   # status cells (`agents`), following the task manager.
   use KiriHub.KiriCase, async: false
 
+  import Phoenix.ConnTest
+  import Phoenix.LiveViewTest
+
   alias KiriHub.Kiri.Session
   alias KiriHub.Tasks
+
+  @endpoint KiriHubWeb.Endpoint
 
   defp note(pid) do
     Enum.find_value(Session.snapshot(pid).agents, fn a -> a["name"] == "kiri hub" && {:ok, a["note"]} end)
@@ -172,5 +177,54 @@ defmodule KiriHub.TasksProjectKiriTest do
     assert KiriHub.Tasks.State.current(Tasks.view().state).task.title == "私用2"
     {:ok, _} = Session.call(pid, "keys", %{keys: "ox\e"})
     wait_until(fn -> KiriHub.Tasks.State.current(Tasks.view().state).step.content == "見直す" end, 5_000)
+  end
+
+  test "hub.sock's here: the kiri of the current step's project, for kiri-hub pair (#251)" do
+    alias KiriHub.Kiri.Watcher
+    alias KiriHub.Test.Raw
+
+    dir = tmp_dir!()
+    kiri = start_kiri(dir)
+    start_supervised!({Tasks, file: Path.join(dir, "tasks.json"), db: Path.join(dir, "none.sqlite3"), tick: false})
+    start_supervised!({Watcher, name: :watcher_here, cwd: dir, state_dir: Path.join(dir, "state/kiri"), every: 100})
+    path = Path.join(dir, "hub.sock")
+    start_supervised!({KiriHub.ToolSocket, name: :tools_here, path: path, watcher: :watcher_here})
+    wait_until(fn -> Watcher.current(:watcher_here) != nil end, 3_000)
+    [%{cwd: cwd}] = Watcher.sessions(:watcher_here)
+    t = Raw.start!(path)
+
+    assert {:error, %{"code" => 404, "message" => "no step is current" <> _}} = Raw.call(t, "here")
+    :ok = Tasks.create("私用", "x", true)
+    assert {:error, %{"code" => 404, "message" => "the task 私用 has no project"}} = Raw.call(t, "here")
+    :ok = Tasks.create("よそ", "x", true, project: Path.join(dir, "elsewhere"))
+    assert {:error, %{"code" => 404, "message" => "no kiri works in " <> _}} = Raw.call(t, "here")
+    :ok = Tasks.create("書く", "x", true, project: cwd)
+    assert {:ok, %{"socket" => sock, "project" => ^cwd}} = Raw.call(t, "here")
+    assert KiriHub.Kiri.Finder.real(sock) == KiriHub.Kiri.Finder.real(kiri.socket)
+  end
+
+  test "the panel's task links to the desk of its project's kiri (#251)" do
+    alias KiriHub.Kiri.Watcher
+
+    dir = tmp_dir!()
+    _kiri = start_kiri(dir)
+    start_supervised!({Watcher, cwd: dir, state_dir: Path.join(dir, "state/kiri"), every: 100, all: true})
+    start_supervised!({Tasks, file: Path.join(dir, "tasks.json"), db: Path.join(dir, "none.sqlite3"), tick: false})
+    wait_until(fn -> Watcher.sessions() != [] end, 3_000)
+    [%{cwd: cwd, key: key}] = Watcher.sessions()
+    :ok = Tasks.create("書く", "x", true, project: Path.join(cwd, "sub"))
+    t = KiriHub.token()
+
+    {:ok, view, _} =
+      build_conn() |> Map.put(:host, "127.0.0.1") |> put_connect_params(%{"t" => t}) |> live("/all?t=#{t}")
+
+    view |> element("#tnote button", "tasks") |> render_click()
+    view |> element("#tlist .ttitle", "書く") |> render_click()
+    # The kiri works above the project: not that project's (`project_of`).
+    assert has_element?(view, "#tlist button.tdesk", "open")
+    [task] = Tasks.view().state.tasks
+    :ok = Tasks.edit(task.id, task.title, %{}, "", project: cwd)
+    wait_until(fn -> has_element?(view, "#tlist a.tdesk", "desk") end, 2_000)
+    assert has_element?(view, ~s(#tlist a.tdesk[href="#{KiriHubWeb.Pick.url("/desk", t, key)}"]))
   end
 end

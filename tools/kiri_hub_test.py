@@ -253,7 +253,9 @@ def pair(binary):
         asked = []
 
         def hub_answers(url, press_args):
-            """Press with a fake hub of every kiri answering `url` once."""
+            """Press with a fake hub of every kiri answering `url` once (or
+            the answer `url` is, a dict without its id)."""
+            body = {"result": {"url": url}} if isinstance(url, str) else url
             srv = socket.socket(socket.AF_UNIX)
             srv.bind(hub_sock)
             srv.listen()
@@ -262,7 +264,7 @@ def pair(binary):
                 c, _ = srv.accept()
                 req = json.loads(c.makefile().readline())
                 asked.append(req)
-                c.sendall((json.dumps({"id": req["id"], "result": {"url": url}}) + "\n").encode())
+                c.sendall((json.dumps({"id": req["id"], **body}) + "\n").encode())
                 c.close()
 
             th = threading.Thread(target=answer)
@@ -289,6 +291,18 @@ def pair(binary):
         assert r.returncode == 0, r
         assert len(s) == 1 and "make new window" in s[0] and f'"{every}"' in s[0], s
         r, s = press(tabs, "--all")
+        assert r.returncode == 1 and "does not run" in r.stderr and s == [], r
+        # From the page of every kiri in front: the kiri of the task manager's
+        # current step (#251, the hub's `here`).
+        all_front = f"chrome\n9\t1\t{every}\tkiri hub\n9\t0\t{hub}\tother · desk\n"
+        here = {"result": {"socket": os.path.join(d, "k.sock"), "cwd": proj, "project": proj}}
+        r, s = hub_answers(here, [all_front])
+        assert r.returncode == 0, r
+        assert asked[-1]["method"] == "here", asked
+        assert len(s) == 1 and f'whose working directory is "{proj}"' in s[0] and "focus t" in s[0], s
+        r, s = hub_answers({"error": {"code": 404, "message": "no step is current in the task manager"}}, [all_front])
+        assert r.returncode == 1 and "no step is current" in r.stderr and s == [], r
+        r, s = press(all_front)
         assert r.returncode == 1 and "does not run" in r.stderr and s == [], r
         # No kiri there, a kiri gone, another application.
         r, _ = press(f"ghostty\t/dev/ttys999\t{d}/gone\n")

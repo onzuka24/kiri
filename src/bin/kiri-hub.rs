@@ -41,7 +41,9 @@
 //! Chrome window (the one with the hub's tab of that project), both ways: one
 //! key of macOS's Shortcuts runs it (`mod pair`). `kiri-hub pair --all`: the
 //! page of every kiri (`/all`) of the hub of every kiri in Chrome, its tab
-//! if one shows it.
+//! if one shows it. From that page in front, `kiri-hub pair` goes to the
+//! kiri of the task manager's current step's project (#251, the hub's
+//! `here`): choose a task there, then the key.
 //!
 //! Only std and serde_json (a dependency of kiri's already): nothing of kiri
 //! itself, whose binary does not change.
@@ -653,6 +655,29 @@ end tabsOf
         ss.iter().filter(|s| dir.starts_with(&s.cwd)).max_by_key(|s| s.cwd.components().count())
     }
 
+    /// Whether `t` shows the page of every kiri (`/all`) of a hub of this
+    /// machine's.
+    pub fn all_page(t: &Tab) -> bool {
+        ["http://127.0.0.1:", "http://localhost:"].iter().any(|p| {
+            t.url.strip_prefix(p).and_then(|r| r.find('/').map(|i| &r[i..])).is_some_and(|path| {
+                path.strip_prefix("/all").is_some_and(|r| r.is_empty() || r.starts_with(['?', '#']))
+            })
+        })
+    }
+
+    /// The kiri of the task manager's current step's project (#251), as the
+    /// hub of every kiri tells (`here`).
+    fn here(ss: &[Session]) -> Result<&Session, String> {
+        let r = match ask(&root_socket(), "here", serde_json::json!({}), Duration::from_secs(3)) {
+            Some(Ok(r)) => r,
+            Some(Err(m)) => return Err(m),
+            None => return Err("the hub of every kiri does not run: start it with kiri-hub".into()),
+        };
+        let sock = r["socket"].as_str().ok_or("the hub named no kiri")?;
+        let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+        ss.iter().find(|s| s.socket == sock || real(&s.socket) == real(sock)).ok_or_else(|| format!("no kiri of this machine's listens on {sock}"))
+    }
+
     /// The kiri shown by a tab of the hub, if `t` is one.
     fn shown<'a>(ss: &'a [Session], t: &Tab) -> Option<&'a Session> {
         ss.iter().find(|s| hub_tab(t, &s.name()))
@@ -821,7 +846,12 @@ end tabsOf
                 }
             }
             Front::Chrome { tabs } => {
-                let s = of_tabs(&ss, &tabs).ok_or("no tab of the hub showing a kiri in Chrome's front window")?;
+                // From the page of every kiri: the kiri of the current step (#251).
+                let s = if tabs.iter().any(|t| t.active && all_page(t)) {
+                    here(&ss)?
+                } else {
+                    of_tabs(&ss, &tabs).ok_or("no tab of the hub showing a kiri in Chrome's front window")?
+                };
                 osascript(&focus_script(s)).map(drop)
             }
             Front::Other(id) => Err(format!("neither Ghostty nor Chrome is in front ({id})")),
@@ -891,6 +921,16 @@ end tabsOf
             // Whole names only: /p/kiri-other is not under /p/kiri.
             assert_eq!(of_terminal(&ss, "/dev/ttys009", "/p/kiri-other"), None);
             assert_eq!(of_terminal(&ss, "/dev/ttys009", ""), None);
+        }
+
+        #[test]
+        fn a_tab_of_the_page_of_every_kiri() {
+            assert!(all_page(&tab("1", "http://127.0.0.1:4000/all?t=k", "kiri hub")));
+            assert!(all_page(&tab("1", "http://localhost:4000/all", "")));
+            assert!(all_page(&tab("1", "http://127.0.0.1:4000/all#tasks", "")));
+            assert!(!all_page(&tab("1", "http://127.0.0.1:4000/allx?t=k", "")));
+            assert!(!all_page(&tab("1", "http://127.0.0.1:4000/desk?t=k&s=a", "kiri · desk")));
+            assert!(!all_page(&tab("1", "https://example.com:4000/all", "")));
         }
 
         #[test]

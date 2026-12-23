@@ -53,7 +53,7 @@ defmodule KiriHubWeb.TasksPanel do
   end
 
   @impl true
-  def update(assigns, socket), do: {:ok, socket |> assign(assigns) |> derive()}
+  def update(assigns, socket), do: {:ok, socket |> assign_new(:kiri, fn -> [] end) |> assign(assigns) |> derive()}
 
   defp derive(socket) do
     st = socket.assigns.view.state
@@ -271,6 +271,11 @@ defmodule KiriHubWeb.TasksPanel do
   defp csv_url(token, from, to, more \\ %{}),
     do: "/worklog.csv?" <> URI.encode_query(Map.merge(%{"t" => token, "from" => from, "to" => to}, more))
 
+  # The key of a kiri working in `project` (`State.project_of/2`, as the
+  # person's operations go), among `/all`'s (`{cwd, key}`), or nil.
+  defp kiri_of(st, kiri, project),
+    do: Enum.find_value(kiri, fn {cwd, key} -> State.project_of(st, cwd) == project && key end)
+
   defp here_task?(here, task), do: here != nil and here.task == task.id
   defp here_step?(here, step), do: here != nil and here.step == step.id
 
@@ -411,6 +416,27 @@ defmodule KiriHubWeb.TasksPanel do
           >
             edit
           </button>
+          <%= if t.id == @open and t.project do %>
+            <%= if key = kiri_of(@view.state, @kiri, t.project) do %>
+              <a
+                class="switch tdesk"
+                href={KiriHubWeb.Pick.url("/desk", @token, key)}
+                title={"the desk of the kiri in " <> t.project}
+              >
+                desk
+              </a>
+            <% else %>
+              <button
+                type="button"
+                class="switch tdesk"
+                phx-click="open"
+                phx-value-dir={t.project}
+                title={"start a kiri in " <> t.project <> ", then its desk"}
+              >
+                open
+              </button>
+            <% end %>
+          <% end %>
           <div :if={t.id == @open} class="tsteps">
             <button
               :for={st <- t.steps}
