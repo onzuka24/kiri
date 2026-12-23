@@ -37,6 +37,16 @@ defmodule KiriHubWeb.ViewLiveTest do
       Raw.call(alice, "edit", %{path: path, start: %{line: line, col: from}, end: %{line: line, col: to}, text: text})
   end
 
+  test "a connection's note comes first, as in kiri --status (#256)", %{alice: alice} do
+    view = open()
+    shows(view, "alice")
+    refute has_element?(view, ".vnote")
+    {:ok, _} = Raw.call(alice, "note", %{text: "書く ▸ 見直す"})
+    wait_until(fn -> has_element?(view, "#now .vnote", "書く ▸ 見直す") end, 5_000)
+    {:ok, _} = Raw.call(alice, "note", %{text: nil})
+    wait_until(fn -> not has_element?(view, ".vnote") end, 5_000)
+  end
+
   test "edits, saves, the deep fog and the agents come to the page", %{alice: alice} do
     view = open()
     shows(view, "alice")

@@ -323,6 +323,7 @@ defmodule KiriHubWeb.ViewLive do
     <div class="vpanel">
       <div :if={@state != :live} class="idle">{status(@state)}</div>
       <section class="vnow">
+        <div :for={n <- notes(@agents)} class="vnote">{n}</div>
         <div :if={waiting(@agents) != [] or open_notices(@notices) != []} class="vwaiting">
           <b>waiting for you:</b>
           <.goto :for={a <- waiting(@agents)} cell={a["cell"]} place={a["place"]} cells={@cells} class="waiting">
@@ -401,6 +402,7 @@ defmodule KiriHubWeb.ViewLive do
       <div id="status">{status(@state)}</div>
     </header>
     <section id="now">
+      <div :for={n <- notes(@agents)} class="vnote">{n}</div>
       <div :if={waiting(@agents) != [] or open_notices(@notices) != []} id="waiting">
         <b>waiting for you:</b>
         <span :for={a <- waiting(@agents)} class="waiting">
@@ -542,6 +544,10 @@ defmodule KiriHubWeb.ViewLive do
 
   # The Claude Code sessions waiting for the person (#104).
   defp waiting(agents), do: Enum.filter(agents, &(&1["state"] in ["permission", "reply"]))
+
+  # The connections' notes (#256; the hub's is the task of this kiri's
+  # project), first, as `kiri --status` draws them.
+  defp notes(agents), do: for(%{"note" => n} <- agents, is_binary(n) and n != "", do: n)
 
   # kiri's notices with something to count (#43).
   defp open_notices(notices), do: Enum.filter(notices, &((&1["count"] || 0) > 0))

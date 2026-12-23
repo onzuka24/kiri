@@ -38,6 +38,8 @@ nav.pages b.here { color: #e5c07b; }
 #now > div { margin: 2px 0; }
 #waiting .waiting, #waiting .notice { margin-left: 8px; }
 #waiting .notice { color: #e5c07b; }
+/* A connection's note (#256): the hub's is the task of this kiri's project. */
+.vnote { font-weight: bold; color: #c678dd; }
 
 /* The documents' page (#172): Markdown made into HTML by MDEx. */
 .doc { max-width: 52em; padding: 8px 16px 40px; font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Hiragino Sans", sans-serif; color: #d4d8de; }
