@@ -34,7 +34,11 @@ defmodule KiriHub.Tasks.WorkLog do
     segments recorded while watching say `ops`.
   - The tags are free text for the reports at work (empty when unset).
 
-  The decisions are pure (`desired/2`, `shift/4`, `csv/5`); the local time
+  The raw CSV (#257, `raw/5`) is the segments as they are, a row each:
+  `開始,終了,種類,タスク,ステップ番号,ステップ,待機の内容`, to tell lunch and
+  the time after work from the idle segments without settings for them.
+
+  The decisions are pure (`desired/2`, `shift/4`, `csv/5`, `raw/5`); the local time
   comes from the OS (`:calendar`), or from the tests (`tz`).
   """
 
@@ -148,12 +152,19 @@ defmodule KiriHub.Tasks.WorkLog do
 
   defp of_json(_), do: nil
 
-  @doc "The OS's local time: the local day of a time, and the time of a local day's midnight."
+  @doc """
+  The OS's local time: the local day of a time, the time of a local day's
+  midnight, and a time as words (`YYYY-MM-DD HH:MM:SS`).
+  """
   def local do
     %{
       day: fn ms ->
         {{y, m, d}, _} = :calendar.universal_time_to_local_time(erl(ms))
         Date.new!(y, m, d)
+      end,
+      time: fn ms ->
+        {{y, m, d}, {h, mi, s}} = :calendar.universal_time_to_local_time(erl(ms))
+        NaiveDateTime.to_string(NaiveDateTime.new!(y, m, d, h, mi, s))
       end,
       midnight: fn date ->
         # A midnight a change of the clock skips: 1 o'clock.
@@ -204,6 +215,44 @@ defmodule KiriHub.Tasks.WorkLog do
 
     head = ["日付", "タスク", "ステップ番号", "ステップ", "分", "無操作分", "タグ1", "タグ2"]
     IO.iodata_to_binary(["\uFEFF", line(head) | rows])
+  end
+
+  @raw_head ["開始", "終了", "種類", "タスク", "ステップ番号", "ステップ", "待機の内容"]
+  @kinds %{"step" => "作業", "wait" => "待機", "idle" => "無操作"}
+
+  @doc """
+  The raw CSV (#257): the segments that overlap the local days
+  `from`..`to` (both in) as the files have them, a row each in the order
+  of their start: not clipped to the days, not split at midnight, the idle
+  ones overlapping the work they were in. The time not recorded (resting,
+  asleep, the hub down) is a gap between the rows. A task gone is named by
+  its id. BOM and CRLF as `csv/5`.
+  """
+  def raw(segs, state, from, to, tz \\ local()) do
+    {lo, hi} = range(from, to, tz)
+    tasks = Map.new(state.tasks, &{&1.id, &1})
+
+    rows =
+      segs
+      |> Enum.filter(&(&1.end > lo and &1.start < hi))
+      # At the same start, the work before the idle time in it.
+      |> Enum.sort_by(&{&1.start, &1.kind == "idle", &1.end, &1.kind})
+      |> Enum.map(fn seg ->
+        task = tasks[seg.task]
+        i = task && seg.step && Enum.find_index(task.steps, &(&1.id == seg.step))
+
+        line([
+          tz.time.(seg.start),
+          tz.time.(seg.end),
+          @kinds[seg.kind],
+          (task && task.title) || seg.task || "",
+          if(i, do: "#{i + 1}", else: ""),
+          (i && Enum.at(task.steps, i).content) || "",
+          seg.label || ""
+        ])
+      end)
+
+    IO.iodata_to_binary(["\uFEFF", line(@raw_head) | rows])
   end
 
   defp sum({m1, i1, o1}, {m2, i2, o2}), do: {m1 + m2, i1 + i2, o1 or o2}

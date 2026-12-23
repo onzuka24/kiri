@@ -27,7 +27,8 @@ defmodule KiriHub.Tasks do
   The work log (#255, `KiriHub.Tasks.WorkLog`): the segment that counts is
   open here (never saved), and closes into its month's file when what
   counts changes (after each change and tick), after sleep, and when the
-  hub stops (`terminate/2`). Its CSV is `csv/2` (`/worklog.csv`).
+  hub stops (`terminate/2`). Its CSV is `csv/2` (`/worklog.csv`), and the
+  segments as they are `raw/2` (`/worklog.csv?raw=1`, #257).
   my-task-manager's segments come in once (`import_work/0`).
 
   The person's operations (`operated/2`): in kiri's screen and to an AI
@@ -123,7 +124,10 @@ defmodule KiriHub.Tasks do
   def import_work(server \\ __MODULE__), do: GenServer.call(server, :import_work, 15_000)
 
   @doc "The work log's CSV of the local days `from`..`to` (`Date`s, both in): `{:ok, csv}`."
-  def csv(from, to, server \\ __MODULE__), do: GenServer.call(server, {:csv, from, to}, 15_000)
+  def csv(from, to, server \\ __MODULE__), do: GenServer.call(server, {:csv, &WorkLog.csv/4, from, to}, 15_000)
+
+  @doc "The work log's segments as they are (#257), over the local days `from`..`to`: `{:ok, csv}`."
+  def raw(from, to, server \\ __MODULE__), do: GenServer.call(server, {:csv, &WorkLog.raw/4, from, to}, 15_000)
 
   defp change(server, fun), do: GenServer.call(server, {:change, fun})
   defp timing(server, fun), do: GenServer.call(server, {:timing, fun})
@@ -365,9 +369,9 @@ defmodule KiriHub.Tasks do
     end
   end
 
-  def handle_call({:csv, from, to}, _, s) do
+  def handle_call({:csv, make, from, to}, _, s) do
     {lo, hi} = WorkLog.range(from, to)
-    {:reply, {:ok, WorkLog.csv(WorkLog.read(s.dir, lo, hi), s.state, from, to)}, s}
+    {:reply, {:ok, make.(WorkLog.read(s.dir, lo, hi), s.state, from, to)}, s}
   end
 
   @impl true

@@ -6,6 +6,8 @@ defmodule KiriHubWeb.WorkLogController do
   key (the router has checked the key, `KiriHubWeb.Guard.token/2`), as
   the panel is. `from` is the first of this month and `to` today when
   left out (local days, both in), as my-task-manager's export script.
+  With `raw=1` (#257), the segments as recorded instead, a row each
+  (`KiriHub.Tasks.raw/2`), in `work-log-raw-….csv`.
   """
 
   import Plug.Conn
@@ -23,10 +25,13 @@ defmodule KiriHubWeb.WorkLogController do
          {:ok, from} <- date(p["from"], Date.beginning_of_month(today)),
          {:ok, to} <- date(p["to"], today),
          true <- Date.compare(from, to) != :gt || {:error, 400, "from (#{from}) is after to (#{to})"},
-         {:ok, csv} <- KiriHub.Tasks.csv(from, to) do
+         raw = p["raw"] == "1",
+         {:ok, csv} <- if(raw, do: KiriHub.Tasks.raw(from, to), else: KiriHub.Tasks.csv(from, to)) do
+      name = if raw, do: "work-log-raw-#{from}-#{to}.csv", else: "work-log-#{from}-#{to}.csv"
+
       conn
       |> put_resp_header("content-type", "text/csv; charset=utf-8")
-      |> put_resp_header("content-disposition", ~s(attachment; filename="work-log-#{from}-#{to}.csv"))
+      |> put_resp_header("content-disposition", ~s(attachment; filename="#{name}"))
       |> put_resp_header("x-content-type-options", "nosniff")
       |> put_resp_header("referrer-policy", "no-referrer")
       |> put_resp_header("cache-control", "no-store")

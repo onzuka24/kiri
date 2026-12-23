@@ -19,10 +19,18 @@ defmodule KiriHub.TasksWorkLogTest do
   # Japan's time (no summer time): the CSV's days, wherever the test runs.
   @jst %{
     day: &__MODULE__.jst_day/1,
-    midnight: &__MODULE__.jst_midnight/1
+    midnight: &__MODULE__.jst_midnight/1,
+    time: &__MODULE__.jst_time/1
   }
   def jst_day(ms), do: DateTime.to_date(DateTime.from_unix!(ms + 9 * @hour, :millisecond))
   def jst_midnight(d), do: DateTime.to_unix(DateTime.new!(d, ~T[00:00:00]), :millisecond) - 9 * @hour
+
+  def jst_time(ms),
+    do:
+      DateTime.from_unix!(ms + 9 * @hour, :millisecond)
+      |> DateTime.to_naive()
+      |> NaiveDateTime.truncate(:second)
+      |> to_string()
 
   defp ms(iso), do: State.ms(iso)
 
@@ -103,6 +111,41 @@ defmodule KiriHub.TasksWorkLogTest do
       refute WorkLog.csv(segs, s, ~D[2026-12-01], ~D[2026-12-01], @jst) =~ "2026-12-02"
       # Nothing: the header all the same.
       assert WorkLog.csv([], s, ~D[2026-11-01], ~D[2026-11-30], @jst) == "\uFEFF日付,タスク,ステップ番号,ステップ,分,無操作分,タグ1,タグ2\r\n"
+    end
+
+    test "the raw CSV (#257): the segments as they are, a row each by the start, not clipped nor split" do
+      s = working()
+      [a, _] = s.tasks
+      [one, two] = Enum.map(a.steps, & &1.id)
+      # 2026-12-01 23:30 JST = 14:30 UTC.
+      t = ms("2026-12-01T14:30:00.000Z")
+
+      segs = [
+        %{kind: "step", task: a.id, step: two, label: nil, start: t + 2 * @hour, end: t + 2 * @hour + 90_500},
+        %{kind: "idle", task: nil, step: nil, label: nil, start: t + 20 * @min, end: t + 40 * @min},
+        %{kind: "step", task: a.id, step: one, label: nil, start: t, end: t + 60 * @min, ops: true},
+        %{kind: "wait", task: a.id, step: nil, label: "CI, docs", start: t + 3 * @hour, end: t + 3 * @hour + @min},
+        %{kind: "step", task: "gone", step: "x", label: nil, start: t + 4 * @hour, end: t + 4 * @hour + @min},
+        # On the day before (11-30): left out.
+        %{kind: "step", task: a.id, step: one, label: nil, start: t - 25 * @hour, end: t - 24 * @hour}
+      ]
+
+      assert "\uFEFF" <> body = WorkLog.raw(segs, s, ~D[2026-12-01], ~D[2026-12-02], @jst)
+
+      assert String.split(body, "\r\n", trim: true) == [
+               "開始,終了,種類,タスク,ステップ番号,ステップ,待機の内容",
+               "2026-12-01 23:30:00,2026-12-02 00:30:00,作業,a,1,one,",
+               "2026-12-01 23:50:00,2026-12-02 00:10:00,無操作,,,,",
+               "2026-12-02 01:30:00,2026-12-02 01:31:30,作業,a,2,two,",
+               "2026-12-02 02:30:00,2026-12-02 02:31:00,待機,a,,,\"CI, docs\"",
+               "2026-12-02 03:30:00,2026-12-02 03:31:00,作業,gone,,,"
+             ]
+
+      # Not clipped: the segment over midnight comes whole with only 12-02.
+      assert WorkLog.raw(segs, s, ~D[2026-12-02], ~D[2026-12-02], @jst) =~
+               "\r\n2026-12-01 23:30:00,2026-12-02 00:30:00,作業,a,1,one,\r\n"
+
+      assert WorkLog.raw([], s, ~D[2026-11-01], ~D[2026-11-30], @jst) == "\uFEFF開始,終了,種類,タスク,ステップ番号,ステップ,待機の内容\r\n"
     end
 
     test "the files: a month each by the start; a segment from the month before is read" do
@@ -230,6 +273,11 @@ defmodule KiriHub.TasksWorkLogTest do
       # Idle from 5 minutes (no operation) to the stop at 6.
       assert csv =~ ",a,1,one,3.00,1.00,,\r\n"
       assert csv =~ ",a,,待機: CI,3.00,0.00,,\r\n"
+      # The raw: the four segments, the idle one last.
+      {:ok, raw} = Tasks.raw(day, Date.add(day, 1))
+
+      assert [_, ",作業,a,1,one,", ",待機,a,,,CI", ",作業,a,1,one,", ",無操作,,,,"] =
+               raw |> String.split("\r\n", trim: true) |> Enum.map(&String.replace(&1, ~r/^[^,]*,[^,]*/, ""))
     end
 
     test "my-task-manager's work log comes in once, after the tasks too", %{dir: dir, clock: clock} do
@@ -276,6 +324,8 @@ defmodule KiriHub.TasksWorkLogTest do
       view |> form("#tworklog", %{from: "2026-11-01", to: "2026-11-30"}) |> render_change()
       href = "/worklog.csv?" <> URI.encode_query(%{"t" => t, "from" => "2026-11-01", "to" => "2026-11-30"})
       assert has_element?(view, ~s(#tcsv[href="#{href}"]))
+      raw = "/worklog.csv?" <> URI.encode_query(%{"t" => t, "from" => "2026-11-01", "to" => "2026-11-30", "raw" => "1"})
+      assert has_element?(view, ~s(#traw[href="#{raw}"]))
     end
   end
 
@@ -296,6 +346,12 @@ defmodule KiriHub.TasksWorkLogTest do
       disposition = ~s(attachment; filename="work-log-2026-12-01-2026-12-31.csv")
       assert Plug.Conn.get_resp_header(conn, "content-disposition") == [disposition]
       assert "\uFEFF日付," <> _ = conn.resp_body
+
+      conn = get_csv(KiriHub.token(), %{"from" => "2026-12-01", "to" => "2026-12-31", "raw" => "1"})
+      assert conn.status == 200
+      disposition = ~s(attachment; filename="work-log-raw-2026-12-01-2026-12-31.csv")
+      assert Plug.Conn.get_resp_header(conn, "content-disposition") == [disposition]
+      assert "\uFEFF開始," <> _ = conn.resp_body
 
       assert get_csv(KiriHub.token(), %{}).status == 200
       assert get_csv(KiriHub.token(), %{"from" => "2026-12-32"}).status == 400

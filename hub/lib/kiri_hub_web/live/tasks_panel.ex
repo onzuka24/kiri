@@ -268,8 +268,8 @@ defmodule KiriHubWeb.TasksPanel do
     """
   end
 
-  defp csv_url(token, from, to),
-    do: "/worklog.csv?" <> URI.encode_query(%{"t" => token, "from" => from, "to" => to})
+  defp csv_url(token, from, to, more \\ %{}),
+    do: "/worklog.csv?" <> URI.encode_query(Map.merge(%{"t" => token, "from" => from, "to" => to}, more))
 
   defp here_task?(here, task), do: here != nil and here.task == task.id
   defp here_step?(here, step), do: here != nil and here.step == step.id
@@ -449,6 +449,15 @@ defmodule KiriHubWeb.TasksPanel do
           <input type="date" name="from" value={@from} aria-label="from" />
           to <input type="date" name="to" value={@to} aria-label="to" />
           <a id="tcsv" class="switch" href={csv_url(@token, @from, @to)} download>download</a>
+          <a
+            id="traw"
+            class="switch"
+            href={csv_url(@token, @from, @to, %{"raw" => "1"})}
+            title="the segments as recorded, a row each: start, end, work / wait / idle"
+            download
+          >
+            raw
+          </a>
           <button
             :if={@view.work_importable}
             id="timportwork"
