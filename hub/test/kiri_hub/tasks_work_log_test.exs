@@ -74,7 +74,9 @@ defmodule KiriHub.TasksWorkLogTest do
       t = ms("2026-12-01T14:30:00.000Z")
 
       segs = [
-        %{kind: "step", task: a.id, step: one, label: nil, start: t, end: t + 60 * @min},
+        # Watched (`ops`), idle from 23:50 to 00:10: 10 minutes on each day.
+        %{kind: "step", task: a.id, step: one, label: nil, start: t, end: t + 60 * @min, ops: true},
+        %{kind: "idle", task: nil, step: nil, label: nil, start: t + 20 * @min, end: t + 40 * @min},
         %{kind: "step", task: a.id, step: one, label: nil, start: t + 2 * @hour, end: t + 2 * @hour + 90_500},
         %{kind: "step", task: a.id, step: two, label: nil, start: t + 3 * @hour, end: t + 3 * @hour + 10 * @min},
         %{kind: "wait", task: a.id, step: nil, label: "CI", start: t + 4 * @hour, end: t + 4 * @hour + 5 * @min},
@@ -87,28 +89,28 @@ defmodule KiriHub.TasksWorkLogTest do
       assert "\uFEFF" <> body = csv
 
       assert String.split(body, "\r\n", trim: true) == [
-               "日付,タスク,ステップ番号,ステップ,分,タグ1,タグ2",
-               "2026-12-01,a,1,one,30.00,,",
-               "2026-12-01,\"b, \"\"quoted\"\"\",1,x,1.00,P-123,\"開発, 設計\"",
-               "2026-12-02,a,1,one,31.51,,",
-               "2026-12-02,a,2,two,10.00,,",
-               "2026-12-02,a,,待機,1.00,,",
-               "2026-12-02,a,,待機: CI,5.00,,"
+               "日付,タスク,ステップ番号,ステップ,分,無操作分,タグ1,タグ2",
+               "2026-12-01,a,1,one,30.00,10.00,,",
+               "2026-12-01,\"b, \"\"quoted\"\"\",1,x,1.00,,P-123,\"開発, 設計\"",
+               "2026-12-02,a,1,one,31.51,10.00,,",
+               "2026-12-02,a,2,two,10.00,,,",
+               "2026-12-02,a,,待機,1.00,,,",
+               "2026-12-02,a,,待機: CI,5.00,,,"
              ]
 
       # The days given clip the segments: only 12-01.
-      assert WorkLog.csv(segs, s, ~D[2026-12-01], ~D[2026-12-01], @jst) =~ "2026-12-01,a,1,one,30.00,,\r\n"
+      assert WorkLog.csv(segs, s, ~D[2026-12-01], ~D[2026-12-01], @jst) =~ "2026-12-01,a,1,one,30.00,10.00,,\r\n"
       refute WorkLog.csv(segs, s, ~D[2026-12-01], ~D[2026-12-01], @jst) =~ "2026-12-02"
       # Nothing: the header all the same.
-      assert WorkLog.csv([], s, ~D[2026-11-01], ~D[2026-11-30], @jst) == "\uFEFF日付,タスク,ステップ番号,ステップ,分,タグ1,タグ2\r\n"
+      assert WorkLog.csv([], s, ~D[2026-11-01], ~D[2026-11-30], @jst) == "\uFEFF日付,タスク,ステップ番号,ステップ,分,無操作分,タグ1,タグ2\r\n"
     end
 
     test "the files: a month each by the start; a segment from the month before is read" do
       dir = tmp_dir!()
       nov = ms("2026-11-30T23:00:00.000Z")
       dec = ms("2026-12-05T00:00:00.000Z")
-      long = %{kind: "step", task: "a", step: "1", label: nil, start: nov, end: nov + 2 * @hour}
-      short = %{kind: "wait", task: "a", step: nil, label: "x", start: dec, end: dec + @min}
+      long = %{kind: "step", task: "a", step: "1", label: nil, start: nov, end: nov + 2 * @hour, ops: true}
+      short = %{kind: "wait", task: "a", step: nil, label: "x", start: dec, end: dec + @min, ops: false}
       :ok = WorkLog.append(dir, [long, short])
       assert File.exists?(Path.join(dir, "hub-work-2026-11.jsonl"))
       assert File.exists?(Path.join(dir, "hub-work-2026-12.jsonl"))
@@ -148,7 +150,8 @@ defmodule KiriHub.TasksWorkLogTest do
       Tasks.view()
     end
 
-    defp segments(dir), do: WorkLog.read(dir, @t - @hour, @t + 24 * @hour)
+    defp segments(dir), do: Enum.reject(WorkLog.read(dir, @t - @hour, @t + 24 * @hour), &(&1.kind == "idle"))
+    defp idles(dir), do: Enum.filter(WorkLog.read(dir, @t - @hour, @t + 24 * @hour), &(&1.kind == "idle"))
 
     test "a segment closes when the position moves, at a rest, after sleep, and at the stop", %{dir: dir, clock: clock} do
       start(dir, clock)
@@ -170,6 +173,43 @@ defmodule KiriHub.TasksWorkLogTest do
       [a, b, c, d] = segments(dir)
       assert a.step != b.step and b.step == c.step and c.step == d.step
       assert d.start == @t + 27 * @min + @hour + 10_000
+      # No operation all along: idle from 5 minutes after the start to the stop.
+      assert [%{start: s, end: e}] = idles(dir)
+      assert s == @t + 5 * @min and e == @t + 30 * @min + @hour
+    end
+
+    test "an operation moves the position to its project's step, ends the idle time", %{dir: dir, clock: clock} do
+      start(dir, clock)
+      :ok = Tasks.create("k", "one\ntwo", false, project: "/p/kiri")
+      :ok = Tasks.create("o", "x", false, project: "/p/other")
+      [k, o] = Tasks.view().state.tasks
+      # Not started: nothing moves.
+      Tasks.operated("sock", "/p/kiri")
+      assert Tasks.view().state.here == nil
+      :ok = Tasks.select(Enum.at(k.steps, 1).id)
+      :ok = Tasks.select(hd(o.steps).id)
+      run(clock, @min)
+      Tasks.operated("sock", "/p/kiri/src")
+      assert Tasks.view().state.here.step == Enum.at(k.steps, 1).id
+      # A kiri of no project, or of one with no step remembered: it stays.
+      Tasks.operated("sock", "/elsewhere")
+      :ok = Tasks.create("n", "y", false, project: "/p/new")
+      Tasks.operated("sock", "/p/new")
+      assert Tasks.view().state.here.step == Enum.at(k.steps, 1).id
+      # Eight minutes with no operation: the last three are idle.
+      run(clock, 8 * @min)
+      Tasks.operated("sock", "/p/other")
+      assert Tasks.view().state.here.step == hd(o.steps).id
+      assert [%{start: s, end: e}] = idles(dir)
+      assert s == @t + 6 * @min and e == @t + 9 * @min
+      # Resting: it stays.
+      :ok = Tasks.rest()
+      Tasks.operated("sock", "/p/kiri")
+      assert Tasks.view().state.here.step == hd(o.steps).id
+      # The CSV: the step of k was on from 1 to 9 minutes, idle 3 of them.
+      day = WorkLog.local().day.(@t)
+      {:ok, csv} = Tasks.csv(day, Date.add(day, 1))
+      assert csv =~ ",k,2,two,8.00,3.00,,\r\n"
     end
 
     test "the wait's time apart, the CSV from the process", %{dir: dir, clock: clock} do
@@ -187,8 +227,9 @@ defmodule KiriHub.TasksWorkLogTest do
       start(dir, clock)
       day = WorkLog.local().day.(@t)
       {:ok, csv} = Tasks.csv(day, Date.add(day, 1))
-      assert csv =~ ",a,1,one,3.00,,\r\n"
-      assert csv =~ ",a,,待機: CI,3.00,,\r\n"
+      # Idle from 5 minutes (no operation) to the stop at 6.
+      assert csv =~ ",a,1,one,3.00,1.00,,\r\n"
+      assert csv =~ ",a,,待機: CI,3.00,0.00,,\r\n"
     end
 
     test "my-task-manager's work log comes in once, after the tasks too", %{dir: dir, clock: clock} do

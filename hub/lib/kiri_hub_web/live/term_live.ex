@@ -48,8 +48,11 @@ defmodule KiriHubWeb.TermLive do
   end
 
   def handle_event("input", %{"d" => d}, socket) when is_binary(d) do
-    if socket.assigns.running and local?(socket.assigns.token),
-      do: Term.input(socket.assigns.sock, socket.assigns.id, d)
+    if socket.assigns.running and local?(socket.assigns.token) do
+      Term.input(socket.assigns.sock, socket.assigns.id, d)
+      # The person typed in a desk's terminal (#255): the task manager follows.
+      KiriHub.Tasks.operated(socket.assigns.sock)
+    end
 
     {:noreply, socket}
   end

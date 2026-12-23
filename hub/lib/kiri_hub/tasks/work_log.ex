@@ -21,8 +21,18 @@ defmodule KiriHub.Tasks.WorkLog do
   UTF-8 with a BOM (for Excel), `日付,タスク,ステップ番号,ステップ,分`, a
   row a local day and step, segments split at local midnight, minutes with
   2 decimals, task and step words as they are now. Its rows end with CRLF.
-  After them come the task's two tags, free text for the reports at work:
-  `タグ1,タグ2` (empty when unset; the columns before stay where they were).
+  After them come the idle minutes and the task's two tags (the columns
+  before stay where they were): `無操作分,タグ1,タグ2`.
+
+  - Idle: the person's operations (in kiri's screen, to an AI, in the
+    hub's pages: `KiriHub.Tasks.operated/2`) are watched; the time from
+    `idle_threshold_seconds` (5 minutes) after the last one until the next
+    one is idle, written as a segment of its own (`kind` `idle`) when it
+    ends. `無操作分` is the part of a row's minutes that was idle, so
+    `分 − 無操作分` estimates the time worked. It is empty for time not
+    watched (my-task-manager's segments, and those from before): the
+    segments recorded while watching say `ops`.
+  - The tags are free text for the reports at work (empty when unset).
 
   The decisions are pure (`desired/2`, `shift/4`, `csv/5`); the local time
   comes from the OS (`:calendar`), or from the tests (`tz`).
@@ -55,7 +65,18 @@ defmodule KiriHub.Tasks.WorkLog do
 
   @doc "A closed segment (`%{kind, task, step, label, start, end}`), or nil when it is empty."
   def close(nil, _), do: nil
-  def close(open, ended), do: if(ended > open.start, do: Map.merge(open.seg, %{start: open.start, end: ended}))
+
+  def close(open, ended),
+    do: if(ended > open.start, do: Map.merge(open.seg, %{start: open.start, end: ended, ops: true}))
+
+  @doc """
+  The idle time before an operation at `now`: from `threshold` (ms) after
+  the last one (`last`) to `now`, or nil when it is not that long.
+  """
+  def idle(last, now, threshold) do
+    if now > last + threshold,
+      do: %{kind: "idle", task: nil, step: nil, label: nil, start: last + threshold, end: now}
+  end
 
   @doc "The file of the segments that start in the month of `ms`."
   def file(dir, ms) do
@@ -85,7 +106,8 @@ defmodule KiriHub.Tasks.WorkLog do
       "step" => s.step,
       "label" => s.label,
       "start" => State.iso(s.start),
-      "end" => State.iso(s.end)
+      "end" => State.iso(s.end),
+      "ops" => s[:ops] == true
     }
   end
 
@@ -118,9 +140,9 @@ defmodule KiriHub.Tasks.WorkLog do
     end
   end
 
-  defp of_json(%{"kind" => k, "task" => t, "start" => s, "end" => e} = j) when k in ["step", "wait"] do
+  defp of_json(%{"kind" => k, "start" => s, "end" => e} = j) when k in ["step", "wait", "idle"] do
     with a when is_integer(a) <- State.ms(s), b when is_integer(b) <- State.ms(e) do
-      %{kind: k, task: t, step: j["step"], label: j["label"], start: a, end: b}
+      %{kind: k, task: j["task"], step: j["step"], label: j["label"], start: a, end: b, ops: j["ops"] == true}
     end
   end
 
@@ -157,37 +179,46 @@ defmodule KiriHub.Tasks.WorkLog do
   def csv(segs, state, from, to, tz \\ local()) do
     {lo, hi} = range(from, to, tz)
     tasks = Map.new(state.tasks, &{&1.id, &1})
+    {idles, work} = Enum.split_with(segs, &(&1.kind == "idle"))
 
     rows =
-      for seg <- segs,
+      for seg <- work,
           s = max(seg.start, lo),
           e = min(seg.end, hi),
           e > s,
-          {day, ms} <- split(s, e, tz),
+          {day, a, b} <- split(s, e, tz),
           reduce: %{} do
-        acc -> Map.update(acc, {day, seg.task, seg.kind, seg.step, seg.label}, ms, &(&1 + ms))
+        acc ->
+          idle = if seg[:ops], do: overlap(idles, a, b), else: 0
+          add = {b - a, idle, seg[:ops] == true}
+          Map.update(acc, {day, seg.task, seg.kind, seg.step, seg.label}, add, &sum(&1, add))
       end
-      |> Enum.flat_map(fn {{day, task, kind, step, label}, ms} ->
+      |> Enum.flat_map(fn {{day, task, kind, step, label}, time} ->
         case tasks[task] do
           nil -> []
-          t -> [row(day, t, kind, step, label, ms)]
+          t -> [row(day, t, kind, step, label, time)]
         end
       end)
       |> Enum.sort_by(& &1.order)
       |> Enum.map(&line(&1.cells))
 
-    head = ["日付", "タスク", "ステップ番号", "ステップ", "分", "タグ1", "タグ2"]
+    head = ["日付", "タスク", "ステップ番号", "ステップ", "分", "無操作分", "タグ1", "タグ2"]
     IO.iodata_to_binary(["\uFEFF", line(head) | rows])
   end
 
-  # A segment split at local midnights: `[{day, ms}]`.
+  defp sum({m1, i1, o1}, {m2, i2, o2}), do: {m1 + m2, i1 + i2, o1 or o2}
+
+  # How much of `a`..`b` the idle segments cover.
+  defp overlap(idles, a, b), do: Enum.reduce(idles, 0, &(&2 + max(min(&1.end, b) - max(&1.start, a), 0)))
+
+  # A segment split at local midnights: `[{day, start, end}]`.
   defp split(s, e, tz) do
     day = tz.day.(s)
     next = tz.midnight.(Date.add(day, 1))
-    if e <= next, do: [{day, e - s}], else: [{day, next - s} | split(next, e, tz)]
+    if e <= next, do: [{day, s, e}], else: [{day, s, next} | split(next, e, tz)]
   end
 
-  defp row(day, task, kind, step, label, ms) do
+  defp row(day, task, kind, step, label, {ms, idle, watched}) do
     i = Enum.find_index(task.steps, &(&1.id == step))
 
     {n, words} =
@@ -197,11 +228,12 @@ defmodule KiriHub.Tasks.WorkLog do
       end
 
     minutes = :erlang.float_to_binary(ms / 60_000, decimals: 2)
+    idle = if watched, do: :erlang.float_to_binary(idle / 60_000, decimals: 2), else: ""
 
     %{
       order: {Date.to_iso8601(day), task.title, task.id, kind == "wait", n || 0, label || ""},
       cells:
-        [Date.to_iso8601(day), task.title, if(n, do: "#{n}", else: ""), words || "", minutes] ++
+        [Date.to_iso8601(day), task.title, if(n, do: "#{n}", else: ""), words || "", minutes, idle] ++
           Enum.map(0..1, &(Enum.at(task[:tags] || [], &1) || ""))
     }
   end

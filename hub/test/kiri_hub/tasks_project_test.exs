@@ -87,6 +87,44 @@ defmodule KiriHub.TasksProjectTest do
   end
 end
 
+defmodule KiriHub.SessionOperatedTest do
+  # The person's operations seen in kiri's states (#255).
+  use ExUnit.Case, async: true
+
+  alias KiriHub.Kiri.Session
+
+  @st %{
+    "mode" => "normal",
+    "buffer" => 0,
+    "window" => 1,
+    "tab" => 1,
+    "pending" => "",
+    "cwd" => "/p",
+    "version" => 3,
+    "cursor" => %{"line" => 0, "col" => 0},
+    "windows" => [%{"id" => 1, "cursor" => %{"line" => 0, "col" => 0}, "top" => 0}],
+    "message" => nil
+  }
+
+  test "kiri's screen changing is an operation; an AI's edit moving the cursor is not" do
+    working = [%{"state" => "working"}]
+    refute Session.operated?(nil, @st, [])
+    refute Session.operated?(@st, @st, [])
+    refute Session.operated?(@st, %{@st | "message" => %{"text" => "x"}}, [])
+
+    for {k, v} <- [{"mode", "insert"}, {"buffer", 1}, {"window", 2}, {"tab", 2}, {"pending", "d"}, {"cwd", "/q"}] do
+      assert Session.operated?(@st, %{@st | k => v}, working), k
+    end
+
+    moved = %{@st | "cursor" => %{"line" => 3, "col" => 0}}
+    scrolled = %{@st | "windows" => [%{"id" => 1, "cursor" => %{"line" => 0, "col" => 0}, "top" => 5}]}
+    assert Session.operated?(@st, moved, working)
+    assert Session.operated?(@st, scrolled, [])
+    assert Session.operated?(@st, %{moved | "version" => 4}, [])
+    refute Session.operated?(@st, %{moved | "version" => 4}, working)
+  end
+end
+
 defmodule KiriHub.TasksProjectKiriTest do
   # The hub's note in a real kiri (#256): the task of kiri's project, in the
   # status cells (`agents`), following the task manager.
@@ -127,5 +165,12 @@ defmodule KiriHub.TasksProjectKiriTest do
     stop_supervised!(Session)
     pid = start_supervised!({Session, socket: kiri.socket})
     wait_until(fn -> note(pid) == {:ok, "書く ▸ 見直す"} end, 5_000)
+
+    # Away on a task of no project, the person types in this kiri: the
+    # position comes back to its project's step (#255).
+    :ok = Tasks.create("私用2", "x", true)
+    assert KiriHub.Tasks.State.current(Tasks.view().state).task.title == "私用2"
+    {:ok, _} = Session.call(pid, "keys", %{keys: "ox\e"})
+    wait_until(fn -> KiriHub.Tasks.State.current(Tasks.view().state).step.content == "見直す" end, 5_000)
   end
 end

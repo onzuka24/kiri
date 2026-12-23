@@ -27,6 +27,11 @@ defmodule KiriHub.Kiri.Session do
   and kiri's directory, and is sent only when it changes. The task manager
   calls this process (`KiriHub.Tasks.ai_waiting/0`), so this one never
   calls it: it asks for the view with a cast.
+
+  It also tells the task manager of the person's operations
+  (`KiriHub.Tasks.operated/2`, a cast): kiri's screen changed between two
+  states (`operated?/3`), or an AI session went from waiting for the person
+  to working (the person sent a prompt or allowed a tool).
   """
 
   use GenServer, restart: :temporary
@@ -237,6 +242,7 @@ defmodule KiriHub.Kiri.Session do
 
   defp notice(s, "agents_changed", params) do
     agents = params["agents"] || []
+    if answered?(s.agents, agents), do: KiriHub.Tasks.operated(s.socket, s.state["cwd"])
     publish(s, {:agents, agents})
     s = %{s | agents: agents}
     # The fog coming or going changes no buffer: kiri says
@@ -264,12 +270,42 @@ defmodule KiriHub.Kiri.Session do
       publish(s, {:saved, path})
     end
 
+    if operated?(s.state, st, s.agents), do: KiriHub.Tasks.operated(s.socket, st["cwd"])
     s = noted(%{s | state: st, mods: now_mods})
 
     if (st["deepfog"] || false) != (s.fog["deepfog"] || false),
       do: want_fog(%{s | fog_at: now() - @fog_every}),
       else: s
   end
+
+  @doc """
+  Whether the person operated kiri between two of its states: its screen
+  changed (mode, buffer, window, tab page, keys typed so far, directory,
+  a cursor or a scroll). A cursor or a scroll that moved only with an edit
+  while an AI of this kiri works is the AI's edit moving them: not counted.
+  """
+  def operated?(nil, _, _), do: false
+
+  def operated?(old, new, agents) do
+    keys = ~w(mode buffer window tab pending cwd)
+    screen = fn st -> Map.take(st, keys) end
+    view = fn st -> {st["cursor"], for(w <- st["windows"] || [], do: {w["id"], w["cursor"], w["top"]})} end
+
+    cond do
+      screen.(old) != screen.(new) -> true
+      view.(old) == view.(new) -> false
+      old["version"] != new["version"] -> not Enum.any?(agents, &(&1["state"] == "working"))
+      true -> true
+    end
+  end
+
+  # An AI session that waited for the person (a prompt, a permission) and works now.
+  defp answered?(old, new) do
+    waited = for a <- old, a["state"] in ["permission", "reply"], into: MapSet.new(), do: who(a)
+    Enum.any?(new, &(&1["state"] == "working" and MapSet.member?(waited, who(&1))))
+  end
+
+  defp who(a), do: a["session_id"] || a["agent_pid"] || a["connection"]
 
   defp mods(st) do
     for %{"path" => path, "modified" => m} <- st["buffers"] || [], is_binary(path), into: %{}, do: {path, m}

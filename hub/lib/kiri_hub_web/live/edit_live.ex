@@ -336,6 +336,7 @@ defmodule KiriHubWeb.EditLive do
   def handle_event("push", %{"version" => v, "updates" => ups, "changes" => changes}, socket)
       when is_integer(v) do
     %{sock: sock, abs: abs, resident: resident} = socket.assigns
+    operated(socket)
 
     reply =
       if resident && may_write?(socket) do
@@ -353,6 +354,8 @@ defmodule KiriHubWeb.EditLive do
 
   def handle_event(what, _, %{assigns: %{resident: r, abs: abs}} = socket)
       when what in ["save", "undo", "redo"] and r != nil do
+    operated(socket)
+
     result =
       case may_write?(socket) && what do
         false -> {:error, "read only: the key may no longer write"}
@@ -652,6 +655,12 @@ defmodule KiriHubWeb.EditLive do
   # The person at this machine (before the page connects, the URL's key).
   defp local?(nil), do: true
   defp local?(invite), do: invite.name == "local"
+
+  # The person at this machine typed here: the task manager follows them
+  # to this kiri's project and counts no idle time (#255).
+  defp operated(socket) do
+    if match?(%{name: "local"}, socket.assigns[:invite]), do: KiriHub.Tasks.operated(socket.assigns.sock)
+  end
 
   defp switch_title("deepfog"), do: "kiri's deep fog: every change goes into one diff, shown when it clears"
   defp switch_title("fog"), do: "kiri's :Fog: fog on kiri's screen, around its cursor"

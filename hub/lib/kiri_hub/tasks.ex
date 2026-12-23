@@ -29,6 +29,13 @@ defmodule KiriHub.Tasks do
   counts changes (after each change and tick), after sleep, and when the
   hub stops (`terminate/2`). Its CSV is `csv/2` (`/worklog.csv`).
   my-task-manager's segments come in once (`import_work/0`).
+
+  The person's operations (`operated/2`): in kiri's screen and to an AI
+  (`KiriHub.Kiri.Session`), in the hub's editor and the desk's terminals.
+  Each moves the position to the step of the project of that kiri
+  (`State.go_to_project/3`), so the work log follows the person between
+  projects; the time from `idle_threshold_seconds` after one to the next
+  is written as idle (`WorkLog.idle/3`).
   """
 
   use GenServer
@@ -84,6 +91,13 @@ defmodule KiriHub.Tasks do
   process that the task manager may call (`KiriHub.Kiri.Session`, #256).
   """
   def send_view(pid, server \\ __MODULE__), do: GenServer.cast(server, {:send_view, pid})
+
+  @doc """
+  The person operated the kiri of `socket` (working in `cwd`, found from
+  the sessions when nil): without waiting, and nothing when the hub has
+  no task manager.
+  """
+  def operated(socket, cwd \\ nil, server \\ __MODULE__), do: GenServer.cast(server, {:operated, socket, cwd})
 
   @doc "Resting (`Clock.rest/3`)."
   def rest(server \\ __MODULE__), do: timing(server, &Clock.rest/3)
@@ -169,7 +183,9 @@ defmodule KiriHub.Tasks do
       notify: opts[:notify] || (&notify/2),
       every: every,
       dir: Path.dirname(file),
-      open: nil
+      open: nil,
+      # The last operation of the person: idle is counted from it.
+      last_op: now.()
     }
 
     {:ok, s |> fresh() |> follow()}
@@ -275,6 +291,20 @@ defmodule KiriHub.Tasks do
     {:noreply, s}
   end
 
+  def handle_cast({:operated, socket, cwd}, s) do
+    now = s.now.()
+    WorkLog.append(s.dir, List.wrap(WorkLog.idle(s.last_op, now, idle_threshold(s))))
+    s = %{s | last_op: now}
+    state = State.go_to_project(s.state, State.project_of(s.state, cwd || cwd_of(socket)), State.iso(now))
+
+    if state == s.state do
+      {:noreply, s}
+    else
+      {:reply, _, s} = commit(s, state, s.clock, :ok)
+      {:noreply, s}
+    end
+  end
+
   @impl true
   def handle_call(:view, _, s) do
     s = fresh(s)
@@ -367,6 +397,14 @@ defmodule KiriHub.Tasks do
 
   def handle_info(_, s), do: {:noreply, s}
 
+  defp idle_threshold(s), do: State.seconds(s.state, "idle_threshold_seconds", 300) * 1000
+
+  defp cwd_of(socket) do
+    Enum.find_value(Watcher.sessions(KiriHubWeb.Pick.watcher()), &(&1.socket == socket && &1.cwd))
+  catch
+    :exit, _ -> nil
+  end
+
   # After sleep, the open segment closes at the tick before it, and opens again now.
   defp resumed(%{open: nil} = s, _), do: s
 
@@ -383,10 +421,13 @@ defmodule KiriHub.Tasks do
 
   @impl true
   def terminate(_, s) do
+    now = s.now.()
+
     if s.open do
-      now = s.now.()
       WorkLog.append(s.dir, List.wrap(WorkLog.close(s.open, WorkLog.closing(reference(s), now))))
     end
+
+    WorkLog.append(s.dir, List.wrap(WorkLog.idle(s.last_op, now, idle_threshold(s))))
 
     :ok
   catch

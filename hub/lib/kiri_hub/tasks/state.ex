@@ -145,6 +145,24 @@ defmodule KiriHub.Tasks.State do
     end)
   end
 
+  @doc """
+  The position moved by the person's operation in a kiri of `project`: to
+  the step that project was last on, unless the position is already in
+  one of its tasks, or there is none, or it is not active (not started,
+  resting), or the project has no remembered step. No note is written.
+  """
+  def go_to_project(s, project, now) do
+    here = current(s)
+
+    with true <- project != nil and here != nil and s.here.active and here.task.project != project,
+         %{step: st} <- at(s, Map.get(s.places, project), project),
+         {:ok, s} <- select(s, st.id, now) do
+      s
+    else
+      _ -> s
+    end
+  end
+
   @doc "What the status cells of a kiri in `cwd` show (#256): `task ▸ step`, or nil."
   def line_for(s, cwd) do
     case place(s, project_of(s, cwd)) do
