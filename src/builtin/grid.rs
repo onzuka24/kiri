@@ -315,9 +315,10 @@ fn has_kiri(plan: &Plan, cells: &[Cell]) -> bool {
 
 /// The splits of `plan`, whose part is the terminal in variable `var`:
 /// kiri's terminal stays where it is and the new split takes the other
-/// half. `vars` gets the variable of each cell; each split is made `with`
-/// (`ghostty::configured`).
-fn splits(plan: &Plan, cells: &[Cell], var: String, with: &str, s: &mut String, n: &mut usize, vars: &mut [String]) {
+/// half. `vars` gets the variable of each cell; each split is made with
+/// `made(var)` in its place, for its cell's configuration (which cell a
+/// new split ends as is known when they all are).
+fn splits(plan: &Plan, cells: &[Cell], var: String, s: &mut String, n: &mut usize, vars: &mut [String]) {
     match plan {
         Plan::Cell(i) => vars[*i] = var,
         Plan::Split { across, first, second } => {
@@ -330,10 +331,10 @@ fn splits(plan: &Plan, cells: &[Cell], var: String, with: &str, s: &mut String, 
                 (false, false) => "down",
                 (false, true) => "right",
             };
-            s.push_str(&format!("\tset {new} to split {var} direction {dir}{with}\n"));
+            s.push_str(&format!("\tset {new} to split {var} direction {dir}{}\n", made(&new)));
             let (a, b) = if kiri_second { (new, var) } else { (var, new) };
-            splits(first, cells, a, with, s, n, vars);
-            splits(second, cells, b, with, s, n, vars);
+            splits(first, cells, a, s, n, vars);
+            splits(second, cells, b, s, n, vars);
         }
     }
 }
@@ -342,15 +343,18 @@ fn splits(plan: &Plan, cells: &[Cell], var: String, with: &str, s: &mut String, 
 /// line under its program moved down by `shrink`, give the focus back to
 /// kiri, and print one line per cell: the id of its split (kiri's own for
 /// `k`) and, after a tab, that of its input line. Every split gets
-/// `KIRI_SOCKET`, kiri's socket `sock` (#108).
+/// `KIRI_SOCKET`, kiri's socket `sock` (#108), and its cell's `KIRI_CELL`.
 pub fn open_script(tty: &str, l: &Layout, shrink: u32, sock: &Path) -> String {
     let mut s = format!("tell application \"Ghostty\"\n{}", ghostty::find("tty", tty));
     let mut vars = vec![String::new(); l.cells.len()];
-    let with = ghostty::configured(Some(sock));
-    splits(&l.plan, &l.cells, "t".into(), &with, &mut s, &mut 0, &mut vars);
+    splits(&l.plan, &l.cells, "t".into(), &mut s, &mut 0, &mut vars);
+    for (c, var) in l.cells.iter().zip(&vars) {
+        s = s.replace(&made(var), &ghostty::configured(Some(sock), Some(&c.label)));
+    }
     let mut out = Vec::new();
     for (i, c) in l.cells.iter().enumerate() {
         if c.has_input() {
+            let with = ghostty::configured(Some(sock), Some(&c.label));
             s.push_str(&format!("\tset i{i} to split {} direction down{with}\n", vars[i]));
             if shrink > 0 {
                 s.push_str(&format!("\tperform action \"resize_split:down,{shrink}\" on {}\n", vars[i]));
@@ -364,6 +368,12 @@ pub fn open_script(tty: &str, l: &Layout, shrink: u32, sock: &Path) -> String {
     }
     s.push_str(&format!("\tfocus t\n\treturn {}\nend tell\n", out.join(" & (character id 10) & ")));
     s
+}
+
+/// Where the configuration of the split made as `var` goes, until its cell
+/// is known (`open_script`).
+fn made(var: &str) -> String {
+    format!("\u{0}{var}\u{0}")
 }
 
 /// Give the focus to the terminal `id`.
@@ -1119,10 +1129,20 @@ mod tests {
         let l = parse(DEFAULT).unwrap();
         let s = open_script("/dev/ttys003", &l, 300, Path::new("/tmp/k.sock"));
         assert!(s.starts_with("tell application \"Ghostty\"\n\ttry\n\t\tset t to first terminal whose tty is \"/dev/ttys003\"\n\ton error\n\t\terror \"kiri: no such terminal in Ghostty\"\n\tend try\n"), "{s}");
-        // Every split is made with kiri's socket in its environment (#108).
-        let with = " with configuration {environment variables:{\"KIRI_SOCKET=/tmp/k.sock\"}}";
-        assert_eq!(s.matches(with).count(), 11, "{s}");
-        let s = s.replace(with, "");
+        // Every split is made with kiri's socket in its environment (#108),
+        // and its cell's: the split that ends as the cell, and its input
+        // line's.
+        let with = |c: &str| format!(" with configuration {{environment variables:{{\"KIRI_SOCKET=/tmp/k.sock\", \"KIRI_CELL={c}\"}}}}");
+        let cells = [("1", 2), ("2", 2), ("3", 2), ("4", 2), ("S", 1), ("L", 2)];
+        for (c, n) in cells {
+            assert_eq!(s.matches(&with(c)).count(), n, "{c}: {s}");
+        }
+        assert!(s.contains(&format!("\tset p1 to split t direction up{}\n", with("1"))), "{s}");
+        assert!(s.contains(&format!("\tset p2 to split p1 direction right{}\n", with("3"))), "{s}");
+        assert!(s.contains(&format!("\tset p5 to split t direction right{}\n", with("S"))), "{s}");
+        assert!(s.contains(&format!("\tset i6 to split p6 direction down{}\n", with("L"))), "{s}");
+        assert!(!s.contains('\u{0}'), "{s}");
+        let s = cells.iter().fold(s.clone(), |s, (c, _)| s.replace(&with(c), ""));
         let made: Vec<&str> = s.lines().filter(|x| x.contains("split") || x.contains("perform")).collect();
         assert_eq!(
             made,
@@ -1147,7 +1167,7 @@ mod tests {
         );
         assert!(s.ends_with("\tfocus t\n\treturn (id of p1) & (character id 9) & (id of i0) & (character id 10) & (id of p3) & (character id 9) & (id of i1) & (character id 10) & (id of p2) & (character id 9) & (id of i2) & (character id 10) & (id of p4) & (character id 9) & (id of i3) & (character id 10) & (id of t) & (character id 10) & (id of p5) & (character id 10) & (id of p6) & (character id 9) & (id of i6)\nend tell\n"), "{s}");
         // kiri on top or on the right: the new split goes the other way.
-        let open = |spec| open_script("/dev/x", &parse(spec).unwrap(), 0, Path::new("s")).replace(&ghostty::configured(Some(Path::new("s"))), "");
+        let open = |spec| ["0", "1"].iter().fold(open_script("/dev/x", &parse(spec).unwrap(), 0, Path::new("s")), |s, c| s.replace(&ghostty::configured(Some(Path::new("s")), Some(c)), ""));
         let made = |spec| open(spec).lines().filter(|x| x.contains("split")).map(str::to_string).collect::<Vec<_>>();
         assert_eq!(made("k/c"), vec!["\tset p1 to split t direction down", "\tset i1 to split p1 direction down"]);
         assert_eq!(made("ck"), vec!["\tset p1 to split t direction left", "\tset i0 to split p1 direction down"]);
