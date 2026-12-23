@@ -186,15 +186,16 @@ def pty(binary):
 
 
 # A fake `osascript` for `kiri-hub pair`: the script on stdin goes to the file
-# `scripts` (after a line `---`); the first one (what is in front) is answered
-# with the file `front`, the others with nothing.
+# `scripts` (after a line `---`); the first one (what is in front, or every
+# tab of Chrome's for --all) is answered with the file `front`, the others
+# with nothing.
 FAKE_OSASCRIPT = r'''#!/usr/bin/env python3
 import os, sys
 d = os.environ["FAKE_DIR"]
 script = sys.stdin.read()
 with open(os.path.join(d, "scripts"), "a") as f:
     f.write("---\n" + script)
-if "path to frontmost application" in script:
+if "path to frontmost application" in script or "every window" in script:
     sys.stdout.write(open(os.path.join(d, "front")).read())
 '''
 
@@ -219,13 +220,13 @@ def pair(binary):
         hub_sock = os.path.join(d, "hub.sock")
         env = dict(os.environ, FAKE_DIR=d, KIRI_HUB_OSASCRIPT=osa, XDG_STATE_HOME=os.path.join(d, "state"), KIRI_HUB_SOCKET=hub_sock)
 
-        def press(front):
+        def press(front, *args):
             with open(os.path.join(d, "front"), "w") as f:
                 f.write(front)
             p = os.path.join(d, "scripts")
             if os.path.exists(p):
                 os.remove(p)
-            r = subprocess.run([binary, "pair"], env=env, capture_output=True, text=True, timeout=30)
+            r = subprocess.run([binary, "pair", *args], env=env, capture_output=True, text=True, timeout=30)
             scripts = open(p).read().split("---\n")[2:] if os.path.exists(p) else []
             return r, scripts
 
@@ -249,26 +250,46 @@ def pair(binary):
         r, s = press(f"ghostty\t/dev/ttys999\t{proj}\n")
         assert r.returncode == 1 and "no hub follows the kiri of myproj" in r.stderr and s == [], r
         # With the hub of every kiri: the project's desk in a new window.
-        srv = socket.socket(socket.AF_UNIX)
-        srv.bind(hub_sock)
-        srv.listen()
         asked = []
 
-        def answer():
-            c, _ = srv.accept()
-            req = json.loads(c.makefile().readline())
-            asked.append(req)
-            c.sendall((json.dumps({"id": req["id"], "result": {"url": hub + "&s=P"}}) + "\n").encode())
-            c.close()
+        def hub_answers(url, press_args):
+            """Press with a fake hub of every kiri answering `url` once."""
+            srv = socket.socket(socket.AF_UNIX)
+            srv.bind(hub_sock)
+            srv.listen()
 
-        th = threading.Thread(target=answer)
-        th.start()
-        r, s = press(f"ghostty\t/dev/ttys999\t{proj}\n")
-        th.join(5)
-        srv.close()
+            def answer():
+                c, _ = srv.accept()
+                req = json.loads(c.makefile().readline())
+                asked.append(req)
+                c.sendall((json.dumps({"id": req["id"], "result": {"url": url}}) + "\n").encode())
+                c.close()
+
+            th = threading.Thread(target=answer)
+            th.start()
+            try:
+                return press(*press_args)
+            finally:
+                th.join(5)
+                srv.close()
+                os.remove(hub_sock)
+
+        r, s = hub_answers(hub + "&s=P", [f"ghostty\t/dev/ttys999\t{proj}\n"])
         assert r.returncode == 0, r
         assert asked and asked[0]["method"] == "desk" and asked[0]["params"]["socket"] == os.path.join(d, "k.sock"), asked
         assert len(s) == 1 and "make new window" in s[0] and f'"{hub}&s=P"' in s[0], s
+        # --all: the page of every kiri, its tab (the key need not be the same)
+        # to the front in its window; a new window when none shows it.
+        every = "http://127.0.0.1:4000/all?t=k"
+        r, s = hub_answers(every, [tabs + "9\t0\thttp://127.0.0.1:4000/all?t=old\tkiri hub\n", "--all"])
+        assert r.returncode == 0, r
+        assert asked[-1]["method"] == "url" and asked[-1]["params"] == {"page": "/all"}, asked
+        assert len(s) == 1 and "first window whose id is 9" in s[0] and "set active tab index of w to 3" in s[0], s
+        r, s = hub_answers(every, [tabs, "--all"])
+        assert r.returncode == 0, r
+        assert len(s) == 1 and "make new window" in s[0] and f'"{every}"' in s[0], s
+        r, s = press(tabs, "--all")
+        assert r.returncode == 1 and "does not run" in r.stderr and s == [], r
         # No kiri there, a kiri gone, another application.
         r, _ = press(f"ghostty\t/dev/ttys999\t{d}/gone\n")
         assert r.returncode == 1 and "no kiri works in" in r.stderr, r

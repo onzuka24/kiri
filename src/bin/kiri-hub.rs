@@ -39,7 +39,9 @@
 //!
 //! `kiri-hub pair` (#250) goes between a project's kiri in Ghostty and its
 //! Chrome window (the one with the hub's tab of that project), both ways: one
-//! key of macOS's Shortcuts runs it (`mod pair`).
+//! key of macOS's Shortcuts runs it (`mod pair`). `kiri-hub pair --all`: the
+//! page of every kiri (`/all`) of the hub of every kiri in Chrome, its tab
+//! if one shows it.
 //!
 //! Only std and serde_json (a dependency of kiri's already): nothing of kiri
 //! itself, whose binary does not change.
@@ -56,7 +58,7 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "usage: kiri-hub [--background] [--no-open] [DIR]\n       \
 kiri-hub --stop [--force]\n       \
 kiri-hub pty [--cols N] [--rows N] -- COMMAND [ARG...]\n       \
-kiri-hub pair\n\
+kiri-hub pair [--all]\n\
 Open the kiri hub's window, starting the hub if it is not running.\n  \
 DIR           a project: its kiri (started in the hub if none works there) in its desk\n  \
 --background  start the hub in a session of its own, its log in a file\n  \
@@ -64,7 +66,8 @@ DIR           a project: its kiri (started in the hub if none works there) in it
 --stop        stop the hub (not while a kiri it started has unsaved buffers)\n  \
 --force       with --stop: stop it anyway, what is unsaved lost\n\
 pty: run COMMAND on a pseudo-terminal for the hub, framed on stdin and stdout\n\
-pair: between the kiri in Ghostty and the project's Chrome window (its hub tab), both ways";
+pair: between the kiri in Ghostty and the project's Chrome window (its hub tab), both ways;\n  \
+--all         the page of every kiri in Chrome (its tab if one shows it)";
 
 /// The first start compiles the hub.
 const WAIT: Duration = Duration::from_secs(300);
@@ -528,25 +531,9 @@ mod pair {
     /// line for each tab (window id, 1 for the window's active tab else 0,
     /// address, title; tab-separated).
     fn front_script() -> String {
+        let tabs_of = tabs_of();
         format!(
-            r#"on tabsOf(w)
-	set sep to character id 9
-	set nl to character id 10
-	tell application id "{CHROME}"
-		set i to id of w
-		set a to active tab index of w
-		set us to URL of tabs of w
-		set ts to title of tabs of w
-	end tell
-	set out to ""
-	repeat with k from 1 to count of us
-		set m to "0"
-		if k = a then set m to "1"
-		set out to out & i & sep & m & sep & (item k of us) & sep & (item k of ts) & nl
-	end repeat
-	return out
-end tabsOf
-set sep to character id 9
+            r#"{tabs_of}set sep to character id 9
 set nl to character id 10
 set f to id of application (path to frontmost application as text)
 if f is "{GHOSTTY}" then
@@ -578,16 +565,61 @@ return "other" & sep & f & nl
         )
     }
 
-    pub fn parse_front(out: &str) -> Option<Front> {
-        let mut lines = out.lines();
-        let first: Vec<&str> = lines.next()?.split('\t').collect();
-        let tabs = lines
+    /// The AppleScript handler `tabsOf(w)`: a line for each tab of Chrome's
+    /// window `w` (window id, 1 for its active tab else 0, address, title;
+    /// tab-separated), two Apple Events for the window (one a tab is slow).
+    fn tabs_of() -> String {
+        format!(
+            r#"on tabsOf(w)
+	set sep to character id 9
+	set nl to character id 10
+	tell application id "{CHROME}"
+		set i to id of w
+		set a to active tab index of w
+		set us to URL of tabs of w
+		set ts to title of tabs of w
+	end tell
+	set out to ""
+	repeat with k from 1 to count of us
+		set m to "0"
+		if k = a then set m to "1"
+		set out to out & i & sep & m & sep & (item k of us) & sep & (item k of ts) & nl
+	end repeat
+	return out
+end tabsOf
+"#
+        )
+    }
+
+    /// Every tab of Chrome's, as `tabsOf` gives them (`--all`).
+    fn all_tabs_script() -> String {
+        format!("{}set out to \"\"\ntell application id \"{CHROME}\"\n\trepeat with w in (every window)\n\t\tset out to out & my tabsOf(w)\n\tend repeat\nend tell\nreturn out\n", tabs_of())
+    }
+
+    /// The tabs of `tabsOf`'s lines.
+    pub fn parse_tabs<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Tab> {
+        lines
             .filter_map(|l| {
                 let mut f = l.splitn(4, '\t');
                 let (window, active) = (f.next()?.to_string(), f.next()? == "1");
                 Some(Tab { window, active, url: f.next()?.to_string(), title: f.next().unwrap_or("").to_string() })
             })
-            .collect();
+            .collect()
+    }
+
+    /// The tab of page `page` (the URL the hub gave, its key cut off): its
+    /// window and its place there (from 1).
+    pub fn tab_of<'a>(tabs: &'a [Tab], page: &str) -> Option<(&'a str, usize)> {
+        let page = page.split(['?', '#']).next().unwrap_or(page);
+        let t = tabs.iter().find(|t| t.url.strip_prefix(page).is_some_and(|r| r.is_empty() || r.starts_with(['?', '#'])))?;
+        let at = tabs.iter().filter(|u| u.window == t.window).position(|u| std::ptr::eq(u, t))? + 1;
+        Some((t.window.as_str(), at))
+    }
+
+    pub fn parse_front(out: &str) -> Option<Front> {
+        let mut lines = out.lines();
+        let first: Vec<&str> = lines.next()?.split('\t').collect();
+        let tabs = parse_tabs(lines);
         match first.as_slice() {
             ["ghostty", tty, dir] => Some(Front::Ghostty { tty: tty.to_string(), dir: dir.to_string(), tabs }),
             ["chrome"] => Some(Front::Chrome { tabs }),
@@ -759,11 +791,15 @@ return "other" & sep & f & nl
     }
 
     pub fn main(args: &[String]) -> ExitCode {
-        if !args.is_empty() {
-            eprintln!("kiri-hub pair: takes no arguments");
-            return ExitCode::from(2);
-        }
-        match run() {
+        let all = match args {
+            [] => false,
+            [a] if a == "--all" => true,
+            _ => {
+                eprintln!("kiri-hub pair: takes --all only");
+                return ExitCode::from(2);
+            }
+        };
+        match if all { run_all() } else { run() } {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("kiri-hub pair: {e}");
@@ -789,6 +825,23 @@ return "other" & sep & f & nl
                 osascript(&focus_script(s)).map(drop)
             }
             Front::Other(id) => Err(format!("neither Ghostty nor Chrome is in front ({id})")),
+        }
+    }
+
+    /// `--all`: the page of every kiri (`/all`) of the hub of every kiri in
+    /// Chrome, its tab in its window to the front; in a new window when no
+    /// tab shows it.
+    fn run_all() -> Result<(), String> {
+        let wait = Duration::from_secs(3);
+        let url = match ask(&root_socket(), "url", serde_json::json!({"page": "/all"}), wait) {
+            Some(Ok(r)) => r["url"].as_str().map(String::from).ok_or("the hub gave no URL")?,
+            Some(Err(m)) => return Err(m),
+            None => return Err("the hub of every kiri does not run: start it with kiri-hub".into()),
+        };
+        let tabs = parse_tabs(osascript(&all_tabs_script())?.lines());
+        match tab_of(&tabs, &url) {
+            Some((w, at)) => osascript(&raise_script(w, Some(at))).map(drop),
+            None => osascript(&new_window_script(&url)).map(drop),
         }
     }
 
@@ -874,6 +927,21 @@ return "other" & sep & f & nl
             // A name that only begins the other's: "kiri" is not "kiri-hub".
             assert!(!hub_tab(&tab("1", "http://127.0.0.1:1/", "kiri-hub · desk"), "kiri"));
             assert!(!hub_tab(&tab("1", "http://127.0.0.1:1/", "kiri hub"), "kiri"));
+        }
+
+        #[test]
+        fn the_page_of_every_kiri() {
+            let tabs = parse_tabs(
+                "5\t1\thttps://github.com/o/kiri\tkiri\n9\t0\thttp://127.0.0.1:4000/desk?t=k\tkiri · desk\n9\t1\thttp://127.0.0.1:4000/all?t=k\tkiri hub\n9\t0\thttp://127.0.0.1:4000/allx\tx\n"
+                    .lines(),
+            );
+            assert_eq!(tabs.len(), 4);
+            // The hub's URL has this machine's key: the page is matched without it.
+            assert_eq!(tab_of(&tabs, "http://127.0.0.1:4000/all?t=other"), Some(("9", 2)));
+            // Another hub's port, another page: none.
+            assert_eq!(tab_of(&tabs, "http://127.0.0.1:4100/all?t=k"), None);
+            assert_eq!(tab_of(&tabs[..2], "http://127.0.0.1:4000/all?t=k"), None);
+            assert_eq!(tab_of(&tabs[3..], "http://127.0.0.1:4000/all?t=k"), None);
         }
 
         #[test]
