@@ -3,7 +3,8 @@ opener: no Elixir is needed. The hub it starts is the fake one, in a
 temporary hub/ (with mix.exs and deps/) given as KIRI_HUB_HOME: a kiri's own
 hub, the hub of every kiri, a project in it (`kiri-hub DIR`, #195), `:Hub`
 opening a kiri's desk there, and Ctrl-C that keeps unsaved edits. Also
-`kiri-hub pty` (#192).
+`kiri-hub pty` (#192), and `kiri-hub pair` (#250) with a fake `osascript`
+(nothing comes to the front).
 
     cargo build --release && python3 tools/kiri_hub_test.py target/release/kiri-hub
 """
@@ -13,9 +14,11 @@ import os
 import select
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 # A fake `mix phx.server`: the hub's tools' socket, writing its environment
@@ -182,8 +185,105 @@ def pty(binary):
     print("kiri-hub pty: ok")
 
 
+# A fake `osascript` for `kiri-hub pair`: the script on stdin goes to the file
+# `scripts` (after a line `---`); the first one (what is in front) is answered
+# with the file `front`, the others with nothing.
+FAKE_OSASCRIPT = r'''#!/usr/bin/env python3
+import os, sys
+d = os.environ["FAKE_DIR"]
+script = sys.stdin.read()
+with open(os.path.join(d, "scripts"), "a") as f:
+    f.write("---\n" + script)
+if "path to frontmost application" in script:
+    sys.stdout.write(open(os.path.join(d, "front")).read())
+'''
+
+
+def pair(binary):
+    """`kiri-hub pair` (#250): the scripts it runs for what is in front."""
+    d = tempfile.mkdtemp(prefix="kp")
+    try:
+        osa = os.path.join(d, "osascript")
+        with open(osa, "w") as f:
+            f.write(FAKE_OSASCRIPT)
+        os.chmod(osa, 0o755)
+        proj = os.path.join(d, "myproj")
+        os.makedirs(os.path.join(proj, "src"))
+        sessions = os.path.join(d, "state", "kiri", "sessions")
+        os.makedirs(sessions)
+        # A kiri that runs (this process) and one that does not.
+        with open(os.path.join(sessions, "1.json"), "w") as f:
+            json.dump({"cwd": proj, "pid": os.getpid(), "socket": os.path.join(d, "k.sock"), "started": 1}, f)
+        with open(os.path.join(sessions, "2.json"), "w") as f:
+            json.dump({"cwd": os.path.join(d, "gone"), "pid": 999999, "socket": os.path.join(d, "g.sock"), "started": 1}, f)
+        hub_sock = os.path.join(d, "hub.sock")
+        env = dict(os.environ, FAKE_DIR=d, KIRI_HUB_OSASCRIPT=osa, XDG_STATE_HOME=os.path.join(d, "state"), KIRI_HUB_SOCKET=hub_sock)
+
+        def press(front):
+            with open(os.path.join(d, "front"), "w") as f:
+                f.write(front)
+            p = os.path.join(d, "scripts")
+            if os.path.exists(p):
+                os.remove(p)
+            r = subprocess.run([binary, "pair"], env=env, capture_output=True, text=True, timeout=30)
+            scripts = open(p).read().split("---\n")[2:] if os.path.exists(p) else []
+            return r, scripts
+
+        hub = "http://127.0.0.1:4000/desk?t=k"
+        tabs = (f"7\t1\thttps://github.com/o/myproj\tIssues · o/myproj\n"
+                f"7\t0\t{hub}\tother · desk\n"
+                f"9\t0\t{hub}\tmyproj · desk\n"
+                f"9\t1\thttps://example.com/\tnotes\n")
+        # Ghostty in front, in a split under the project: its Chrome window
+        # to the front, as it was left.
+        r, s = press(f"ghostty\t/dev/ttys999\t{proj}/src\n" + tabs)
+        assert r.returncode == 0, r
+        assert len(s) == 1 and "first window whose id is 9" in s[0] and "active tab index" not in s[0], s
+        # Chrome in front, the project's hub tab in its window: its kiri's terminal.
+        r, s = press("chrome\n" + "\n".join(l for l in tabs.splitlines() if l.startswith("9")) + "\n")
+        assert r.returncode == 0, r
+        assert len(s) == 1 and f'whose working directory is "{proj}"' in s[0] and "focus t" in s[0], s
+        r, s = press("chrome\n7\t1\thttps://github.com/o/myproj\tIssues · o/myproj\n")
+        assert r.returncode == 1 and "no tab of the hub" in r.stderr and s == [], r
+        # No Chrome window for the project, no hub: said.
+        r, s = press(f"ghostty\t/dev/ttys999\t{proj}\n")
+        assert r.returncode == 1 and "no hub follows the kiri of myproj" in r.stderr and s == [], r
+        # With the hub of every kiri: the project's desk in a new window.
+        srv = socket.socket(socket.AF_UNIX)
+        srv.bind(hub_sock)
+        srv.listen()
+        asked = []
+
+        def answer():
+            c, _ = srv.accept()
+            req = json.loads(c.makefile().readline())
+            asked.append(req)
+            c.sendall((json.dumps({"id": req["id"], "result": {"url": hub + "&s=P"}}) + "\n").encode())
+            c.close()
+
+        th = threading.Thread(target=answer)
+        th.start()
+        r, s = press(f"ghostty\t/dev/ttys999\t{proj}\n")
+        th.join(5)
+        srv.close()
+        assert r.returncode == 0, r
+        assert asked and asked[0]["method"] == "desk" and asked[0]["params"]["socket"] == os.path.join(d, "k.sock"), asked
+        assert len(s) == 1 and "make new window" in s[0] and f'"{hub}&s=P"' in s[0], s
+        # No kiri there, a kiri gone, another application.
+        r, _ = press(f"ghostty\t/dev/ttys999\t{d}/gone\n")
+        assert r.returncode == 1 and "no kiri works in" in r.stderr, r
+        r, _ = press("other\tcom.apple.Safari\n")
+        assert r.returncode == 1 and "neither Ghostty nor Chrome" in r.stderr, r
+        r = subprocess.run([binary, "pair", "x"], env=env, capture_output=True, text=True)
+        assert r.returncode == 2, r
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("kiri-hub pair: ok")
+
+
 def main():
     pty(sys.argv[1] if len(sys.argv) > 1 else "target/release/kiri-hub")
+    pair(sys.argv[1] if len(sys.argv) > 1 else "target/release/kiri-hub")
     t = setup(sys.argv[1] if len(sys.argv) > 1 else "target/release/kiri-hub")
     try:
         kiri = os.path.join(t["dir"], "kiri.sock")
