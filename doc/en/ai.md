@@ -187,14 +187,18 @@ report now (`report`). kiri keeps no record of who changed what.
 
 What an AI agent's session (Claude Code, Antigravity, ...) is doing now, from
 the hooks of the kiri plugin:
-`{"agent_pid": 123, "agent": "claude", "state": "working", "session_id": "…", "cwd": "…", "cell": "…"}`
+`{"agent_pid": 123, "agent": "claude", "state": "working", "session_id": "…", "transcript": "…", "cwd": "…", "cell": "…", "role": "lookout"}`
 (`claude_pid` in place of `agent_pid` is Claude Code's, as hooks sent it before).
+`transcript` is the file of the conversation (Claude Code's `transcript_path`):
+the Ghostty grid and the hub's desk, made again, go on only with a
+conversation whose file is there. `role` is `KIRI_ROLE`: the lookout's cell
+records only a `lookout`'s conversation.
 `state` is `working`, `permission` (waiting for the person to allow a tool),
 `reply` (waiting for the person's next prompt), or `ended` (forget it). Each
 state replaces the one before; kiri keeps no history, and forgets a session
 whose agent's process is gone. A bridge that sends the same `agent_pid` in
 `hello` gets that state on its row of `agents` (`state`, `state_s` seconds
-since it changed, `session_id`, `cwd`, `cell`); a session whose bridge has not
+since it changed, `session_id`, `transcript`, `cwd`, `cell`); a session whose bridge has not
 connected yet is a row with `"connection": null`. The status line shows the
 sessions waiting for the person as `!2` beside the agents (`'showagents'`,
 group `KiriAgentsWaiting`). With `--embed` it does nothing. The answer is
@@ -217,6 +221,16 @@ when the connection does; nothing of it is kept. A change of the list sends
 or leaves, …) are refused with 403; what reads (`state`, `get_text`,
 `search`, `agents`, a bare `fog`, …) and `subscribe` are answered. A lookout
 stays a lookout.
+
+### `rpc-note`
+
+A connection puts one line about itself: `{"text": "Editor review ▸ Write
+the article"}`. A connection of any role may (a lookout too). Line breaks and
+runs of spaces become one space; at most 200 characters. An empty text or
+`null` takes it away, and so does the connection going; nothing of it is
+kept. It is the `note` of the connection's row of `agents`, and a change sends
+`agents_changed`. The status cell (`kiri --status`) shows the notes at its
+top. The hub puts there the task (the step now) of the kiri's project (#256).
 
 ### `rpc-fog`
 

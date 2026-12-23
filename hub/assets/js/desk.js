@@ -70,8 +70,9 @@ const Term = {
   destroyed() { this.term.dispose(); },
 };
 
-// The desk: drag a panel by its bar, size it by its corner, bring it to
-// the front by touching it, double-click its bar to fill the desk. A panel
+// The desk: drag a panel by its bar, size it by its right edge, its foot or
+// the corner between them (#247: outside the body, so that the body's
+// scroll bars stay free), bring it to the front by touching it, double-click its bar to fill the desk. A panel
 // the status brought to the front lights up a moment.
 const Desk = {
   mounted() {
@@ -100,12 +101,14 @@ const Desk = {
     ev.preventDefault();
     const desk = this.el.getBoundingClientRect(), box = panel.getBoundingClientRect();
     const start = { x: ev.clientX, y: ev.clientY, left: box.left - desk.left, top: box.top - desk.top, w: box.width, h: box.height };
+    const axes = grip ? grip.dataset.resize || "xy" : "";
     this.el.classList.add("moving");
+    if (grip) this.el.style.cursor = getComputedStyle(grip).cursor;
     const move = (e) => {
       const dx = e.clientX - start.x, dy = e.clientY - start.y;
       if (grip) {
-        panel.style.width = Math.max(160, start.w + dx) + "px";
-        panel.style.height = Math.max(90, start.h + dy) + "px";
+        if (axes.includes("x")) panel.style.width = Math.max(160, start.w + dx) + "px";
+        if (axes.includes("y")) panel.style.height = Math.max(90, start.h + dy) + "px";
       } else {
         panel.style.left = Math.min(desk.width - 60, Math.max(-start.w + 60, start.left + dx)) + "px";
         panel.style.top = Math.min(desk.height - 24, Math.max(0, start.top + dy)) + "px";
@@ -115,6 +118,7 @@ const Desk = {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       this.el.classList.remove("moving");
+      this.el.style.cursor = "";
       const b = panel.getBoundingClientRect();
       this.pushEvent("place", {
         id: panel.dataset.id,

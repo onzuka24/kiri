@@ -129,18 +129,22 @@ pub(crate) fn find(prop: &str, value: &str) -> String {
 /// kiri listens on `sock`, `KIRI_SOCKET` in the split's environment (#108),
 /// so that what runs there (Claude Code's bridge and hooks, `kiri
 /// --status`, the lookout) works with this kiri rather than looking for one
-/// by directory.
-pub(crate) fn configured(sock: Option<&Path>) -> String {
-    match sock {
-        Some(s) => format!(" with configuration {{environment variables:{{{}}}}}", quote(&format!("KIRI_SOCKET={}", s.display()))),
-        None => String::new(),
+/// by directory. A cell of the grid (#103) also has its `KIRI_CELL`, in its
+/// shell: an agent started there by hand, after the one typed in it has
+/// quit, is still that cell's (its conversation goes in the record).
+pub(crate) fn configured(sock: Option<&Path>, cell: Option<&str>) -> String {
+    let mut env: Vec<String> = sock.map(|s| quote(&format!("KIRI_SOCKET={}", s.display()))).into_iter().collect();
+    env.extend(cell.map(|c| quote(&format!("KIRI_CELL={c}"))));
+    if env.is_empty() {
+        return String::new();
     }
+    format!(" with configuration {{environment variables:{{{}}}}}", env.join(", "))
 }
 
 /// Split the terminal on `tty` (kiri's) upwards, give the focus back to
 /// it, and print the new terminal's id.
 pub fn open_script(tty: &str, sock: Option<&Path>) -> String {
-    format!("tell application \"Ghostty\"\n{}\tset made to split t direction up{}\n\tfocus t\n\treturn id of made\nend tell\n", find("tty", tty), configured(sock))
+    format!("tell application \"Ghostty\"\n{}\tset made to split t direction up{}\n\tfocus t\n\treturn id of made\nend tell\n", find("tty", tty), configured(sock, None))
 }
 
 /// Send `acts` to the terminal `id`.

@@ -37,6 +37,14 @@
 //! panels (the desk's windows, #192): the hub has no pty of its own, so it
 //! starts this as a port (`KiriHub.Term`, `KIRI_HUB_PTY` names this binary).
 //!
+//! `kiri-hub pair` (#250) goes between a project's kiri in Ghostty and its
+//! Chrome window (the one with the hub's tab of that project), both ways: one
+//! key of macOS's Shortcuts runs it (`mod pair`). `kiri-hub pair --all`: the
+//! page of every kiri (`/all`) of the hub of every kiri in Chrome, its tab
+//! if one shows it. From that page in front, `kiri-hub pair` goes to the
+//! kiri of the task manager's current step's project (#251, the hub's
+//! `here`): choose a task there, then the key.
+//!
 //! Only std and serde_json (a dependency of kiri's already): nothing of kiri
 //! itself, whose binary does not change.
 
@@ -51,14 +59,17 @@ use std::time::{Duration, Instant};
 
 const USAGE: &str = "usage: kiri-hub [--background] [--no-open] [DIR]\n       \
 kiri-hub --stop [--force]\n       \
-kiri-hub pty [--cols N] [--rows N] -- COMMAND [ARG...]\n\
+kiri-hub pty [--cols N] [--rows N] -- COMMAND [ARG...]\n       \
+kiri-hub pair [--all]\n\
 Open the kiri hub's window, starting the hub if it is not running.\n  \
 DIR           a project: its kiri (started in the hub if none works there) in its desk\n  \
 --background  start the hub in a session of its own, its log in a file\n  \
 --no-open     print the URL only\n  \
 --stop        stop the hub (not while a kiri it started has unsaved buffers)\n  \
 --force       with --stop: stop it anyway, what is unsaved lost\n\
-pty: run COMMAND on a pseudo-terminal for the hub, framed on stdin and stdout";
+pty: run COMMAND on a pseudo-terminal for the hub, framed on stdin and stdout\n\
+pair: between the kiri in Ghostty and the project's Chrome window (its hub tab), both ways;\n  \
+--all         the page of every kiri in Chrome (its tab if one shows it)";
 
 /// The first start compiles the hub.
 const WAIT: Duration = Duration::from_secs(300);
@@ -235,6 +246,9 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("pty") {
         return pty::main(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("pair") {
+        return pair::main(&args[1..]);
     }
     let (mut background, mut opening, mut dir) = (false, env("SSH_CONNECTION").is_none(), None);
     let (mut stopping, mut force) = (false, false);
@@ -445,6 +459,547 @@ fn run(path: &Path, kind: Hub, background: bool, opening: bool) -> ExitCode {
     match child.wait() {
         Ok(s) => ExitCode::from(s.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1)),
         Err(e) => fail(format!("mix: {e}")),
+    }
+}
+
+/// `kiri-hub pair` (#250): one key, from macOS's Shortcuts (a shell script
+/// with a keyboard shortcut), goes between a project's kiri in Ghostty and its
+/// Chrome window, both ways. A project is a kiri's session (its file in kiri's
+/// `sessions`: `cwd`, `pid`); its Chrome window is the one with a tab of the
+/// hub showing it (an address of this machine, its title `<project> · …`,
+/// #249). With Ghostty in front: the kiri of the terminal in front (its tty
+/// is the kiri's, else the deepest kiri's directory holds its own), and its
+/// Chrome window comes to the front as it was left (its tab too); with no
+/// such window, the project's desk opens in a new one (the hub of every
+/// kiri's `desk`, else the kiri's own hub's `url`). With Chrome in front: the
+/// project of the hub's tab in the front window, and its kiri's terminal in
+/// Ghostty (its tty, else one in its directory) takes the focus. Nothing of
+/// kiri's, nothing from the browser: the scripts go to `osascript`
+/// (`KIRI_HUB_OSASCRIPT` in the tests), two a press (about 0.1 s each).
+mod pair {
+    use super::{ask, own_socket, root_socket};
+    use std::io::{Read, Write};
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, ExitCode, Stdio};
+    use std::time::Duration;
+
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Session {
+        pub cwd: PathBuf,
+        pub pid: i32,
+        pub socket: String,
+        /// Its terminal (`/dev/ttys003`), when it has one.
+        pub tty: Option<String>,
+    }
+
+    impl Session {
+        /// The project's name, as the hub's tabs show it (#249).
+        pub fn name(&self) -> String {
+            self.cwd.file_name().map_or_else(|| self.cwd.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
+        }
+    }
+
+    /// A tab of Chrome: its window's id, whether it is the window's active
+    /// tab, its address and its title.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Tab {
+        pub window: String,
+        pub active: bool,
+        pub url: String,
+        pub title: String,
+    }
+
+    /// What is in front, as the first script tells.
+    #[derive(Debug, PartialEq)]
+    pub enum Front {
+        /// The terminal in front (tty, working directory) and every tab of
+        /// Chrome's.
+        Ghostty { tty: String, dir: String, tabs: Vec<Tab> },
+        /// The tabs of Chrome's front window.
+        Chrome { tabs: Vec<Tab> },
+        /// Another application (its id).
+        Other(String),
+    }
+
+    const GHOSTTY: &str = "com.mitchellh.ghostty";
+    const CHROME: &str = "com.google.Chrome";
+
+    /// What is in front, in one script: a first line (`ghostty` with its tty
+    /// and directory, `chrome`, or `other` with the application's id), then a
+    /// line for each tab (window id, 1 for the window's active tab else 0,
+    /// address, title; tab-separated).
+    fn front_script() -> String {
+        let tabs_of = tabs_of();
+        format!(
+            r#"{tabs_of}set sep to character id 9
+set nl to character id 10
+set f to id of application (path to frontmost application as text)
+if f is "{GHOSTTY}" then
+	tell application id "{GHOSTTY}"
+		set t to focused terminal of selected tab of front window
+		set d to ""
+		try
+			set d to working directory of t
+		end try
+		set out to "ghostty" & sep & (tty of t) & sep & d & nl
+	end tell
+	if application id "{CHROME}" is running then
+		tell application id "{CHROME}"
+			repeat with w in (every window)
+				set out to out & my tabsOf(w)
+			end repeat
+		end tell
+	end if
+	return out
+else if f is "{CHROME}" then
+	set out to "chrome" & nl
+	tell application id "{CHROME}"
+		if (count of windows) > 0 then set out to out & my tabsOf(front window)
+	end tell
+	return out
+end if
+return "other" & sep & f & nl
+"#
+        )
+    }
+
+    /// The AppleScript handler `tabsOf(w)`: a line for each tab of Chrome's
+    /// window `w` (window id, 1 for its active tab else 0, address, title;
+    /// tab-separated), two Apple Events for the window (one a tab is slow).
+    fn tabs_of() -> String {
+        format!(
+            r#"on tabsOf(w)
+	set sep to character id 9
+	set nl to character id 10
+	tell application id "{CHROME}"
+		set i to id of w
+		set a to active tab index of w
+		set us to URL of tabs of w
+		set ts to title of tabs of w
+	end tell
+	set out to ""
+	repeat with k from 1 to count of us
+		set m to "0"
+		if k = a then set m to "1"
+		set out to out & i & sep & m & sep & (item k of us) & sep & (item k of ts) & nl
+	end repeat
+	return out
+end tabsOf
+"#
+        )
+    }
+
+    /// Every tab of Chrome's, as `tabsOf` gives them (`--all`).
+    fn all_tabs_script() -> String {
+        format!("{}set out to \"\"\ntell application id \"{CHROME}\"\n\trepeat with w in (every window)\n\t\tset out to out & my tabsOf(w)\n\tend repeat\nend tell\nreturn out\n", tabs_of())
+    }
+
+    /// The tabs of `tabsOf`'s lines.
+    pub fn parse_tabs<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Tab> {
+        lines
+            .filter_map(|l| {
+                let mut f = l.splitn(4, '\t');
+                let (window, active) = (f.next()?.to_string(), f.next()? == "1");
+                Some(Tab { window, active, url: f.next()?.to_string(), title: f.next().unwrap_or("").to_string() })
+            })
+            .collect()
+    }
+
+    /// The tab of page `page` (the URL the hub gave, its key cut off): its
+    /// window and its place there (from 1).
+    pub fn tab_of<'a>(tabs: &'a [Tab], page: &str) -> Option<(&'a str, usize)> {
+        let page = page.split(['?', '#']).next().unwrap_or(page);
+        let t = tabs.iter().find(|t| t.url.strip_prefix(page).is_some_and(|r| r.is_empty() || r.starts_with(['?', '#'])))?;
+        let at = tabs.iter().filter(|u| u.window == t.window).position(|u| std::ptr::eq(u, t))? + 1;
+        Some((t.window.as_str(), at))
+    }
+
+    pub fn parse_front(out: &str) -> Option<Front> {
+        let mut lines = out.lines();
+        let first: Vec<&str> = lines.next()?.split('\t').collect();
+        let tabs = parse_tabs(lines);
+        match first.as_slice() {
+            ["ghostty", tty, dir] => Some(Front::Ghostty { tty: tty.to_string(), dir: dir.to_string(), tabs }),
+            ["chrome"] => Some(Front::Chrome { tabs }),
+            ["other", id] => Some(Front::Other(id.to_string())),
+            _ => None,
+        }
+    }
+
+    /// An AppleScript string.
+    fn quote(s: &str) -> String {
+        format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+
+    /// A tab of the hub (an address of this machine, #249's title) showing
+    /// project `name`.
+    pub fn hub_tab(t: &Tab, name: &str) -> bool {
+        ["http://127.0.0.1:", "http://localhost:"].iter().any(|p| t.url.starts_with(p))
+            && t.title.strip_prefix(name).is_some_and(|r| r.starts_with(" · "))
+    }
+
+    /// The kiri of the terminal in front: the one on its tty, else the one
+    /// whose directory is the deepest holding the terminal's.
+    pub fn of_terminal<'a>(ss: &'a [Session], tty: &str, dir: &str) -> Option<&'a Session> {
+        if let Some(s) = ss.iter().find(|s| s.tty.as_deref() == Some(tty)) {
+            return Some(s);
+        }
+        let dir = Path::new(dir);
+        if dir.as_os_str().is_empty() {
+            return None;
+        }
+        ss.iter().filter(|s| dir.starts_with(&s.cwd)).max_by_key(|s| s.cwd.components().count())
+    }
+
+    /// Whether `t` shows the page of every kiri (`/all`) of a hub of this
+    /// machine's.
+    pub fn all_page(t: &Tab) -> bool {
+        ["http://127.0.0.1:", "http://localhost:"].iter().any(|p| {
+            t.url.strip_prefix(p).and_then(|r| r.find('/').map(|i| &r[i..])).is_some_and(|path| {
+                path.strip_prefix("/all").is_some_and(|r| r.is_empty() || r.starts_with(['?', '#']))
+            })
+        })
+    }
+
+    /// The kiri of the task manager's current step's project (#251), as the
+    /// hub of every kiri tells (`here`).
+    fn here(ss: &[Session]) -> Result<&Session, String> {
+        let r = match ask(&root_socket(), "here", serde_json::json!({}), Duration::from_secs(3)) {
+            Some(Ok(r)) => r,
+            Some(Err(m)) => return Err(m),
+            None => return Err("the hub of every kiri does not run: start it with kiri-hub".into()),
+        };
+        let sock = r["socket"].as_str().ok_or("the hub named no kiri")?;
+        let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
+        ss.iter().find(|s| s.socket == sock || real(&s.socket) == real(sock)).ok_or_else(|| format!("no kiri of this machine's listens on {sock}"))
+    }
+
+    /// The kiri shown by a tab of the hub, if `t` is one.
+    fn shown<'a>(ss: &'a [Session], t: &Tab) -> Option<&'a Session> {
+        ss.iter().find(|s| hub_tab(t, &s.name()))
+    }
+
+    /// The kiri of the hub's tabs among `tabs` (a window's): its active tab's
+    /// when that is the hub's (a window may hold two projects'), else the
+    /// first that names one.
+    pub fn of_tabs<'a>(ss: &'a [Session], tabs: &[Tab]) -> Option<&'a Session> {
+        tabs.iter().find(|t| t.active).and_then(|t| shown(ss, t)).or_else(|| tabs.iter().find_map(|t| shown(ss, t)))
+    }
+
+    /// The Chrome window of project `s` (the window of a tab of the hub
+    /// showing it), and the tab to make active there (from 1): none when the
+    /// window is left as it is, its active tab another project's hub's
+    /// when the project's own is.
+    pub fn window_of<'a>(ss: &[Session], s: &Session, tabs: &'a [Tab]) -> Option<(&'a str, Option<usize>)> {
+        let name = s.name();
+        let mine = tabs.iter().find(|t| hub_tab(t, &name))?;
+        let w: Vec<&Tab> = tabs.iter().filter(|t| t.window == mine.window).collect();
+        let other = w.iter().find(|t| t.active).and_then(|t| shown(ss, t)).is_some_and(|o| o.name() != name);
+        let at = other.then(|| w.iter().position(|t| std::ptr::eq(*t, mine)).map(|i| i + 1)).flatten();
+        Some((mine.window.as_str(), at))
+    }
+
+    /// The sessions of `dir` (kiri's `sessions`) whose kiri runs, with their
+    /// terminals.
+    pub fn sessions(dir: &Path) -> Vec<Session> {
+        let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+        let mut ss: Vec<Session> = rd
+            .filter_map(|e| {
+                let p = e.ok()?.path();
+                if p.extension()? != "json" {
+                    return None;
+                }
+                let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).ok()?).ok()?;
+                let pid = i32::try_from(v["pid"].as_i64()?).ok()?;
+                // SAFETY: signal 0 only asks whether the process is there.
+                if pid <= 0 || unsafe { kill(pid, 0) } != 0 {
+                    return None;
+                }
+                Some(Session { cwd: PathBuf::from(v["cwd"].as_str()?), pid, socket: v["socket"].as_str()?.to_string(), tty: None })
+            })
+            .collect();
+        ss.sort_by_key(|s| s.pid);
+        let ttys = ttys(&ss.iter().map(|s| s.pid).collect::<Vec<_>>());
+        for s in &mut ss {
+            s.tty = ttys.iter().find(|(p, _)| *p == s.pid).map(|(_, t)| t.clone());
+        }
+        ss
+    }
+
+    /// The terminals of processes `pids`, from one `ps`.
+    fn ttys(pids: &[i32]) -> Vec<(i32, String)> {
+        if pids.is_empty() {
+            return Vec::new();
+        }
+        let list = pids.iter().map(i32::to_string).collect::<Vec<_>>().join(",");
+        let Ok(out) = Command::new("ps").args(["-o", "pid=,tty=", "-p", &list]).stderr(Stdio::null()).output() else { return Vec::new() };
+        parse_ps(&String::from_utf8_lossy(&out.stdout))
+    }
+
+    pub fn parse_ps(out: &str) -> Vec<(i32, String)> {
+        out.lines()
+            .filter_map(|l| {
+                let mut w = l.split_whitespace();
+                let pid = w.next()?.parse().ok()?;
+                let tty = w.next()?;
+                (!tty.starts_with('?')).then(|| (pid, format!("/dev/{tty}")))
+            })
+            .collect()
+    }
+
+    fn state_dir() -> PathBuf {
+        let state = std::env::var_os("XDG_STATE_HOME")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("state")))
+            .unwrap_or_else(|| PathBuf::from("."));
+        state.join("kiri")
+    }
+
+    /// Run `script`: what it returns, or what went wrong.
+    fn osascript(script: &str) -> Result<String, String> {
+        let prg = super::env("KIRI_HUB_OSASCRIPT").unwrap_or_else(|| "osascript".into());
+        let mut child = Command::new(&prg).arg("-").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("{prg}: {e}"))?;
+        child.stdin.take().ok_or("no stdin")?.write_all(script.as_bytes()).map_err(|e| format!("{prg}: {e}"))?;
+        let (mut out, mut err) = (String::new(), String::new());
+        child.stdout.take().ok_or("no stdout")?.read_to_string(&mut out).map_err(|e| format!("{prg}: {e}"))?;
+        child.stderr.take().ok_or("no stderr")?.read_to_string(&mut err).map_err(|e| format!("{prg}: {e}"))?;
+        match child.wait() {
+            Ok(s) if s.success() => Ok(out),
+            _ => Err(err.trim().to_string()),
+        }
+    }
+
+    /// Chrome's window `id` to the front, its tab as it was, or tab `tab`
+    /// (from 1).
+    pub fn raise_script(id: &str, tab: Option<usize>) -> String {
+        let id = id.parse::<i64>().unwrap_or(0);
+        let tab = tab.map_or_else(String::new, |n| format!("\tset active tab index of w to {n}\n"));
+        format!("tell application id \"{CHROME}\"\n\tset w to first window whose id is {id}\n{tab}\tset index of w to 1\n\tactivate\nend tell\n")
+    }
+
+    /// `url` in a new window of Chrome's.
+    pub fn new_window_script(url: &str) -> String {
+        format!("tell application id \"{CHROME}\"\n\tmake new window\n\tset URL of active tab of front window to {}\n\tactivate\nend tell\n", quote(url))
+    }
+
+    /// The focus to kiri `s`'s terminal in Ghostty: the one on its tty, else
+    /// one whose directory is its.
+    pub fn focus_script(s: &Session) -> String {
+        let tty = quote(s.tty.as_deref().unwrap_or(""));
+        let dir = quote(&s.cwd.to_string_lossy());
+        format!(
+            "tell application id \"{GHOSTTY}\"\n\ttry\n\t\tset t to first terminal whose tty is {tty}\n\ton error\n\t\ttry\n\t\t\tset t to first terminal whose working directory is {dir}\n\t\ton error\n\t\t\terror \"no terminal of Ghostty's shows the kiri of {name}\"\n\t\tend try\n\tend try\n\tfocus t\n\tactivate\nend tell\n",
+            name = s.name().replace(['\\', '"'], "")
+        )
+    }
+
+    /// The URL of project `s`'s desk: from the hub of every kiri, else from
+    /// the kiri's own hub.
+    fn desk_url(s: &Session) -> Result<String, String> {
+        let wait = Duration::from_secs(3);
+        if let Some(Ok(r)) = ask(&root_socket(), "desk", serde_json::json!({"socket": s.socket}), wait) {
+            if let Some(u) = r["url"].as_str() {
+                return Ok(u.to_string());
+            }
+        }
+        if let Some(Ok(r)) = ask(&own_socket(&s.socket), "url", serde_json::json!({}), wait) {
+            if let Some(u) = r["url"].as_str() {
+                return Ok(u.to_string());
+            }
+        }
+        Err(format!("no hub follows the kiri of {}: start it with :Hub", s.name()))
+    }
+
+    pub fn main(args: &[String]) -> ExitCode {
+        let all = match args {
+            [] => false,
+            [a] if a == "--all" => true,
+            _ => {
+                eprintln!("kiri-hub pair: takes --all only");
+                return ExitCode::from(2);
+            }
+        };
+        match if all { run_all() } else { run() } {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("kiri-hub pair: {e}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+
+    fn run() -> Result<(), String> {
+        let out = osascript(&front_script())?;
+        let front = parse_front(&out).ok_or_else(|| format!("osascript answered {out:?}"))?;
+        let ss = sessions(&state_dir().join("sessions"));
+        match front {
+            Front::Ghostty { tty, dir, tabs } => {
+                let s = of_terminal(&ss, &tty, &dir).ok_or_else(|| format!("no kiri works in {dir}"))?;
+                match window_of(&ss, s, &tabs) {
+                    Some((w, tab)) => osascript(&raise_script(w, tab)).map(drop),
+                    None => osascript(&new_window_script(&desk_url(s)?)).map(drop),
+                }
+            }
+            Front::Chrome { tabs } => {
+                // From the page of every kiri: the kiri of the current step (#251).
+                let s = if tabs.iter().any(|t| t.active && all_page(t)) {
+                    here(&ss)?
+                } else {
+                    of_tabs(&ss, &tabs).ok_or("no tab of the hub showing a kiri in Chrome's front window")?
+                };
+                osascript(&focus_script(s)).map(drop)
+            }
+            Front::Other(id) => Err(format!("neither Ghostty nor Chrome is in front ({id})")),
+        }
+    }
+
+    /// `--all`: the page of every kiri (`/all`) of the hub of every kiri in
+    /// Chrome, its tab in its window to the front; in a new window when no
+    /// tab shows it.
+    fn run_all() -> Result<(), String> {
+        let wait = Duration::from_secs(3);
+        let url = match ask(&root_socket(), "url", serde_json::json!({"page": "/all"}), wait) {
+            Some(Ok(r)) => r["url"].as_str().map(String::from).ok_or("the hub gave no URL")?,
+            Some(Err(m)) => return Err(m),
+            None => return Err("the hub of every kiri does not run: start it with kiri-hub".into()),
+        };
+        let tabs = parse_tabs(osascript(&all_tabs_script())?.lines());
+        match tab_of(&tabs, &url) {
+            Some((w, at)) => osascript(&raise_script(w, Some(at))).map(drop),
+            None => osascript(&new_window_script(&url)).map(drop),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn s(cwd: &str, pid: i32, tty: Option<&str>) -> Session {
+            Session { cwd: cwd.into(), pid, socket: format!("/tmp/{pid}.sock"), tty: tty.map(String::from) }
+        }
+
+        fn tab(w: &str, url: &str, title: &str) -> Tab {
+            Tab { window: w.into(), active: false, url: url.into(), title: title.into() }
+        }
+
+        fn active(t: Tab) -> Tab {
+            Tab { active: true, ..t }
+        }
+
+        #[test]
+        fn front() {
+            let out = "ghostty\t/dev/ttys003\t/p/kiri/src\n7\t1\thttp://127.0.0.1:4000/desk?t=k\tkiri · desk\n9\t0\thttps://github.com/x\tIssue · x\twith a tab\n";
+            assert_eq!(
+                parse_front(out),
+                Some(Front::Ghostty {
+                    tty: "/dev/ttys003".into(),
+                    dir: "/p/kiri/src".into(),
+                    tabs: vec![
+                        active(tab("7", "http://127.0.0.1:4000/desk?t=k", "kiri · desk")),
+                        tab("9", "https://github.com/x", "Issue · x\twith a tab")
+                    ]
+                })
+            );
+            assert_eq!(parse_front("chrome\n"), Some(Front::Chrome { tabs: vec![] }));
+            assert_eq!(parse_front("other\tcom.apple.Safari\n"), Some(Front::Other("com.apple.Safari".into())));
+            assert_eq!(parse_front(""), None);
+        }
+
+        #[test]
+        fn the_kiri_of_a_terminal() {
+            let ss = [s("/p/kiri", 1, Some("/dev/ttys001")), s("/p/kiri/hub", 2, Some("/dev/ttys002")), s("/p/app", 3, None)];
+            // Its tty first: the kiri itself, wherever it is.
+            assert_eq!(of_terminal(&ss, "/dev/ttys002", "/elsewhere").map(|s| s.pid), Some(2));
+            // Else the deepest directory holding the terminal's (a split under it).
+            assert_eq!(of_terminal(&ss, "/dev/ttys009", "/p/kiri/hub/lib").map(|s| s.pid), Some(2));
+            assert_eq!(of_terminal(&ss, "/dev/ttys009", "/p/kiri/src").map(|s| s.pid), Some(1));
+            // Whole names only: /p/kiri-other is not under /p/kiri.
+            assert_eq!(of_terminal(&ss, "/dev/ttys009", "/p/kiri-other"), None);
+            assert_eq!(of_terminal(&ss, "/dev/ttys009", ""), None);
+        }
+
+        #[test]
+        fn a_tab_of_the_page_of_every_kiri() {
+            assert!(all_page(&tab("1", "http://127.0.0.1:4000/all?t=k", "kiri hub")));
+            assert!(all_page(&tab("1", "http://localhost:4000/all", "")));
+            assert!(all_page(&tab("1", "http://127.0.0.1:4000/all#tasks", "")));
+            assert!(!all_page(&tab("1", "http://127.0.0.1:4000/allx?t=k", "")));
+            assert!(!all_page(&tab("1", "http://127.0.0.1:4000/desk?t=k&s=a", "kiri · desk")));
+            assert!(!all_page(&tab("1", "https://example.com:4000/all", "")));
+        }
+
+        #[test]
+        fn the_hubs_tabs() {
+            let ss = [s("/p/kiri", 1, None), s("/p/app", 2, None)];
+            let tabs = [
+                tab("5", "https://github.com/o/kiri", "kiri · Issue #1 · o/kiri"),
+                tab("6", "http://127.0.0.1:4000/fog?t=k", "app · fog"),
+                tab("7", "http://localhost:4100/desk?t=k", "kiri · desk"),
+            ];
+            // GitHub's titles have " · " too: only the hub's addresses count.
+            assert_eq!(window_of(&ss, &ss[0], &tabs), Some(("7", None)));
+            assert_eq!(window_of(&ss, &ss[1], &tabs), Some(("6", None)));
+            assert_eq!(window_of(&ss, &s("/p/other", 3, None), &tabs), None);
+            assert_eq!(of_tabs(&ss, &tabs[..1]), None);
+            assert_eq!(of_tabs(&ss, &tabs).map(|s| s.pid), Some(2));
+            // One window with two projects' tabs: Chrome's active tab says which.
+            let one = [
+                tab("5", "https://github.com/o/kiri", "Issues · o/kiri"),
+                tab("5", "http://127.0.0.1:4000/desk?t=k", "app · desk"),
+                active(tab("5", "http://127.0.0.1:4000/doc?t=k", "kiri · a.md")),
+                tab("5", "http://127.0.0.1:4000/desk?t=k", "kiri · desk"),
+            ];
+            assert_eq!(of_tabs(&ss, &one).map(|s| s.pid), Some(1));
+            // Going there from app's kiri: app's tab, not kiri's left active.
+            assert_eq!(window_of(&ss, &ss[1], &one), Some(("5", Some(2))));
+            assert_eq!(window_of(&ss, &ss[0], &one), Some(("5", None)));
+            // Another site active: the window as it was left.
+            let mut gh = one.clone();
+            gh[2].active = false;
+            gh[0].active = true;
+            assert_eq!(window_of(&ss, &ss[1], &gh), Some(("5", None)));
+            assert_eq!(of_tabs(&ss, &gh).map(|s| s.pid), Some(2));
+            // A name that only begins the other's: "kiri" is not "kiri-hub".
+            assert!(!hub_tab(&tab("1", "http://127.0.0.1:1/", "kiri-hub · desk"), "kiri"));
+            assert!(!hub_tab(&tab("1", "http://127.0.0.1:1/", "kiri hub"), "kiri"));
+        }
+
+        #[test]
+        fn the_page_of_every_kiri() {
+            let tabs = parse_tabs(
+                "5\t1\thttps://github.com/o/kiri\tkiri\n9\t0\thttp://127.0.0.1:4000/desk?t=k\tkiri · desk\n9\t1\thttp://127.0.0.1:4000/all?t=k\tkiri hub\n9\t0\thttp://127.0.0.1:4000/allx\tx\n"
+                    .lines(),
+            );
+            assert_eq!(tabs.len(), 4);
+            // The hub's URL has this machine's key: the page is matched without it.
+            assert_eq!(tab_of(&tabs, "http://127.0.0.1:4000/all?t=other"), Some(("9", 2)));
+            // Another hub's port, another page: none.
+            assert_eq!(tab_of(&tabs, "http://127.0.0.1:4100/all?t=k"), None);
+            assert_eq!(tab_of(&tabs[..2], "http://127.0.0.1:4000/all?t=k"), None);
+            assert_eq!(tab_of(&tabs[3..], "http://127.0.0.1:4000/all?t=k"), None);
+        }
+
+        #[test]
+        fn ps() {
+            assert_eq!(parse_ps("  12 ttys003\n  34 ??\n"), vec![(12, "/dev/ttys003".into())]);
+        }
+
+        #[test]
+        fn scripts() {
+            assert!(raise_script("12", None).contains("first window whose id is 12"));
+            assert!(!raise_script("12", None).contains("active tab index"));
+            assert!(raise_script("12", Some(3)).contains("set active tab index of w to 3"));
+            assert!(raise_script("12; do shell script", None).contains("whose id is 0"));
+            assert!(new_window_script("http://127.0.0.1:1/?t=\"k\"").contains(r#"to "http://127.0.0.1:1/?t=\"k\"""#));
+            let f = focus_script(&s("/p/my \"app\"", 1, Some("/dev/ttys001")));
+            assert!(f.contains(r#"whose tty is "/dev/ttys001""#), "{f}");
+            assert!(f.contains(r#"whose working directory is "/p/my \"app\"""#), "{f}");
+        }
     }
 }
 

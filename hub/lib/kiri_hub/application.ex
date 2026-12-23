@@ -31,8 +31,9 @@ defmodule KiriHub.Application do
   defp kiri do
     conf = Application.get_env(:kiri_hub, :kiri, [])
 
-    # The hub of every kiri also starts kiri in a directory (#195).
-    projects = if conf[:all], do: [KiriHub.Projects], else: []
+    # The hub of every kiri also starts kiri in a directory (#195), and has
+    # the task manager, one for the machine (#251).
+    projects = if conf[:all], do: [KiriHub.Projects, KiriHub.Tasks], else: []
 
     if conf[:watch] do
       [

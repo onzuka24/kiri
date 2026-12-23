@@ -6,7 +6,10 @@ defmodule KiriHubWeb.Layouts do
   `assets/`) is loaded only on the editor's page, before window.js, which
   takes its hook. The chat room's page (#165) has `chat.js` and
   `chat.css` the same way, and the desk (#192) `desk.js` (xterm.js, built
-  from `assets/` too) with the editor's.
+  from `assets/` too) with the editor's. The tab's icon is kiri's mark,
+  `favicon.svg` (a k with the fog rising over it).
+  The tab's title is the page's (`KiriHubWeb.Title`, #249), `kiri hub`
+  when it shows no kiri.
   """
 
   use KiriHubWeb, :html
@@ -19,7 +22,8 @@ defmodule KiriHubWeb.Layouts do
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <meta name="csrf-token" content={get_csrf_token()} />
-        <title>kiri hub</title>
+        <.live_title default="kiri hub">{assigns[:page_title]}</.live_title>
+        <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
         <link rel="stylesheet" href="/assets/window.css" />
         <link :if={assigns[:chat]} rel="stylesheet" href="/assets/chat.css" />
         <script nonce={@nonce} src="/assets/phoenix.min.js">

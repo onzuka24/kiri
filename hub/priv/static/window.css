@@ -122,7 +122,10 @@ button.switch:disabled { cursor: default; opacity: .5; }
 .ptitle { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #e6e9ef; }
 .pbuttons button { font: inherit; color: #9aa3b2; background: none; border: none; cursor: pointer; padding: 0 4px; }
 .pbuttons button:hover { color: #e6e9ef; }
-.panelbody { flex: 1; min-height: 0; position: relative; }
+/* The body leaves a gutter on its right and a strip below it, where the
+   panel is resized (#247): the body's scroll bars are not under them. */
+.panelbody { flex: 1; min-height: 0; position: relative; margin-right: 6px; }
+.panel.max .panelbody { margin-right: 0; }
 .panelbody > div { height: 100%; }
 /* The lookout's panel: what to ask it, above its terminal. */
 .panel-lookout .panelbody { display: flex; flex-direction: column; }
@@ -143,9 +146,12 @@ button.switch:disabled { cursor: default; opacity: .5; }
 .pickagent label { margin-right: 10px; cursor: pointer; }
 .pickagent input[type=text] { font: inherit; color: #d7dae0; background: #15181d; border: 1px solid #3a4250;
   border-radius: 3px; padding: 0 4px; margin-right: 6px; }
-.grip { position: absolute; right: 0; bottom: 0; width: 14px; height: 14px; cursor: nwse-resize;
-  background: linear-gradient(135deg, transparent 50%, #3a4250 50%); }
-.panel.max .grip { display: none; }
+.edge { position: absolute; right: 0; top: 0; bottom: 8px; width: 6px; cursor: ew-resize; }
+.panelfoot { flex: none; position: relative; height: 8px; cursor: ns-resize; }
+.grip { position: absolute; right: 0; bottom: 0; width: 16px; height: 8px; cursor: nwse-resize;
+  background: linear-gradient(153deg, transparent 50%, #3a4250 50%); }
+.edge:hover, .panelfoot:hover { background: #20252d; }
+.panel.max .edge, .panel.max .panelfoot { display: none; }
 .termwrap { position: relative; height: 100%; }
 .term { height: 100%; padding: 2px 0 0 4px; box-sizing: border-box; }
 .termend { position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 8px; background: #2c313a; color: #e5c07b; }
@@ -170,6 +176,40 @@ a.preview { margin: 0 6px; padding: 0 6px; border: 1px solid #2c313a; border-rad
 #projects > div { margin-top: 4px; }
 #projects input { font: inherit; color: #c8ccd4; background: #15181d; border: 1px solid #2c313a; padding: 1px 4px; }
 .shead button.switch { margin-left: 6px; }
+/* The task manager's panel (#252), on /all: the next move only, buttons only. */
+.tasks { margin: 12px 12px 0; padding: 8px 10px; max-width: 640px; background: #1a1e24; border: 1px solid #2c313a; border-left: 4px solid #61afef; border-radius: 3px; }
+.tasks .thead #tsaid { margin-left: 8px; }
+.tasks .tstep { margin: 6px 0 2px; font-size: 1.15em; color: #e6e9ef; white-space: pre-wrap; }
+.tasks .tstep.idle { font-size: 1em; color: #6b7280; }
+.tasks .tpos { margin: 0 0 6px; color: #9aa3b2; }
+.tasks textarea, .tasks input { box-sizing: border-box; width: 100%; font: inherit; color: #c8ccd4; background: #15181d; border: 1px solid #2c313a; padding: 2px 4px; margin: 2px 0; }
+.tasks .tbuttons { display: flex; flex-wrap: wrap; gap: 4px 0; margin: 4px 0; }
+.tasks .tgap { width: 16px; }
+.tasks details { margin-top: 4px; color: #9aa3b2; }
+.tasks details summary { cursor: pointer; }
+.tasks details ul { margin: 4px 0; padding-left: 1.5em; }
+.tasks .ttask { margin: 1px 0; }
+.tasks .trow { font: inherit; color: inherit; background: none; border: none; padding: 1px 0; cursor: pointer; text-align: left; }
+.tasks .trow:hover { text-decoration: underline; text-decoration-color: #61afef; }
+.tasks .ttitle.open { color: #e6e9ef; font-weight: bold; }
+.tasks .tsteps { margin-left: 1.2em; }
+.tasks .tsteps .trow { display: block; }
+.tasks .tsteps .trow.here { color: #61afef; }
+.tasks .there, .tasks .tmark { display: inline-block; width: 1.2em; }
+.tasks .tpending { margin: 6px 0; padding: 4px 6px; background: #3a3320; border-left: 3px solid #e5c07b; color: #e5c07b; }
+.tasks .tpending span { margin-right: 8px; }
+.tasks input.tminutes { width: 5em; }
+.tasks .tworklog { margin-top: 10px; padding-top: 6px; border-top: 1px solid #2c313a; color: #9aa3b2; }
+.tasks .tworklog input[type=date] { width: auto; }
+.tasks .tproject { margin-left: 8px; color: #6b7385; font-size: 90%; }
+.tasks .ttags { display: flex; gap: 6px; margin-top: 4px; }
+.tasks .ttags input { flex: 1; min-width: 0; }
+.tasks .tprojectchoice { display: block; color: #9aa3b2; margin-top: 4px; }
+.tasks .tprojectchoice select { font: inherit; color: inherit; background: #1b1f27; border: 1px solid #3a4250; border-radius: 3px; max-width: 100%; }
+.tasks a.switch { font: inherit; color: #9aa3b2; background: #2c313a; border: 1px solid #3a4250; border-radius: 3px; padding: 0 6px; text-decoration: none; }
+.tasks .tideas { margin-top: 8px; }
+.tasks .tideashead { color: #9aa3b2; }
+.tasks .tideas .trow { display: block; margin-left: 1.2em; }
 .panel.lit { box-shadow: 0 0 0 2px #e5c07b, 0 4px 16px rgba(0, 0, 0, .45); transition: box-shadow .2s; }
 /* The status panel: the top page in the panel; names bring their panels up. */
 .vpanel { height: 100%; overflow: auto; }

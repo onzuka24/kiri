@@ -57,6 +57,7 @@ defmodule KiriHubWeb.ChatLive do
         writable: false,
         said: nil
       )
+      |> KiriHubWeb.Title.put("chat", sock)
 
     if connected?(socket) do
       t = get_connect_params(socket)["t"]

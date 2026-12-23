@@ -71,6 +71,7 @@ defmodule KiriHubWeb.DeskLive do
         notes: %{},
         host: page_host(socket)
       )
+      |> KiriHubWeb.Title.put("desk", sock)
 
     if connected?(socket) do
       t = get_connect_params(socket)["t"]
@@ -392,7 +393,8 @@ defmodule KiriHubWeb.DeskLive do
           <div class="panelbody">
             {body(assigns, p)}
           </div>
-          <div class="grip" data-resize></div>
+          <div class="edge" data-resize="x"></div>
+          <div class="panelfoot" data-resize="y"><div class="grip" data-resize="xy"></div></div>
         </section>
       </div>
       <footer class="dock">

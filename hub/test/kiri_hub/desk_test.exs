@@ -95,6 +95,11 @@ defmodule KiriHub.DeskTest do
       # Another kind of agent starts anew.
       refute shown(c, p2.id, "KIRI_CELL=2 KIRI_AGENT=agy agy --x") =~ "--resume"
       shown(c, Enum.at(panels, 6).id, "KIRI_ROLE=lookout claude --agent kiri:kiri-lookout --resume 'it'\\''s'")
+      # A conversation whose file is not there (never given a prompt) starts anew.
+      gone = %{"agent" => "claude", "session_id" => "x", "transcript" => Path.join(c.dir, "x.jsonl")}
+      assert Desk.resumed("claude", gone) == "claude"
+      File.write!(gone["transcript"], "{}\n")
+      assert Desk.resumed("claude", gone) == "claude --resume 'x'"
       # One added on the page starts anew.
       {:ok, a} = Desk.add(c.kiri.socket, "agent", cmd: "claude")
       refute shown(c, a, "KIRI_CELL=5 KIRI_AGENT=claude claude") =~ "--resume"
@@ -117,6 +122,19 @@ defmodule KiriHub.DeskTest do
       {:ok, _} = state.(b, %{session_id: "s-3", cell: "3", place: "desk"})
       wait_until(fn -> read.()["3"] != nil end, 3_000)
       assert read.()["1"]["session_id"] == "s-1b"
+      # The lookout's cell: a Claude Code that is no lookout (started there by
+      # hand) is not recorded; a lookout is, with its file of the conversation.
+      [p, l] = [alive.(), alive.()]
+      {:ok, _} = state.(p, %{session_id: "plain", cell: "L", place: "desk"})
+      {:ok, _} = state.(a, %{session_id: "s-1c", cell: "1", place: "desk"})
+      wait_until(fn -> read.()["1"]["session_id"] == "s-1c" end, 3_000)
+      assert read.()["L"] == lookout
+      {:ok, _} = state.(p, %{state: "ended"})
+      look = Raw.start!(c.kiri.socket)
+      {:ok, _} = Raw.call(look, "hello", %{name: "lookout", role: "lookout", agent_pid: l, agent: "claude"})
+      {:ok, _} = state.(l, %{session_id: "s-L", cell: "L", place: "desk", transcript: "/c/s-L.jsonl"})
+      wait_until(fn -> read.()["L"]["session_id"] == "s-L" end, 3_000)
+      assert read.()["L"]["transcript"] == "/c/s-L.jsonl"
       # Its agent ended: out.
       {:ok, _} = state.(b, %{state: "ended"})
       wait_until(fn -> read.()["3"] == nil end, 3_000)
@@ -132,6 +150,10 @@ defmodule KiriHub.DeskTest do
       {:ok, a} = Desk.add(sock, "agent", cmd: "echo \"at=$KIRI_SOCKET\"")
       assert_receive {:desk, [%{id: ^a, kind: "agent", cell: "1", title: "1 echo"}]}
       shown(c, a, "at=#{sock}")
+      # The cell's shell knows its cell, for an agent started by hand after
+      # the one typed has quit (its conversation goes in the record).
+      Term.input(sock, a, "echo cell-${KIRI_CELL:-none}-\r")
+      shown(c, a, "cell-1-")
 
       {:ok, e} = Desk.add(sock, "editor")
       assert_receive {:desk, [_, %{id: ^e, path: nil, title: "edit"}]}
@@ -152,8 +174,8 @@ defmodule KiriHub.DeskTest do
 
       {:ok, s} = Desk.add(sock, "shell")
       assert_receive {:desk, [_, _, %{id: ^s, title: "shell 1", cell: nil}]}
-      Term.input(sock, s, "echo shell-$((40+2))\r")
-      shown(c, s, "shell-42")
+      Term.input(sock, s, "echo shell-$((40+2)) cell-${KIRI_CELL:-none}-\r")
+      shown(c, s, "shell-42 cell-none-")
 
       :ok = Desk.close(sock, a)
       assert_receive {:desk, [%{id: ^e}, %{id: ^s}]}

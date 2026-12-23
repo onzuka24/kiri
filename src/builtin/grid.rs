@@ -72,14 +72,21 @@ pub struct Resume {
     /// The kind of agent (`claude`, `agy`, ...).
     pub agent: String,
     pub session: String,
+    /// Claude Code's file of the conversation (`transcript_path`), as the
+    /// hook told. None: not told (a hook from before), tried all the same.
+    pub transcript: Option<String>,
 }
 
 /// `cmd` going on with the conversation `r`, when it can: Claude Code's
 /// `--resume`, for a command that starts Claude Code (after variables of
-/// its own too) where Claude Code was. None for other kinds of agents.
+/// its own too) where Claude Code was and whose file of the conversation
+/// is there. None for other kinds of agents, and for a conversation Claude
+/// Code has not kept (one never given a prompt has no file; old ones are
+/// cleaned up): `claude --resume` would only fail, at each grid again.
 pub fn resumed(cmd: &str, r: &Resume) -> Option<String> {
     let program = cmd.split_whitespace().find(|w| !w.contains('='))?.rsplit('/').next()?;
-    (program == "claude" && r.agent == "claude").then(|| format!("{cmd} --resume {}", sh_quote(&r.session)))
+    let kept = r.transcript.as_deref().is_none_or(|p| Path::new(p).exists());
+    (program == "claude" && r.agent == "claude" && kept).then(|| format!("{cmd} --resume {}", sh_quote(&r.session)))
 }
 
 /// A conversation kept back (#245): its agent was stopped to put another
@@ -121,7 +128,19 @@ fn text(c: &Value, k: &str) -> Option<String> {
 pub fn read_record(path: &Path) -> BTreeMap<String, Resume> {
     let Some(v) = read_json(path) else { return BTreeMap::new() };
     let Some(cells) = v.get("cells").and_then(Value::as_object) else { return BTreeMap::new() };
-    cells.iter().filter_map(|(k, c)| Some((k.clone(), Resume { agent: text(c, "agent")?, session: text(c, "session_id")? }))).collect()
+    cells.iter().filter_map(|(k, c)| Some((k.clone(), resume_of(c)?))).collect()
+}
+
+fn resume_of(c: &Value) -> Option<Resume> {
+    Some(Resume { agent: text(c, "agent")?, session: text(c, "session_id")?, transcript: text(c, "transcript") })
+}
+
+fn resume_json(r: &Resume) -> Value {
+    let mut v = json!({"agent": r.agent, "session_id": r.session});
+    if let Some(t) = &r.transcript {
+        v["transcript"] = json!(t);
+    }
+    v
 }
 
 /// The conversations kept back in the record (#245), the newest first.
@@ -129,8 +148,7 @@ pub fn read_back(path: &Path) -> Vec<Back> {
     let Some(v) = read_json(path) else { return Vec::new() };
     let Some(back) = v.get("back").and_then(Value::as_array) else { return Vec::new() };
     let one = |b: &Value| {
-        let resume = Resume { agent: text(b, "agent")?, session: text(b, "session_id")? };
-        Some(Back { resume, cmd: text(b, "cmd")?, cell: text(b, "cell").unwrap_or_default(), at: b.get("at").and_then(Value::as_u64).unwrap_or(0) })
+        Some(Back { resume: resume_of(b)?, cmd: text(b, "cmd")?, cell: text(b, "cell").unwrap_or_default(), at: b.get("at").and_then(Value::as_u64).unwrap_or(0) })
     };
     back.iter().filter_map(one).collect()
 }
@@ -147,10 +165,17 @@ fn write_record(path: &Path, cells: &BTreeMap<String, Resume>, back: &[Back]) ->
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
-    let cells: serde_json::Map<String, Value> = cells.iter().map(|(k, r)| (k.clone(), json!({"agent": r.agent, "session_id": r.session}))).collect();
+    let cells: serde_json::Map<String, Value> = cells.iter().map(|(k, r)| (k.clone(), resume_json(r))).collect();
     let mut v = json!({ "cells": cells });
     if !back.is_empty() {
-        v["back"] = back.iter().map(|b| json!({"agent": b.resume.agent, "session_id": b.resume.session, "cmd": b.cmd, "cell": b.cell, "at": b.at})).collect();
+        let one = |b: &Back| {
+            let mut v = resume_json(&b.resume);
+            v["cmd"] = json!(b.cmd);
+            v["cell"] = json!(b.cell);
+            v["at"] = json!(b.at);
+            v
+        };
+        v["back"] = back.iter().map(one).collect();
     }
     std::fs::write(path, format!("{v:#}\n"))
 }
@@ -315,9 +340,10 @@ fn has_kiri(plan: &Plan, cells: &[Cell]) -> bool {
 
 /// The splits of `plan`, whose part is the terminal in variable `var`:
 /// kiri's terminal stays where it is and the new split takes the other
-/// half. `vars` gets the variable of each cell; each split is made `with`
-/// (`ghostty::configured`).
-fn splits(plan: &Plan, cells: &[Cell], var: String, with: &str, s: &mut String, n: &mut usize, vars: &mut [String]) {
+/// half. `vars` gets the variable of each cell; each split is made with
+/// `made(var)` in its place, for its cell's configuration (which cell a
+/// new split ends as is known when they all are).
+fn splits(plan: &Plan, cells: &[Cell], var: String, s: &mut String, n: &mut usize, vars: &mut [String]) {
     match plan {
         Plan::Cell(i) => vars[*i] = var,
         Plan::Split { across, first, second } => {
@@ -330,10 +356,10 @@ fn splits(plan: &Plan, cells: &[Cell], var: String, with: &str, s: &mut String, 
                 (false, false) => "down",
                 (false, true) => "right",
             };
-            s.push_str(&format!("\tset {new} to split {var} direction {dir}{with}\n"));
+            s.push_str(&format!("\tset {new} to split {var} direction {dir}{}\n", made(&new)));
             let (a, b) = if kiri_second { (new, var) } else { (var, new) };
-            splits(first, cells, a, with, s, n, vars);
-            splits(second, cells, b, with, s, n, vars);
+            splits(first, cells, a, s, n, vars);
+            splits(second, cells, b, s, n, vars);
         }
     }
 }
@@ -342,15 +368,18 @@ fn splits(plan: &Plan, cells: &[Cell], var: String, with: &str, s: &mut String, 
 /// line under its program moved down by `shrink`, give the focus back to
 /// kiri, and print one line per cell: the id of its split (kiri's own for
 /// `k`) and, after a tab, that of its input line. Every split gets
-/// `KIRI_SOCKET`, kiri's socket `sock` (#108).
+/// `KIRI_SOCKET`, kiri's socket `sock` (#108), and its cell's `KIRI_CELL`.
 pub fn open_script(tty: &str, l: &Layout, shrink: u32, sock: &Path) -> String {
     let mut s = format!("tell application \"Ghostty\"\n{}", ghostty::find("tty", tty));
     let mut vars = vec![String::new(); l.cells.len()];
-    let with = ghostty::configured(Some(sock));
-    splits(&l.plan, &l.cells, "t".into(), &with, &mut s, &mut 0, &mut vars);
+    splits(&l.plan, &l.cells, "t".into(), &mut s, &mut 0, &mut vars);
+    for (c, var) in l.cells.iter().zip(&vars) {
+        s = s.replace(&made(var), &ghostty::configured(Some(sock), Some(&c.label)));
+    }
     let mut out = Vec::new();
     for (i, c) in l.cells.iter().enumerate() {
         if c.has_input() {
+            let with = ghostty::configured(Some(sock), Some(&c.label));
             s.push_str(&format!("\tset i{i} to split {} direction down{with}\n", vars[i]));
             if shrink > 0 {
                 s.push_str(&format!("\tperform action \"resize_split:down,{shrink}\" on {}\n", vars[i]));
@@ -364,6 +393,12 @@ pub fn open_script(tty: &str, l: &Layout, shrink: u32, sock: &Path) -> String {
     }
     s.push_str(&format!("\tfocus t\n\treturn {}\nend tell\n", out.join(" & (character id 10) & ")));
     s
+}
+
+/// Where the configuration of the split made as `var` goes, until its cell
+/// is known (`open_script`).
+fn made(var: &str) -> String {
+    format!("\u{0}{var}\u{0}")
 }
 
 /// Give the focus to the terminal `id`.
@@ -689,6 +724,17 @@ pub fn session(ed: &mut Editor, cell: &str, now: Option<Resume>) {
         if let Err(e) = write_record(&path, &t.sessions, &read_back(&path)) {
             ed.msg = Some((format!("{}: {e}", path.display()), true));
         }
+    }
+}
+
+/// An agent's hook told of its conversation `r` in cell `cell` (#104): the
+/// record follows (`session`). In the lookout's cell only a lookout's
+/// (`KIRI_ROLE=lookout`, `lookout`): a Claude Code started there by hand,
+/// as no lookout, would go on as the lookout when the grid is made again.
+pub fn told(ed: &mut Editor, cell: &str, r: Resume, lookout: bool) {
+    let lookouts = ed.ghostty.grid.table.as_ref().is_some_and(|t| t.layout.cells.iter().any(|c| c.label == cell && c.kind == Kind::Lookout));
+    if lookout || !lookouts {
+        session(ed, cell, Some(r));
     }
 }
 
@@ -1119,10 +1165,20 @@ mod tests {
         let l = parse(DEFAULT).unwrap();
         let s = open_script("/dev/ttys003", &l, 300, Path::new("/tmp/k.sock"));
         assert!(s.starts_with("tell application \"Ghostty\"\n\ttry\n\t\tset t to first terminal whose tty is \"/dev/ttys003\"\n\ton error\n\t\terror \"kiri: no such terminal in Ghostty\"\n\tend try\n"), "{s}");
-        // Every split is made with kiri's socket in its environment (#108).
-        let with = " with configuration {environment variables:{\"KIRI_SOCKET=/tmp/k.sock\"}}";
-        assert_eq!(s.matches(with).count(), 11, "{s}");
-        let s = s.replace(with, "");
+        // Every split is made with kiri's socket in its environment (#108),
+        // and its cell's: the split that ends as the cell, and its input
+        // line's.
+        let with = |c: &str| format!(" with configuration {{environment variables:{{\"KIRI_SOCKET=/tmp/k.sock\", \"KIRI_CELL={c}\"}}}}");
+        let cells = [("1", 2), ("2", 2), ("3", 2), ("4", 2), ("S", 1), ("L", 2)];
+        for (c, n) in cells {
+            assert_eq!(s.matches(&with(c)).count(), n, "{c}: {s}");
+        }
+        assert!(s.contains(&format!("\tset p1 to split t direction up{}\n", with("1"))), "{s}");
+        assert!(s.contains(&format!("\tset p2 to split p1 direction right{}\n", with("3"))), "{s}");
+        assert!(s.contains(&format!("\tset p5 to split t direction right{}\n", with("S"))), "{s}");
+        assert!(s.contains(&format!("\tset i6 to split p6 direction down{}\n", with("L"))), "{s}");
+        assert!(!s.contains('\u{0}'), "{s}");
+        let s = cells.iter().fold(s.clone(), |s, (c, _)| s.replace(&with(c), ""));
         let made: Vec<&str> = s.lines().filter(|x| x.contains("split") || x.contains("perform")).collect();
         assert_eq!(
             made,
@@ -1147,7 +1203,7 @@ mod tests {
         );
         assert!(s.ends_with("\tfocus t\n\treturn (id of p1) & (character id 9) & (id of i0) & (character id 10) & (id of p3) & (character id 9) & (id of i1) & (character id 10) & (id of p2) & (character id 9) & (id of i2) & (character id 10) & (id of p4) & (character id 9) & (id of i3) & (character id 10) & (id of t) & (character id 10) & (id of p5) & (character id 10) & (id of p6) & (character id 9) & (id of i6)\nend tell\n"), "{s}");
         // kiri on top or on the right: the new split goes the other way.
-        let open = |spec| open_script("/dev/x", &parse(spec).unwrap(), 0, Path::new("s")).replace(&ghostty::configured(Some(Path::new("s"))), "");
+        let open = |spec| ["0", "1"].iter().fold(open_script("/dev/x", &parse(spec).unwrap(), 0, Path::new("s")), |s, c| s.replace(&ghostty::configured(Some(Path::new("s")), Some(c)), ""));
         let made = |spec| open(spec).lines().filter(|x| x.contains("split")).map(str::to_string).collect::<Vec<_>>();
         assert_eq!(made("k/c"), vec!["\tset p1 to split t direction down", "\tset i1 to split p1 direction down"]);
         assert_eq!(made("ck"), vec!["\tset p1 to split t direction left", "\tset i0 to split p1 direction down"]);
@@ -1192,7 +1248,7 @@ mod tests {
         assert_eq!(agent_line("/opt/bin/claude --model haiku", None), "KIRI_AGENT=claude CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 /opt/bin/claude --model haiku");
         assert_eq!(agent_line("CLAUDE_CODE_NO_FLICKER=1 claude", None), "CLAUDE_CODE_NO_FLICKER=1 claude");
         // The conversations of the grid before: Claude Code's go on, others start anew.
-        let r = |a: &str, s: &str| Resume { agent: a.into(), session: s.into() };
+        let r = |a: &str, s: &str| Resume { agent: a.into(), session: s.into(), transcript: None };
         let resume = BTreeMap::from([("1".to_string(), r("claude", "s-1")), ("2".into(), r("agy", "s-2")), ("L".into(), r("claude", "it's"))]);
         let v = starts(&l, &ids, &a, &resume, Path::new("k"), Path::new("s"));
         let text = |id: &str| v.iter().find(|x| x.0 == id).map(|x| x.1.clone());
@@ -1201,6 +1257,17 @@ mod tests {
         assert_eq!(text("T6"), Some(ghostty::line("KIRI_CELL=L KIRI_ROLE=lookout CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude --agent kiri:kiri-lookout --resume 'it'\\''s'")));
         assert_eq!(resumed("CLAUDE_CODE_NO_FLICKER=1 /opt/claude --model haiku", &r("claude", "x")).as_deref(), Some("CLAUDE_CODE_NO_FLICKER=1 /opt/claude --model haiku --resume 'x'"));
         assert_eq!(resumed("agy", &r("claude", "x")), None);
+        // Its file of the conversation not there (never given a prompt, cleaned up): anew.
+        let file = std::env::temp_dir().join(format!("kiri-transcript-{}.jsonl", std::process::id()));
+        let kept = Resume { transcript: Some(file.display().to_string()), ..r("claude", "x") };
+        assert_eq!(resumed("claude", &kept), None);
+        let resume = BTreeMap::from([("L".to_string(), kept.clone())]);
+        let v = starts(&l, &ids, &a, &resume, Path::new("k"), Path::new("s"));
+        let text = |id: &str| v.iter().find(|x| x.0 == id).map(|x| x.1.clone());
+        assert_eq!(text("T6"), Some(ghostty::line("KIRI_CELL=L KIRI_ROLE=lookout CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude --agent kiri:kiri-lookout")));
+        std::fs::write(&file, "{}\n").unwrap();
+        assert_eq!(resumed("claude", &kept).as_deref(), Some("claude --resume 'x'"));
+        std::fs::remove_file(&file).unwrap();
     }
 
     /// The record of the conversations (`.kiri/grid.json`): written as the
@@ -1218,10 +1285,13 @@ mod tests {
         e.feed_str("<Space>c");
         assert!(sent(&dir).contains("CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 claude\" to t"));
         assert!(!sent(&dir).contains("--resume"));
-        let r = |a: &str, s: &str| Some(Resume { agent: a.into(), session: s.into() });
+        let r = |a: &str, s: &str| Some(Resume { agent: a.into(), session: s.into(), transcript: None });
         session(&mut e, "1", r("claude", "s-1"));
         session(&mut e, "3", r("claude", "s-3"));
-        session(&mut e, "L", r("claude", "s-L"));
+        told(&mut e, "L", r("claude", "s-L").unwrap(), true);
+        // In the lookout's cell, a Claude Code that is no lookout (started by hand) is not recorded.
+        told(&mut e, "L", r("claude", "s-plain").unwrap(), false);
+        told(&mut e, "3", r("claude", "s-3").unwrap(), false);
         // Not a cell with an agent.
         session(&mut e, "S", r("claude", "s-S"));
         session(&mut e, "9", r("claude", "s-9"));
@@ -1271,7 +1341,7 @@ mod tests {
         e.run_ex("nmap <Space>c <Plug>(kiri-grid-agents)");
         e.run_ex("nmap <Space>a <Plug>(kiri-agents)");
         e.feed_str("<Space>c");
-        let r = |a: &str, s: &str| Some(Resume { agent: a.into(), session: s.into() });
+        let r = |a: &str, s: &str| Some(Resume { agent: a.into(), session: s.into(), transcript: None });
         session(&mut e, "1", r("claude", "s-1"));
         session(&mut e, "3", r("claude", "s-3"));
         assert_eq!(e.exec_ex("Agent 5 claude"), Err("5 is not an agent's cell of the Ghostty grid".into()));

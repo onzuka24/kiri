@@ -317,6 +317,9 @@ pub struct Conn {
     pub role: Role,
     /// A lookout's problems now (`report`), replaced whole each time.
     pub report: Vec<Value>,
+    /// A line it says about itself (`note`, #256): what the status cell
+    /// shows of it. Any connection may set one; it goes with it.
+    pub note: Option<String>,
     /// When it came (seconds since the epoch).
     pub since: u64,
     /// Its last request.
@@ -379,6 +382,9 @@ pub struct Session {
     /// The kind of agent (`claude`, `agy`, ...), if its hook said.
     pub agent: Option<String>,
     pub session_id: Option<String>,
+    /// Claude Code's file of the conversation (`transcript_path`): the
+    /// hub's desk goes on with a conversation only when it is there.
+    pub transcript: Option<String>,
     pub cwd: Option<String>,
     pub cell: Option<String>,
     /// Where its cell is, from `KIRI_PLACE`: `desk` for a panel of the
@@ -507,7 +513,7 @@ impl Hub {
             Request::Subscribe(conn, s) => self.subscribers.push((conn, s)),
             Request::Open(conn) => {
                 let since = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                self.conns.insert(conn, Conn { name: None, role: Role::Agent, report: Vec::new(), since, last: Instant::now(), file: None, agent_pid: None, agent: None, cell: None, place: None });
+                self.conns.insert(conn, Conn { name: None, role: Role::Agent, report: Vec::new(), note: None, since, last: Instant::now(), file: None, agent_pid: None, agent: None, cell: None, place: None });
                 self.conns_changed = true;
             }
             Request::Close(conn) => {
@@ -547,15 +553,16 @@ impl Hub {
             let Some(state) = AGENT_STATES.iter().find(|s| **s == state) else {
                 return Err(format!("state is one of {}, or ended; not {state:?}", AGENT_STATES.join(", ")));
             };
-            let (agent, session_id, cwd, cell, place) = (kind_param(p), text("session_id"), text("cwd"), text("cell"), text("place"));
-            let same = self.sessions.get(&pid).is_some_and(|c| c.state == *state && c.agent == agent && c.session_id == session_id && c.cwd == cwd && c.cell == cell && c.place == place);
+            let (agent, session_id, transcript, cwd, cell, place) = (kind_param(p), text("session_id"), text("transcript"), text("cwd"), text("cell"), text("place"));
+            let same = self.sessions.get(&pid).is_some_and(|c| c.state == *state && c.agent == agent && c.session_id == session_id && c.transcript == transcript && c.cwd == cwd && c.cell == cell && c.place == place);
             if !same {
                 // The conversation its cell of the Ghostty grid goes on with.
                 #[cfg(feature = "ghostty")]
                 if let (Some(c), Some(a), Some(s), None) = (&cell, &agent, &session_id, &place) {
-                    crate::builtin::grid::session(ed, c, Some(crate::builtin::grid::Resume { agent: a.clone(), session: s.clone() }));
+                    let r = crate::builtin::grid::Resume { agent: a.clone(), session: s.clone(), transcript: transcript.clone() };
+                    crate::builtin::grid::told(ed, c, r, text("role").as_deref() == Some("lookout"));
                 }
-                self.sessions.insert(pid, Session { state, agent, session_id, cwd, cell, place, changed: Instant::now() });
+                self.sessions.insert(pid, Session { state, agent, session_id, transcript, cwd, cell, place, changed: Instant::now() });
                 self.conns_changed = true;
             }
         }
@@ -642,6 +649,13 @@ impl Hub {
                 }
                 json!({"items": n})
             }),
+            "note" => note_text(&params).map(|note| {
+                if let Some(c) = self.conns.get_mut(&conn).filter(|c| c.note != note) {
+                    c.note = note;
+                    self.conns_changed = true;
+                }
+                json!({})
+            }),
             "fog" if ["join", "leave"].iter().any(|k| params.get(k).and_then(Value::as_bool).unwrap_or(false)) => {
                 self.conns_changed = true;
                 rpc::fog_peer(ed, conn, &params)
@@ -672,6 +686,7 @@ impl Hub {
             row["state"] = json!(cl.map(|c| c.state));
             row["state_s"] = json!(cl.map(|c| secs(c.changed)));
             row["session_id"] = json!(cl.and_then(|c| c.session_id.as_ref()));
+            row["transcript"] = json!(cl.and_then(|c| c.transcript.as_ref()));
             row["cwd"] = json!(cl.and_then(|c| c.cwd.as_ref()));
             row["place"] = json!(place.or(cl.and_then(|c| c.place.as_ref())));
             row
@@ -681,7 +696,7 @@ impl Hub {
             .iter()
             .map(|(n, c)| {
                 let mut v = json!({"connection": n, "name": c.name, "role": c.role.name(), "since": c.since,
-                       "idle_s": secs(c.last), "file": c.file, "fog": ed.in_fog(*n)});
+                       "idle_s": secs(c.last), "file": c.file, "fog": ed.in_fog(*n), "note": c.note});
                 if c.role == Role::Lookout {
                     v["report"] = json!(c.report);
                 }
@@ -689,7 +704,7 @@ impl Hub {
             })
             .collect();
         for pid in self.sessions.keys().filter(|p| !self.conns.values().any(|c| c.agent_pid == Some(**p))) {
-            let row = json!({"connection": null, "name": null, "role": "agent", "since": null, "idle_s": null, "file": null, "fog": false});
+            let row = json!({"connection": null, "name": null, "role": "agent", "since": null, "idle_s": null, "file": null, "fog": false, "note": null});
             rows.push(with_state(row, Some(*pid), None, None, None));
         }
         rows
@@ -735,7 +750,7 @@ impl Hub {
 fn lookout_may(method: &str, params: &Value) -> bool {
     let flag = |k: &str| params.get(k).and_then(Value::as_bool).unwrap_or(false);
     match method {
-        "state" | "subscribe" | "get_lines" | "get_text" | "search" | "registers" | "help" | "agents" | "hello" | "report" | "toggles" => true,
+        "state" | "subscribe" | "get_lines" | "get_text" | "search" | "registers" | "help" | "agents" | "hello" | "report" | "note" | "toggles" => true,
         // The language servers read (#143): asking one changes no text.
         "lsp_diagnostics" | "lsp_request" | "lsp_result" => true,
         "fog" => !["enter", "clear", "join", "leave"].iter().any(|k| flag(k)),
@@ -750,6 +765,25 @@ const REPORT_MAX: usize = 1000;
 /// may be null (a problem of no one file), `line` and `col` count from 1
 /// as a compiler prints them (null if not known), `severity` is `error`
 /// (the default), `warning` or `info`.
+/// The most characters of a note (#256): one line of the status cell.
+const NOTE_MAX: usize = 200;
+
+/// A `note`'s text: one line (runs of whitespace and control characters
+/// made one space), none when empty or null.
+fn note_text(params: &Value) -> Result<Option<String>, String> {
+    let text = match params.get("text") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(s)) => s,
+        Some(_) => return Err("text is a string".into()),
+    };
+    let line = text.split(|c: char| c.is_whitespace() || c.is_control()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+    match line.chars().count() {
+        0 => Ok(None),
+        n if n > NOTE_MAX => Err(format!("a note is at most {NOTE_MAX} characters, not {n}")),
+        _ => Ok(Some(line)),
+    }
+}
+
 fn report_items(params: &Value) -> Result<Vec<Value>, String> {
     let list = params.get("items").and_then(Value::as_array).ok_or("missing items array")?;
     if list.len() > REPORT_MAX {
@@ -1216,6 +1250,42 @@ mod tests {
         assert_eq!(ask(&mut hub, &mut ed, 1, "fog", json!({"leave": true}))["deepfog"], true);
     }
 
+    /// A note (#256): any connection's one line in `agents`, made one line,
+    /// cleared by an empty one, gone with the connection.
+    #[test]
+    fn note() {
+        let mut ed = Editor::new();
+        let mut hub = Hub::default();
+        hub.handle(&mut ed, Request::Open(1));
+        hub.handle(&mut ed, Request::Open(2));
+        let (tx, rx) = mpsc::channel();
+        hub.handle(&mut ed, Request::Subscribe(2, tx));
+        ask(&mut hub, &mut ed, 1, "hello", json!({"name": "kiri hub", "role": "viewer"}));
+        hub.notify(&ed);
+        while rx.try_recv().is_ok() {}
+        assert_eq!(ask(&mut hub, &mut ed, 1, "note", json!({"text": " 書く ▸\n下書き\t "})), json!({}));
+        hub.notify(&ed);
+        let heard: Value = serde_json::from_str(&rx.try_recv().expect("agents_changed")).unwrap();
+        assert_eq!(heard["method"], "agents_changed");
+        let note = |hub: &mut Hub, ed: &mut Editor| {
+            let list = ask(hub, ed, 2, "agents", json!({}));
+            list["agents"].as_array().unwrap().iter().find(|a| a["connection"] == 1).map(|a| a["note"].clone())
+        };
+        assert_eq!(note(&mut hub, &mut ed), Some(json!("書く ▸ 下書き")));
+        // The same note again tells nothing.
+        ask(&mut hub, &mut ed, 1, "note", json!({"text": "書く ▸ 下書き"}));
+        hub.notify(&ed);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(ask(&mut hub, &mut ed, 1, "note", json!({"text": 3}))["error"]["code"], 400);
+        assert_eq!(ask(&mut hub, &mut ed, 1, "note", json!({"text": "x".repeat(201)}))["error"]["code"], 400);
+        assert_eq!(note(&mut hub, &mut ed), Some(json!("書く ▸ 下書き")), "a refused note changes nothing");
+        ask(&mut hub, &mut ed, 1, "note", json!({"text": " "}));
+        assert_eq!(note(&mut hub, &mut ed), Some(Value::Null));
+        ask(&mut hub, &mut ed, 1, "note", json!({"text": "x"}));
+        hub.handle(&mut ed, Request::Close(1));
+        assert_eq!(note(&mut hub, &mut ed), None);
+    }
+
     /// A lookout (#102): not counted, reads and subscribes, every write is
     /// refused by the hub, and its report is one list that a new report
     /// replaces and that goes with it.
@@ -1402,7 +1472,7 @@ mod tests {
         let mut child = std::process::Command::new("true").spawn().unwrap();
         let dead = child.id();
         child.wait().unwrap();
-        hub.sessions.insert(dead, Session { state: "permission", agent: None, session_id: None, cwd: None, cell: None, place: None, changed: Instant::now() });
+        hub.sessions.insert(dead, Session { state: "permission", agent: None, session_id: None, transcript: None, cwd: None, cell: None, place: None, changed: Instant::now() });
         assert_eq!(agents(&mut hub, &mut ed).len(), 1);
         assert!(hub.sessions.is_empty());
         assert!(heard(&mut hub, &ed));
@@ -1448,8 +1518,10 @@ mod tests {
             // The conversation of the cell is recorded for the grid made again; one ended is not.
             let record = dir.join("grid.json");
             ed.ghostty.grid.table.as_mut().unwrap().record = Some(record.clone());
-            state(&mut hub, &mut ed, json!({"session_id": "s2"}));
-            assert_eq!(crate::builtin::grid::read_record(&record)["1"].session, "s2");
+            state(&mut hub, &mut ed, json!({"session_id": "s2", "transcript": "/c/s2.jsonl"}));
+            let r = &crate::builtin::grid::read_record(&record)["1"];
+            assert_eq!((r.session.as_str(), r.transcript.as_deref()), ("s2", Some("/c/s2.jsonl")));
+            assert_eq!(hub.list(&ed).last().unwrap()["transcript"], "/c/s2.jsonl");
             // A panel of the hub's desk of the same name is not that cell (#192).
             state(&mut hub, &mut ed, json!({"session_id": "s3", "place": "desk"}));
             assert_eq!(crate::builtin::grid::read_record(&record)["1"].session, "s2");

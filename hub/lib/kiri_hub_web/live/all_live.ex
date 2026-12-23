@@ -20,6 +20,10 @@ defmodule KiriHubWeb.AllLive do
   buffer of it is unsaved). They also stop the hub here (`KiriHub.quit`):
   refused while a kiri the hub started has unsaved buffers, which are
   named, with a button that stops it anyway.
+
+  They also find the task manager here (#251, `KiriHubWeb.TasksPanel`):
+  the hub of every kiri has it (`KiriHub.Tasks`), and its changes come to
+  every such page (`{:tasks, view}`).
   """
 
   use KiriHubWeb, :live_view
@@ -31,7 +35,7 @@ defmodule KiriHubWeb.AllLive do
   @impl true
   def mount(params, _session, socket) do
     socket = assign(socket, token: params["t"], state: :connecting, panels: %{}, local: false, recent: [])
-    socket = assign(socket, said: nil, opening: nil, stopping: false, unsaved: nil)
+    socket = assign(socket, said: nil, opening: nil, stopping: false, unsaved: nil, tasks: nil)
 
     cond do
       not connected?(socket) ->
@@ -45,7 +49,7 @@ defmodule KiriHubWeb.AllLive do
         t = get_connect_params(socket)["t"]
         local = local?(t)
         recent = if local, do: Projects.recent(), else: []
-        socket = assign(socket, token: t, state: :live, local: local, recent: recent)
+        socket = assign(socket, token: t, state: :live, local: local, recent: recent, tasks: tasks(local))
         {:ok, Enum.reduce(Watcher.sessions(Pick.watcher()), socket, &add(&2, &1.socket, &1))}
     end
   end
@@ -99,6 +103,18 @@ defmodule KiriHubWeb.AllLive do
       do: update(socket, :panels, &Map.update!(&1, sock, fn p -> Map.put(p, field, value) end)),
       else: socket
   end
+
+  # The task manager, for the person at this machine and in the hub of every kiri (#251).
+  defp tasks(true) do
+    if KiriHub.Tasks.running?() do
+      Phoenix.PubSub.subscribe(KiriHub.PubSub, KiriHub.Tasks.topic())
+      KiriHub.Tasks.view()
+    end
+  catch
+    :exit, _ -> nil
+  end
+
+  defp tasks(false), do: nil
 
   # The person at this machine's key (asked again at each event).
   defp local?(t), do: match?(%{name: "local"}, KiriHub.Invites.find(t))
@@ -161,6 +177,7 @@ defmodule KiriHubWeb.AllLive do
   end
 
   def handle_info({:session, :down, sock}, socket), do: {:noreply, drop(socket, sock)}
+  def handle_info({:tasks, view}, socket), do: {:noreply, assign(socket, tasks: view)}
 
   def handle_info({:kiri, sock, {:agents, list}}, socket), do: {:noreply, put(socket, sock, :agents, list)}
   def handle_info({:kiri, sock, {:fog, fog}}, socket), do: {:noreply, put(socket, sock, :fog, fog)}
@@ -241,6 +258,12 @@ defmodule KiriHubWeb.AllLive do
         </div>
       </div>
     </div>
+    <.live_component :if={@local and @tasks != nil} module={KiriHubWeb.TasksPanel}
+      id="tasks"
+      view={@tasks}
+      token={@token}
+      kiri={for p <- ordered(@panels), do: {p.cwd, p.key}}
+    />
     <div id="sessions">
       <section
         :for={p <- ordered(@panels)}

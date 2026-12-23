@@ -67,6 +67,8 @@ defmodule KiriHubWeb.ViewLive do
         key_error: nil
       )
 
+    socket = KiriHubWeb.Title.put(socket, "now", sock)
+
     cond do
       not connected?(socket) ->
         {:ok, socket}
@@ -105,7 +107,7 @@ defmodule KiriHubWeb.ViewLive do
   defp unless_named(%{name: name}, name), do: nil
   defp unless_named(made, _), do: made
 
-  defp follow(socket, nil), do: assign(socket, state: :none, sock: nil)
+  defp follow(socket, nil), do: assign(socket, state: :none, sock: nil) |> KiriHubWeb.Title.put("now", nil)
 
   defp follow(socket, sock) do
     if old = socket.assigns.sock do
@@ -125,6 +127,7 @@ defmodule KiriHubWeb.ViewLive do
       snap ->
         socket
         |> assign(state: :live, sock: sock, cwd: snap.cwd, files: %{}, fog: snap.fog)
+        |> KiriHubWeb.Title.put("now", sock)
         |> agents(snap.agents)
         |> files(snap.order, snap.files)
         |> desk(sock)

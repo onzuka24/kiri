@@ -107,11 +107,15 @@ kiri が起動するもの（`:!`、`:make`、Ghostty の分割）には、ソ�
 
 ### `rpc-agent_state`
 
-kiri のプラグインのフックが、AI のエージェント（Claude Code、Antigravity など）のセッションの今の状態を伝えます。`{"agent_pid": 123, "agent": "claude", "state": "working", "session_id": "…", "cwd": "…", "cell": "…"}`（`agent_pid` の代わりの `claude_pid` は、前のフックが送っていた Claude Code のものとして受けます）。`state` は `working`（作業中）、`permission`（人の許可を待っている）、`reply`（人の次の指示を待っている）、`ended`（忘れる）のどれかです。状態は前のものと置き換わり、履歴は持ちません。エージェントのプロセスがいなくなったセッションも忘れます。`hello` で同じ `agent_pid` を送ったブリッジは、`agents` の自分の行にその状態が付きます（`state`、変わってからの秒数 `state_s`、`session_id`、`cwd`、`cell`）。ブリッジがまだつないでいないセッションは、`"connection": null` の行になります。人を待っているセッションの数は、ステータス行のエージェントの数の横に `!2` のように出ます（`'showagents'`、強調グループ `KiriAgentsWaiting`）。`--embed` では何もしません。答えは `{"log": …}` で、`'claudelog'` がオフなら null、オンなら会話を書き出す先（`dir`）と、`cell` のあるセッションには kiri が並べたマスの日時（`grid`、エポックからの秒。並べていなければ null）です。`log` にフックが書いたファイルのパスを付けると、そのファイルを開いていて変更がなければ読み直します（Undo の 1 手順。最後の行にあったカーソルは最後の行へ）。
+kiri のプラグインのフックが、AI のエージェント（Claude Code、Antigravity など）のセッションの今の状態を伝えます。`{"agent_pid": 123, "agent": "claude", "state": "working", "session_id": "…", "transcript": "…", "cwd": "…", "cell": "…", "role": "lookout"}`（`agent_pid` の代わりの `claude_pid` は、前のフックが送っていた Claude Code のものとして受けます）。`transcript` は会話のファイル（Claude Code の `transcript_path`）で、Ghostty のマスとハブの机は、このファイルがある会話だけを並べ直したときに続けます。`role` は `KIRI_ROLE` で、見張りのマスには `lookout` の会話だけを記録します。`state` は `working`（作業中）、`permission`（人の許可を待っている）、`reply`（人の次の指示を待っている）、`ended`（忘れる）のどれかです。状態は前のものと置き換わり、履歴は持ちません。エージェントのプロセスがいなくなったセッションも忘れます。`hello` で同じ `agent_pid` を送ったブリッジは、`agents` の自分の行にその状態が付きます（`state`、変わってからの秒数 `state_s`、`session_id`、`transcript`、`cwd`、`cell`）。ブリッジがまだつないでいないセッションは、`"connection": null` の行になります。人を待っているセッションの数は、ステータス行のエージェントの数の横に `!2` のように出ます（`'showagents'`、強調グループ `KiriAgentsWaiting`）。`--embed` では何もしません。答えは `{"log": …}` で、`'claudelog'` がオフなら null、オンなら会話を書き出す先（`dir`）と、`cell` のあるセッションには kiri が並べたマスの日時（`grid`、エポックからの秒。並べていなければ null）です。`log` にフックが書いたファイルのパスを付けると、そのファイルを開いていて変更がなければ読み直します（Undo の 1 手順。最後の行にあったカーソルは最後の行へ）。
 
 ### `rpc-report`
 
 見張り（`hello` で `role` を `lookout` にした接続）が、今見つけている問題の一覧を置き換えます。`{"items": [{"path": "src/a.rs", "line": 3, "col": 5, "severity": "error", "text": "…"}]}`。`line` と `col` はコンパイラが出すのと同じく 1 から数え、分からなければ省きます。`path` のない問題も置けます。`severity` は `error`（既定）、`warning`、`info` のどれかです。一覧は 1000 件まで。接続が切れると一覧も消え、記録としては残りません。一覧が変わると `agents_changed` を送ります。見張りが変えようとする要求（`edit`、`set_lines`、`keys`、`ex`、`save`、`open`、霧を立てる・晴らす・加わる `fog` など）は 403 で断ります。読むもの（`state`、`get_text`、`search`、`agents`、何も付けない `fog` など）と `subscribe` は使えます。見張りはずっと見張りのままです。
+
+### `rpc-note`
+
+接続が自分について 1 行を置きます。`{"text": "エディタ見直し ▸ Qiita記事作成"}`。どの役割の接続でも置けます（見張りも）。改行や続く空白は 1 つの空白にし、200 文字までです。空か `null` で消えます。接続が切れると消え、記録としては残りません。`agents` の行の `note` に出て、変わると `agents_changed` を送ります。管理用のマス（`kiri --status`）は、置かれている 1 行を一番上に出します。ハブは、その kiri のプロジェクトのタスク（今のステップ）をここに置きます（#256）。
 
 ### `rpc-fog`
 

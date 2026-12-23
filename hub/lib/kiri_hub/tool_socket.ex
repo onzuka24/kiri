@@ -22,6 +22,11 @@ defmodule KiriHub.ToolSocket do
     answers its desk's URL (`url`), `socket` and `started`
   - `desk` (`socket`): the URL of the desk of a kiri the hub follows (`:Hub`
     in a kiri opens it there when this hub runs)
+  - `here`: the kiri of the task manager's current step's project (#251):
+    its `socket` and `cwd`, and the `project` (`State.project_of/2`, as the
+    person's operations go). `kiri-hub pair` from the page of every kiri
+    goes to it. 404 when no step is current, its task has no project, or no
+    kiri works there
   - `quit` (`force`): stops the hub, unless a kiri it started has unsaved
     buffers (409, with `unsaved`); `force` stops it anyway
   - `invite` (`name`, `write`: false by default), `invites`, `revoke`
@@ -206,6 +211,13 @@ defmodule KiriHub.ToolSocket.Client do
     end
   end
 
+  defp handle("here", _, s) do
+    case here_kiri(s.watcher) do
+      {:ok, i, project} -> {%{result: %{socket: i.socket, cwd: i.cwd, project: project}}, s}
+      {:error, m} -> {%{error: %{code: 404, message: m}}, s}
+    end
+  end
+
   defp handle("quit", params, s) do
     case KiriHub.quit(params["force"] == true) do
       {:unsaved, unsaved} ->
@@ -253,6 +265,27 @@ defmodule KiriHub.ToolSocket.Client do
 
   defp relayed?("fog", params), do: not Enum.any?(@fog_flags, &(params[&1] == true))
   defp relayed?(method, _params), do: method in @relayed
+
+  defp here_kiri(watcher) do
+    alias KiriHub.Tasks.State
+    st = KiriHub.Tasks.view().state
+
+    case State.current(st) do
+      nil ->
+        {:error, "no step is current in the task manager"}
+
+      %{task: %{project: nil} = task} ->
+        {:error, "the task #{task.title} has no project"}
+
+      %{task: %{project: project}} ->
+        case Enum.find(Watcher.sessions(watcher), &(State.project_of(st, &1.cwd) == project)) do
+          nil -> {:error, "no kiri works in #{project}: open it from the task manager"}
+          i -> {:ok, i, project}
+        end
+    end
+  catch
+    :exit, _ -> {:error, "the hub has no task manager"}
+  end
 
   defp relay(socket, method, params) do
     Session.call(Session.via(socket), method, params)

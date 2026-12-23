@@ -21,7 +21,10 @@ defmodule KiriHub.Desk do
   (`$SHELL -l`, for the person's PATH) with the cell's line typed into it,
   as the grid types it (`KIRI_CELL=1 KIRI_AGENT=claude claude`, but not
   the grid's `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` of #224), and
-  KIRI_SOCKET this kiri's. The agents' commands are those of
+  KIRI_SOCKET this kiri's. The shell of an agent's or the lookout's cell
+  has its `KIRI_CELL` too, as the grid's splits do: an agent started there
+  by hand, after the one typed has quit (its conversation gone), is still
+  the cell's, and its conversation goes in the record. The agents' commands are those of
   `KIRI_HUB_AGENTS` (split by `,`, in turn, the last again), else `claude`;
   one added on the page is the service picked there (`services/0`, #200)
   with the arguments written.
@@ -32,7 +35,12 @@ defmodule KiriHub.Desk do
   told kiri (kiri's `agents`, the rows whose `place` is `desk`: the
   desk's terminals have `KIRI_PLACE=desk`), kept in `.kiri/desk.json` of
   kiri's working directory. A cell whose agent ended (`/exit`, its panel
-  closed) goes from it; the desk's end (kiri's, the hub's) keeps it.
+  closed) goes from it; the desk's end (kiri's, the hub's) keeps it. The
+  lookout's cell records only a lookout's conversation (the row's `role`:
+  a Claude Code started there by hand is none), and a conversation goes on
+  only while Claude Code's file of it (`transcript`) is there: one never
+  given a prompt has none, and `claude --resume` of it would fail again
+  at each desk.
 
   Where a panel is, is a share of the desk's width and height (`x` `y` `w`
   `h`, from 0 to 1), so that it fits a window of any size; `min` and `max`
@@ -465,8 +473,11 @@ defmodule KiriHub.Desk do
     now = desk_rows(rows)
 
     sessions =
-      for {cell, r} <- now, is_binary(r["agent"]) and is_binary(r["session_id"]), reduce: s.sessions do
-        acc -> Map.put(acc, cell, %{"agent" => r["agent"], "session_id" => r["session_id"]})
+      for {cell, r} <- now,
+          is_binary(r["agent"]) and is_binary(r["session_id"]),
+          cell != "L" or r["role"] == "lookout",
+          reduce: s.sessions do
+        acc -> Map.put(acc, cell, conversation(r))
       end
 
     seen = MapSet.new(Map.keys(now))
@@ -481,14 +492,21 @@ defmodule KiriHub.Desk do
 
   defp desk_cells(rows), do: MapSet.new(Map.keys(desk_rows(rows)))
 
-  @doc "The desk's record of its cells' conversations under `cwd`: `%{cell => %{\"agent\", \"session_id\"}}`."
+  # A cell's conversation as recorded: the agent, the session and, when
+  # the hook told it, Claude Code's file of it.
+  defp conversation(r) do
+    c = %{"agent" => r["agent"], "session_id" => r["session_id"]}
+    if is_binary(r["transcript"]), do: Map.put(c, "transcript", r["transcript"]), else: c
+  end
+
+  @doc "The desk's record of its cells' conversations under `cwd`: `%{cell => %{\"agent\", \"session_id\"}}` (and `\"transcript\"` when known)."
   def read_record(cwd) do
     with {:ok, text} <- File.read(Path.join(cwd, @record)),
          {:ok, %{"cells" => cells}} when is_map(cells) <- Jason.decode(text) do
-      for {cell, %{"agent" => a, "session_id" => id}} <- cells,
+      for {cell, %{"agent" => a, "session_id" => id} = c} <- cells,
           is_binary(a) and is_binary(id) and id != "",
           into: %{} do
-        {cell, %{"agent" => a, "session_id" => id}}
+        {cell, conversation(c)}
       end
     else
       _ -> %{}
@@ -507,11 +525,13 @@ defmodule KiriHub.Desk do
   @doc """
   `cmd` going on with the conversation `r` (`read_record/1`'s) when it can:
   Claude Code's `--resume`, for a command that starts Claude Code where
-  Claude Code was. Else `cmd` as it is.
+  Claude Code was and whose file of the conversation is there (or not
+  known). Else `cmd` as it is.
   """
-  def resumed(cmd, %{"agent" => "claude", "session_id" => id}) do
+  def resumed(cmd, %{"agent" => "claude", "session_id" => id} = r) do
     program = cmd |> String.split() |> Enum.find("", &(not String.contains?(&1, "="))) |> Path.basename()
-    if program == "claude", do: cmd <> " --resume '" <> String.replace(id, "'", "'\\''") <> "'", else: cmd
+    kept = not is_binary(r["transcript"]) or File.exists?(r["transcript"])
+    if program == "claude" and kept, do: cmd <> " --resume '" <> String.replace(id, "'", "'\\''") <> "'", else: cmd
   end
 
   def resumed(cmd, _), do: cmd
@@ -586,7 +606,8 @@ defmodule KiriHub.Desk do
         _ ->
           {cell, title, line} = line(s, kind, n, opts)
 
-          term = [socket: s.socket, id: id, argv: [shell(), "-l"], cwd: s.cwd, env: Term.env(s.socket), type: line]
+          env = Term.env(s.socket) |> List.keystore("KIRI_CELL", 0, {"KIRI_CELL", cell || false})
+          term = [socket: s.socket, id: id, argv: [shell(), "-l"], cwd: s.cwd, env: env, type: line]
 
           case Term.start(term) do
             {:ok, _} -> {:ok, %{panel | cell: cell, title: title}}
