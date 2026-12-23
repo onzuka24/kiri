@@ -56,11 +56,12 @@ defmodule KiriHub.Tasks do
   def running?(server \\ __MODULE__), do: GenServer.whereis(server) != nil
 
   @doc """
-  What the panel shows: `%{state, importable, broken, resting, wait,
-  pending, by_ai, wait_minutes}` (`importable`: there is no task and
-  my-task-manager's database is there; `broken`: the file set aside, or
-  nil; `wait`: `%{label}` while waiting; `pending`: the intervention
-  showing, `by_ai` when an AI raised it).
+  What the panel shows: `%{state, importable, broken, work_importable,
+  resting, wait, pending, by_ai, wait_minutes}` (`importable`: there is
+  no task and my-task-manager's database is there; `broken`: the file
+  set aside, or nil; `work_importable`: its work log is not brought in
+  yet and the database is there; `wait`: `%{label}` while waiting;
+  `pending`: the intervention showing, `by_ai` when an AI raised it).
   """
   def view(server \\ __MODULE__), do: GenServer.call(server, :view)
 
