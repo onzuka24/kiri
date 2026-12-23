@@ -322,21 +322,27 @@ defmodule KiriHub.TasksTest do
       assert has_element?(view, "#tnote .tpos", "step 1 of 3")
     end
 
-    test "a task's project (#256): chosen when made, changed when edited, named in the list" do
+    test "a task's project (#256) and tags: chosen when made, changed when edited" do
       dir = tmp_dir!()
       :ok = Tasks.create("seed", "x", false, project: dir)
       view = open(KiriHub.token())
       view |> element("#tasks button", "new task") |> render_click()
       assert has_element?(view, ~s(#tcreate select[name=project] option[value="#{dir}"]))
-      view |> form("#tcreate", %{title: "書く", steps: "下書き", project: dir}) |> render_submit(%{"do" => "start"})
-      assert List.last(Tasks.view().state.tasks).project == dir
+
+      view
+      |> form("#tcreate", %{title: "書く", steps: "下書き", project: dir, tag1: "P-123", tag2: "開発"})
+      |> render_submit(%{"do" => "start"})
+
+      assert %{project: ^dir, tags: ["P-123", "開発"]} = List.last(Tasks.view().state.tasks)
       view |> element("#tnote button", "tasks") |> render_click()
       assert has_element?(view, "#tlist .ttitle .tproject", Path.basename(dir))
 
       view |> element("#tlist button.switch", "edit") |> render_click()
       assert has_element?(view, ~s(#tedit option[value="#{dir}"][selected]))
-      view |> form("#tedit", %{title: "書く", project: ""}) |> render_submit()
-      assert List.last(Tasks.view().state.tasks).project == nil
+      assert has_element?(view, ~s(#tedit input[name=tag1][value="P-123"]))
+      assert has_element?(view, ~s(#tedit-tags2 option[value="開発"]))
+      view |> form("#tedit", %{title: "書く", project: "", tag2: "保守"}) |> render_submit()
+      assert %{project: nil, tags: ["P-123", "保守"]} = List.last(Tasks.view().state.tasks)
     end
 
     test "an idea put down, shown at the end of the list, made a task" do

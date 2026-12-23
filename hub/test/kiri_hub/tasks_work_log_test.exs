@@ -68,7 +68,7 @@ defmodule KiriHub.TasksWorkLogTest do
     test "my-task-manager's export: a BOM, a row a local day and step, split at midnight, the wait apart" do
       s = working()
       [a, b] = s.tasks
-      {:ok, s} = State.edit(s, b.id, "b, \"quoted\"", %{}, "")
+      {:ok, s} = State.edit(s, b.id, "b, \"quoted\"", %{}, "", tags: [" P-123 ", "開発, 設計"])
       [one, two] = Enum.map(a.steps, & &1.id)
       # 2026-12-01 23:30 JST = 14:30 UTC.
       t = ms("2026-12-01T14:30:00.000Z")
@@ -87,20 +87,20 @@ defmodule KiriHub.TasksWorkLogTest do
       assert "\uFEFF" <> body = csv
 
       assert String.split(body, "\r\n", trim: true) == [
-               "日付,タスク,ステップ番号,ステップ,分",
-               "2026-12-01,a,1,one,30.00",
-               "2026-12-01,\"b, \"\"quoted\"\"\",1,x,1.00",
-               "2026-12-02,a,1,one,31.51",
-               "2026-12-02,a,2,two,10.00",
-               "2026-12-02,a,,待機,1.00",
-               "2026-12-02,a,,待機: CI,5.00"
+               "日付,タスク,ステップ番号,ステップ,分,タグ1,タグ2",
+               "2026-12-01,a,1,one,30.00,,",
+               "2026-12-01,\"b, \"\"quoted\"\"\",1,x,1.00,P-123,\"開発, 設計\"",
+               "2026-12-02,a,1,one,31.51,,",
+               "2026-12-02,a,2,two,10.00,,",
+               "2026-12-02,a,,待機,1.00,,",
+               "2026-12-02,a,,待機: CI,5.00,,"
              ]
 
       # The days given clip the segments: only 12-01.
-      assert WorkLog.csv(segs, s, ~D[2026-12-01], ~D[2026-12-01], @jst) =~ "2026-12-01,a,1,one,30.00\r\n"
+      assert WorkLog.csv(segs, s, ~D[2026-12-01], ~D[2026-12-01], @jst) =~ "2026-12-01,a,1,one,30.00,,\r\n"
       refute WorkLog.csv(segs, s, ~D[2026-12-01], ~D[2026-12-01], @jst) =~ "2026-12-02"
       # Nothing: the header all the same.
-      assert WorkLog.csv([], s, ~D[2026-11-01], ~D[2026-11-30], @jst) == "\uFEFF日付,タスク,ステップ番号,ステップ,分\r\n"
+      assert WorkLog.csv([], s, ~D[2026-11-01], ~D[2026-11-30], @jst) == "\uFEFF日付,タスク,ステップ番号,ステップ,分,タグ1,タグ2\r\n"
     end
 
     test "the files: a month each by the start; a segment from the month before is read" do
@@ -187,8 +187,8 @@ defmodule KiriHub.TasksWorkLogTest do
       start(dir, clock)
       day = WorkLog.local().day.(@t)
       {:ok, csv} = Tasks.csv(day, Date.add(day, 1))
-      assert csv =~ ",a,1,one,3.00\r\n"
-      assert csv =~ ",a,,待機: CI,3.00\r\n"
+      assert csv =~ ",a,1,one,3.00,,\r\n"
+      assert csv =~ ",a,,待機: CI,3.00,,\r\n"
     end
 
     test "my-task-manager's work log comes in once, after the tasks too", %{dir: dir, clock: clock} do

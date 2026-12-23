@@ -21,6 +21,8 @@ defmodule KiriHub.Tasks.WorkLog do
   UTF-8 with a BOM (for Excel), `日付,タスク,ステップ番号,ステップ,分`, a
   row a local day and step, segments split at local midnight, minutes with
   2 decimals, task and step words as they are now. Its rows end with CRLF.
+  After them come the task's two tags, free text for the reports at work:
+  `タグ1,タグ2` (empty when unset; the columns before stay where they were).
 
   The decisions are pure (`desired/2`, `shift/4`, `csv/5`); the local time
   comes from the OS (`:calendar`), or from the tests (`tz`).
@@ -174,7 +176,8 @@ defmodule KiriHub.Tasks.WorkLog do
       |> Enum.sort_by(& &1.order)
       |> Enum.map(&line(&1.cells))
 
-    IO.iodata_to_binary(["\uFEFF", line(["日付", "タスク", "ステップ番号", "ステップ", "分"]) | rows])
+    head = ["日付", "タスク", "ステップ番号", "ステップ", "分", "タグ1", "タグ2"]
+    IO.iodata_to_binary(["\uFEFF", line(head) | rows])
   end
 
   # A segment split at local midnights: `[{day, ms}]`.
@@ -197,7 +200,9 @@ defmodule KiriHub.Tasks.WorkLog do
 
     %{
       order: {Date.to_iso8601(day), task.title, task.id, kind == "wait", n || 0, label || ""},
-      cells: [Date.to_iso8601(day), task.title, if(n, do: "#{n}", else: ""), words || "", minutes]
+      cells:
+        [Date.to_iso8601(day), task.title, if(n, do: "#{n}", else: ""), words || "", minutes] ++
+          Enum.map(0..1, &(Enum.at(task[:tags] || [], &1) || ""))
     }
   end
 

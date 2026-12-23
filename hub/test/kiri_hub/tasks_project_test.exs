@@ -19,11 +19,11 @@ defmodule KiriHub.TasksProjectTest do
     assert b.project == nil
     {:ok, s} = State.edit(s, a.id, "a", %{}, "")
     assert hd(s.tasks).project == "/p/kiri"
-    {:ok, s} = State.edit(s, a.id, "a", %{}, "", "/p/other")
+    {:ok, s} = State.edit(s, a.id, "a", %{}, "", project: "/p/other")
     assert hd(s.tasks).project == "/p/other"
-    {:ok, s} = State.edit(s, a.id, "a", %{}, "", "")
+    {:ok, s} = State.edit(s, a.id, "a", %{}, "", project: "")
     assert hd(s.tasks).project == nil
-    {:ok, s} = State.edit(s, a.id, "a", %{}, "", "/p/kiri")
+    {:ok, s} = State.edit(s, a.id, "a", %{}, "", project: "/p/kiri")
     {:ok, s} = State.select(s, hd(a.steps).id, @t)
     s = State.remember(s)
     assert s.places == %{"/p/kiri" => hd(a.steps).id}
@@ -31,7 +31,24 @@ defmodule KiriHub.TasksProjectTest do
     # A file from before #256.
     steps = [%{"id" => "s", "content" => "c"}]
     {:ok, old} = State.from_json(%{"tasks" => [%{"id" => "t", "title" => "t", "steps" => steps}]})
-    assert hd(old.tasks).project == nil and old.places == %{}
+    assert hd(old.tasks).project == nil and old.places == %{} and hd(old.tasks).tags == ["", ""]
+  end
+
+  test "a task's two tags: one line each, kept when an edit gives none, offered again, kept in the file" do
+    {:ok, s} = State.create(State.new(), "a", "one", false, @t, tags: [" P-123\n", "開発"])
+    assert hd(s.tasks).tags == ["P-123", "開発"]
+    {:ok, s} = State.create(s, "b", "x", false, @t)
+    assert List.last(s.tasks).tags == ["", ""]
+    assert {:error, _} = State.create(s, "c", "x", false, @t, tags: [String.duplicate("x", 101), ""])
+    [a, b] = s.tasks
+    {:ok, s} = State.edit(s, a.id, "A", %{}, "")
+    assert hd(s.tasks).tags == ["P-123", "開発"]
+    {:ok, s} = State.edit(s, b.id, "b", %{}, "", tags: ["P-123", "保守"])
+    assert State.tags_used(s) == [["P-123"], ["保守", "開発"]]
+    assert {:error, _} = State.edit(s, b.id, "b", %{}, "", tags: ["", String.duplicate("x", 101)])
+    {:ok, s} = State.edit(s, b.id, "b", %{}, "", tags: ["", ""])
+    assert List.last(s.tasks).tags == ["", ""]
+    assert {:ok, ^s} = s |> State.to_json() |> Jason.encode!() |> Jason.decode!() |> State.from_json()
   end
 
   test "the project of a kiri: the deepest one that is its directory or holds it" do
@@ -61,7 +78,7 @@ defmodule KiriHub.TasksProjectTest do
     assert State.line_for(s, "/p/other") == "別 ▸ x"
     assert State.line_for(s, "/p/kiri") == "エディタ見直し ▸ 見直す"
     # The task taken out of the project: its old place shows nothing.
-    {:ok, s} = State.edit(s, a.id, a.title, %{}, "", "/p/elsewhere")
+    {:ok, s} = State.edit(s, a.id, a.title, %{}, "", project: "/p/elsewhere")
     assert State.line_for(s, "/p/kiri") == nil
     assert State.line_for(s, "/nowhere") == nil
     # At most 200 characters (kiri's limit).
@@ -102,11 +119,11 @@ defmodule KiriHub.TasksProjectKiriTest do
 
     # Out of the project: no note.
     [t | _] = Tasks.view().state.tasks
-    :ok = Tasks.edit(t.id, t.title, %{}, "", "")
+    :ok = Tasks.edit(t.id, t.title, %{}, "", project: "")
     wait_until(fn -> note(pid) == {:ok, nil} end, 5_000)
 
     # A session that comes later asks for the view.
-    :ok = Tasks.edit(t.id, t.title, %{}, "", cwd)
+    :ok = Tasks.edit(t.id, t.title, %{}, "", project: cwd)
     stop_supervised!(Session)
     pid = start_supervised!({Session, socket: kiri.socket})
     wait_until(fn -> note(pid) == {:ok, "書く ▸ 見直す"} end, 5_000)

@@ -45,7 +45,7 @@ defmodule KiriHub.Tasks.Import do
               &%{id: &1["id"], content: &1["content"], done: &1["completed_at"], note: &1["interruption_note"]}
             )
 
-          %{id: t["id"], title: t["title"], steps: steps, project: nil}
+          %{id: t["id"], title: t["title"], steps: steps, project: nil, tags: ["", ""]}
         end
 
       known = MapSet.new(for t <- tasks, st <- t.steps, do: {t.id, st.id})

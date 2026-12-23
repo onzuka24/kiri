@@ -57,8 +57,8 @@ defmodule KiriHub.Tasks do
   def view(server \\ __MODULE__), do: GenServer.call(server, :view)
 
   @doc """
-  A new task (`State.create/6`; options `from`, the idea it promotes, and
-  `project`): `:ok` or `{:error, why}`.
+  A new task (`State.create/6`; options `from`, the idea it promotes,
+  `project` and `tags`): `:ok` or `{:error, why}`.
   """
   def create(title, text, start, opts \\ [], server \\ __MODULE__),
     do: change(server, &State.create(&1, title, text, start, &2, opts))
@@ -75,9 +75,9 @@ defmodule KiriHub.Tasks do
   @doc "Moving to a step of the list (`State.select/3`)."
   def select(step, server \\ __MODULE__), do: change(server, &State.select(&1, step, &2))
 
-  @doc "Editing a task's words and project (`State.edit/6`)."
-  def edit(task, title, contents, more, project \\ :keep, server \\ __MODULE__),
-    do: change(server, fn s, _ -> State.edit(s, task, title, contents, more, project) end)
+  @doc "Editing a task's words, and its project and tags when given (`State.edit/6`)."
+  def edit(task, title, contents, more, opts \\ [], server \\ __MODULE__),
+    do: change(server, fn s, _ -> State.edit(s, task, title, contents, more, opts) end)
 
   @doc """
   The view sent to `pid` as `{:tasks, view}`, without waiting: for a

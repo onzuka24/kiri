@@ -60,7 +60,7 @@ defmodule KiriHubWeb.TasksPanel do
     editing = socket.assigns.editing
     task = editing && Enum.find(st.tasks, &(&1.id == editing))
     socket = assign(socket, cur: State.current(st), task: task, here: st.here, tips: @tips, rest_tips: @rest_tips)
-    assign(socket, projects: projects(st))
+    assign(socket, projects: projects(st), tags_used: State.tags_used(st))
   end
 
   # The projects a task may belong to (#256): the tasks', the kiri the hub
@@ -192,7 +192,7 @@ defmodule KiriHubWeb.TasksPanel do
 
     from = socket.assigns.promoting && socket.assigns.promoting.id
 
-    case Tasks.create(p["title"], p["steps"], start, from: from, project: p["project"]) do
+    case Tasks.create(p["title"], p["steps"], start, from: from, project: p["project"], tags: tags_of(p)) do
       :ok when start -> {:noreply, socket |> assign(promoting: nil) |> to(:next, "Created, and on its first step.")}
       :ok -> {:noreply, socket |> assign(promoting: nil) |> to(socket.assigns.back_to, "Created.")}
       {:error, m} -> {:noreply, assign(socket, said: m)}
@@ -200,7 +200,11 @@ defmodule KiriHubWeb.TasksPanel do
   end
 
   def handle_event("save", p, socket) do
-    case Tasks.edit(p["task"], p["title"], p["step"] || %{}, p["more"], p["project"] || :keep) do
+    opts =
+      [project: p["project"], tags: tags_of(p)]
+      |> Enum.filter(fn {k, _} -> Map.has_key?(p, if(k == :tags, do: "tag1", else: "project")) end)
+
+    case Tasks.edit(p["task"], p["title"], p["step"] || %{}, p["more"], opts) do
       :ok -> {:noreply, to(socket, socket.assigns.back_to, "Saved.")}
       {:error, m} -> {:noreply, assign(socket, said: m)}
     end
@@ -224,6 +228,29 @@ defmodule KiriHubWeb.TasksPanel do
       {:error, m} ->
         {:noreply, assign(socket, said: m)}
     end
+  end
+
+  defp tags_of(p), do: [p["tag1"], p["tag2"]]
+
+  # The two tags of a task, free text for the reports (the work log's CSV),
+  # the ones used before offered.
+  defp tag_fields(assigns) do
+    ~H"""
+    <div class="ttags">
+      <input
+        :for={i <- [1, 2]}
+        name={"tag#{i}"}
+        value={Enum.at(@tags, i - 1)}
+        list={"#{@id}-tags#{i}"}
+        autocomplete="off"
+        placeholder={"tag #{i} (for the reports: free text)"}
+        aria-label={"tag #{i}"}
+      />
+      <datalist :for={i <- [1, 2]} id={"#{@id}-tags#{i}"}>
+        <option :for={t <- Enum.at(@used, i - 1)} value={t} />
+      </datalist>
+    </div>
+    """
   end
 
   # The project of a task (#256): its kiri's status cells show where it is.
@@ -473,6 +500,7 @@ defmodule KiriHubWeb.TasksPanel do
           placeholder="one line, one step"
         >{@promoting && @promoting.content}</textarea>
         <.project_choice projects={@projects} chosen={@cur && @cur.task.project} />
+        <.tag_fields id="tcreate" used={@tags_used} tags={["", ""]} />
         <div class="tbuttons">
           <button type="submit" name="do" value="create" class="switch">create</button>
           <button type="submit" name="do" value="start" class="switch">create and start</button>
@@ -497,6 +525,7 @@ defmodule KiriHubWeb.TasksPanel do
           placeholder="steps to add at the end: one line, one step (may stay empty)"
         ></textarea>
         <.project_choice projects={@projects} chosen={@task.project} />
+        <.tag_fields id="tedit" used={@tags_used} tags={@task.tags} />
         <div class="tbuttons">
           <button type="submit" class="switch">save</button>
           <button type="button" class="switch" phx-click="back" phx-target={@myself}>cancel</button>

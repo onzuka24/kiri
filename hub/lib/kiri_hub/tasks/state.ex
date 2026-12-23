@@ -28,13 +28,21 @@ defmodule KiriHub.Tasks.State do
     made or edited, or none. The position stays one; each project keeps
     the step of its tasks it was last on (`places`, `remember/1`), which
     the status cells of its kiri show (`line_for/2`).
+  - A task has two tags (`tags`, free text, one line each, empty when
+    unset) for the reports of the work log: the CSV's last two columns.
 
   Times are UTC ISO 8601 strings with milliseconds, as my-task-manager
   wrote them (its data comes in as it is, `KiriHub.Tasks.Import`).
   """
 
   @type step :: %{id: String.t(), content: String.t(), done: String.t() | nil, note: String.t() | nil}
-  @type task :: %{id: String.t(), title: String.t(), steps: [step], project: String.t() | nil}
+  @type task :: %{
+          id: String.t(),
+          title: String.t(),
+          steps: [step],
+          project: String.t() | nil,
+          tags: [String.t()]
+        }
   @type here :: %{task: String.t(), step: String.t(), active: boolean, since: String.t()}
   @type idea :: %{id: String.t(), content: String.t(), created: String.t()}
   @type t :: %{
@@ -49,6 +57,37 @@ defmodule KiriHub.Tasks.State do
   @idea_lifetime 14 * 24 * 60 * 60
 
   def new, do: %{tasks: [], here: nil, ideas: [], settings: %{}, work_imported: false, places: %{}}
+
+  @tag_max 100
+
+  @doc """
+  The two tags as the state keeps them: one line each (runs of whitespace
+  one space), empty when unset. `{:ok, tags}`, or `{:error, why}` when
+  one is longer than #{@tag_max} characters.
+  """
+  def tags(given) do
+    tags = clean_tags(given)
+
+    if Enum.any?(tags, &(String.length(&1) > @tag_max)),
+      do: {:error, "a tag is at most #{@tag_max} characters"},
+      else: {:ok, tags}
+  end
+
+  defp clean_tags(given) do
+    for i <- 0..1 do
+      case given |> List.wrap() |> Enum.at(i) do
+        t when is_binary(t) -> t |> String.replace(~r/\s+/u, " ") |> String.trim()
+        _ -> ""
+      end
+    end
+  end
+
+  @doc "The tags given to tasks so far, for each of the two (to choose from again)."
+  def tags_used(s) do
+    for i <- 0..1 do
+      s.tasks |> Enum.map(&Enum.at(&1.tags, i)) |> Enum.reject(&(&1 in [nil, ""])) |> Enum.uniq() |> Enum.sort()
+    end
+  end
 
   @doc "A project as the state keeps it: a directory without a trailing slash, or nil."
   def project(dir) do
@@ -212,7 +251,8 @@ defmodule KiriHub.Tasks.State do
   @doc """
   A new task from a title and its steps' lines; with `start`, the position
   moves to its first step. Options: `from`, an idea promoted (it goes, if
-  it is still there); `project`, the task's project (#256).
+  it is still there); `project`, the task's project (#256); `tags`, its
+  two tags.
   """
   def create(s, title, text, start, now, opts \\ []) do
     title = String.trim(title || "")
@@ -226,9 +266,13 @@ defmodule KiriHub.Tasks.State do
       steps == [] ->
         {:error, "a task needs a step: one line, one step"}
 
+      match?({:error, _}, tags(opts[:tags])) ->
+        tags(opts[:tags])
+
       true ->
+        {:ok, tags} = tags(opts[:tags])
         steps = Enum.map(steps, &%{id: id(), content: &1, done: nil, note: nil})
-        task = %{id: id(), title: title, steps: steps, project: project(opts[:project])}
+        task = %{id: id(), title: title, steps: steps, project: project(opts[:project]), tags: tags}
         s = %{s | tasks: s.tasks ++ [task], ideas: Enum.reject(s.ideas, &(from != nil and &1.id == from))}
         if start, do: select(s, hd(task.steps).id, now), else: {:ok, s}
     end
@@ -266,29 +310,24 @@ defmodule KiriHub.Tasks.State do
   @doc """
   Editing a task's words: its title, its steps' contents (`%{step id =>
   content}`) and steps added at its end (lines). A step is not emptied:
-  steps are not deleted. The position, completion and notes stay. Its
-  project (#256) changes when `project` is not `:keep` (nil or "": none).
+  steps are not deleted. The position, completion and notes stay.
+  Options: `project` (#256; nil or "": none) and `tags`, each changed only
+  when given.
   """
-  def edit(s, task_id, title, contents, more, project \\ :keep) do
+  def edit(s, task_id, title, contents, more, opts \\ []) do
     title = String.trim(title || "")
     contents = Map.new(contents || %{}, fn {k, v} -> {k, String.trim(v || "")} end)
 
-    case find_task(s, task_id) do
-      nil ->
-        {:error, "that task is gone"}
-
-      _ when title == "" ->
-        {:error, "a task needs a title"}
-
-      {_, task} ->
-        if Enum.any?(task.steps, &(Map.get(contents, &1.id) == "")) do
-          {:error, "a step cannot be emptied (steps are not deleted)"}
-        else
-          steps = Enum.map(task.steps, &%{&1 | content: Map.get(contents, &1.id, &1.content)})
-          added = Enum.map(lines(more), &%{id: id(), content: &1, done: nil, note: nil})
-          project = if project == :keep, do: task.project, else: project(project)
-          {:ok, put_task(s, %{task | title: title, steps: steps ++ added, project: project})}
-        end
+    with {_, task} <- find_task(s, task_id) || {:error, "that task is gone"},
+         true <- title != "" || {:error, "a task needs a title"},
+         false <-
+           Enum.any?(task.steps, &(Map.get(contents, &1.id) == "")) &&
+             {:error, "a step cannot be emptied (steps are not deleted)"},
+         {:ok, tags} <- if(Keyword.has_key?(opts, :tags), do: tags(opts[:tags]), else: {:ok, task.tags}) do
+      steps = Enum.map(task.steps, &%{&1 | content: Map.get(contents, &1.id, &1.content)})
+      added = Enum.map(lines(more), &%{id: id(), content: &1, done: nil, note: nil})
+      project = if Keyword.has_key?(opts, :project), do: project(opts[:project]), else: task.project
+      {:ok, put_task(s, %{task | title: title, steps: steps ++ added, project: project, tags: tags})}
     end
   end
 
@@ -331,6 +370,7 @@ defmodule KiriHub.Tasks.State do
             "id" => t.id,
             "title" => t.title,
             "project" => t.project,
+            "tags" => t.tags,
             "steps" =>
               Enum.map(t.steps, &%{"id" => &1.id, "content" => &1.content, "done" => &1.done, "note" => &1.note})
           }
@@ -367,6 +407,7 @@ defmodule KiriHub.Tasks.State do
       id: id,
       title: title,
       project: if(is_binary(j["project"]), do: j["project"]),
+      tags: clean_tags(j["tags"]),
       steps:
         Enum.map(steps, fn %{"id" => sid, "content" => c} = st when is_binary(sid) and is_binary(c) ->
           %{id: sid, content: c, done: st["done"], note: st["note"]}
