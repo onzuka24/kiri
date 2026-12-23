@@ -1594,7 +1594,12 @@ mod tests {
         assert_eq!(got[0]["params"], json!({"name": "input 3", "role": "viewer"}));
         assert_eq!((got[1]["method"].clone(), got[1]["params"]["move"].clone(), got[1]["params"]["from"].clone()), (json!("grid"), json!("j"), json!("A3")));
         assert_eq!((got[2]["params"].clone(), got[3]["params"].clone()), (json!({"ex": "-tabnew", "from": "A3"}), json!({"ex": "tabnext 2", "from": "A3"})));
-        // The editing kiri gone: said, and nothing else.
+        // The editing kiri gone: said, and nothing else. A kiri that ends
+        // removes its socket; removed here too, as the listener's fd may
+        // live on a moment in a child another test is starting (a fork
+        // before its exec), where connecting again would get through (CI,
+        // 2026-12-23: "does not answer: Broken pipe").
+        std::fs::remove_file(dir.join("s.sock")).unwrap();
         e.feed_str("<C-w>j");
         assert!(e.msg.as_ref().is_some_and(|m| m.1 && m.0.contains("s.sock")), "{:?}", e.msg);
         // Quitting closes the cell's split.
