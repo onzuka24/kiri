@@ -1,0 +1,270 @@
+defmodule KiriHubWeb.TasksPanel do
+  @moduledoc """
+  The task manager's panel on `/all` (#252, `KiriHub.Tasks`), for the
+  person at this machine. As my-task-manager's overlay, it shows the next
+  move only: the current step, "step N of M" and its interruption note,
+  and the whole list only when asked. No keyboard shortcuts (#251): every
+  operation is a button.
+
+  Surfaces: `:next` (the current step), `:list` (every task's title, the
+  steps of one task at a time; a step chosen there becomes the current
+  one), `:create` and `:edit` (a task's words only). Which surface is open
+  is the page's own, forgotten when it closes; the state is the task
+  manager's, the same on every page (`AllLive` hands it in again at each
+  change, `{:tasks, view}`).
+  """
+
+  use KiriHubWeb, :live_component
+
+  alias KiriHub.Tasks
+  alias KiriHub.Tasks.State
+
+  # my-task-manager's switching tips: room in the head, not on the desk.
+  @tips [
+    "Write down where you stopped: don't carry it in your head",
+    "Decide the first move for when you come back: restarting is less of a worry",
+    "Write down what bothers you too, and let it go for now",
+    "Leave the files, screens and URLs to open when you come back: less to remember",
+    "Close the tabs and windows you are done with: less in sight, easier to move on",
+    "Take a breath and settle before you move on"
+  ]
+
+  @impl true
+  def mount(socket) do
+    {:ok, assign(socket, surface: :next, open: nil, editing: nil, back_to: :next, said: nil)}
+  end
+
+  @impl true
+  def update(assigns, socket), do: {:ok, socket |> assign(assigns) |> derive()}
+
+  defp derive(socket) do
+    st = socket.assigns.view.state
+    editing = socket.assigns.editing
+    task = editing && Enum.find(st.tasks, &(&1.id == editing))
+    assign(socket, cur: State.current(st), task: task, here: st.here, tips: @tips)
+  end
+
+  # After a change, the task manager's state now (its message to the page comes after).
+  defp refresh(socket), do: socket |> assign(view: Tasks.view()) |> derive()
+
+  defp to(socket, surface, said), do: socket |> assign(surface: surface, said: said) |> refresh()
+
+  @impl true
+  def handle_event("step", %{"do" => "switch"} = p, socket) do
+    case Tasks.switch(p["note"], p["shown"]) do
+      {:ok, :moved} -> {:noreply, to(socket, :next, "Switched: here is the next step.")}
+      {:ok, :last} -> {:noreply, to(socket, :next, "That is the last step of the task: the position stays.")}
+      {:error, m} -> {:noreply, assign(socket, said: m)}
+    end
+  end
+
+  def handle_event("step", %{"do" => "done"} = p, socket) do
+    case Tasks.complete(p["note"], p["shown"]) do
+      :ok ->
+        open = socket.assigns.cur && socket.assigns.cur.task.id
+        {:noreply, socket |> assign(open: open) |> to(:list, "Done. Choose where to go next.")}
+
+      {:error, m} ->
+        {:noreply, assign(socket, said: m)}
+    end
+  end
+
+  def handle_event("step", _, socket), do: {:noreply, socket}
+
+  def handle_event("list", _, socket) do
+    open = socket.assigns.here && socket.assigns.here.task
+    {:noreply, assign(socket, surface: :list, open: open, said: nil)}
+  end
+
+  def handle_event("open", %{"task" => id}, socket), do: {:noreply, assign(socket, open: id, said: nil)}
+
+  def handle_event("select", %{"step" => id}, socket) do
+    case Tasks.select(id) do
+      :ok -> {:noreply, to(socket, :next, nil)}
+      {:error, m} -> {:noreply, assign(socket, said: m)}
+    end
+  end
+
+  def handle_event("new", _, socket) do
+    {:noreply, assign(socket, surface: :create, back_to: socket.assigns.surface, said: nil)}
+  end
+
+  def handle_event("edit", %{"task" => id}, socket) do
+    {:noreply, socket |> assign(surface: :edit, editing: id, back_to: socket.assigns.surface, said: nil) |> derive()}
+  end
+
+  def handle_event("back", _, socket) do
+    back = if socket.assigns.surface in [:create, :edit], do: socket.assigns.back_to, else: :next
+    {:noreply, assign(socket, surface: back, said: nil)}
+  end
+
+  def handle_event("create", p, socket) do
+    start = p["do"] == "start"
+
+    case Tasks.create(p["title"], p["steps"], start) do
+      :ok when start -> {:noreply, to(socket, :next, "Created, and on its first step.")}
+      :ok -> {:noreply, to(socket, socket.assigns.back_to, "Created.")}
+      {:error, m} -> {:noreply, assign(socket, said: m)}
+    end
+  end
+
+  def handle_event("save", p, socket) do
+    case Tasks.edit(p["task"], p["title"], p["step"] || %{}, p["more"]) do
+      :ok -> {:noreply, to(socket, socket.assigns.back_to, "Saved.")}
+      {:error, m} -> {:noreply, assign(socket, said: m)}
+    end
+  end
+
+  def handle_event("import", _, socket) do
+    case Tasks.import() do
+      {:ok, n} ->
+        {:noreply, to(socket, :next, "Brought in #{n} #{if n == 1, do: "task", else: "tasks"} from my-task-manager.")}
+
+      {:error, m} ->
+        {:noreply, assign(socket, said: m)}
+    end
+  end
+
+  defp here_task?(here, task), do: here != nil and here.task == task.id
+  defp here_step?(here, step), do: here != nil and here.step == step.id
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <section id="tasks" class="tasks">
+      <div class="thead">
+        <b>tasks</b>
+        <span :if={@said} id="tsaid" class="idle">{@said}</span>
+      </div>
+      <div :if={@view.broken} class="waiting">
+        The task manager's file could not be read, and was set aside: {@view.broken}
+      </div>
+
+      <div :if={@surface == :next and @cur == nil} class="tnext">
+        <p class="tstep idle">No current step: not started.</p>
+        <div class="tbuttons">
+          <button type="button" class="switch" phx-click="new" phx-target={@myself}>new task</button>
+          <button type="button" class="switch" phx-click="list" phx-target={@myself}>tasks</button>
+          <button
+            :if={@view.importable}
+            id="timport"
+            type="button"
+            class="switch"
+            phx-click="import"
+            phx-target={@myself}
+            data-confirm="Bring in my-task-manager's tasks, current step and ideas? (Its database is only read.)"
+          >
+            import from my-task-manager
+          </button>
+        </div>
+      </div>
+
+      <form :if={@surface == :next and @cur != nil} id="tnote" class="tnext" phx-submit="step" phx-target={@myself}>
+        <p class="tstep">{@cur.step.content}</p>
+        <p class="tpos">step {@cur.n} of {@cur.m}</p>
+        <input type="hidden" name="shown" value={@cur.step.note || ""} />
+        <textarea
+          id={"tnote-" <> @cur.step.id}
+          name="note"
+          rows="2"
+          spellcheck="false"
+          placeholder="where you stopped: make some room"
+        >{@cur.step.note}</textarea>
+        <div class="tbuttons">
+          <button type="submit" name="do" value="done" class="switch">done</button>
+          <button type="submit" name="do" value="switch" class="switch">switch</button>
+          <span class="tgap"></span>
+          <button type="button" class="switch" phx-click="new" phx-target={@myself}>new task</button>
+          <button type="button" class="switch" phx-click="edit" phx-value-task={@cur.task.id} phx-target={@myself}>
+            edit task
+          </button>
+          <button type="button" class="switch" phx-click="list" phx-target={@myself}>tasks</button>
+        </div>
+        <details id="ttips" phx-update="ignore">
+          <summary>switching tips</summary>
+          <ul>
+            <li :for={t <- @tips}>{t}</li>
+          </ul>
+        </details>
+      </form>
+
+      <div :if={@surface == :list} id="tlist" class="tlist">
+        <div :for={t <- State.visible(@view.state)} class="ttask">
+          <button
+            type="button"
+            class={["trow", "ttitle", t.id == @open && "open"]}
+            phx-click="open"
+            phx-value-task={t.id}
+            phx-target={@myself}
+          >
+            <span class="there">{if here_task?(@here, t), do: "●"}</span>{t.title}
+          </button>
+          <button
+            :if={t.id == @open}
+            type="button"
+            class="switch"
+            phx-click="edit"
+            phx-value-task={t.id}
+            phx-target={@myself}
+          >
+            edit
+          </button>
+          <div :if={t.id == @open} class="tsteps">
+            <button
+              :for={st <- t.steps}
+              type="button"
+              class={["trow", here_step?(@here, st) && "here"]}
+              phx-click="select"
+              phx-value-step={st.id}
+              phx-target={@myself}
+              title="make this the current step"
+            >
+              <span class="tmark">{if st.done, do: "✓"}</span><span class="there">{if here_step?(@here, st), do: "▸"}</span>{st.content}
+            </button>
+          </div>
+        </div>
+        <p :if={State.visible(@view.state) == []} class="idle">No tasks yet.</p>
+        <div class="tbuttons">
+          <button type="button" class="switch" phx-click="new" phx-target={@myself}>new task</button>
+          <button type="button" class="switch" phx-click="back" phx-target={@myself}>back</button>
+        </div>
+      </div>
+
+      <form :if={@surface == :create} id="tcreate" class="tform" phx-submit="create" phx-target={@myself}>
+        <input name="title" autocomplete="off" placeholder="the task's title" />
+        <textarea name="steps" rows="5" spellcheck="false" placeholder="one line, one step"></textarea>
+        <div class="tbuttons">
+          <button type="submit" name="do" value="create" class="switch">create</button>
+          <button type="submit" name="do" value="start" class="switch">create and start</button>
+          <button type="button" class="switch" phx-click="back" phx-target={@myself}>cancel</button>
+        </div>
+      </form>
+
+      <form :if={@surface == :edit and @task != nil} id="tedit" class="tform" phx-submit="save" phx-target={@myself}>
+        <input type="hidden" name="task" value={@task.id} />
+        <input name="title" autocomplete="off" value={@task.title} aria-label="title" />
+        <input
+          :for={{st, i} <- Enum.with_index(@task.steps, 1)}
+          name={"step[#{st.id}]"}
+          autocomplete="off"
+          value={st.content}
+          aria-label={"step #{i}"}
+        />
+        <textarea
+          name="more"
+          rows="3"
+          spellcheck="false"
+          placeholder="steps to add at the end: one line, one step (may stay empty)"
+        ></textarea>
+        <div class="tbuttons">
+          <button type="submit" class="switch">save</button>
+          <button type="button" class="switch" phx-click="back" phx-target={@myself}>cancel</button>
+        </div>
+      </form>
+      <div :if={@surface == :edit and @task == nil} class="idle">
+        That task is gone. <button type="button" class="switch" phx-click="back" phx-target={@myself}>back</button>
+      </div>
+    </section>
+    """
+  end
+end

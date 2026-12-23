@@ -1,0 +1,226 @@
+defmodule KiriHub.Tasks.State do
+  @moduledoc """
+  The task manager's state and its decisions (#252, #251), as pure
+  functions: `KiriHub.Tasks` holds one and saves it. It replaces
+  my-task-manager, whose rules it keeps:
+
+  - A task is an ordered list of steps (one line, one step), never empty.
+    Nothing is deleted or reordered: a task is edited in its words only.
+  - The current position (`here`) is one step, active or not (the rest of
+    #254 makes it inactive), or none (not started). `since` is when it
+    last became active: moving while active keeps it.
+  - Switching notes where one stopped (the interruption note) and moves to
+    the next step of the same task; from the last step it stays.
+    Completing marks the step done and stays: where to go next is chosen
+    in the list. Completion never follows from moving, nor moving from it.
+  - The note field tells three things apart (`note_edit/2`): left as shown
+    (the note stays), emptied (the note goes), written.
+  - The list shows every task but those whose steps are all done, unless
+    the current position is in it (`visible/1`).
+
+  Times are UTC ISO 8601 strings with milliseconds, as my-task-manager
+  wrote them (its data comes in as it is, `KiriHub.Tasks.Import`).
+  """
+
+  @type step :: %{id: String.t(), content: String.t(), done: String.t() | nil, note: String.t() | nil}
+  @type task :: %{id: String.t(), title: String.t(), steps: [step]}
+  @type here :: %{task: String.t(), step: String.t(), active: boolean, since: String.t()}
+  @type t :: %{tasks: [task], here: here | nil, ideas: [map]}
+
+  def new, do: %{tasks: [], here: nil, ideas: []}
+
+  @doc "Now, as the state writes times."
+  def now, do: DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
+
+  @doc "A new id (random: the ones my-task-manager made are UUID v7, and they stay)."
+  def id, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+
+  @doc "Lines of a text box: one a step, the blank ones left out."
+  def lines(text), do: (text || "") |> String.split("\n") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
+
+  @doc """
+  What the note field says, given the note it showed: `:keep` (left as it
+  was), `:clear` (emptied) or `{:write, note}`.
+  """
+  def note_edit(text, shown) do
+    t = String.trim(text || "")
+
+    cond do
+      t == String.trim(shown || "") -> :keep
+      t == "" -> :clear
+      true -> {:write, t}
+    end
+  end
+
+  @doc "The current step: `%{task, step, n, m}` (step `n` of `m`), or nil when not started."
+  def current(%{here: nil}), do: nil
+
+  def current(s) do
+    with {_, task} <- find_task(s, s.here.task),
+         n when is_integer(n) <- Enum.find_index(task.steps, &(&1.id == s.here.step)) do
+      %{task: task, step: Enum.at(task.steps, n), n: n + 1, m: length(task.steps)}
+    else
+      _ -> nil
+    end
+  end
+
+  @doc "The tasks the list shows."
+  def visible(s) do
+    here = s.here && s.here.task
+    Enum.filter(s.tasks, &(not Enum.all?(&1.steps, fn st -> st.done end) or &1.id == here))
+  end
+
+  @doc "A new task from a title and its steps' lines; with `start`, the position moves to its first step."
+  def create(s, title, text, start, now) do
+    title = String.trim(title || "")
+    steps = lines(text)
+
+    cond do
+      title == "" ->
+        {:error, "a task needs a title"}
+
+      steps == [] ->
+        {:error, "a task needs a step: one line, one step"}
+
+      true ->
+        task = %{id: id(), title: title, steps: Enum.map(steps, &%{id: id(), content: &1, done: nil, note: nil})}
+        s = %{s | tasks: s.tasks ++ [task]}
+        if start, do: select(s, hd(task.steps).id, now), else: {:ok, s}
+    end
+  end
+
+  @doc """
+  Switching: the note of the step left, then the next step of the same
+  task. `{:ok, s, :moved}`, or `{:ok, s, :last}` from the last step (the
+  note is kept, the position stays).
+  """
+  def switch(s, text, shown, now) do
+    with {:ok, s, task, i} <- noted(s, text, shown) do
+      case Enum.at(task.steps, i + 1) do
+        nil -> {:ok, s, :last}
+        next -> {:ok, %{s | here: move(s.here, task.id, next.id, now)}, :moved}
+      end
+    end
+  end
+
+  @doc "Completing the current step: its note, then done. The position stays."
+  def complete(s, text, shown, now) do
+    with {:ok, s, task, i} <- noted(s, text, shown) do
+      {:ok, put_task(s, update_step(task, i, &%{&1 | done: &1.done || now}))}
+    end
+  end
+
+  @doc "The position moved to a step of the list (active from now if it was not)."
+  def select(s, step_id, now) do
+    case Enum.find(s.tasks, fn t -> Enum.any?(t.steps, &(&1.id == step_id)) end) do
+      nil -> {:error, "that step is gone"}
+      task -> {:ok, %{s | here: move(s.here, task.id, step_id, now)}}
+    end
+  end
+
+  @doc """
+  Editing a task's words: its title, its steps' contents (`%{step id =>
+  content}`) and steps added at its end (lines). A step is not emptied:
+  steps are not deleted. The position, completion and notes stay.
+  """
+  def edit(s, task_id, title, contents, more) do
+    title = String.trim(title || "")
+    contents = Map.new(contents || %{}, fn {k, v} -> {k, String.trim(v || "")} end)
+
+    case find_task(s, task_id) do
+      nil ->
+        {:error, "that task is gone"}
+
+      _ when title == "" ->
+        {:error, "a task needs a title"}
+
+      {_, task} ->
+        if Enum.any?(task.steps, &(Map.get(contents, &1.id) == "")) do
+          {:error, "a step cannot be emptied (steps are not deleted)"}
+        else
+          steps = Enum.map(task.steps, &%{&1 | content: Map.get(contents, &1.id, &1.content)})
+          added = Enum.map(lines(more), &%{id: id(), content: &1, done: nil, note: nil})
+          {:ok, put_task(s, %{task | title: title, steps: steps ++ added})}
+        end
+    end
+  end
+
+  # The note field put on the current step: the state, its task and the step's index.
+  defp noted(s, text, shown) do
+    case current(s) do
+      nil ->
+        {:error, "there is no current step"}
+
+      %{task: task, n: n} ->
+        task =
+          case note_edit(text, shown) do
+            :keep -> task
+            :clear -> update_step(task, n - 1, &%{&1 | note: nil})
+            {:write, note} -> update_step(task, n - 1, &%{&1 | note: note})
+          end
+
+        {:ok, put_task(s, task), task, n - 1}
+    end
+  end
+
+  defp move(%{active: true} = here, task, step, _now), do: %{here | task: task, step: step}
+  defp move(_, task, step, now), do: %{task: task, step: step, active: true, since: now}
+
+  defp find_task(s, id) do
+    Enum.find_value(Enum.with_index(s.tasks), fn {t, i} -> t.id == id && {i, t} end)
+  end
+
+  defp put_task(s, task), do: %{s | tasks: Enum.map(s.tasks, &if(&1.id == task.id, do: task, else: &1))}
+
+  defp update_step(task, i, fun), do: %{task | steps: List.update_at(task.steps, i, fun)}
+
+  @doc "The state as JSON terms (the file's)."
+  def to_json(s) do
+    %{
+      "version" => 1,
+      "tasks" =>
+        Enum.map(s.tasks, fn t ->
+          %{
+            "id" => t.id,
+            "title" => t.title,
+            "steps" =>
+              Enum.map(t.steps, &%{"id" => &1.id, "content" => &1.content, "done" => &1.done, "note" => &1.note})
+          }
+        end),
+      "here" =>
+        s.here && %{"task" => s.here.task, "step" => s.here.step, "active" => s.here.active, "since" => s.here.since},
+      "ideas" => Enum.map(s.ideas, &%{"id" => &1.id, "content" => &1.content, "created" => &1.created})
+    }
+  end
+
+  @doc "The state from the file's JSON terms: `{:ok, s}`, or `:error` when they are not one."
+  def from_json(%{"tasks" => tasks} = j) when is_list(tasks) do
+    s = %{
+      tasks: Enum.map(tasks, &task_of/1),
+      here: here_of(j["here"]),
+      ideas: Enum.map(j["ideas"] || [], &%{id: &1["id"], content: &1["content"], created: &1["created"]})
+    }
+
+    if Enum.all?(s.tasks, &(&1.steps != [])), do: {:ok, s}, else: :error
+  rescue
+    _ -> :error
+  end
+
+  def from_json(_), do: :error
+
+  defp task_of(%{"id" => id, "title" => title, "steps" => steps}) when is_binary(id) and is_binary(title) do
+    %{
+      id: id,
+      title: title,
+      steps:
+        Enum.map(steps, fn %{"id" => sid, "content" => c} = st when is_binary(sid) and is_binary(c) ->
+          %{id: sid, content: c, done: st["done"], note: st["note"]}
+        end)
+    }
+  end
+
+  defp here_of(%{"task" => t, "step" => st} = h) when is_binary(t) and is_binary(st),
+    do: %{task: t, step: st, active: h["active"] == true, since: h["since"] || now()}
+
+  defp here_of(_), do: nil
+end

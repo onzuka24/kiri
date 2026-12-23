@@ -176,6 +176,26 @@ a.preview { margin: 0 6px; padding: 0 6px; border: 1px solid #2c313a; border-rad
 #projects > div { margin-top: 4px; }
 #projects input { font: inherit; color: #c8ccd4; background: #15181d; border: 1px solid #2c313a; padding: 1px 4px; }
 .shead button.switch { margin-left: 6px; }
+/* The task manager's panel (#252), on /all: the next move only, buttons only. */
+.tasks { margin: 12px 12px 0; padding: 8px 10px; max-width: 640px; background: #1a1e24; border: 1px solid #2c313a; border-left: 4px solid #61afef; border-radius: 3px; }
+.tasks .thead #tsaid { margin-left: 8px; }
+.tasks .tstep { margin: 6px 0 2px; font-size: 1.15em; color: #e6e9ef; white-space: pre-wrap; }
+.tasks .tstep.idle { font-size: 1em; color: #6b7280; }
+.tasks .tpos { margin: 0 0 6px; color: #9aa3b2; }
+.tasks textarea, .tasks input { box-sizing: border-box; width: 100%; font: inherit; color: #c8ccd4; background: #15181d; border: 1px solid #2c313a; padding: 2px 4px; margin: 2px 0; }
+.tasks .tbuttons { display: flex; flex-wrap: wrap; gap: 4px 0; margin: 4px 0; }
+.tasks .tgap { width: 16px; }
+.tasks details { margin-top: 4px; color: #9aa3b2; }
+.tasks details summary { cursor: pointer; }
+.tasks details ul { margin: 4px 0; padding-left: 1.5em; }
+.tasks .ttask { margin: 1px 0; }
+.tasks .trow { font: inherit; color: inherit; background: none; border: none; padding: 1px 0; cursor: pointer; text-align: left; }
+.tasks .trow:hover { text-decoration: underline; text-decoration-color: #61afef; }
+.tasks .ttitle.open { color: #e6e9ef; font-weight: bold; }
+.tasks .tsteps { margin-left: 1.2em; }
+.tasks .tsteps .trow { display: block; }
+.tasks .tsteps .trow.here { color: #61afef; }
+.tasks .there, .tasks .tmark { display: inline-block; width: 1.2em; }
 .panel.lit { box-shadow: 0 0 0 2px #e5c07b, 0 4px 16px rgba(0, 0, 0, .45); transition: box-shadow .2s; }
 /* The status panel: the top page in the panel; names bring their panels up. */
 .vpanel { height: 100%; overflow: auto; }
