@@ -187,14 +187,18 @@ report now (`report`). kiri keeps no record of who changed what.
 
 What an AI agent's session (Claude Code, Antigravity, ...) is doing now, from
 the hooks of the kiri plugin:
-`{"agent_pid": 123, "agent": "claude", "state": "working", "session_id": "…", "cwd": "…", "cell": "…"}`
+`{"agent_pid": 123, "agent": "claude", "state": "working", "session_id": "…", "transcript": "…", "cwd": "…", "cell": "…", "role": "lookout"}`
 (`claude_pid` in place of `agent_pid` is Claude Code's, as hooks sent it before).
+`transcript` is the file of the conversation (Claude Code's `transcript_path`):
+the Ghostty grid and the hub's desk, made again, go on only with a
+conversation whose file is there. `role` is `KIRI_ROLE`: the lookout's cell
+records only a `lookout`'s conversation.
 `state` is `working`, `permission` (waiting for the person to allow a tool),
 `reply` (waiting for the person's next prompt), or `ended` (forget it). Each
 state replaces the one before; kiri keeps no history, and forgets a session
 whose agent's process is gone. A bridge that sends the same `agent_pid` in
 `hello` gets that state on its row of `agents` (`state`, `state_s` seconds
-since it changed, `session_id`, `cwd`, `cell`); a session whose bridge has not
+since it changed, `session_id`, `transcript`, `cwd`, `cell`); a session whose bridge has not
 connected yet is a row with `"connection": null`. The status line shows the
 sessions waiting for the person as `!2` beside the agents (`'showagents'`,
 group `KiriAgentsWaiting`). With `--embed` it does nothing. The answer is
