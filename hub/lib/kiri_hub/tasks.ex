@@ -21,7 +21,13 @@ defmodule KiriHub.Tasks do
   this process ticks it every 10 seconds, and when it raises an
   intervention, tells the person with a notification (`osascript`'s
   `display notification`: it shows with no page open) and the pages; the
-  answers are the panel's buttons. While waiting, it asks every kiri the
+  answers are the panel's buttons. The rest's two (`:rest`, `:return`) show
+  instead in `kiri-notify`'s panel (#266, `hub/native/notify.swift`, built
+  by `mix notify.build`), which stays until a button of its is pressed:
+  run in a port, its answer goes to `Clock.answer/4` while that
+  intervention still shows; answered on the page first (or gone), the port
+  closes, and with its standard input the panel. Not built, the
+  notification as before. While waiting, it asks every kiri the
   hub follows for its AI sessions waiting for the person (#104).
 
   The work log (#255, `KiriHub.Tasks.WorkLog`): the segment that counts is
@@ -151,6 +157,15 @@ defmodule KiriHub.Tasks do
     :exit, _ -> []
   end
 
+  @doc """
+  `kiri-notify` (#266), if built (`mix notify.build`) and not turned off
+  (`config :kiri_hub, :notify_panel, false`, the tests'): its path, or nil.
+  """
+  def panel_program do
+    exe = Path.join(:code.priv_dir(:kiri_hub), "native/kiri-notify")
+    if Application.get_env(:kiri_hub, :notify_panel, true) && File.regular?(exe), do: exe
+  end
+
   @doc "A notification of macOS (`osascript`), with a sound: nothing where there is none."
   def notify(title, text) do
     if exe = System.find_executable("osascript") do
@@ -164,8 +179,8 @@ defmodule KiriHub.Tasks do
 
   # Options (the tests'): `:file` (the state's), `:db` (my-task-manager's),
   # `:now` (the time in milliseconds), `:ai` (`ai_waiting/0`), `:notify`
-  # (`notify/2`) and `:tick` (the interval; `false`: no ticks, the test
-  # sends `:tick`).
+  # (`notify/2`), `:panel` (`panel_program/0`; `false`: none) and `:tick`
+  # (the interval; `false`: no ticks, the test sends `:tick`).
   @impl true
   def init(opts) do
     # The open work segment is written when the hub stops.
@@ -186,6 +201,9 @@ defmodule KiriHub.Tasks do
       now: now,
       ai: opts[:ai] || (&ai_waiting/0),
       notify: opts[:notify] || (&notify/2),
+      panel: Keyword.get_lazy(opts, :panel, &panel_program/0),
+      # The rest's intervention in kiri-notify's panel: %{port, kind, buttons, out}.
+      asking: nil,
       every: every,
       dir: Path.dirname(file),
       open: nil,
@@ -281,10 +299,10 @@ defmodule KiriHub.Tasks do
     state = State.remember(state)
 
     if state == s.state do
-      {:reply, reply, tell(follow(%{s | clock: clock}))}
+      {:reply, reply, asked(tell(follow(%{s | clock: clock})))}
     else
       case save(s.file, state) do
-        :ok -> {:reply, reply, tell(follow(%{s | state: state, clock: clock}))}
+        :ok -> {:reply, reply, asked(tell(follow(%{s | state: state, clock: clock})))}
         {:error, _} = e -> {:reply, e, s}
       end
     end
@@ -389,18 +407,62 @@ defmodule KiriHub.Tasks do
     {clock, state, raised} = Clock.tick(s.clock, s.state, now, ai)
     state = State.remember(state)
     if state != s.state, do: save(s.file, state)
-    s = follow(%{s | clock: clock, state: state})
+    s = asked(follow(%{s | clock: clock, state: state}))
 
-    if raised do
-      {text, _, _} = Clock.prompt(raised, clock.by_ai)
-      s.notify.("kiri: tasks", text)
-      {:noreply, tell(s)}
+    cond do
+      raised in [:rest, :return] and is_binary(s.panel) ->
+        {:noreply, tell(ask(s, raised))}
+
+      raised ->
+        {text, _, _} = Clock.prompt(raised, clock.by_ai)
+        s.notify.("kiri: tasks", text)
+        {:noreply, tell(s)}
+
+      true ->
+        {:noreply, s}
+    end
+  end
+
+  # kiri-notify's answer: the button's title, then its end.
+  def handle_info({port, {:data, out}}, %{asking: %{port: port} = a} = s),
+    do: {:noreply, %{s | asking: %{a | out: a.out <> out}}}
+
+  def handle_info({port, {:exit_status, status}}, %{asking: %{port: port} = a} = s) do
+    s = %{s | asking: nil}
+    choice = Enum.find_index(a.buttons, &(&1 == String.trim(a.out)))
+
+    if status == 0 and choice != nil and s.clock.pending == a.kind do
+      yes_no = Enum.at([:yes, :no], choice)
+      {:reply, _, s} = handle_call({:timing, &Clock.answer(&1, &2, yes_no, &3)}, nil, s)
+      {:noreply, s}
     else
       {:noreply, s}
     end
   end
 
   def handle_info(_, s), do: {:noreply, s}
+
+  # The rest's intervention `kind` in kiri-notify's panel.
+  defp ask(s, kind) do
+    {text, yes, no} = Clock.prompt(kind, false)
+    args = ["--title", "kiri: tasks", "--text", text, "--button", yes, "--button", no]
+    port = Port.open({:spawn_executable, s.panel}, [:binary, :exit_status, :use_stdio, args: args])
+    %{s | asking: %{port: port, kind: kind, buttons: [yes, no], out: ""}}
+  rescue
+    # (It cannot run: the notification, as without it.)
+    _ ->
+      {text, _, _} = Clock.prompt(kind, false)
+      s.notify.("kiri: tasks", text)
+      s
+  end
+
+  # The panel gone once its intervention is (answered on the page, or another).
+  defp asked(%{asking: %{port: port, kind: kind}, clock: %{pending: pending}} = s) when pending != kind do
+    if Port.info(port), do: Port.close(port)
+    %{s | asking: nil}
+  end
+
+  defp asked(s), do: s
 
   defp idle_threshold(s), do: State.seconds(s.state, "idle_threshold_seconds", 300) * 1000
 

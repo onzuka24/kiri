@@ -220,6 +220,56 @@ defmodule KiriHub.TasksTest do
       assert %{wait: nil} = Tasks.view()
     end
 
+    # The rest's intervention in kiri-notify's panel (#266): a fake one, a
+    # shell script. `answer` is what it does with its arguments.
+    defp rest_in_panel(answer) do
+      dir = tmp_dir!()
+      panel = Path.join(dir, "panel")
+      File.write!(panel, "#!/bin/sh\n" <> answer.(dir) <> "\n")
+      File.chmod!(panel, 0o755)
+      {:ok, clock} = Agent.start_link(fn -> 1_789_000_000_000 end)
+      on_exit(fn -> if Process.alive?(clock), do: Agent.stop(clock) end)
+      me = self()
+
+      start_supervised!(
+        {Tasks,
+         file: Path.join(dir, "tasks.json"),
+         db: Path.join(dir, "none.sqlite3"),
+         now: fn -> Agent.get(clock, & &1) end,
+         notify: fn title, text -> send(me, {:notified, title, text}) end,
+         panel: panel,
+         tick: false}
+      )
+
+      :ok = Tasks.create("a", "one", true)
+      # Tick by tick (the clock ahead of the ticks would be sleep).
+      for _ <- 1..300, do: Agent.update(clock, &(&1 + 10_000)) && send(Tasks, :tick) && Tasks.view()
+      assert %{pending: :rest} = Tasks.view()
+      refute_received {:notified, _, _}
+      dir
+    end
+
+    defp eventually(f, n \\ 100) do
+      cond do
+        f.() -> true
+        n == 0 -> false
+        true -> Process.sleep(20) && eventually(f, n - 1)
+      end
+    end
+
+    test "the rest's intervention shows in kiri-notify's panel: its button answers" do
+      # Its arguments: --title T --text X --button FIRST --button SECOND.
+      rest_in_panel(fn _ -> ~s[echo "$6"] end)
+      assert eventually(fn -> match?(%{resting: true, pending: nil}, Tasks.view()) end)
+    end
+
+    test "answered on the page first, the panel is told to go (its input closes)" do
+      dir = rest_in_panel(fn dir -> ~s[cat > /dev/null; echo gone > "#{dir}/gone"] end)
+      assert :ok = Tasks.answer(:no)
+      assert %{resting: false, pending: nil} = Tasks.view()
+      assert eventually(fn -> File.exists?(Path.join(dir, "gone")) end)
+    end
+
     test "a file that cannot be read is set aside, never written over" do
       dir = tmp_dir!()
       file = Path.join(dir, "tasks.json")
