@@ -1,11 +1,15 @@
 // A drawing's panel of the desk (#265): to tell an AI with a picture, as a
 // person draws on a whiteboard. Lines by hand, boxes, ellipses, arrows (one
 // way or both) and text, moved and taken away again; undone and done again.
+// A line by hand is drawn by dragging with ✎, or with any tool by moving
+// the pointer while Control is held (no click: easy on a trackpad). T puts
+// a text's input where the pointer is.
 //
 // The shapes are kept in the canvas's own units (W × H, from the top left),
 // whatever the panel's size, and go to the hub as they change (`sketch_save`:
 // `.kiri/sketch/<date>-<time>.json`), so that the page loaded again finds
-// them (`sketch_load`). `copy` puts on the clipboard the picture (W × H, on
+// them (`sketch_load`). `save` (⌘S) has the hub write the picture beside
+// the shapes (`sketch_png`); `copy` puts on the clipboard the picture (W × H, on
 // white: Ctrl-V in Claude Code) and its shapes as text (⌘V: what is in which
 // box and what an arrow joins, which the AI then need not read from the
 // picture), and has the hub write the picture beside the shapes
@@ -17,12 +21,12 @@ const W = 1600, H = 1000;
 const FONT = 'system-ui, -apple-system, "Hiragino Sans", "Hiragino Kaku Gothic ProN", sans-serif';
 const COLORS = [["#1a1a1f", "black"], ["#d62929", "red"], ["#1f5cdb", "blue"], ["#1a8c42", "green"]];
 const TOOLS = [
-  ["pen", "✎", "a line by hand (P)", "p"],
+  ["pen", "✎", "a line by hand (P); with any tool, move the pointer holding Control", "p"],
   ["rect", "▭", "a box (R)", "r"],
   ["ellipse", "◯", "an ellipse (O)", "o"],
   ["arrow", "→", "an arrow (A)", "a"],
   ["both", "↔", "an arrow both ways (B)", "b"],
-  ["text", "T", "text: click, type, Enter (T); double-click a text to change it", "t"],
+  ["text", "T", "text: click, type, Enter (the key T puts it where the pointer is); double-click a text to change it", null],
   ["move", "✥", "move a shape, Delete takes it away (V)", "v"],
 ];
 const LINE = 4;          // a shape's line
@@ -65,6 +69,8 @@ const Draw = {
 
   destroyed() {
     this.observer && this.observer.disconnect();
+    window.removeEventListener("keyup", this.keyup);
+    window.removeEventListener("blur", this.keyup);
     if (this.timer) { clearTimeout(this.timer); this.keep(); }
   },
 
@@ -93,6 +99,7 @@ const Draw = {
     this.button(bar, "↷", "redo (⇧⌘Z)", () => this.redo());
     this.button(bar, "clear", "take every shape away", () => this.change(() => { this.shapes = []; }));
     bar.append(this.gap());
+    this.button(bar, "save", "the picture written to .kiri/sketch/, beside its shapes (⌘S)", () => this.save());
     const copy = this.button(bar, "copy", "the picture to the clipboard (Ctrl-V in Claude Code) with its shapes as text (⌘V), and the picture written to .kiri/sketch/", () => this.copy());
     copy.classList.add("copy");
     this.said = document.createElement("span");
@@ -112,6 +119,13 @@ const Draw = {
     this.canvas.addEventListener("pointerup", (ev) => this.up(ev));
     this.canvas.addEventListener("pointercancel", (ev) => this.up(ev));
     this.canvas.addEventListener("dblclick", (ev) => this.double(ev));
+    // Control-click is the browser's menu on macOS: not here.
+    this.canvas.addEventListener("contextmenu", (ev) => ev.preventDefault());
+    this.canvas.addEventListener("pointerleave", () => { this.hover = null; this.endControl(); });
+    // Control let go while the pointer stays: the line ends.
+    this.keyup = (ev) => { if (ev.key === "Control") this.endControl(); };
+    window.addEventListener("keyup", this.keyup);
+    window.addEventListener("blur", this.keyup);
     el.addEventListener("keydown", (ev) => this.key(ev));
     this.observer = new ResizeObserver(() => this.fit());
     this.observer.observe(this.area);
@@ -226,7 +240,7 @@ const Draw = {
   // MARK: the pointer
 
   down(ev) {
-    if (ev.button !== 0) return;
+    if (ev.button !== 0 || ev.ctrlKey) return;
     this.el.focus({ preventScroll: true });
     const p = this.at(ev);
     if (this.tool === "text") {
@@ -252,6 +266,13 @@ const Draw = {
 
   move(ev) {
     const p = this.at(ev);
+    this.hover = p;
+    // Control held, no button: a line by hand follows the pointer.
+    if (ev.ctrlKey && !ev.buttons && !this.input) {
+      if (!this.now) this.now = { t: "pen", c: this.color, w: LINE, pts: [p.map(round)], control: true };
+    } else if (this.now && this.now.control) {
+      return this.endControl();
+    }
     if (this.dragging) {
       const s = this.find(this.selected);
       const dx = p[0] - this.dragging.from[0], dy = p[1] - this.dragging.from[1];
@@ -272,7 +293,17 @@ const Draw = {
     this.paint();
   },
 
+  // The line drawn with Control, ended.
+  endControl() {
+    const n = this.now;
+    if (!n || !n.control) return;
+    this.now = null;
+    delete n.control;
+    this.add(n);
+  },
+
   up() {
+    if (this.now && this.now.control) return;
     if (this.dragging) {
       const d = this.dragging;
       this.dragging = null;
@@ -399,6 +430,7 @@ const Draw = {
     const mod = ev.metaKey || ev.ctrlKey;
     if (mod && ev.key.toLowerCase() === "z") { ev.preventDefault(); return ev.shiftKey ? this.redo() : this.undo(); }
     if (mod && ev.key.toLowerCase() === "y") { ev.preventDefault(); return this.redo(); }
+    if (mod && ev.key.toLowerCase() === "s") { ev.preventDefault(); return this.save(); }
     if (mod || ev.altKey) return;
     if ((ev.key === "Delete" || ev.key === "Backspace") && this.selected) {
       ev.preventDefault();
@@ -406,6 +438,11 @@ const Draw = {
       return this.change(() => { this.shapes = this.shapes.filter((s) => s.id !== id); });
     }
     if (ev.key === "Escape") { this.selected = null; return this.paint(); }
+    // T: a text where the pointer is (else in the middle).
+    if (ev.key.toLowerCase() === "t") {
+      ev.preventDefault();
+      return this.openText(this.hover || [W / 2 - 100, H / 2]);
+    }
     const tool = TOOLS.find((t) => t[3] === ev.key.toLowerCase());
     if (tool) { ev.preventDefault(); return this.use(tool[0]); }
     const n = parseInt(ev.key, 10);
@@ -529,11 +566,26 @@ const Draw = {
     } else {
       this.say("no clipboard here (only on 127.0.0.1 or localhost): the picture is written to .kiri/sketch/");
     }
+    this.write(png, null);
+  },
+
+  // The shapes and the picture written now, nothing on the clipboard.
+  save() {
+    this.closeText(true);
+    if (this.timer) { clearTimeout(this.timer); this.keep(); }
+    this.write(this.picture(), (path) => this.say("saved: " + path));
+  },
+
+  // The picture to the hub, written beside the shapes; `done` with its path.
+  write(png, done) {
     png.then((blob) => {
       const reader = new FileReader();
       reader.onload = () => {
         const b64 = String(reader.result).replace(/^data:[^,]*,/, "");
-        this.pushEvent("sketch_png", { id: this.id, png: b64 }, (r) => r && r.error && this.say(r.error));
+        this.pushEvent("sketch_png", { id: this.id, png: b64 }, (r) => {
+          if (r && r.error) this.say(r.error);
+          else if (done && r) done(r.png);
+        });
       };
       reader.readAsDataURL(blob);
     });
