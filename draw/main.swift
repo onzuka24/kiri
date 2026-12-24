@@ -10,6 +10,8 @@
 // Control は左右どちらでもよく、トラックパッドに指を置いたまま押しやすい(Space は親指がトラックパッドとぶつかる)。
 // 位置は公開 API の NSTouch.normalizedPosition から取り、描画モード中はカーソルを固定する。
 // 描画モードでないときはふつうのマウス操作で、ドラッグした範囲を拡大できる。
+// Return で、ポインタの位置(描画モード中は指の位置)に文字を打って入れられる(日本語の入力もできる)。
+// 手で書くより速く、AI も読み違えない。文字もストロークの 1 つとして持つので、取り消しも消しゴムも同じに効く。
 //
 // ビルド: draw/build.sh   実行: kiri-draw [DIR](DIR を省くと今のディレクトリの .kiri/sketch/)
 import Cocoa
@@ -62,12 +64,24 @@ struct Stroke {
     var widths: [CGFloat] = []   // 各点の線幅(キャンバス座標)
     var color: CGColor
     var eraser: Bool
+    var text: String? = nil      // 打って入れた文字: points[0] が左端の baseline
+    var fontSize: CGFloat = 0    // その大きさ(キャンバス座標)
 
     /// clearEraser = true: 消しゴムは透明で塗る(ビットマップ用) / false: 白で塗る(描画中プレビュー用)
     func render(in ctx: CGContext, clearEraser: Bool) {
         guard let first = points.first else { return }
         ctx.saveGState()
         defer { ctx.restoreGState() }
+        if let text {
+            let s = NSAttributedString(string: text, attributes: [
+                .font: textFont(fontSize),
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
+            ])
+            ctx.textMatrix = .identity
+            ctx.textPosition = first
+            CTLineDraw(CTLineCreateWithAttributedString(s), ctx)
+            return
+        }
         let white = CGColor(gray: 1, alpha: 1)
         if eraser && clearEraser { ctx.setBlendMode(.clear) }
         ctx.setStrokeColor(eraser ? white : color)
@@ -100,6 +114,9 @@ struct Stroke {
         ctx.strokePath()
     }
 }
+
+/// 打って入れる文字のフォント(日本語はシステムのフォールバックでヒラギノになる)
+func textFont(_ size: CGFloat) -> NSFont { NSFont.systemFont(ofSize: max(size, 1)) }
 
 func mid(_ a: CGPoint, _ b: CGPoint) -> CGPoint { CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2) }
 
@@ -179,6 +196,12 @@ final class DrawView: NSView {
 
     private var toast: String?
     private var toastSeq = 0
+
+    // 打って入れる文字
+    private var textField: NSTextField?     // 打っている欄(開いている間だけある)
+    private var textAt = CGPoint.zero       // その文字の位置(キャンバス座標、左端の baseline)
+    private var textSize: CGFloat = 0       // その文字の大きさ(キャンバス座標)
+    private var nextLine: (at: CGPoint, mouse: CGPoint)?   // 確定した文字の次の行と、確定したときのポインタの位置
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -281,8 +304,13 @@ final class DrawView: NSView {
                       width: viewRect.width))
     }
 
+    override func setFrameSize(_ newSize: NSSize) {
+        endText(keep: true)   // 欄の位置が合わなくなるので、窓の大きさが変わったら確定する
+        super.setFrameSize(newSize)
+    }
+
     override func scrollWheel(with event: NSEvent) {
-        guard !drawing, isZoomed else { return }
+        guard !drawing, isZoomed, textField == nil else { return }
         var dx = event.scrollingDeltaX, dy = event.scrollingDeltaY
         if !event.hasPreciseScrollingDeltas { dx *= 10; dy *= 10 }
         let k = 1 / viewScale
@@ -291,7 +319,7 @@ final class DrawView: NSView {
     }
 
     override func magnify(with event: NSEvent) {
-        guard !drawing else { return }
+        guard !drawing, textField == nil else { return }
         let p = convert(event.locationInWindow, from: nil)
         let anchor = displayRect.contains(p) ? toCanvas(p) : CGPoint(x: viewRect.midX, y: viewRect.midY)
         let fx = (anchor.x - viewRect.minX) / viewRect.width
@@ -363,6 +391,10 @@ final class DrawView: NSView {
     // MARK: マウス(描画モード: 押し込み / それ以外: 範囲選択で拡大)
 
     override func mouseDown(with event: NSEvent) {
+        if textField != nil {   // 欄の外をクリック: 打った文字を確定する
+            endText(keep: true)
+            return
+        }
         window?.makeFirstResponder(self)
         if drawing {
             mouseIsDown = true
@@ -413,7 +445,7 @@ final class DrawView: NSView {
 
     /// カーソルを固定して隠す。指を動かしてもカーソルが動かず、クリックもこのビューに届く
     func enterDraw() {
-        guard !drawing, let window, NSApp.isActive else { return }
+        guard !drawing, textField == nil, let window, NSApp.isActive else { return }
         drawing = true
         dragStart = nil
         dragNow = nil
@@ -571,6 +603,9 @@ final class DrawView: NSView {
         case 53:  // Esc: 描画モードを抜ける
             exitDraw()
             return
+        case 36, 76:  // Return / Enter: 文字を打って入れる
+            beginText()
+            return
         case 51, 117:  // Delete
             clearAll()
         case 123: pan(-0.5, 0)
@@ -622,6 +657,7 @@ final class DrawView: NSView {
         let down = event.modifierFlags.contains(.control)
         guard down != controlDown else { return super.flagsChanged(with: event) }
         controlDown = down
+        guard textField == nil else { return }   // 文字を打っている間は描画モードに入らない
         if down {
             if holdToDraw || !drawing { enterDraw() } else { exitDraw() }
         } else if holdToDraw {
@@ -644,6 +680,10 @@ final class DrawView: NSView {
               let ch = event.charactersIgnoringModifiers?.lowercased() else {
             return super.performKeyEquivalent(with: event)
         }
+        if textField != nil {   // 打っている間: ⌘S は確定して保存、ほかは欄に任せる(⌘V で貼るなど)
+            guard ch == "s" else { return super.performKeyEquivalent(with: event) }
+            endText(keep: true)
+        }
         switch ch {
         case "z":
             endStroke()
@@ -659,6 +699,74 @@ final class DrawView: NSView {
         }
         needsDisplay = true
         return true
+    }
+
+    // MARK: 文字
+
+    /// 打って入れる文字の大きさ(キャンバス座標)。太さ([ ])に合わせ、画面上の見た目が拡大率によらず同じになるよう拡大率で割る
+    private var textFontSize: CGFloat { baseWidth * 8 / zoom }
+
+    private var textColor: CGColor { eraser ? inks[0].color : inks[inkIndex].color }
+
+    /// Return: 文字を打つ欄を開く。位置は、描画モードなら指の位置、でなければポインタの位置(枠の外なら表示中の範囲の中央)。
+    /// 確定した後、ポインタを動かさずにもう一度 Return を押すと、次の行に続ける
+    private func beginText() {
+        guard textField == nil, let window else { return }
+        let mouse = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        let at: CGPoint
+        if drawing, let c = cursor {
+            at = c
+        } else if let n = nextLine, hypot(n.mouse.x - mouse.x, n.mouse.y - mouse.y) < 3 {
+            at = n.at
+        } else if displayRect.contains(mouse) {
+            at = toCanvas(mouse)
+        } else {
+            at = CGPoint(x: viewRect.midX, y: viewRect.midY)
+        }
+        exitDraw()
+        endStroke()
+        textAt = at
+        textSize = textFontSize
+        let font = textFont(textSize * viewScale)
+        let f = NSTextField(string: "")
+        f.font = font
+        f.textColor = NSColor(cgColor: textColor) ?? .black
+        f.isBordered = false
+        f.focusRingType = .none
+        f.drawsBackground = true
+        f.backgroundColor = NSColor(srgbRed: 1, green: 0.97, blue: 0.82, alpha: 1)
+        f.cell?.usesSingleLineMode = true
+        f.cell?.isScrollable = true
+        f.delegate = self
+        // 欄の文字が、確定したときに描かれる位置に重なるように置く(欄の文字は左に 2、下に 2 ほどの余白がある)
+        let p = toDisplay(at)
+        f.frame = CGRect(x: p.x - 2, y: p.y + font.descender - 2,
+                         width: max(displayRect.maxX - p.x, 160), height: ceil(font.ascender - font.descender + 4))
+        addSubview(f)
+        window.makeFirstResponder(f)
+        textField = f
+        needsDisplay = true
+    }
+
+    /// 欄を閉じる。keep なら打った文字を絵に入れる(空なら入れない)
+    fileprivate func endText(keep: Bool) {
+        guard let f = textField else { return }
+        textField = nil   // 先に外す: 欄を外すと編集の終わりが知らされ、またここへ来る
+        let s = f.stringValue
+        f.delegate = nil
+        f.removeFromSuperview()
+        window?.makeFirstResponder(self)
+        if keep, !s.trimmingCharacters(in: .whitespaces).isEmpty {
+            let t = Stroke(points: [textAt], widths: [0], color: textColor, eraser: false, text: s, fontSize: textSize)
+            pushUndo()
+            strokes.append(t)
+            mainCache.add(t)
+            miniCache.add(t)
+            if let window {
+                nextLine = (CGPoint(x: textAt.x, y: textAt.y - textSize * 1.35), convert(window.mouseLocationOutsideOfEventStream, from: nil))
+            }
+        }
+        needsDisplay = true
     }
 
     // MARK: 描画
@@ -753,7 +861,7 @@ final class DrawView: NSView {
 
     private func drawHUD() {
         let top = bounds.height
-        var status = drawing ? "● 描画モード" : "○ 通常"
+        var status = drawing ? "● 描画モード" : textField != nil ? "✎ 文字: Return で確定、Esc で取消" : "○ 通常"
         status += "     Control / Space: \(holdToDraw ? "押している間" : "押すたびに切替")"
         status += "     ペン: \(pressMode ? "押し込んで描く" : "触れたら描く")"
         status += "     色: \(eraser ? "消しゴム" : inks[inkIndex].name)     太さ: \(Int(baseWidth))"
@@ -773,7 +881,7 @@ final class DrawView: NSView {
 
         if showHelp {
             let gray = NSColor(white: 0.68, alpha: 1)
-            drawText("描く:  Control / Space 描画モード   T その動作(押している間/押すたび)   M ペン(触れたら/押し込み)   1-6 色   E 消しゴム   [ ] 太さ   Esc 描画モードを抜ける",
+            drawText("描く:  Control / Space 描画モード   T その動作(押している間/押すたび)   M ペン(触れたら/押し込み)   1-6 色   E 消しゴム   [ ] 太さ(文字の大きさも)   Return 文字を打つ   Esc 描画モードを抜ける",
                      at: CGPoint(x: 22, y: top - 54), size: 12, color: gray)
             drawText("見る:  ドラッグ 範囲を拡大   ダブルクリック / 0 全体表示   2本指 / 矢印 移動   ピンチ 拡大縮小        ⌘Z 取消   ⇧⌘Z やり直し   C 全消去   ⌘S 保存してクリップボードへ   ⌘O 保存先   H ヘルプ   ⌘Q 終了",
                      at: CGPoint(x: 22, y: top - 72), size: 12, color: gray)
@@ -806,6 +914,24 @@ final class DrawView: NSView {
     }
 }
 
+extension DrawView: NSTextFieldDelegate {
+    /// 欄の Return で確定、Esc で取り消す(日本語の変換中の Return と Esc は入力メソッドが使うので、ここへは来ない)
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        switch sel {
+        case #selector(NSResponder.insertNewline(_:)):
+            endText(keep: true)
+        case #selector(NSResponder.cancelOperation(_:)), #selector(NSResponder.complete(_:)):   // Esc は complete: で来る
+            endText(keep: false)
+        default:
+            return false
+        }
+        return true
+    }
+
+    /// ほかを押して欄から離れたら確定する
+    func controlTextDidEndEditing(_ obj: Notification) { endText(keep: true) }
+}
+
 // MARK: - アプリ
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -828,6 +954,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "kiri-draw を終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
+        // 文字の欄で ⌘X ⌘C ⌘V ⌘A を効かせる(メニューにないと効かない)
+        let editItem = NSMenuItem()
+        mainMenu.addItem(editItem)
+        let editMenu = NSMenu(title: "編集")
+        editMenu.addItem(withTitle: "カット", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "コピー", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "ペースト", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "すべてを選択", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
         NSApp.mainMenu = mainMenu
 
         NSApp.activate(ignoringOtherApps: true)
