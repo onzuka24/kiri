@@ -71,7 +71,7 @@ CLAUDE.md から分けた開発メモ（#242）。どこを直しても効く決
 
 ## 手書きの図
 
-- **手書きの図は kiri に入れない（#261）**: 2026-12-24 に、ユーザーが ai-playground で作った TrackpadDraw（Swift、トラックパッドを絶対座標のペンタブレットにする）を `kiri-draw` として `draw/` に移し、`:Draw`（`'drawprg'`）、`kiri-hub draw`、MCP の `kiri_sketch`（`.kiri/sketch/` の最新を画像で返す）を作った（PR #262）。使ってみて、描くプログラムに文字を打てるようにしたところで、ユーザーが「ブラウザ上で動かせる範囲でも十分」と見て、同じ日にすべて外し、`kiri-draw` で足した改良（PNG の幅 2400 画素、保存でクリップボードへ、Control で描画モード、`Return` で文字）は ai-playground の TrackpadDraw に返した（ユーザーの判断）。分かったこと: 手書きの字は崩れて AI が読み違えるので、注記は打つ方がよい。Claude Code に画像を貼るのは `Ctrl-V`（`Cmd-V` は文字だけ）。MCP の道具の結果に `{"type": "image"}` を足せば AI に画像を渡せる。AI に届く画像は長い辺が 2500 画素ほどに縮められる
+- **手書きの図は kiri に入れない（#261）**: 2026-12-24 に、ユーザーが ai-playground で作った TrackpadDraw（Swift、トラックパッドを絶対座標のペンタブレットにする）を `kiri-draw` として `draw/` に移し、`:Draw`（`'drawprg'`）、`kiri-hub draw`、MCP の `kiri_sketch`（`.kiri/sketch/` の最新を画像で返す）を作った（PR #262）。使ってみて、描くプログラムに文字を打てるようにしたところで、ユーザーが「ブラウザ上で動かせる範囲でも十分」と見て、同じ日にすべて外し、`kiri-draw` で足した改良（PNG の幅 2400 画素、保存でクリップボードへ、Control で描画モード、`Return` で文字）は ai-playground の TrackpadDraw に返した（ユーザーの判断）。分かったこと: 手書きの字は崩れて AI が読み違えるので、注記は打つ方がよい。Claude Code に画像を貼るのは `Ctrl-V`（`Cmd-V` は文字だけ）。MCP の道具の結果に `{"type": "image"}` を足せば AI に画像を渡せる。AI に届く画像は長い辺が 2500 画素ほどに縮められる。そのあと、手書きはハブの机のパネル（`+ draw`、#265）として作った（[hub.md](hub.md) の「パネルの机」）
 
 ## ヘルプ
 

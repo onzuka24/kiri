@@ -7,7 +7,11 @@ defmodule KiriHub.Desk do
   page (`KiriHubWeb.ViewLive` in the panel), whose agents and lookouts
   bring their panels to the front (`goto/2`, by the cell), and whose files
   open in an editor's panel (`edit/3`). A memo (#199, `memo/1`) is an
-  editor's panel too, of a new empty file under `.kiri/memo/`. A web
+  editor's panel too, of a new empty file under `.kiri/memo/`. A drawing
+  (#265, `draw/1`) is a panel of its own: the browser draws (lines, boxes,
+  ellipses, arrows, text: assets/js/draw.js) and the page writes its
+  shapes to `.kiri/sketch/<date>-<time>.json` as they change, and the
+  picture beside it (`.png`) when it is copied (`sketch/2`). A web
   panel (#225) shows a web app running on this machine (`url`: http or
   https on localhost or 127.0.0.1, `web_url/1`) in a frame of the page,
   reloaded on each save when `reload` is on; through the hub's relay
@@ -66,6 +70,7 @@ defmodule KiriHub.Desk do
     %{cmd: "codex", label: "Codex CLI"}
   ]
   @memo_dir ".kiri/memo"
+  @sketch_dir ".kiri/sketch"
   @record ".kiri/desk.json"
 
   def start_link(opts) do
@@ -214,6 +219,21 @@ defmodule KiriHub.Desk do
   in front. `{:ok, id}`.
   """
   def memo(socket), do: call(socket, :memo)
+
+  @doc """
+  A drawing (#265): a new file of shapes `.kiri/sketch/<date>-<time>.json`
+  under kiri's directory (none yet), in a drawing's panel in front.
+  `{:ok, id}`.
+  """
+  def draw(socket), do: call(socket, :draw)
+
+  @doc """
+  The files of the drawing's panel `id`: `{:ok, shapes, picture, {shapes,
+  picture}}`, the absolute paths of its shapes (`.json`) and of its
+  picture (`.png`), then the same relative to kiri's directory. Else
+  `{:error, why}`.
+  """
+  def sketch(socket, id), do: call(socket, {:sketch, id})
 
   @doc "Whether `path`, relative to kiri's directory, is a memo's (saved as it is typed)."
   def memo?(path) when is_binary(path), do: String.starts_with?(path, @memo_dir <> "/")
@@ -438,15 +458,43 @@ defmodule KiriHub.Desk do
     end
   end
 
-  # An empty file of its own: made only when there is none of that name
-  # (two memos in one second, or two desks), never written over.
-  defp new_memo(cwd, stamp, n) do
-    path = Path.join(@memo_dir, if(n == 1, do: stamp, else: "#{stamp}-#{n}") <> ".md")
+  def handle_call(:draw, _, s) do
+    stamp = NaiveDateTime.local_now() |> Calendar.strftime("%Y%m%d-%H%M%S")
 
-    with :ok <- File.mkdir_p(Path.join(cwd, @memo_dir)) do
-      case File.write(Path.join(cwd, path), "", [:exclusive]) do
+    case new_file(s.cwd, @sketch_dir, stamp, ".json", ~s({"shapes": []}\n), 1) do
+      {:ok, path} ->
+        case make(s, "draw", path: path, title: "draw " <> Path.basename(path, ".json")) do
+          {:ok, id, s} -> focus(s, id, & &1)
+          {:error, _} = e -> {:reply, e, s}
+        end
+
+      {:error, e} ->
+        {:reply, {:error, "#{@sketch_dir}: #{inspect(e)}"}, s}
+    end
+  end
+
+  def handle_call({:sketch, id}, _, s) do
+    case find(s, id) do
+      %{kind: "draw", path: path} ->
+        picture = Path.rootname(path) <> ".png"
+        {:reply, {:ok, Path.join(s.cwd, path), Path.join(s.cwd, picture), {path, picture}}, s}
+
+      _ ->
+        {:reply, {:error, "no drawing's panel #{id}"}, s}
+    end
+  end
+
+  defp new_memo(cwd, stamp, n), do: new_file(cwd, @memo_dir, stamp, ".md", "", n)
+
+  # A file of its own: made only when there is none of that name (two memos
+  # or drawings in one second, or two desks), never written over.
+  defp new_file(cwd, dir, stamp, ext, text, n) do
+    path = Path.join(dir, if(n == 1, do: stamp, else: "#{stamp}-#{n}") <> ext)
+
+    with :ok <- File.mkdir_p(Path.join(cwd, dir)) do
+      case File.write(Path.join(cwd, path), text, [:exclusive]) do
         :ok -> {:ok, path}
-        {:error, :eexist} when n < 100 -> new_memo(cwd, stamp, n + 1)
+        {:error, :eexist} when n < 100 -> new_file(cwd, dir, stamp, ext, text, n + 1)
         error -> error
       end
     end
@@ -558,7 +606,7 @@ defmodule KiriHub.Desk do
   defp unrelay(_), do: :ok
 
   # The panels whose terminals are the desk's (kiri's own is the project's).
-  defp term?(p), do: p.kind not in ["editor", "status", "kiri", "web"]
+  defp term?(p), do: p.kind not in ["editor", "status", "kiri", "web", "draw"]
 
   defp update(s, id, fun, more \\ []) do
     case find(s, id) do
@@ -599,6 +647,9 @@ defmodule KiriHub.Desk do
 
         "status" ->
           {:ok, %{panel | cell: "S", title: "S status"}}
+
+        "draw" ->
+          {:ok, %{panel | path: opts[:path], title: opts[:title] || "draw"}}
 
         "web" ->
           with {:ok, url} <- web_url(opts[:url]), do: {:ok, %{panel | url: url, title: web_title(url)}}

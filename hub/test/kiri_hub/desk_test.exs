@@ -235,6 +235,31 @@ defmodule KiriHub.DeskTest do
     assert Desk.memo?(p1.path) and not Desk.memo?("a.txt") and not Desk.memo?(".kiri/lookout.md")
   end
 
+  test "a drawing: a new file of shapes under .kiri/sketch, in a drawing's panel in front (#265)", c do
+    desk(c, layout: :none)
+    sock = c.kiri.socket
+    assert {:ok, d1} = Desk.draw(sock)
+    assert_receive {:desk_focus, ^d1}
+    assert {:ok, d2} = Desk.draw(sock)
+    [p1, p2] = Desk.join(sock)
+    assert %{id: ^d1, kind: "draw", path: ".kiri/sketch/" <> name1, title: "draw " <> _} = p1
+    assert %{id: ^d2, path: ".kiri/sketch/" <> name2} = p2
+    # Two in one second are two files; none is written over.
+    assert name1 != name2 and String.ends_with?(name1, ".json")
+    assert %{"shapes" => []} = Jason.decode!(File.read!(Path.join(c.dir, p1.path)))
+
+    # Its files: the shapes and the picture beside them; another panel has none.
+    png = Path.rootname(p1.path) <> ".png"
+    assert {:ok, json_abs, png_abs, {json, ^png}} = Desk.sketch(sock, d1)
+    assert json == p1.path and String.ends_with?(json_abs, "/" <> json) and File.exists?(json_abs)
+    assert png_abs == Path.rootname(json_abs) <> ".png"
+    {:ok, s} = Desk.add(sock, "status")
+    assert {:error, _} = Desk.sketch(sock, s)
+    assert {:error, _} = Desk.sketch(sock, "p99")
+    # Not a terminal: closed without one.
+    assert :ok = Desk.close(sock, d2)
+  end
+
   test "the AI services to pick: the built-in ones, then KIRI_HUB_AGENTS' others (#200)" do
     Application.put_env(:kiri_hub, :desk, agents: "claude --model x, aider --y, aider --y")
     assert Enum.map(Desk.services(), & &1.cmd) == ["claude", "agy", "codex", "aider --y"]

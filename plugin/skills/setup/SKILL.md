@@ -9,7 +9,7 @@ A repository keeps its kiri settings in `.kiri/`, committed for everyone who wor
 
 - `.kiri/git.json`: its rules for branches and pull requests (#201). kiri_commit and `kiri_fog_pr.py start` read it from the disk each time; what it does not give is kiri's own (`kiri/<date>` branches, pushed, with a draft pull request).
 - `.kiri/lookout.md`: what its lookouts look at besides what they always do, and what they leave alone (#188; the `lookout-notes` skill says how to write it).
-- `.gitignore`: the two above are shared; the rest of `.kiri/` is the machine's own (`.kiri/claude/`, the conversations written out; `.kiri/chat/`; `.kiri/memo/`, the hub's memos).
+- `.gitignore`: the two above are shared; the rest of `.kiri/` is the machine's own (`.kiri/claude/`, the conversations written out; `.kiri/chat/`; `.kiri/memo/`, the hub's memos; `.kiri/sketch/`, the desk's drawings).
 
 Make all of it from what the repository does already, show it to the person at once, and write it only when they say yes.
 
