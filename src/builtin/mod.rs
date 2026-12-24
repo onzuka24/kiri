@@ -33,8 +33,6 @@ pub mod grid;
 pub mod help;
 #[cfg(feature = "hub")]
 pub mod hub;
-#[cfg(feature = "draw")]
-pub mod draw;
 // The Ghostty splits hidden in other tab pages (#119), not in the default build.
 #[cfg(feature = "tabzoom")]
 pub mod tabzoom;
@@ -96,7 +94,6 @@ const GATED: &[Gated] = &[
     ("help", cfg!(feature = "help"), &[("help", 1)], &[]),
     ("toggles", cfg!(feature = "toggles"), &[], &["Toggles"]),
     ("hub", cfg!(feature = "hub"), &[], &["Hub"]),
-    ("draw", cfg!(feature = "draw"), &[], &["Draw"]),
     ("claude", cfg!(feature = "claude"), &[], &["ClaudeCode", "ClaudeCodeAdd", "ClaudeCodeSend", "ClaudeCodeDiffAccept", "ClaudeCodeDiffDeny"]),
     ("lsp", cfg!(feature = "lsp"), &[("lsp", 3)], &[]),
     ("quickfix", cfg!(feature = "quickfix"), &[("cc", 2), ("cnext", 2), ("cNext", 2), ("cprevious", 2), ("crewind", 2), ("clist", 2), ("cfirst", 4), ("clast", 3), ("copen", 4), ("cclose", 3), ("make", 3)], &[]),

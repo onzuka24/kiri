@@ -1,5 +1,4 @@
 /target
-/draw/kiri-draw
 __pycache__/
 /.kiri/*
 !/.kiri/lookout.md

@@ -319,10 +319,6 @@
 
 文字列、全体、既定は `kiri-hub`。kiri だけ。`:Hub` がハブを起動して窓を開くために走らせるプログラムです（`--background` を付けます）。[ex.md](ex.md)
 
-### `'drawprg'`
-
-文字列、全体、既定は `kiri-draw`。kiri だけ。`:Draw` が走らせる、手で図を描くプログラムです。空白で区切った語の最後に、スケッチのディレクトリ（作業ディレクトリの `.kiri/sketch/`）を足して走らせます。プログラムは、そこに画像を保存します。[ex.md](ex.md)
-
 ### `'imageprotocol'`
 
 文字列、全体、既定は `auto`。kiri だけ。画像を端末の中に描くか。`kitty`（Kitty の方式で描く）、`none`（描かない）、`auto`（環境変数で Ghostty か Kitty と分かったときだけ描く）。[ghostty.md](ghostty.md)
