@@ -87,7 +87,7 @@ work in one file and still leave one commit each. kiri itself keeps no record
 of who changed what. A change made on top of someone else's uncommitted change
 cannot be committed alone: the commit is refused until theirs is in.
 """
-import argparse, contextlib, difflib, glob, json, os, queue, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.parse
+import argparse, base64, contextlib, difflib, glob, json, os, queue, re, shutil, socket, subprocess, sys, tempfile, threading, time, urllib.parse
 
 PROTOCOL = "2025-06-18"
 # The id of the bridge's own request to the client (`roots/list`, #167).
@@ -352,6 +352,23 @@ TOOLS = [
         },
     },
     {
+        "name": "kiri_sketch",
+        "description": (
+            "The person's drawings by hand, as pictures (#261): what they drew with `:Draw` (or `kiri-hub draw`) is saved in "
+            "`.kiri/sketch/` of kiri's working directory. Gives the latest, or the one named, and the list of the others. Look "
+            "when the person says they drew something (a layout, a diagram, what a screen should look like) or points you at a "
+            "sketch: it is part of their instructions."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "A sketch by its file name, as the list gives it. Default: the latest."},
+                "count": {"type": "integer", "description": "How many of the latest to show (1 to 4). Default: 1."},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "kiri_lookouts",
         "description": (
             "What the lookouts of this session find now: programs and read-only Claude Code sessions that watch the edits, "
@@ -446,6 +463,11 @@ TOOLS = [
 # The tools a lookout has (`--role lookout`, #102): those that read, and its report.
 # The role in `agents`: `ghost` from a kiri of before #188.
 LOOKOUT_ROLES = ("lookout", "ghost")
+# The pictures kiri_sketch sends (#261), and the most it sends of one: an
+# image larger than this is named for the agent to read itself.
+SKETCH_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
+SKETCH_MAX = 5_000_000
+
 LOOKOUT_TOOLS = {"kiri_list_buffers", "kiri_read", "kiri_search", "kiri_agents", "kiri_wait_changes", "kiri_help", "kiri_lookouts", "kiri_report", "kiri_diagnostics", "kiri_lsp"}
 
 # The fog's branch and pull request (#123).
@@ -1902,6 +1924,44 @@ class Bridge:
             return f"{len(rows)} topics match; ask for one by a name:\n" + "\n".join(rows)
         return r["text"]
 
+    def kiri_sketch(self, args):
+        """The latest drawings of `.kiri/sketch/` (#261), or the one named:
+        (the list as text, the pictures)."""
+        cwd = self.kiri.call("state").get("cwd") or here()
+        d = os.path.join(cwd, ".kiri", "sketch")
+        try:
+            files = [f for f in os.listdir(d) if os.path.splitext(f)[1].lower() in SKETCH_TYPES and os.path.isfile(os.path.join(d, f))]
+        except OSError:
+            files = []
+        if not files:
+            return ("no sketch yet in .kiri/sketch/: the person draws with :Draw in kiri (or kiri-hub draw), and saves with "
+                    "Cmd-S in kiri-draw")
+        files.sort(key=lambda f: (os.path.getmtime(os.path.join(d, f)), f), reverse=True)
+        if args.get("name"):
+            name = os.path.basename(args["name"])
+            if name not in files:
+                raise ToolError(f"no sketch {args['name']} in .kiri/sketch/: there are {', '.join(files[:10])}")
+            shown = [name]
+        else:
+            shown = files[:max(1, min(int(args.get("count") or 1), 4))]
+        pictures, said = [], []
+        for f in shown:
+            p = os.path.join(d, f)
+            size = os.path.getsize(p)
+            if size > SKETCH_MAX:
+                said.append(f"{f}: too large to send ({size // 1000000} MB); read .kiri/sketch/{f} yourself")
+                continue
+            with open(p, "rb") as fh:
+                data = base64.b64encode(fh.read()).decode()
+            pictures.append({"type": "image", "data": data, "mimeType": SKETCH_TYPES[os.path.splitext(f)[1].lower()]})
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(p)))
+            said.append(f"{f} (drawn {when}): .kiri/sketch/{f}")
+        rest = [f for f in files if f not in shown]
+        text = "\n".join(said)
+        if rest:
+            text += f"\n\nolder ({len(rest)}), newest first: " + ", ".join(rest[:20]) + (" ..." if len(rest) > 20 else "")
+        return text, pictures
+
     def kiri_lookouts(self, args):
         if not self.shared():
             return "no lookouts: this editor is private to you (--embed)"
@@ -2108,12 +2168,15 @@ class Bridge:
             if fn is None:
                 return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"unknown tool: {name}"}}
             t = time.time()
+            pictures = []
             try:
                 text, failed = fn(args), False
             except ToolError as e:
                 text, failed = str(e), True
             except (KeyError, ValueError, TypeError) as e:
                 text, failed = f"bad arguments for {name}: {e!r}", True
+            if isinstance(text, tuple):   # a tool that shows pictures too (kiri_sketch)
+                text, pictures = text
             if not failed and name in FOG_EDITS:
                 text += self.fog_once()
             if self.kiri.outside:
@@ -2135,7 +2198,7 @@ class Bridge:
                     stale = ("conflict", "again", "not in the file", "not committed yet")
                     kind = "conflict" if failed and any(w in text for w in stale) else "error" if failed else "ok"
                     f.write(json.dumps({"t": round(t, 3), "ms": round((time.time() - t) * 1000, 1), "tool": name, "result": kind}) + "\n")
-            return ok({"content": [{"type": "text", "text": text}], "isError": failed})
+            return ok({"content": [{"type": "text", "text": text}] + pictures, "isError": failed})
         return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"method not found: {method}"}}
 
 

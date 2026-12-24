@@ -54,7 +54,7 @@ flowchart LR
 
 ## モジュールの依存
 
-`main.rs` が kiri の実行ファイルで、ほかは `lib.rs` から使うライブラリです（もう 1 つの実行ファイル `bin/kiri-hub.rs` はハブを起動するのと、ハブの机の端末の疑似端末を作る（`kiri-hub pty`、#192）のと、kiri と Chrome の窓を行き来する（`kiri-hub pair`、#250）だけで、ライブラリを使いません。#182）。矢印は「使う」の向きです。主な依存だけを描いています。
+`main.rs` が kiri の実行ファイルで、ほかは `lib.rs` から使うライブラリです（もう 1 つの実行ファイル `bin/kiri-hub.rs` はハブを起動するのと、ハブの机の端末の疑似端末を作る（`kiri-hub pty`、#192）のと、kiri と Chrome の窓を行き来する（`kiri-hub pair`、#250）のと、前の窓の kiri で `:Draw` を走らせる（`kiri-hub draw`、#261）だけで、ライブラリを使いません。#182）。矢印は「使う」の向きです。主な依存だけを描いています。
 
 ```mermaid
 flowchart TD
@@ -118,7 +118,7 @@ flowchart LR
     fk --> b2["image::guard、help::guard、inputline::unmodified、tabzoom::follow_tab（タブページ。既定のビルドにない）、lint_echo（quickfix）、lsp::echo"]
     wr --> b3["lint_written、gaslight::written、diagram_written、lsp::written"]
     sb --> b4["gaslight::entered"]
-    ee --> b5["hub::ex（:Hub）、git::ex、gaslight::ex、ghostty::ex、help::ex、toggles::ex、claude::ex、lsp::ex、grid::elsewhere（マスの入力欄のタブページのコマンド。gt gT からも）、builtin::missing（外した機能）"]
+    ee --> b5["hub::ex（:Hub）、draw::ex（:Draw）、git::ex、gaslight::ex、ghostty::ex、help::ex、toggles::ex、claude::ex、lsp::ex、grid::elsewhere（マスの入力欄のタブページのコマンド。gt gT からも）、builtin::missing（外した機能）"]
     rb --> b6["highlight（Palette）、fogofwar::shade、preview::doc、inputline::label"]
     loop --> b7["preview::refresh、picture::prepare、fogofwar::seen、gaslight::focus、ime、claude::after、claude::quit、lsp::after、lsp::quit"]
     wc --> b10["grid::edge（Ghostty の隣のマス）"]

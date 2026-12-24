@@ -244,12 +244,14 @@ def pair(binary):
         r, s = press("chrome\n" + "\n".join(l for l in tabs.splitlines() if l.startswith("9")) + "\n")
         assert r.returncode == 0, r
         assert len(s) == 1 and f'whose working directory is "{proj}"' in s[0] and "focus t" in s[0], s
-        r, s = press("chrome\n7\t1\thttps://github.com/o/myproj\tIssues · o/myproj\n")
-        assert r.returncode == 1 and "no tab of the hub" in r.stderr and s == [], r
-        # No Chrome window for the project, no hub: said.
-        r, s = press(f"ghostty\t/dev/ttys999\t{proj}\n")
-        assert r.returncode == 1 and "no hub follows the kiri of myproj" in r.stderr and s == [], r
-        # With the hub of every kiri: the project's desk in a new window.
+        # Nowhere to go: nothing done, nothing opened, a good end, and nothing
+        # said off a terminal (a key of Shortcuts).
+        def nowhere(r, s):
+            assert r.returncode == 0 and r.stderr == "" and s == [], (r, s)
+
+        nowhere(*press("chrome\n7\t1\thttps://github.com/o/myproj\tIssues · o/myproj\n"))
+        # No Chrome window for the project: no new one.
+        nowhere(*press(f"ghostty\t/dev/ttys999\t{proj}\n"))
         asked = []
 
         def hub_answers(url, press_args):
@@ -276,22 +278,15 @@ def pair(binary):
                 srv.close()
                 os.remove(hub_sock)
 
-        r, s = hub_answers(hub + "&s=P", [f"ghostty\t/dev/ttys999\t{proj}\n"])
-        assert r.returncode == 0, r
-        assert asked and asked[0]["method"] == "desk" and asked[0]["params"]["socket"] == os.path.join(d, "k.sock"), asked
-        assert len(s) == 1 and "make new window" in s[0] and f'"{hub}&s=P"' in s[0], s
         # --all: the page of every kiri, its tab (the key need not be the same)
-        # to the front in its window; a new window when none shows it.
+        # to the front in its window; nothing when none shows it.
         every = "http://127.0.0.1:4000/all?t=k"
         r, s = hub_answers(every, [tabs + "9\t0\thttp://127.0.0.1:4000/all?t=old\tkiri hub\n", "--all"])
         assert r.returncode == 0, r
         assert asked[-1]["method"] == "url" and asked[-1]["params"] == {"page": "/all"}, asked
         assert len(s) == 1 and "first window whose id is 9" in s[0] and "set active tab index of w to 3" in s[0], s
-        r, s = hub_answers(every, [tabs, "--all"])
-        assert r.returncode == 0, r
-        assert len(s) == 1 and "make new window" in s[0] and f'"{every}"' in s[0], s
-        r, s = press(tabs, "--all")
-        assert r.returncode == 1 and "does not run" in r.stderr and s == [], r
+        nowhere(*hub_answers(every, [tabs, "--all"]))
+        nowhere(*press(tabs, "--all"))
         # From the page of every kiri in front: the kiri of the task manager's
         # current step (#251, the hub's `here`).
         all_front = f"chrome\n9\t1\t{every}\tkiri hub\n9\t0\t{hub}\tother · desk\n"
@@ -300,16 +295,58 @@ def pair(binary):
         assert r.returncode == 0, r
         assert asked[-1]["method"] == "here", asked
         assert len(s) == 1 and f'whose working directory is "{proj}"' in s[0] and "focus t" in s[0], s
-        r, s = hub_answers({"error": {"code": 404, "message": "no step is current in the task manager"}}, [all_front])
-        assert r.returncode == 1 and "no step is current" in r.stderr and s == [], r
-        r, s = press(all_front)
-        assert r.returncode == 1 and "does not run" in r.stderr and s == [], r
+        nowhere(*hub_answers({"error": {"code": 404, "message": "no step is current in the task manager"}}, [all_front]))
+        nowhere(*press(all_front))
         # No kiri there, a kiri gone, another application.
-        r, _ = press(f"ghostty\t/dev/ttys999\t{d}/gone\n")
-        assert r.returncode == 1 and "no kiri works in" in r.stderr, r
-        r, _ = press("other\tcom.apple.Safari\n")
-        assert r.returncode == 1 and "neither Ghostty nor Chrome" in r.stderr, r
+        nowhere(*press(f"ghostty\t/dev/ttys999\t{d}/gone\n"))
+        nowhere(*press("other\tcom.apple.Safari\n"))
         r = subprocess.run([binary, "pair", "x"], env=env, capture_output=True, text=True)
+        assert r.returncode == 2, r
+
+        # kiri-hub draw (#261): the kiri of the window in front runs :Draw.
+        def draw_with(front, body):
+            """`kiri-hub draw` with `front` in front, a fake kiri on k.sock
+            answering `body` (None: no kiri there): what it asked, and the run."""
+            with open(os.path.join(d, "front"), "w") as f:
+                f.write(front)
+            got = []
+            srv = None
+            if body is not None:
+                srv = socket.socket(socket.AF_UNIX)
+                srv.bind(os.path.join(d, "k.sock"))
+                srv.listen()
+
+                def answer():
+                    c, _ = srv.accept()
+                    req = json.loads(c.makefile().readline())
+                    got.append(req)
+                    c.sendall((json.dumps({"id": req["id"], **body}) + "\n").encode())
+                    c.close()
+
+                th = threading.Thread(target=answer)
+                th.start()
+            try:
+                r = subprocess.run([binary, "draw"], env=env, capture_output=True, text=True, timeout=30)
+            finally:
+                if srv:
+                    th.join(5)
+                    srv.close()
+                    os.remove(os.path.join(d, "k.sock"))
+            return got, r
+
+        got, r = draw_with(f"ghostty\t/dev/ttys999\t{proj}/src\n", {"result": {}})
+        assert r.returncode == 0, r
+        assert got and got[0]["method"] == "ex" and got[0]["params"] == {"cmd": "Draw"}, got
+        # From Chrome, the project's hub tab in front: the same kiri.
+        got, r = draw_with(f"chrome\n9\t1\t{hub}\tmyproj · desk\n", {"result": {}})
+        assert r.returncode == 0 and got[0]["params"] == {"cmd": "Draw"}, (got, r)
+        got, r = draw_with(f"ghostty\t/dev/ttys999\t{proj}\n", {"error": {"code": 400, "message": "'drawprg': kiri-draw is not installed"}})
+        assert r.returncode == 1 and "the kiri of myproj: 'drawprg': kiri-draw is not installed" in r.stderr, r
+        got, r = draw_with(f"ghostty\t/dev/ttys999\t{proj}\n", None)
+        assert r.returncode == 1 and "does not answer" in r.stderr, r
+        got, r = draw_with("other\tcom.apple.Safari\n", None)
+        assert r.returncode == 1 and "neither Ghostty nor Chrome" in r.stderr, r
+        r = subprocess.run([binary, "draw", "x"], env=env, capture_output=True, text=True)
         assert r.returncode == 2, r
     finally:
         shutil.rmtree(d, ignore_errors=True)

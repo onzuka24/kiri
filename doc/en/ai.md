@@ -363,7 +363,10 @@ be stops the commit and says what is wrong. `kiri_fog_pr.py rules` shows
 the rules in force (what the file does not give filled in, example names,
 the pull request template). The plugin's `setup` skill (`/kiri:setup`)
 makes a repository's kiri settings at once: this file, the lookout's
-`.kiri/lookout.md` and the `.gitignore` lines (#202).
+`.kiri/lookout.md` and the `.gitignore` lines (#202). In the same round it
+sets up this machine's drawing program for `:Draw` ('drawprg'): it installs
+`kiri-draw`, or adds `silent! set drawprg=…` to the kirirc, which is not
+committed.
 
     {"branch": "feature/{date}-{agent}", "push": true, "pr": {"draft": false, "title": "{agent}: {day}"}}
 
@@ -397,6 +400,15 @@ Who is connected now; wait until someone changes a file.
 
 This help: a topic by name (`gc`, `:s`, `'deepfog'`, `kiri_fog`) or a word.
 English unless `lang` is `ja`.
+
+### `kiri_sketch`
+
+The person's drawings by hand, as pictures (#261). What they draw and save
+with `:Draw` (or `kiri-hub draw`) goes in `.kiri/sketch/` of kiri's working
+directory. The latest by default; `count` gives up to the 4 latest, `name`
+one by its name; the others come as a list of names. Look when the person
+says they drew something or points at a sketch: it is part of their
+instructions. A picture over 5 MB is not sent: its path is.
 
 ### `kiri_lookouts`
 

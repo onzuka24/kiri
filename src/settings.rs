@@ -121,6 +121,11 @@ pub struct Settings {
     /// it running, and opens its window. kiri only; `kiri-hub`, which
     /// `cargo install` puts next to kiri.
     pub hubprg: String,
+    /// The drawing program `:Draw` runs (#261), the sketch directory
+    /// (`.kiri/sketch/` of the working directory) its last argument: it
+    /// saves its pictures there. kiri only; `kiri-draw`, from `draw/` of
+    /// kiri's repository.
+    pub drawprg: String,
     /// How pictures are shown in the terminal (#34, `builtin::picture`):
     /// `kitty` (the Kitty graphics protocol: Ghostty, Kitty), `none`, or
     /// `auto` (kitty when the environment says Ghostty or Kitty). kiri only;
@@ -334,6 +339,7 @@ impl Default for Settings {
             diagramprg: "mmdc -i %i -o %o".into(),
             diagramtext: String::new(),
             hubprg: "kiri-hub".into(),
+            drawprg: "kiri-draw".into(),
             imageprotocol: "auto".into(),
             helplang: helplang_default(),
             ghosttygrid: "cccc/kksl".into(),
@@ -366,7 +372,7 @@ pub const ALL: &[&str] = &[
     "cursorline", "splitbelow", "splitright", "startofline", "wrap", "textwidth", "undofile", "undodir", "timeout", "timeoutlen", "softtabstop", "smarttab", "list", "listchars", "clipboard",
     "belloff", "mouse", "filetype", "commentstring", "ideographicspace", "deepfog", "showmarks", "showagents",
     "makeprg", "errorformat", "lint", "signcolumn", "termguicolors", "imeauto", "imeabc", "imecmd",
-    "autoread", "humor", "fogfocus", "fogstyle", "fogdrift", "gaslight", "brainfog", "claudelog", "explorerdotfiles", "openprg", "diagramprg", "diagramtext", "hubprg", "imageprotocol",
+    "autoread", "humor", "fogfocus", "fogstyle", "fogdrift", "gaslight", "brainfog", "claudelog", "explorerdotfiles", "openprg", "diagramprg", "diagramtext", "hubprg", "drawprg", "imageprotocol",
     "helplang", "ghosttygrid", "gridagents", "gridresume", "lsp", "lspservers",
 ];
 
@@ -537,6 +543,7 @@ impl Options for Settings {
             "diagramprg" => ("diagramprg", Opt::Str(&mut self.diagramprg)),
             "diagramtext" => ("diagramtext", Opt::Str(&mut self.diagramtext)),
             "hubprg" => ("hubprg", Opt::Str(&mut self.hubprg)),
+            "drawprg" => ("drawprg", Opt::Str(&mut self.drawprg)),
             "imageprotocol" => ("imageprotocol", Opt::Str(&mut self.imageprotocol)),
             "helplang" | "hlg" => ("helplang", Opt::Str(&mut self.helplang)),
             "ghosttygrid" => ("ghosttygrid", Opt::Str(&mut self.ghosttygrid)),

@@ -418,6 +418,10 @@ Draws a `.mmd` file, or the ```` ```mermaid ```` block under the cursor in Markd
 
 Opens the window of the hub (kiri's pages in the browser) for this kiri, starting the hub if it is not running: runs 'hubprg' (`kiri-hub`, installed with kiri). kiri listens first (`:Listen`). When the hub of every kiri runs (`kiri-hub` started outside kiri), it opens this kiri's desk there instead. It runs in the background in any terminal, and the window's URL is shown as a message. The hub ends with this kiri; its log is kept in the `.log` next to the hub's socket (to watch it in a Ghostty split, `:GhosttyRun kiri-hub`). The hub needs Erlang and Elixir, and `mix setup` in the `hub/` of kiri's repository.
 
+### `:Draw`
+
+Starts a program to draw by hand ('drawprg': by default `kiri-draw`, a macOS app that makes the trackpad a pen tablet), given `.kiri/sketch/` of the working directory (made first) as its last argument. The pictures drawn and saved go there, and the MCP tool `kiri_sketch` gives the latest to the AI (`kiri-draw` saves with `Cmd-S` and copies the picture to the clipboard too, to paste in Claude Code with `Ctrl-V`). Any program that saves pictures in the directory it is given will do. kiri does not wait for it. A key of macOS's Shortcuts on `kiri-hub draw` runs `:Draw` in the kiri of the project of the window in front. `kiri-draw` is installed with `draw/build.sh --install` in kiri's repository. [ai.md](ai.md)
+
 ### `:Fog` `:FogOfWar`
 
 `:Fog` sinks in fog everything but the cursor's line and 5 lines above and below it (`:Fog 3`: 3 lines; `:Fog paragraph`: the cursor's paragraph; `:Fog indent`: the block of the same indent; `:'<,'>Fog`: the selected lines; what it keeps without an argument is `'fogfocus'`); typed again, the fog lifts. `:FogOfWar` sinks the lines not seen yet and clears those the cursor comes near (as far as `'fogfocus'` says). [fog.md](fog.md)

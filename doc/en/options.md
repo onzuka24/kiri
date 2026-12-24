@@ -319,6 +319,10 @@ String, global, empty. kiri only. A command that draws a Mermaid diagram as text
 
 String, global, `kiri-hub`. kiri only. The program `:Hub` runs to start the hub and open its window (given `--background`). [ex.md](ex.md)
 
+### `'drawprg'`
+
+String, global, `kiri-draw`. kiri only. The program to draw by hand that `:Draw` runs: its words, split at spaces, then the sketch directory (`.kiri/sketch/` of the working directory) as the last argument. The program saves its pictures there. [ex.md](ex.md)
+
 ### `'imageprotocol'`
 
 String, global, `auto`. kiri only. Whether to draw pictures in the terminal: `kitty` (the Kitty graphics protocol), `none`, or `auto` (only when the environment says Ghostty or Kitty). [ghostty.md](ghostty.md)

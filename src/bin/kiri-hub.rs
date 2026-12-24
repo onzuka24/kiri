@@ -45,6 +45,10 @@
 //! kiri of the task manager's current step's project (#251, the hub's
 //! `here`): choose a task there, then the key.
 //!
+//! `kiri-hub draw` (#261): the kiri of the window in front, found as `pair`
+//! finds it, runs `:Draw` (RPC `ex`): its 'drawprg', from the person's
+//! kirirc, on its `.kiri/sketch/`.
+//!
 //! Only std and serde_json (a dependency of kiri's already): nothing of kiri
 //! itself, whose binary does not change.
 
@@ -60,7 +64,8 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "usage: kiri-hub [--background] [--no-open] [DIR]\n       \
 kiri-hub --stop [--force]\n       \
 kiri-hub pty [--cols N] [--rows N] -- COMMAND [ARG...]\n       \
-kiri-hub pair [--all]\n\
+kiri-hub pair [--all]\n       \
+kiri-hub draw\n\
 Open the kiri hub's window, starting the hub if it is not running.\n  \
 DIR           a project: its kiri (started in the hub if none works there) in its desk\n  \
 --background  start the hub in a session of its own, its log in a file\n  \
@@ -69,7 +74,8 @@ DIR           a project: its kiri (started in the hub if none works there) in it
 --force       with --stop: stop it anyway, what is unsaved lost\n\
 pty: run COMMAND on a pseudo-terminal for the hub, framed on stdin and stdout\n\
 pair: between the kiri in Ghostty and the project's Chrome window (its hub tab), both ways;\n  \
---all         the page of every kiri in Chrome (its tab if one shows it)";
+--all         the page of every kiri in Chrome (its tab if one shows it)\n\
+draw: the kiri of the window in front runs :Draw (its 'drawprg' on .kiri/sketch/)";
 
 /// The first start compiles the hub.
 const WAIT: Duration = Duration::from_secs(300);
@@ -249,6 +255,9 @@ fn main() -> ExitCode {
     }
     if args.first().map(String::as_str) == Some("pair") {
         return pair::main(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("draw") {
+        return pair::draw_main(&args[1..]);
     }
     let (mut background, mut opening, mut dir) = (false, env("SSH_CONNECTION").is_none(), None);
     let (mut stopping, mut force) = (false, false);
@@ -469,15 +478,16 @@ fn run(path: &Path, kind: Hub, background: bool, opening: bool) -> ExitCode {
 /// hub showing it (an address of this machine, its title `<project> · …`,
 /// #249). With Ghostty in front: the kiri of the terminal in front (its tty
 /// is the kiri's, else the deepest kiri's directory holds its own), and its
-/// Chrome window comes to the front as it was left (its tab too); with no
-/// such window, the project's desk opens in a new one (the hub of every
-/// kiri's `desk`, else the kiri's own hub's `url`). With Chrome in front: the
+/// Chrome window comes to the front as it was left (its tab too). With Chrome in front: the
 /// project of the hub's tab in the front window, and its kiri's terminal in
 /// Ghostty (its tty, else one in its directory) takes the focus. Nothing of
 /// kiri's, nothing from the browser: the scripts go to `osascript`
 /// (`KIRI_HUB_OSASCRIPT` in the tests), two a press (about 0.1 s each).
+/// Nowhere to go (no such window, tab, kiri or terminal, nothing of theirs
+/// in front): nothing is done, nothing opened (2026-12-24, the person's
+/// choice), and the press ends well; why is said on a terminal only.
 mod pair {
-    use super::{ask, own_socket, root_socket};
+    use super::{ask, root_socket};
     use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
     use std::process::{Command, ExitCode, Stdio};
@@ -841,40 +851,19 @@ end tabsOf
         format!("tell application id \"{CHROME}\"\n\tset w to first window whose id is {id}\n{tab}\tset index of w to 1\n\tactivate\nend tell\n")
     }
 
-    /// `url` in a new window of Chrome's: the window made, not `front
-    /// window`, which with Chrome's windows in full screen Spaces is still
-    /// another one a moment after (2026-12-23: the URL replaced another
-    /// project's desk, and the new window stayed empty).
-    pub fn new_window_script(url: &str) -> String {
-        format!("tell application id \"{CHROME}\"\n\tset w to make new window\n\tset URL of active tab of w to {}\n\tset index of w to 1\n\tactivate\nend tell\n", quote(url))
-    }
-
     /// The focus to kiri `s`'s terminal in Ghostty: the one on its tty, else
-    /// one whose directory is its.
+    /// one whose directory is its. Answers `none` when no terminal is.
     pub fn focus_script(s: &Session) -> String {
         let tty = quote(s.tty.as_deref().unwrap_or(""));
         let dir = quote(&s.cwd.to_string_lossy());
-        format!(
-            "tell application id \"{GHOSTTY}\"\n\ttry\n\t\tset t to first terminal whose tty is {tty}\n\ton error\n\t\ttry\n\t\t\tset t to first terminal whose working directory is {dir}\n\t\ton error\n\t\t\terror \"no terminal of Ghostty's shows the kiri of {name}\"\n\t\tend try\n\tend try\n\tfocus t\n\tactivate\nend tell\n",
-            name = s.name().replace(['\\', '"'], "")
-        )
+        format!("tell application id \"{GHOSTTY}\"\n\ttry\n\t\tset t to first terminal whose tty is {tty}\n\ton error\n\t\ttry\n\t\t\tset t to first terminal whose working directory is {dir}\n\t\ton error\n\t\t\treturn \"none\"\n\t\tend try\n\tend try\n\tfocus t\n\tactivate\nend tell\n")
     }
 
-    /// The URL of project `s`'s desk: from the hub of every kiri, else from
-    /// the kiri's own hub.
-    fn desk_url(s: &Session) -> Result<String, String> {
-        let wait = Duration::from_secs(3);
-        if let Some(Ok(r)) = ask(&root_socket(), "desk", serde_json::json!({"socket": s.socket}), wait) {
-            if let Some(u) = r["url"].as_str() {
-                return Ok(u.to_string());
-            }
-        }
-        if let Some(Ok(r)) = ask(&own_socket(&s.socket), "url", serde_json::json!({}), wait) {
-            if let Some(u) = r["url"].as_str() {
-                return Ok(u.to_string());
-            }
-        }
-        Err(format!("no hub follows the kiri of {}: start it with :Hub", s.name()))
+    /// What a press did: went to the other of the pair, or found nowhere to
+    /// go (why, for a terminal).
+    enum Press {
+        Went,
+        Nowhere(String),
     }
 
     pub fn main(args: &[String]) -> ExitCode {
@@ -896,7 +885,14 @@ end tabsOf
         }
         let count = ss.len();
         match if all { run_all() } else { run(ss) } {
-            Ok(()) => ExitCode::SUCCESS,
+            Ok(Press::Went) => ExitCode::SUCCESS,
+            Ok(Press::Nowhere(why)) => {
+                // From a key of Shortcuts, nothing: an error there is a dialog.
+                if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+                    eprintln!("kiri-hub pair: nowhere to go: {why}");
+                }
+                ExitCode::SUCCESS
+            }
             Err(e) => {
                 eprintln!("kiri-hub pair: {e}");
                 // A key of Shortcuts shows little: what went wrong, and where
@@ -917,44 +913,84 @@ end tabsOf
         }
     }
 
-    fn run(ss: Vec<Session>) -> Result<(), String> {
+    fn run(ss: Vec<Session>) -> Result<Press, String> {
+        use Press::{Nowhere, Went};
         let out = osascript(&front_script())?;
         let front = parse_front(&out).ok_or_else(|| format!("osascript answered {out:?}"))?;
-        match front {
+        let s = match front {
             Front::Ghostty { tty, dir, tabs } => {
-                let s = of_terminal(&ss, &tty, &dir).ok_or_else(|| format!("no kiri works in {dir}"))?;
-                match window_of(&ss, s, &tabs) {
-                    Some((w, tab)) => osascript(&raise_script(w, tab)).map(drop),
-                    None => osascript(&new_window_script(&desk_url(s)?)).map(drop),
-                }
-            }
-            Front::Chrome { tabs } => {
-                // From the page of every kiri: the kiri of the current step (#251).
-                let s = if tabs.iter().any(|t| t.active && all_page(t)) {
-                    here(&ss)?
-                } else {
-                    of_tabs(&ss, &tabs).ok_or("no tab of the hub showing a kiri in Chrome's front window")?
+                let Some(s) = of_terminal(&ss, &tty, &dir) else { return Ok(Nowhere(format!("no kiri works in {dir}"))) };
+                return match window_of(&ss, s, &tabs) {
+                    Some((w, tab)) => osascript(&raise_script(w, tab)).map(|_| Went),
+                    None => Ok(Nowhere(format!("no window of Chrome's has a tab of the hub showing the kiri of {}", s.name()))),
                 };
-                osascript(&focus_script(s)).map(drop)
             }
-            Front::Other(id) => Err(format!("neither Ghostty nor Chrome is in front ({id})")),
+            // From the page of every kiri: the kiri of the current step (#251).
+            Front::Chrome { tabs } if tabs.iter().any(|t| t.active && all_page(t)) => match here(&ss) {
+                Ok(s) => s,
+                Err(e) => return Ok(Nowhere(e)),
+            },
+            Front::Chrome { tabs } => match of_tabs(&ss, &tabs) {
+                Some(s) => s,
+                None => return Ok(Nowhere("no tab of the hub showing a kiri in Chrome's front window".into())),
+            },
+            Front::Other(id) => return Ok(Nowhere(format!("neither Ghostty nor Chrome is in front ({id})"))),
+        };
+        Ok(match osascript(&focus_script(s))?.trim() {
+            "none" => Nowhere(format!("no terminal of Ghostty's shows the kiri of {}", s.name())),
+            _ => Went,
+        })
+    }
+
+    /// `kiri-hub draw` (#261): a key of macOS's Shortcuts runs it too.
+    pub fn draw_main(args: &[String]) -> ExitCode {
+        if !args.is_empty() {
+            eprintln!("kiri-hub draw: takes no argument");
+            return ExitCode::from(2);
+        }
+        match draw() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("kiri-hub draw: {e}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+
+    /// The kiri of the window in front, as `pair` finds it (from the page of
+    /// every kiri, the current step's), runs `:Draw`: its 'drawprg' (the
+    /// person's kirirc), on its sketch directory.
+    fn draw() -> Result<(), String> {
+        let out = osascript(&front_script())?;
+        let front = parse_front(&out).ok_or_else(|| format!("osascript answered {out:?}"))?;
+        let ss = sessions(&state_dir().join("sessions"));
+        let s = match &front {
+            Front::Ghostty { tty, dir, .. } => of_terminal(&ss, tty, dir).ok_or_else(|| format!("no kiri works in {dir}"))?,
+            Front::Chrome { tabs } if tabs.iter().any(|t| t.active && all_page(t)) => here(&ss)?,
+            Front::Chrome { tabs } => of_tabs(&ss, tabs).ok_or("no tab of the hub showing a kiri in Chrome's front window")?,
+            Front::Other(id) => return Err(format!("neither Ghostty nor Chrome is in front ({id})")),
+        };
+        match ask(Path::new(&s.socket), "ex", serde_json::json!({"cmd": "Draw"}), Duration::from_secs(3)) {
+            Some(Ok(_)) => Ok(()),
+            Some(Err(m)) => Err(format!("the kiri of {}: {m}", s.name())),
+            None => Err(format!("the kiri of {} does not answer on {}", s.name(), s.socket)),
         }
     }
 
     /// `--all`: the page of every kiri (`/all`) of the hub of every kiri in
-    /// Chrome, its tab in its window to the front; in a new window when no
-    /// tab shows it.
-    fn run_all() -> Result<(), String> {
+    /// Chrome, its tab in its window to the front; nothing when no tab shows
+    /// it, or the hub does not run.
+    fn run_all() -> Result<Press, String> {
         let wait = Duration::from_secs(3);
         let url = match ask(&root_socket(), "url", serde_json::json!({"page": "/all"}), wait) {
             Some(Ok(r)) => r["url"].as_str().map(String::from).ok_or("the hub gave no URL")?,
             Some(Err(m)) => return Err(m),
-            None => return Err("the hub of every kiri does not run: start it with kiri-hub".into()),
+            None => return Ok(Press::Nowhere("the hub of every kiri does not run".into())),
         };
         let tabs = parse_tabs(osascript(&all_tabs_script())?.lines());
         match tab_of(&tabs, &url) {
-            Some((w, at)) => osascript(&raise_script(w, Some(at))).map(drop),
-            None => osascript(&new_window_script(&url)).map(drop),
+            Some((w, at)) => osascript(&raise_script(w, Some(at))).map(|_| Press::Went),
+            None => Ok(Press::Nowhere("no tab of Chrome's shows the page of every kiri".into())),
         }
     }
 
@@ -1106,10 +1142,11 @@ end tabsOf
             assert!(!raise_script("12", None).contains("active tab index"));
             assert!(raise_script("12", Some(3)).contains("set active tab index of w to 3"));
             assert!(raise_script("12; do shell script", None).contains("whose id is 0"));
-            assert!(new_window_script("http://127.0.0.1:1/?t=\"k\"").contains(r#"to "http://127.0.0.1:1/?t=\"k\"""#));
             let f = focus_script(&s("/p/my \"app\"", 1, Some("/dev/ttys001")));
             assert!(f.contains(r#"whose tty is "/dev/ttys001""#), "{f}");
             assert!(f.contains(r#"whose working directory is "/p/my \"app\"""#), "{f}");
+            assert!(f.contains(r#"return "none""#) && !f.contains("error \""), "{f}");
+            assert!(!raise_script("12", None).contains("make new"));
         }
     }
 }

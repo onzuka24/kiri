@@ -149,6 +149,7 @@ kiri の中からは `:Agent claude-local`、Ghostty に並べるときは `set 
 | `kiri_agents` / `kiri_wait_changes` | 今つながっているエージェントと最後に触ったファイル / 誰かが変えるまで待つ |
 | `kiri_fog` | deep fog を立てる・様子を見る・晴らす（晴らすと差分が返る）。対等なセッションは `join` / `leave` |
 | `kiri_help` | kiri のヘルプを引く。既定は英語で、`lang: "ja"` で日本語 |
+| `kiri_sketch` | 人が手で描いた図（`:Draw`、`.kiri/sketch/`）の最新を画像で返す |
 | `kiri_lookouts` | 見張りが今見つけている問題。エージェントは終わる前やコミットの前に見る |
 | `kiri_diagnostics` / `kiri_lsp` | 言語サーバーの問題 / 定義・参照・型など（`--features lsp` で入れた kiri で `'lsp'` がオンのとき） |
 | `kiri_report` | 見張りだけ。今見つけている問題の一覧を置き換える |
