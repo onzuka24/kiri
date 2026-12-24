@@ -31,6 +31,10 @@ let saveDir: URL = {
         .appendingPathComponent(".kiri", isDirectory: true).appendingPathComponent("sketch", isDirectory: true)
 }()
 
+/// 保存する PNG の幅(画素)。キャンバスの幅と同じなので、キャンバスの座標 1 が 1 画素で、線の太さも描いたときのまま。
+/// AI は長い辺が 2500 画素ほどを超える画像を縮めて読むので、それより小さくしてある(前は 2 倍の 4800 だった)
+let saveWidth: CGFloat = 2400
+
 /// 人に見せる保存先(ホームは ~ にする)
 func shown(_ url: URL) -> String { (url.path as NSString).abbreviatingWithTildeInPath }
 
@@ -506,9 +510,9 @@ final class DrawView: NSView {
 
     // MARK: 保存
 
-    /// キャンバス全体を 2 倍の解像度で、白背景の PNG にする
+    /// キャンバス全体を、幅 saveWidth 画素の白背景の PNG にする(高さはキャンバスの縦横比のまま)
     private func pngData() -> Data? {
-        let s: CGFloat = 2
+        let s = saveWidth / canvasSize.width
         let w = Int(canvasSize.width * s), h = Int(canvasSize.height * s)
         let layer = makeBitmapContext(w, h)
         layer.scaleBy(x: s, y: s)
