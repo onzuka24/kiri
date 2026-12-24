@@ -398,6 +398,15 @@ Who is connected now; wait until someone changes a file.
 This help: a topic by name (`gc`, `:s`, `'deepfog'`, `kiri_fog`) or a word.
 English unless `lang` is `ja`.
 
+### `kiri_sketch`
+
+The person's drawings by hand, as pictures (#261). What they draw and save
+with `:Draw` (or `kiri-hub draw`) goes in `.kiri/sketch/` of kiri's working
+directory. The latest by default; `count` gives up to the 4 latest, `name`
+one by its name; the others come as a list of names. Look when the person
+says they drew something or points at a sketch: it is part of their
+instructions. A picture over 5 MB is not sent: its path is.
+
 ### `kiri_lookouts`
 
 What the lookouts of the session find now, lookout by lookout: `file:line:col:

@@ -45,6 +45,10 @@
 //! kiri of the task manager's current step's project (#251, the hub's
 //! `here`): choose a task there, then the key.
 //!
+//! `kiri-hub draw` (#261): the kiri of the window in front, found as `pair`
+//! finds it, runs `:Draw` (RPC `ex`): its 'drawprg', from the person's
+//! kirirc, on its `.kiri/sketch/`.
+//!
 //! Only std and serde_json (a dependency of kiri's already): nothing of kiri
 //! itself, whose binary does not change.
 
@@ -60,7 +64,8 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "usage: kiri-hub [--background] [--no-open] [DIR]\n       \
 kiri-hub --stop [--force]\n       \
 kiri-hub pty [--cols N] [--rows N] -- COMMAND [ARG...]\n       \
-kiri-hub pair [--all]\n\
+kiri-hub pair [--all]\n       \
+kiri-hub draw\n\
 Open the kiri hub's window, starting the hub if it is not running.\n  \
 DIR           a project: its kiri (started in the hub if none works there) in its desk\n  \
 --background  start the hub in a session of its own, its log in a file\n  \
@@ -69,7 +74,8 @@ DIR           a project: its kiri (started in the hub if none works there) in it
 --force       with --stop: stop it anyway, what is unsaved lost\n\
 pty: run COMMAND on a pseudo-terminal for the hub, framed on stdin and stdout\n\
 pair: between the kiri in Ghostty and the project's Chrome window (its hub tab), both ways;\n  \
---all         the page of every kiri in Chrome (its tab if one shows it)";
+--all         the page of every kiri in Chrome (its tab if one shows it)\n\
+draw: the kiri of the window in front runs :Draw (its 'drawprg' on .kiri/sketch/)";
 
 /// The first start compiles the hub.
 const WAIT: Duration = Duration::from_secs(300);
@@ -249,6 +255,9 @@ fn main() -> ExitCode {
     }
     if args.first().map(String::as_str) == Some("pair") {
         return pair::main(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("draw") {
+        return pair::draw_main(&args[1..]);
     }
     let (mut background, mut opening, mut dir) = (false, env("SSH_CONNECTION").is_none(), None);
     let (mut stopping, mut force) = (false, false);
@@ -938,6 +947,41 @@ end tabsOf
                 osascript(&focus_script(s)).map(drop)
             }
             Front::Other(id) => Err(format!("neither Ghostty nor Chrome is in front ({id})")),
+        }
+    }
+
+    /// `kiri-hub draw` (#261): a key of macOS's Shortcuts runs it too.
+    pub fn draw_main(args: &[String]) -> ExitCode {
+        if !args.is_empty() {
+            eprintln!("kiri-hub draw: takes no argument");
+            return ExitCode::from(2);
+        }
+        match draw() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("kiri-hub draw: {e}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+
+    /// The kiri of the window in front, as `pair` finds it (from the page of
+    /// every kiri, the current step's), runs `:Draw`: its 'drawprg' (the
+    /// person's kirirc), on its sketch directory.
+    fn draw() -> Result<(), String> {
+        let out = osascript(&front_script())?;
+        let front = parse_front(&out).ok_or_else(|| format!("osascript answered {out:?}"))?;
+        let ss = sessions(&state_dir().join("sessions"));
+        let s = match &front {
+            Front::Ghostty { tty, dir, .. } => of_terminal(&ss, tty, dir).ok_or_else(|| format!("no kiri works in {dir}"))?,
+            Front::Chrome { tabs } if tabs.iter().any(|t| t.active && all_page(t)) => here(&ss)?,
+            Front::Chrome { tabs } => of_tabs(&ss, tabs).ok_or("no tab of the hub showing a kiri in Chrome's front window")?,
+            Front::Other(id) => return Err(format!("neither Ghostty nor Chrome is in front ({id})")),
+        };
+        match ask(Path::new(&s.socket), "ex", serde_json::json!({"cmd": "Draw"}), Duration::from_secs(3)) {
+            Some(Ok(_)) => Ok(()),
+            Some(Err(m)) => Err(format!("the kiri of {}: {m}", s.name())),
+            None => Err(format!("the kiri of {} does not answer on {}", s.name(), s.socket)),
         }
     }
 

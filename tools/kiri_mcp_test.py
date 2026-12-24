@@ -6,7 +6,7 @@ a screen (a PTY) and `--listen`, and joins it with two bridges, as two agents
 would; a bridge given neither finds that session (the plugin's way, #80).
 Exits 1 if a check fails.
 """
-import glob, json, os, pty, re, select, shutil, socket, statistics, subprocess, sys, tempfile, threading, time
+import base64, glob, json, os, pty, re, select, shutil, socket, statistics, subprocess, sys, tempfile, threading, time
 
 KIRI = os.path.abspath(shutil.which(sys.argv[1]) or sys.argv[1])
 BRIDGE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugin", "kiri_mcp.py")
@@ -106,11 +106,31 @@ check("initialize", (r["result"]["protocolVersion"], r["result"]["serverInfo"]["
 check("initialized is a notification", c.send("notifications/initialized", notify=True), None)
 check("ping", c.send("ping")["result"], {})
 tools = c.send("tools/list")["result"]["tools"]
-check("tools/list", [t["name"] for t in tools], ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_search", "kiri_write", "kiri_save", "kiri_commit", "kiri_agents", "kiri_fog", "kiri_wait_changes", "kiri_help", "kiri_lookouts", "kiri_diagnostics", "kiri_lsp"])
+check("tools/list", [t["name"] for t in tools], ["kiri_list_buffers", "kiri_read", "kiri_replace", "kiri_substitute", "kiri_edit", "kiri_insert", "kiri_search", "kiri_write", "kiri_save", "kiri_commit", "kiri_agents", "kiri_fog", "kiri_wait_changes", "kiri_help", "kiri_sketch", "kiri_lookouts", "kiri_diagnostics", "kiri_lsp"])
 check("every tool has a schema", all(t["inputSchema"]["type"] == "object" and t["description"] for t in tools), True)
 check("unknown method", c.send("nope")["error"]["code"], -32601)
 check("unknown tool", c.send("tools/call", {"name": "rm", "arguments": {}})["error"]["code"], -32602)
 check("kiri_lookouts: none in a private editor", c.tool("kiri_lookouts")[0], "no lookouts: this editor is private to you (--embed)")
+
+# kiri_sketch (#261): the person's drawings in .kiri/sketch/, as pictures.
+check("kiri_sketch: none yet", c.tool("kiri_sketch"), ("no sketch yet in .kiri/sketch/: the person draws with :Draw in kiri (or "
+                                                     "kiri-hub draw), and saves with Cmd-S in kiri-draw", False))
+os.makedirs(os.path.join(".kiri", "sketch"))
+for i, (name, data) in enumerate([("draw-1.png", b"\x89PNG one"), ("draw-2.png", b"\x89PNG two"), ("notes.txt", b"x")]):
+    p = os.path.join(".kiri", "sketch", name)
+    open(p, "wb").write(data)
+    os.utime(p, (1_800_000_000 + i, 1_800_000_000 + i))
+def sketch(**args):
+    r = c.send("tools/call", {"name": "kiri_sketch", "arguments": args})["result"]
+    return r["content"][0]["text"].splitlines(), [(x["type"], x["mimeType"], base64.b64decode(x["data"])) for x in r["content"][1:]], r["isError"]
+text, pics, err = sketch()
+check("kiri_sketch: the latest, the others named", (text[0].startswith("draw-2.png (drawn "), text[0].endswith("): .kiri/sketch/draw-2.png"), text[-1], pics, err),
+      (True, True, "older (1), newest first: draw-1.png", [("image", "image/png", b"\x89PNG two")], False))
+check("kiri_sketch: one by name", sketch(name="draw-1.png")[1], [("image", "image/png", b"\x89PNG one")])
+check("kiri_sketch: the latest two", [p[2] for p in sketch(count=2)[1]], [b"\x89PNG two", b"\x89PNG one"])
+check("kiri_sketch: no such sketch", (sketch(name="../a.py")[2], sketch(name="nope.png")[0][0]),
+      (True, "no sketch nope.png in .kiri/sketch/: there are draw-2.png, draw-1.png"))
+shutil.rmtree(".kiri")
 
 open("a.py", "w").write("def add(a, b):\n    return a + b\n\nprint(add(1, 2))\n")
 text, err = c.tool("kiri_read", path="a.py")

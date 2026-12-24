@@ -311,6 +311,52 @@ def pair(binary):
         assert r.returncode == 1 and "neither Ghostty nor Chrome" in r.stderr, r
         r = subprocess.run([binary, "pair", "x"], env=env, capture_output=True, text=True)
         assert r.returncode == 2, r
+
+        # kiri-hub draw (#261): the kiri of the window in front runs :Draw.
+        def draw_with(front, body):
+            """`kiri-hub draw` with `front` in front, a fake kiri on k.sock
+            answering `body` (None: no kiri there): what it asked, and the run."""
+            with open(os.path.join(d, "front"), "w") as f:
+                f.write(front)
+            got = []
+            srv = None
+            if body is not None:
+                srv = socket.socket(socket.AF_UNIX)
+                srv.bind(os.path.join(d, "k.sock"))
+                srv.listen()
+
+                def answer():
+                    c, _ = srv.accept()
+                    req = json.loads(c.makefile().readline())
+                    got.append(req)
+                    c.sendall((json.dumps({"id": req["id"], **body}) + "\n").encode())
+                    c.close()
+
+                th = threading.Thread(target=answer)
+                th.start()
+            try:
+                r = subprocess.run([binary, "draw"], env=env, capture_output=True, text=True, timeout=30)
+            finally:
+                if srv:
+                    th.join(5)
+                    srv.close()
+                    os.remove(os.path.join(d, "k.sock"))
+            return got, r
+
+        got, r = draw_with(f"ghostty\t/dev/ttys999\t{proj}/src\n", {"result": {}})
+        assert r.returncode == 0, r
+        assert got and got[0]["method"] == "ex" and got[0]["params"] == {"cmd": "Draw"}, got
+        # From Chrome, the project's hub tab in front: the same kiri.
+        got, r = draw_with(f"chrome\n9\t1\t{hub}\tmyproj · desk\n", {"result": {}})
+        assert r.returncode == 0 and got[0]["params"] == {"cmd": "Draw"}, (got, r)
+        got, r = draw_with(f"ghostty\t/dev/ttys999\t{proj}\n", {"error": {"code": 400, "message": "'drawprg': kiri-draw is not installed"}})
+        assert r.returncode == 1 and "the kiri of myproj: 'drawprg': kiri-draw is not installed" in r.stderr, r
+        got, r = draw_with(f"ghostty\t/dev/ttys999\t{proj}\n", None)
+        assert r.returncode == 1 and "does not answer" in r.stderr, r
+        got, r = draw_with("other\tcom.apple.Safari\n", None)
+        assert r.returncode == 1 and "neither Ghostty nor Chrome" in r.stderr, r
+        r = subprocess.run([binary, "draw", "x"], env=env, capture_output=True, text=True)
+        assert r.returncode == 2, r
     finally:
         shutil.rmtree(d, ignore_errors=True)
     print("kiri-hub pair: ok")
