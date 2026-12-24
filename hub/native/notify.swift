@@ -4,9 +4,9 @@
 //
 // The panel is my-task-manager's intervention's: it never takes the
 // keyboard (a non-activating panel), shows over full screen Spaces too,
-// stays when another application comes to the front, in the middle of the
-// screen with the pointer, until a button is pressed (with the mouse: no
-// keys). The button's title goes to the standard output, and it ends (0).
+// stays when another application comes to the front, dark, at the bottom
+// right of the screen with the pointer, until a button is pressed (with the
+// mouse: no keys). The button's title goes to the standard output, and it ends (0).
 // The standard input closed (who asked needs no answer now), it ends with
 // nothing (1). It knows nothing of kiri: the hub of every kiri runs it for
 // its rest's interventions (`KiriHub.Tasks`).
@@ -35,13 +35,14 @@ while let a = args.next() {
 }
 if buttons.isEmpty || buttons.count > 2 { usage() }
 
-/// Clicked, it takes the clicks without making kiri-notify the active
-/// application (`nonactivatingPanel`).
+/// Never the key window: the keys typed go on to the application in front
+/// (2026-12-25: able to be key, it took them while it showed).
 final class Panel: NSPanel {
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
 }
 
-/// The first click presses it, as the panel is never the key window before.
+/// The first click presses it, as the panel is never the key window.
 final class Button: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
@@ -111,16 +112,20 @@ panel.isOpaque = false
 panel.backgroundColor = .clear
 panel.hasShadow = true
 panel.isMovableByWindowBackground = true
+// Dark whatever the system's appearance (the person's choice, 2026-12-25).
+panel.appearance = NSAppearance(named: .darkAqua)
 panel.contentView = back
 back.layoutSubtreeIfNeeded()
 panel.setContentSize(back.fittingSize)
 
-// The middle of the screen with the pointer (the person is looking there).
+// The bottom right of the screen with the pointer (the person is looking
+// there; the corner keeps the middle for the work, the person's choice).
 let pointer = NSEvent.mouseLocation
 if let screen = NSScreen.screens.first(where: { NSMouseInRect(pointer, $0.frame, false) }) ?? NSScreen.main {
     let f = screen.visibleFrame
     let size = panel.frame.size
-    panel.setFrameOrigin(NSPoint(x: f.midX - size.width / 2, y: f.midY - size.height / 2))
+    let margin: CGFloat = 20
+    panel.setFrameOrigin(NSPoint(x: f.maxX - size.width - margin, y: f.minY + margin))
 }
 
 // Who asked closes the standard input when it needs no answer now.
