@@ -6,7 +6,8 @@
 // そこの最新の絵を AI に渡す。ほかの描くプログラムも、同じ約束(渡されたディレクトリに画像を保存する)を守れば
 // 'drawprg' に置ける。
 //
-// 描画モード(Space)中は、トラックパッド上の位置がそのまま表示中の範囲の位置になる。
+// 描画モード(Control か Space)中は、トラックパッド上の位置がそのまま表示中の範囲の位置になる。
+// Control は左右どちらでもよく、トラックパッドに指を置いたまま押しやすい(Space は親指がトラックパッドとぶつかる)。
 // 位置は公開 API の NSTouch.normalizedPosition から取り、描画モード中はカーソルを固定する。
 // 描画モードでないときはふつうのマウス操作で、ドラッグした範囲を拡大できる。
 //
@@ -168,7 +169,8 @@ final class DrawView: NSView {
 
     // モードと設定
     private(set) var drawing = false        // 描画モード
-    private var holdToDraw = true           // true: Space を押している間だけ描画モード / false: 押すたびに切替
+    private var holdToDraw = true           // true: Control / Space を押している間だけ描画モード / false: 押すたびに切替
+    private var controlDown = false         // Control が押されているか(flagsChanged で、押した・離したを知る)
     private var pressMode = false           // false: 触れたら描く / true: 押し込んでいる間だけ描く(筆圧あり)
     private var inkIndex = 0
     private var eraser = false
@@ -591,7 +593,7 @@ final class DrawView: NSView {
             case "t":
                 exitDraw()
                 holdToDraw.toggle()
-                flash(holdToDraw ? "Space を押している間だけ描画モード" : "Space を押すたびに描画モードを ON / OFF")
+                flash(holdToDraw ? "Control / Space を押している間だけ描画モード" : "Control / Space を押すたびに描画モードを ON / OFF")
             case "m":
                 endStroke()
                 pressMode.toggle()
@@ -613,6 +615,28 @@ final class DrawView: NSView {
 
     override func keyUp(with event: NSEvent) {
         if event.keyCode == 49, holdToDraw { exitDraw() }
+    }
+
+    /// Control: Space と同じく描画モード。修飾キーは keyDown に来ないので、押した・離したをここで知る
+    override func flagsChanged(with event: NSEvent) {
+        let down = event.modifierFlags.contains(.control)
+        guard down != controlDown else { return super.flagsChanged(with: event) }
+        controlDown = down
+        if down {
+            if holdToDraw || !drawing { enterDraw() } else { exitDraw() }
+        } else if holdToDraw {
+            exitDraw()
+        }
+        needsDisplay = true
+    }
+
+    // Control を押したままのクリック(押し込みペン)が副ボタンのクリックとして届いても、ふつうのクリックと同じにする
+    override func rightMouseDown(with event: NSEvent) {
+        drawing ? mouseDown(with: event) : super.rightMouseDown(with: event)
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        drawing ? mouseUp(with: event) : super.rightMouseUp(with: event)
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -668,7 +692,7 @@ final class DrawView: NSView {
             g.restoreGState()
         }
 
-        // 指の位置。描画モード外でも、Space を押せばどこに描かれるかを薄く示す
+        // 指の位置。描画モード外でも、Control / Space を押せばどこに描かれるかを薄く示す
         if let c = cursor, activeTouch != nil {
             let p = toDisplay(c)
             let rad = max(currentWidth * k / 2, 2) + 3
@@ -730,7 +754,7 @@ final class DrawView: NSView {
     private func drawHUD() {
         let top = bounds.height
         var status = drawing ? "● 描画モード" : "○ 通常"
-        status += "     Space: \(holdToDraw ? "押している間" : "押すたびに切替")"
+        status += "     Control / Space: \(holdToDraw ? "押している間" : "押すたびに切替")"
         status += "     ペン: \(pressMode ? "押し込んで描く" : "触れたら描く")"
         status += "     色: \(eraser ? "消しゴム" : inks[inkIndex].name)     太さ: \(Int(baseWidth))"
         if isZoomed { status += String(format: "     拡大: %.1f倍", zoom) }
@@ -749,7 +773,7 @@ final class DrawView: NSView {
 
         if showHelp {
             let gray = NSColor(white: 0.68, alpha: 1)
-            drawText("描く:  Space 描画モード   T Space の動作(押している間/押すたび)   M ペン(触れたら/押し込み)   1-6 色   E 消しゴム   [ ] 太さ   Esc 描画モードを抜ける",
+            drawText("描く:  Control / Space 描画モード   T その動作(押している間/押すたび)   M ペン(触れたら/押し込み)   1-6 色   E 消しゴム   [ ] 太さ   Esc 描画モードを抜ける",
                      at: CGPoint(x: 22, y: top - 54), size: 12, color: gray)
             drawText("見る:  ドラッグ 範囲を拡大   ダブルクリック / 0 全体表示   2本指 / 矢印 移動   ピンチ 拡大縮小        ⌘Z 取消   ⇧⌘Z やり直し   C 全消去   ⌘S 保存してクリップボードへ   ⌘O 保存先   H ヘルプ   ⌘Q 終了",
                      at: CGPoint(x: 22, y: top - 72), size: 12, color: gray)
