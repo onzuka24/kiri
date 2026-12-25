@@ -20,7 +20,8 @@ defmodule KiriHubWeb.DeskLive do
   editor, not Vim's keys, saved as it is typed. `+ draw` (#265) opens a
   drawing's panel (`KiriHub.Desk.draw/1`): the page's hook (assets/js/draw.js)
   draws, and asks here for its shapes (`sketch_load`), writes them as they
-  change (`sketch_save`) and its picture when it is copied (`sketch_png`):
+  change (`sketch_save`) and its picture when it is saved (⌘S) or copied
+  (`sketch_png`):
   for an AI to be told with a picture, as a person draws on a whiteboard.
   A picture may lie under it, to draw on (`sketch_base`: kept beside the
   shapes as `.base.png` or `.base.jpg`).
@@ -315,7 +316,7 @@ defmodule KiriHubWeb.DeskLive do
     end
   end
 
-  # Its picture, when it is copied: a PNG only.
+  # Its picture, when it is saved (⌘S) or copied: a PNG only.
   def handle_event("sketch_png", %{"id" => id, "png" => b64}, %{assigns: %{state: :live}} = socket)
       when is_binary(b64) do
     with true <- byte_size(b64) <= @sketch_max,

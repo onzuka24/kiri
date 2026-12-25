@@ -11,7 +11,7 @@ defmodule KiriHub.Desk do
   (#265, `draw/1`) is a panel of its own: the browser draws (lines, boxes,
   ellipses, arrows, text: assets/js/draw.js) and the page writes its
   shapes to `.kiri/sketch/<date>-<time>.json` as they change, and the
-  picture beside it (`.png`) when it is copied (`sketch/2`). A web
+  picture beside it (`.png`) when it is saved or copied (`sketch/2`). A web
   panel (#225) shows a web app running on this machine (`url`: http or
   https on localhost or 127.0.0.1, `web_url/1`) in a frame of the page,
   reloaded on each save when `reload` is on; through the hub's relay
