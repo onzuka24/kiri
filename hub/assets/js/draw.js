@@ -41,7 +41,7 @@ const TOOLS = [
 const LINE = 4;          // a shape's line
 const TEXT = 34;         // text's size
 const KEEP_AFTER = 600;  // ms of quiet before the shapes are sent
-const DOT_AFTER = 400;   // ms a dot by hand waits: a double-click is not two dots
+const SPECK = 8;         // a line by hand no longer nor wider than this: a click, not kept
 const BASE_MAX = 2400;   // the widest a picture under the drawing is kept
 const BASE_PNG = 5500000; // bytes: a larger PNG is kept as a JPEG
 const HIGH = [100, 8000]; // the drawing's height, at least and at most
@@ -93,7 +93,6 @@ const Draw = {
     this.observer && this.observer.disconnect();
     window.removeEventListener("keyup", this.keyup);
     window.removeEventListener("blur", this.keyup);
-    this.keepDot();
     if (this.timer) { clearTimeout(this.timer); this.keep(); }
   },
 
@@ -443,7 +442,15 @@ const Draw = {
     if (!n || !n.control) return;
     this.now = null;
     delete n.control;
+    if (this.speck(n)) return this.paint();
     this.add(n);
+  },
+
+  // A line by hand that hardly moved: a click (no dots are drawn; a
+  // double-click is not two of them).
+  speck(n) {
+    const b = this.box(n);
+    return Math.max(b.w, b.h) < SPECK;
   },
 
   up() {
@@ -461,34 +468,16 @@ const Draw = {
     const n = this.now;
     this.now = null;
     if (!n) return;
-    // A click with ✎: a dot, kept once no second click makes it a double-click.
-    if (n.t === "pen" && n.pts.length === 1) {
-      if (this.dot && dist2(this.dot.pts[0], n.pts[0]) < 400) return this.paint();
-      this.keepDot();
-      this.dot = n;
-      this.dotTimer = setTimeout(() => this.keepDot(), DOT_AFTER);
-      return this.paint();
-    }
     delete n.from;
-    const big = n.t === "pen" ? true : n.t === "arrow" ? Math.hypot(n.x2 - n.x1, n.y2 - n.y1) > 10 : n.w > 6 && n.h > 6;
+    const big = n.t === "pen" ? !this.speck(n) : n.t === "arrow" ? Math.hypot(n.x2 - n.x1, n.y2 - n.y1) > 10 : n.w > 6 && n.h > 6;
     if (!big) return this.paint();
     for (const k of ["x", "y", "w", "h", "x1", "y1", "x2", "y2"]) if (k in n) n[k] = round(n[k]);
     this.add(n);
   },
 
-  keepDot() {
-    const n = this.dot;
-    this.dot = null;
-    clearTimeout(this.dotTimer);
-    if (n) this.add(n);
-  },
-
-  // A double-click: a text there (on a text: that text changed). The dot
-  // its clicks made with ✎ is not kept.
+  // A double-click: a text there (on a text: that text changed).
   double(ev) {
     if (ev.ctrlKey) return;
-    clearTimeout(this.dotTimer);
-    this.dot = null;
     const p = this.at(ev);
     const s = this.hit(p);
     if (s && s.t === "text") this.openText([s.x, s.y], s);
@@ -629,7 +618,6 @@ const Draw = {
       this.draw(g, s);
     }
     if (this.now) this.draw(g, this.now);
-    if (this.dot) this.draw(g, this.dot);
     const sel = this.find(this.selected);
     if (sel) {
       const b = this.box(sel);
@@ -735,7 +723,6 @@ const Draw = {
   },
 
   copy() {
-    this.keepDot();
     this.closeText(true);
     if (this.timer) { clearTimeout(this.timer); this.keep(); }
     const png = this.picture();
@@ -753,7 +740,6 @@ const Draw = {
 
   // The shapes and the picture written now, nothing on the clipboard.
   save() {
-    this.keepDot();
     this.closeText(true);
     if (this.timer) { clearTimeout(this.timer); this.keep(); }
     this.write(this.picture(), (path) => this.say("saved: " + path));
