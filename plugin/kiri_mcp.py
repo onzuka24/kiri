@@ -2076,7 +2076,7 @@ class Bridge:
             return ok({
                 "protocolVersion": asked if isinstance(asked, str) else PROTOCOL,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "kiri", "version": "0.3.0"},
+                "serverInfo": {"name": "kiri", "version": "0.3.1"},
                 "instructions": (
                     "These tools read files through a kiri editor session that a person and agents are editing now, unsaved "
                     "changes included. You are a lookout: you change nothing (kiri refuses it), and tell what you find with "
