@@ -835,11 +835,15 @@ end tabsOf
     }
 
     /// Chrome's window `id` to the front, its tab as it was, or tab `tab`
-    /// (from 1).
+    /// (from 1). Chrome in front first, then the window: Chrome not in
+    /// front, its window put first stays behind (2026-12-25, windows in full
+    /// screen Spaces: `activate` went to the Space of the window Chrome had
+    /// used last, another project's). In front, the window first goes to its
+    /// Space, as Chrome's Window menu does (passing that other Space).
     pub fn raise_script(id: &str, tab: Option<usize>) -> String {
         let id = id.parse::<i64>().unwrap_or(0);
         let tab = tab.map_or_else(String::new, |n| format!("\tset active tab index of w to {n}\n"));
-        format!("tell application id \"{CHROME}\"\n\tset w to first window whose id is {id}\n{tab}\tset index of w to 1\n\tactivate\nend tell\n")
+        format!("tell application id \"{CHROME}\"\n\tactivate\n\tset w to first window whose id is {id}\n{tab}\tset index of w to 1\nend tell\n")
     }
 
     /// The focus to kiri `s`'s terminal in Ghostty: the one on its tty, else
@@ -1095,6 +1099,8 @@ end tabsOf
         #[test]
         fn scripts() {
             assert!(raise_script("12", None).contains("first window whose id is 12"));
+            let r = raise_script("12", None);
+            assert!(r.find("activate") < r.find("set index of w to 1"), "Chrome in front before its window: {r}");
             assert!(!raise_script("12", None).contains("active tab index"));
             assert!(raise_script("12", Some(3)).contains("set active tab index of w to 3"));
             assert!(raise_script("12; do shell script", None).contains("whose id is 0"));
