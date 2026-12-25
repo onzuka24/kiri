@@ -5,6 +5,14 @@
 // the pointer while Control is held (no click: easy on a trackpad). T puts
 // a text's input where the pointer is.
 //
+// A picture may lie under the drawing, to draw on (a screenshot to mark):
+// pasted (⌘V), dropped on the panel or picked with `base`, and taken away
+// with `base ×` (the shapes stay). The drawing then takes the picture's
+// shape (W wide, as high as the picture makes it), the picture is made at
+// most BASE_MAX pixels wide and the hub keeps it beside the shapes
+// (`sketch_base`: `<date>-<time>.base.png`, or `.jpg` for a large photo).
+// Putting it or taking it away is undone like any change.
+//
 // The shapes are kept in the canvas's own units (W × H, from the top left),
 // whatever the panel's size, and go to the hub as they change (`sketch_save`:
 // `.kiri/sketch/<date>-<time>.json`), so that the page loaded again finds
@@ -32,6 +40,9 @@ const TOOLS = [
 const LINE = 4;          // a shape's line
 const TEXT = 34;         // text's size
 const KEEP_AFTER = 600;  // ms of quiet before the shapes are sent
+const BASE_MAX = 2400;   // the widest a picture under the drawing is kept
+const BASE_PNG = 5500000; // bytes: a larger PNG is kept as a JPEG
+const HIGH = [100, 8000]; // the drawing's height, at least and at most
 
 const dist2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2;
 
@@ -57,13 +68,22 @@ const Draw = {
     this.now = null;       // the shape being drawn
     this.files = null;     // {json, png}, relative to kiri's directory
     this.next = 1;
+    this.H = H;            // the drawing's height (a picture under it changes it)
+    this.base = null;      // the picture under it: {url, w, h, img, path}
     this.build();
     this.pushEvent("sketch_load", { id: this.id }, (r) => {
       if (r.error) return this.say(r.error);
       this.files = { json: r.json, png: r.png };
       this.shapes = Array.isArray(r.shapes) ? r.shapes : [];
       for (const s of this.shapes) this.next = Math.max(this.next, (parseInt(String(s.id).slice(1), 10) || 0) + 1);
-      this.paint();
+      if (r.height > 0) this.H = Math.max(HIGH[0], Math.min(HIGH[1], Math.round(r.height)));
+      if (r.base) {
+        const img = new Image();
+        this.base = { url: r.base, w: 0, h: 0, img, path: r.base_path };
+        img.onload = () => { this.base.w = img.naturalWidth; this.base.h = img.naturalHeight; this.paint(); };
+        img.src = r.base;
+      }
+      this.fit();
     });
   },
 
@@ -99,6 +119,19 @@ const Draw = {
     this.button(bar, "↷", "redo (⇧⌘Z)", () => this.redo());
     this.button(bar, "clear", "take every shape away", () => this.change(() => { this.shapes = []; }));
     bar.append(this.gap());
+    this.button(bar, "base", "a picture under the drawing, to draw on (or paste one with ⌘V, or drop one here)", () => this.file.click());
+    this.unbase = this.button(bar, "base ×", "the picture under the drawing taken away (the shapes stay)", () => this.setBase(null));
+    this.file = document.createElement("input");
+    this.file.type = "file";
+    this.file.accept = "image/*";
+    this.file.style.display = "none";
+    this.file.addEventListener("change", () => {
+      const f = this.file.files[0];
+      this.file.value = "";
+      if (f) this.takeBase(f);
+    });
+    bar.append(this.file);
+    bar.append(this.gap());
     this.button(bar, "save", "the picture written to .kiri/sketch/, beside its shapes (⌘S)", () => this.save());
     const copy = this.button(bar, "copy", "the picture to the clipboard (Ctrl-V in Claude Code) with its shapes as text (⌘V), and the picture written to .kiri/sketch/", () => this.copy());
     copy.classList.add("copy");
@@ -127,10 +160,32 @@ const Draw = {
     window.addEventListener("keyup", this.keyup);
     window.addEventListener("blur", this.keyup);
     el.addEventListener("keydown", (ev) => this.key(ev));
+    // A picture pasted while the panel has the keys, or dropped on it.
+    el.addEventListener("paste", (ev) => {
+      if (ev.target !== this.el) return;
+      const f = this.imageIn(ev.clipboardData);
+      if (f) { ev.preventDefault(); this.takeBase(f); }
+    });
+    const files = (ev) => ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes("Files");
+    this.area.addEventListener("dragover", (ev) => {
+      if (!files(ev)) return;
+      ev.preventDefault();
+      this.area.classList.add("dropping");
+    });
+    this.area.addEventListener("dragleave", () => this.area.classList.remove("dropping"));
+    this.area.addEventListener("drop", (ev) => {
+      this.area.classList.remove("dropping");
+      if (!files(ev)) return;
+      ev.preventDefault();
+      const f = this.imageIn(ev.dataTransfer);
+      if (f) this.takeBase(f);
+      else this.say("not a picture");
+    });
     this.observer = new ResizeObserver(() => this.fit());
     this.observer.observe(this.area);
     this.use("pen");
     this.paintWith(this.color);
+    this.showBase();
   },
 
   button(bar, label, title, fn) {
@@ -180,10 +235,11 @@ const Draw = {
     this.canvas.height = Math.round(h * px);
     this.canvas.style.width = w + "px";
     this.canvas.style.height = h + "px";
-    this.k = Math.min(w / W, h / H);
+    this.k = Math.min(w / W, h / this.H);
     this.ox = (w - W * this.k) / 2;
-    this.oy = (h - H * this.k) / 2;
+    this.oy = (h - this.H * this.k) / 2;
     this.px = px;
+    this.fitted = this.H;
     this.paint();
   },
 
@@ -194,9 +250,24 @@ const Draw = {
 
   find(id) { return id && this.shapes.find((s) => s.id === id); },
 
+  // What undo goes back to: the shapes, and the picture under them (held,
+  // not copied) with the height it gave.
+  snap() {
+    return { shapes: JSON.stringify(this.shapes), base: this.base, h: this.H };
+  },
+
+  restore(snap) {
+    this.shapes = JSON.parse(snap.shapes);
+    this.H = snap.h;
+    if (snap.base !== this.base) {
+      this.base = snap.base;
+      this.sendBase();
+    }
+  },
+
   // A change kept for undo, painted and sent.
   change(fn) {
-    this.undos.push(JSON.stringify(this.shapes));
+    this.undos.push(this.snap());
     if (this.undos.length > 200) this.undos.shift();
     this.redos = [];
     fn();
@@ -205,14 +276,17 @@ const Draw = {
 
   changed() {
     if (this.selected && !this.find(this.selected)) this.selected = null;
-    this.paint();
+    this.showBase();
+    if (this.fitted !== this.H) this.fit();
+    else this.paint();
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.keep(), KEEP_AFTER);
   },
 
   keep() {
     this.timer = null;
-    this.pushEvent("sketch_save", { id: this.id, doc: { width: W, height: H, shapes: this.shapes } }, (r) => {
+    const doc = { width: W, height: this.H, base: this.base ? this.base.path || null : null, shapes: this.shapes };
+    this.pushEvent("sketch_save", { id: this.id, doc }, (r) => {
       if (r && r.error) this.say(r.error);
     });
   },
@@ -220,16 +294,83 @@ const Draw = {
   undo() {
     this.closeText(false);
     if (!this.undos.length) return;
-    this.redos.push(JSON.stringify(this.shapes));
-    this.shapes = JSON.parse(this.undos.pop());
+    this.redos.push(this.snap());
+    this.restore(this.undos.pop());
     this.changed();
   },
 
   redo() {
     if (!this.redos.length) return;
-    this.undos.push(JSON.stringify(this.shapes));
-    this.shapes = JSON.parse(this.redos.pop());
+    this.undos.push(this.snap());
+    this.restore(this.redos.pop());
     this.changed();
+  },
+
+  // MARK: the picture under the drawing
+
+  // The first picture of a paste or a drop.
+  imageIn(data) {
+    if (!data) return null;
+    for (const f of Array.from(data.files || [])) if (/^image\//.test(f.type)) return f;
+    for (const it of Array.from(data.items || [])) {
+      if (it.kind === "file" && /^image\//.test(it.type)) return it.getAsFile();
+    }
+    return null;
+  },
+
+  // A picture (a file or a blob) put under the drawing: made at most
+  // BASE_MAX wide, a PNG (a JPEG when the PNG would be too large).
+  takeBase(blob) {
+    this.closeText(true);
+    createImageBitmap(blob)
+      .then((bmp) => {
+        const w = Math.min(BASE_MAX, bmp.width), h = Math.max(1, Math.round((bmp.height * w) / bmp.width));
+        const c = document.createElement("canvas");
+        c.width = w;
+        c.height = h;
+        const g = c.getContext("2d");
+        g.fillStyle = "#fff";
+        g.fillRect(0, 0, w, h);
+        g.drawImage(bmp, 0, 0, w, h);
+        bmp.close && bmp.close();
+        const encode = (type, q) => new Promise((done) => c.toBlob(done, type, q));
+        return encode("image/png")
+          .then((png) => (png.size > BASE_PNG ? encode("image/jpeg", 0.9) : png))
+          .then((b) => new Promise((done) => {
+            const reader = new FileReader();
+            reader.onload = () => done(String(reader.result));
+            reader.readAsDataURL(b);
+          }))
+          .then((url) => this.setBase({ url, w, h, img: c, path: null }));
+      })
+      .catch(() => this.say("this picture cannot be read"));
+  },
+
+  // The picture under the drawing put (or, with null, taken away): the
+  // drawing takes its shape; taken away, the drawing keeps its height.
+  setBase(base) {
+    if (base === this.base) return;
+    this.change(() => {
+      this.base = base;
+      if (base) this.H = Math.max(HIGH[0], Math.min(HIGH[1], Math.round((W * base.h) / base.w)));
+    });
+    this.sendBase();
+  },
+
+  // The hub keeps the picture under the drawing as it is now.
+  sendBase() {
+    const base = this.base;
+    const data = base ? base.url.replace(/^data:[^,]*,/, "") : null;
+    this.pushEvent("sketch_base", { id: this.id, data }, (r) => {
+      if (r && r.error) return this.say(r.error);
+      if (base && r) base.path = r.base;
+      if (base) this.say("under the drawing: " + (r && r.base));
+      if (this.timer) { clearTimeout(this.timer); this.keep(); }
+    });
+  },
+
+  showBase() {
+    if (this.unbase) this.unbase.style.display = this.base ? "" : "none";
   },
 
   add(s) {
@@ -257,7 +398,7 @@ const Draw = {
       case "move": {
         const s = this.hit(p);
         this.selected = s ? s.id : null;
-        if (s) { this.dragging = { from: p, before: JSON.stringify(this.shapes) }; }
+        if (s) { this.dragging = { from: p, before: this.snap() }; }
         this.paint();
         break;
       }
@@ -441,7 +582,7 @@ const Draw = {
     // T: a text where the pointer is (else in the middle).
     if (ev.key.toLowerCase() === "t") {
       ev.preventDefault();
-      return this.openText(this.hover || [W / 2 - 100, H / 2]);
+      return this.openText(this.hover || [W / 2 - 100, this.H / 2]);
     }
     const tool = TOOLS.find((t) => t[3] === ev.key.toLowerCase());
     if (tool) { ev.preventDefault(); return this.use(tool[0]); }
@@ -457,8 +598,7 @@ const Draw = {
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, this.canvas.width, this.canvas.height);
     g.setTransform(this.px * this.k, 0, 0, this.px * this.k, this.px * this.ox, this.px * this.oy);
-    g.fillStyle = "#fff";
-    g.fillRect(0, 0, W, H);
+    this.under(g);
     for (const s of this.shapes) {
       if (this.input && this.textAt.shape === s) continue;
       this.draw(g, s);
@@ -539,16 +679,31 @@ const Draw = {
     g.fill();
   },
 
+  // White, and the picture under the drawing if there is one (W × H).
+  under(g) {
+    g.fillStyle = "#fff";
+    g.fillRect(0, 0, W, this.H);
+    const img = this.base && this.base.img;
+    if (img && (img.complete === undefined || img.complete)) g.drawImage(img, 0, 0, W, this.H);
+  },
+
   // MARK: copy
 
-  // The picture, W × H on white, as a PNG.
+  // How many of the picture's pixels a unit of the drawing is: 1, or, over
+  // a picture, as many as keep the picture's own pixels.
+  scale() {
+    return this.base && this.base.w ? this.base.w / W : 1;
+  },
+
+  // The picture, on white or over the picture under it, as a PNG.
   picture() {
+    const k = this.scale();
     const c = document.createElement("canvas");
-    c.width = W;
-    c.height = H;
+    c.width = Math.round(W * k);
+    c.height = Math.round(this.H * k);
     const g = c.getContext("2d");
-    g.fillStyle = "#fff";
-    g.fillRect(0, 0, W, H);
+    g.setTransform(k, 0, 0, k, 0, 0);
+    this.under(g);
     for (const s of this.shapes) this.draw(g, s);
     return new Promise((done) => c.toBlob(done, "image/png"));
   },
@@ -620,9 +775,17 @@ const Draw = {
     }
     const out = [];
     const files = this.files;
-    out.push(files
-      ? `A drawing (${W}×${H}, x and y from the top left): the picture ${files.png}, its shapes ${files.json}.`
-      : `A drawing (${W}×${H}, x and y from the top left).`);
+    const k = this.scale();
+    const size = `${W}×${this.H}, x and y from the top left`;
+    if (this.base) {
+      out.push(`A drawing over a picture (${size}; a unit is ${+k.toFixed(3)} of the picture's pixels).` +
+        (files ? ` The drawing with its marks ${files.png}, its shapes ${files.json}` : "") +
+        (this.base.path ? `, the picture under it without the marks ${this.base.path}.` : files ? "." : ""));
+    } else {
+      out.push(files
+        ? `A drawing (${size}): the picture ${files.png}, its shapes ${files.json}.`
+        : `A drawing (${size}).`);
+    }
     const color = (s) => (s.c === COLORS[0][0] ? "" : ` (${(COLORS.find((c) => c[0] === s.c) || [0, s.c])[1]})`);
     for (const n of named) {
       const s = n.s;

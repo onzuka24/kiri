@@ -113,6 +113,31 @@ defmodule KiriHubWeb.DeskLiveTest do
       render_hook(view, "sketch_png", %{"id" => "p8", "png" => Base.encode64("GIF89a")})
       assert_reply(view, %{error: "the picture is not written: not a PNG, or too large"})
 
+      # A picture under it: kept beside the shapes, given back on loading;
+      # a JPEG in place of the PNG; not a picture: the one kept stays;
+      # taken away: gone.
+      base = Path.rootname(rel) <> ".base.png"
+      render_hook(view, "sketch_base", %{"id" => "p8", "data" => Base.encode64(bytes)})
+      assert_reply(view, %{base: ^base})
+      assert File.read!(Path.join(dir, base)) == bytes
+      render_hook(view, "sketch_load", %{"id" => "p8"})
+      url = "data:image/png;base64," <> Base.encode64(bytes)
+      assert_reply(view, %{base: ^url, base_path: ^base, height: 1000})
+      render_hook(view, "sketch_base", %{"id" => "p8", "data" => Base.encode64("GIF89a")})
+      assert_reply(view, %{error: "the picture under the drawing is not kept: not a PNG or a JPEG"})
+      assert File.exists?(Path.join(dir, base))
+      jpeg = <<0xFF, 0xD8, 0xFF, 0xE0, "rest">>
+      jpg = Path.rootname(rel) <> ".base.jpg"
+      render_hook(view, "sketch_base", %{"id" => "p8", "data" => Base.encode64(jpeg)})
+      assert_reply(view, %{base: ^jpg})
+      refute File.exists?(Path.join(dir, base))
+      render_hook(view, "sketch_base", %{"id" => "p8", "data" => nil})
+      assert_reply(view, %{base: nil})
+      refute File.exists?(Path.join(dir, jpg))
+      render_hook(view, "sketch_load", %{"id" => "p8"})
+      assert_reply(view, reply)
+      refute Map.has_key?(reply, :base)
+
       # Another panel is not a drawing: nothing written.
       render_hook(view, "sketch_save", %{"id" => "p1", "doc" => %{"shapes" => []}})
       assert_reply(view, %{error: "not kept: no drawing's panel p1"})

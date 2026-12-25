@@ -22,6 +22,8 @@ defmodule KiriHubWeb.DeskLive do
   draws, and asks here for its shapes (`sketch_load`), writes them as they
   change (`sketch_save`) and its picture when it is copied (`sketch_png`):
   for an AI to be told with a picture, as a person draws on a whiteboard.
+  A picture may lie under it, to draw on (`sketch_base`: kept beside the
+  shapes as `.base.png` or `.base.jpg`).
   `+ AI` (#200) opens a strip
   to pick the AI service (`KiriHub.Desk.services/0`) and to write its
   arguments, then starts it; the page keeps the last pick for the next.
@@ -47,7 +49,7 @@ defmodule KiriHubWeb.DeskLive do
   alias KiriHubWeb.Pick
 
   # The most a drawing's shapes or picture (base64) may be (#265).
-  @sketch_max 8_000_000
+  @sketch_max 16_000_000
 
   # How long the request's text has in the terminal before its Enter: sent
   # together, Claude Code can take the Enter as a pasted line break.
@@ -97,6 +99,35 @@ defmodule KiriHubWeb.DeskLive do
   end
 
   # Why a drawing's file was not written (#265): the desk's words, or the file's.
+  # The picture under a drawing, by its shapes' file: {abs, rel, type} or nil.
+  defp base_of(abs, rel) do
+    Enum.find_value([{".png", "image/png"}, {".jpg", "image/jpeg"}], fn {ext, type} ->
+      file = Path.rootname(abs) <> ".base" <> ext
+      if File.regular?(file), do: {file, Path.rootname(rel) <> ".base" <> ext, type}
+    end)
+  end
+
+  # The pictures under a drawing taken away (before another is kept).
+  defp unbase(abs) do
+    for ext <- [".png", ".jpg"], do: File.rm(Path.rootname(abs) <> ".base" <> ext)
+    :ok
+  end
+
+  defp base_bytes(nil), do: {:ok, nil, nil}
+
+  defp base_bytes(b64) do
+    with true <- byte_size(b64) <= @sketch_max,
+         {:ok, bytes} <- Base.decode64(b64) do
+      case bytes do
+        <<137, 80, 78, 71, 13, 10, 26, 10, _::binary>> -> {:ok, bytes, ".png"}
+        <<0xFF, 0xD8, 0xFF, _::binary>> -> {:ok, bytes, ".jpg"}
+        _ -> {:error, "not a PNG or a JPEG"}
+      end
+    else
+      _ -> {:error, "not a picture, or too large"}
+    end
+  end
+
   defp format(e) when is_binary(e), do: e
   defp format(e), do: to_string(:file.format_error(e))
 
@@ -235,13 +266,30 @@ defmodule KiriHubWeb.DeskLive do
   def handle_event("sketch_load", %{"id" => id}, %{assigns: %{state: :live, sock: sock}} = socket) do
     case Desk.sketch(sock, id) do
       {:ok, shapes, _, {json, png}} ->
-        kept =
+        doc =
           with {:ok, text} <- File.read(shapes),
-               {:ok, %{"shapes" => list}} when is_list(list) <- Jason.decode(text),
-               do: list,
-               else: (_ -> [])
+               {:ok, %{"shapes" => list} = doc} when is_list(list) <- Jason.decode(text),
+               do: doc,
+               else: (_ -> %{"shapes" => []})
 
-        {:reply, %{shapes: kept, json: json, png: png}, socket}
+        reply = %{shapes: doc["shapes"], json: json, png: png, height: doc["height"]}
+
+        reply =
+          case base_of(shapes, json) do
+            {abs, rel, type} ->
+              case File.read(abs) do
+                {:ok, bytes} ->
+                  Map.merge(reply, %{base: "data:#{type};base64," <> Base.encode64(bytes), base_path: rel})
+
+                _ ->
+                  reply
+              end
+
+            nil ->
+              reply
+          end
+
+        {:reply, reply, socket}
 
       {:error, e} ->
         {:reply, %{error: e}, socket}
@@ -278,6 +326,28 @@ defmodule KiriHubWeb.DeskLive do
     else
       {:error, e} -> {:reply, %{error: "the picture is not written: #{format(e)}"}, socket}
       _ -> {:reply, %{error: "the picture is not written: not a PNG, or too large"}, socket}
+    end
+  end
+
+  # The picture under it: a PNG or a JPEG kept beside the shapes, or none
+  # (`data` null: taken away).
+  def handle_event("sketch_base", %{"id" => id, "data" => b64}, %{assigns: %{state: :live}} = socket)
+      when is_binary(b64) or is_nil(b64) do
+    with {:ok, shapes, _, {json, _}} <- Desk.sketch(socket.assigns.sock, id),
+         {:ok, bytes, ext} <- base_bytes(b64),
+         :ok <- unbase(shapes) do
+      if bytes do
+        rel = Path.rootname(json) <> ".base" <> ext
+
+        case File.write(Path.rootname(shapes) <> ".base" <> ext, bytes) do
+          :ok -> {:reply, %{base: rel}, socket}
+          {:error, e} -> {:reply, %{error: "the picture under the drawing is not kept: #{format(e)}"}, socket}
+        end
+      else
+        {:reply, %{base: nil}, socket}
+      end
+    else
+      {:error, e} -> {:reply, %{error: "the picture under the drawing is not kept: #{format(e)}"}, socket}
     end
   end
 

@@ -138,6 +138,7 @@ button.switch:disabled { cursor: default; opacity: .5; }
 .drawsaid { margin-left: 8px; color: #9aa3b2; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; flex: 1 1 0; min-width: 0; }
 .drawarea { flex: 1; min-height: 0; position: relative; overflow: hidden; background: #2a2e35; }
 .drawarea canvas { position: absolute; left: 0; top: 0; touch-action: none; }
+.drawarea.dropping { outline: 3px dashed #3b82f6; outline-offset: -3px; }
 .drawtext { position: absolute; padding: 0 2px; border: 1px dashed #3b82f6; background: rgba(255, 250, 210, .85);
   outline: none; box-sizing: border-box; }
 .ptitle { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #e6e9ef; }
