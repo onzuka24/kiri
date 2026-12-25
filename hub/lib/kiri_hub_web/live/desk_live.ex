@@ -99,7 +99,6 @@ defmodule KiriHubWeb.DeskLive do
     end
   end
 
-  # Why a drawing's file was not written (#265): the desk's words, or the file's.
   # The picture under a drawing, by its shapes' file: {abs, rel, type} or nil.
   defp base_of(abs, rel) do
     Enum.find_value([{".png", "image/png"}, {".jpg", "image/jpeg"}], fn {ext, type} ->
@@ -129,6 +128,7 @@ defmodule KiriHubWeb.DeskLive do
     end
   end
 
+  # Why a drawing's file was not written (#265): the desk's words, or the file's.
   defp format(e) when is_binary(e), do: e
   defp format(e), do: to_string(:file.format_error(e))
 
