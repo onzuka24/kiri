@@ -418,10 +418,6 @@ Markdown のバッファを整えて、右のウィンドウに読むだけで�
 
 この kiri のハブ（ブラウザで見る kiri のページ）の窓を開きます。ハブが動いていなければ起動します。走らせるのは 'hubprg'（kiri と一緒に入る `kiri-hub`）で、その前に kiri がソケットで聞き始めます（`:Listen`）。大元のハブ（kiri の外で起動した `kiri-hub`）が動いていれば、そこにあるこの kiri の机を開きます。どの端末でも裏で走り、窓の URL をメッセージに出します。ハブはこの kiri と一緒に終わり、ログはハブのソケットの隣の `.log` に残ります（ログを Ghostty の分割で見たいときは `:GhosttyRun kiri-hub`）。ハブには Erlang と Elixir と、kiri のリポジトリの `hub/` での `mix setup` が要ります。
 
-### `:Draw`
-
-手で図を描くプログラム（'drawprg'。既定は `kiri-draw`、トラックパッドをペンタブレットとして使う macOS のアプリ）を起動します。最後の引数に、作業ディレクトリの `.kiri/sketch/`（なければ作ります）を渡します。描いて保存した絵はそこに入り、MCP の道具の `kiri_sketch` が最新の絵を AI に渡します（`kiri-draw` は `⌘S` で保存し、クリップボードにも入れるので、Claude Code で `Ctrl-V` でも貼れます）。描くプログラムは、渡されたディレクトリに画像を保存するものなら何でも置けます。kiri は終わるのを待ちません。macOS の「ショートカット」に `kiri-hub draw` を付けると、前の窓のプロジェクトの kiri で `:Draw` を走らせます。`kiri-draw` は kiri のリポジトリで `draw/build.sh --install` で入ります。[ai.md](ai.md)
-
 ### `:Fog` `:FogOfWar`
 
 `:Fog` はカーソルの行と上下 5 行ずつのほかを霧に沈めます（`:Fog 3` は上下 3 行ずつ、`:Fog paragraph` はカーソルのある段落、`:Fog indent` は同じ字下げのかたまり、`:'<,'>Fog` は選んだ行。引数なしで何を残すかは `'fogfocus'`）。もう一度打つと晴れます。`:FogOfWar` は、まだ見ていない行を霧にし、カーソルが近づいた行（`'fogfocus'` の範囲）を晴らします。[fog.md](fog.md)

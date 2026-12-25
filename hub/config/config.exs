@@ -40,6 +40,8 @@ end
 if config_env() == :test do
   config :kiri_hub, KiriHubWeb.Endpoint, server: false
   config :kiri_hub, :kiri, watch: false
+  # No panel of the rest's on the person's screen from the tests (#266).
+  config :kiri_hub, :notify_panel, false
   config :logger, level: :warning
   config :phoenix, :plug_init_mode, :runtime
 end

@@ -9,6 +9,7 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import css from "@xterm/xterm/css/xterm.css";
+import Draw from "./draw.js";
 
 const style = document.createElement("style");
 style.textContent = css;
@@ -160,4 +161,4 @@ const Web = {
   destroyed() { window.removeEventListener("blur", this.blur); },
 };
 
-window.kiriHooks = Object.assign(window.kiriHooks || {}, { Term, Desk, Web });
+window.kiriHooks = Object.assign(window.kiriHooks || {}, { Term, Desk, Web, Draw });

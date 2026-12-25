@@ -14,3 +14,5 @@ kiri_hub-*.tar
 /priv/static/editor.js
 # The desk's terminals (#192), the same way.
 /priv/static/desk.js
+# The rest's panel (#266), by `mix notify.build`.
+/priv/native/

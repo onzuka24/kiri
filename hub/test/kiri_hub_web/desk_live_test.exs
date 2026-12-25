@@ -81,6 +81,75 @@ defmodule KiriHubWeb.DeskLiveTest do
     end
   end
 
+  test "+ draw: a drawing's panel, its shapes kept as they change and its picture written (#265)", c do
+    if c.pty do
+      {view, _} = open()
+      view |> element("#add-draw") |> render_click()
+      assert has_element?(view, "#panel-p8.panel-draw .ptitle", "draw ")
+      assert has_element?(view, "#draw-p8[phx-hook=Draw][phx-update=ignore]")
+      dir = Path.dirname(c.kiri.socket)
+      assert [json] = Path.wildcard(Path.join(dir, ".kiri/sketch/*.json"))
+      rel = Path.relative_to(json, dir)
+      png = Path.rootname(rel) <> ".png"
+
+      # A new one has no shapes; the names of its files come with them.
+      render_hook(view, "sketch_load", %{"id" => "p8"})
+      assert_reply(view, %{shapes: [], json: ^rel, png: ^png})
+
+      box = %{"id" => "s1", "t" => "rect", "c" => "#1a1a1f", "x" => 10, "y" => 20, "w" => 300, "h" => 200}
+
+      render_hook(view, "sketch_save", %{"id" => "p8", "doc" => %{"width" => 1600, "height" => 1000, "shapes" => [box]}})
+
+      assert_reply(view, %{ok: true})
+      assert %{"width" => 1600, "shapes" => [^box]} = Jason.decode!(File.read!(json))
+      render_hook(view, "sketch_load", %{"id" => "p8"})
+      assert_reply(view, %{shapes: [^box]})
+
+      # The picture: a PNG only, beside the shapes.
+      bytes = <<137, 80, 78, 71, 13, 10, 26, 10, "rest">>
+      render_hook(view, "sketch_png", %{"id" => "p8", "png" => Base.encode64(bytes)})
+      assert_reply(view, %{png: ^png})
+      assert File.read!(Path.join(dir, png)) == bytes
+      render_hook(view, "sketch_png", %{"id" => "p8", "png" => Base.encode64("GIF89a")})
+      assert_reply(view, %{error: "the picture is not written: not a PNG, or too large"})
+
+      # A picture under it: kept beside the shapes, given back on loading;
+      # a JPEG in place of the PNG; not a picture: the one kept stays;
+      # taken away: gone.
+      base = Path.rootname(rel) <> ".base.png"
+      render_hook(view, "sketch_base", %{"id" => "p8", "data" => Base.encode64(bytes)})
+      assert_reply(view, %{base: ^base})
+      assert File.read!(Path.join(dir, base)) == bytes
+      render_hook(view, "sketch_load", %{"id" => "p8"})
+      url = "data:image/png;base64," <> Base.encode64(bytes)
+      assert_reply(view, %{base: ^url, base_path: ^base, height: 1000})
+      render_hook(view, "sketch_base", %{"id" => "p8", "data" => Base.encode64("GIF89a")})
+      assert_reply(view, %{error: "the picture under the drawing is not kept: not a PNG or a JPEG"})
+      assert File.exists?(Path.join(dir, base))
+      jpeg = <<0xFF, 0xD8, 0xFF, 0xE0, "rest">>
+      jpg = Path.rootname(rel) <> ".base.jpg"
+      render_hook(view, "sketch_base", %{"id" => "p8", "data" => Base.encode64(jpeg)})
+      assert_reply(view, %{base: ^jpg})
+      refute File.exists?(Path.join(dir, base))
+      render_hook(view, "sketch_base", %{"id" => "p8", "data" => nil})
+      assert_reply(view, %{base: nil})
+      refute File.exists?(Path.join(dir, jpg))
+      render_hook(view, "sketch_load", %{"id" => "p8"})
+      assert_reply(view, reply)
+      refute Map.has_key?(reply, :base)
+
+      # Another panel is not a drawing: nothing written.
+      render_hook(view, "sketch_save", %{"id" => "p1", "doc" => %{"shapes" => []}})
+      assert_reply(view, %{error: "not kept: no drawing's panel p1"})
+
+      # Closed without asking (no terminal stops); its files stay.
+      refute has_element?(view, "#panel-p8 [data-confirm]")
+      render_click(view, "close", %{"id" => "p8"})
+      refute has_element?(view, "#panel-p8")
+      assert File.exists?(json)
+    end
+  end
+
   test "+ AI: the service picked and the arguments written, typed as the grid types it (#200)", c do
     if c.pty do
       {view, _} = open()

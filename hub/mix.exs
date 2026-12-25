@@ -47,7 +47,10 @@ defmodule KiriHub.MixProject do
     [
       setup: ["deps.get", "assets.setup", "assets.build"],
       "assets.setup": ["cmd --cd assets npm ci"],
-      "assets.build": ["cmd --cd assets npm run build"]
+      "assets.build": ["cmd --cd assets npm run build"],
+      # The rest's panel (#266): macOS only, by hand; not built, a notification.
+      # (`mix cmd` runs no shell: `sh -c` for the `&&`.)
+      "notify.build": ["cmd sh -c 'mkdir -p priv/native && swiftc -O native/notify.swift -o priv/native/kiri-notify'"]
     ]
   end
 end

@@ -17,7 +17,15 @@ defmodule KiriHubWeb.DeskLive do
   lookout's terminal, and another opens the project's focus file
   (`.kiri/lookout.md`) in an editor's panel. `+ memo` (#199) opens a new
   empty file under `.kiri/memo/` in an editor's panel: the browser's
-  editor, not Vim's keys, saved as it is typed. `+ AI` (#200) opens a strip
+  editor, not Vim's keys, saved as it is typed. `+ draw` (#265) opens a
+  drawing's panel (`KiriHub.Desk.draw/1`): the page's hook (assets/js/draw.js)
+  draws, and asks here for its shapes (`sketch_load`), writes them as they
+  change (`sketch_save`) and its picture when it is saved (⌘S) or copied
+  (`sketch_png`):
+  for an AI to be told with a picture, as a person draws on a whiteboard.
+  A picture may lie under it, to draw on (`sketch_base`: kept beside the
+  shapes as `.base.png` or `.base.jpg`).
+  `+ AI` (#200) opens a strip
   to pick the AI service (`KiriHub.Desk.services/0`) and to write its
   arguments, then starts it; the page keeps the last pick for the next.
   `+ web` (#225) opens a strip to write the address of a web app running
@@ -40,6 +48,9 @@ defmodule KiriHubWeb.DeskLive do
 
   alias KiriHub.{Desk, Lookout, Term}
   alias KiriHubWeb.Pick
+
+  # The most a drawing's shapes or picture (base64) may be (#265).
+  @sketch_max 16_000_000
 
   # How long the request's text has in the terminal before its Enter: sent
   # together, Claude Code can take the Enter as a pasted line break.
@@ -87,6 +98,39 @@ defmodule KiriHubWeb.DeskLive do
       {:ok, socket}
     end
   end
+
+  # The picture under a drawing, by its shapes' file: {abs, rel, type} or nil.
+  defp base_of(abs, rel) do
+    Enum.find_value([{".png", "image/png"}, {".jpg", "image/jpeg"}], fn {ext, type} ->
+      file = Path.rootname(abs) <> ".base" <> ext
+      if File.regular?(file), do: {file, Path.rootname(rel) <> ".base" <> ext, type}
+    end)
+  end
+
+  # The pictures under a drawing taken away (before another is kept).
+  defp unbase(abs) do
+    for ext <- [".png", ".jpg"], do: File.rm(Path.rootname(abs) <> ".base" <> ext)
+    :ok
+  end
+
+  defp base_bytes(nil), do: {:ok, nil, nil}
+
+  defp base_bytes(b64) do
+    with true <- byte_size(b64) <= @sketch_max,
+         {:ok, bytes} <- Base.decode64(b64) do
+      case bytes do
+        <<137, 80, 78, 71, 13, 10, 26, 10, _::binary>> -> {:ok, bytes, ".png"}
+        <<0xFF, 0xD8, 0xFF, _::binary>> -> {:ok, bytes, ".jpg"}
+        _ -> {:error, "not a PNG or a JPEG"}
+      end
+    else
+      _ -> {:error, "not a picture, or too large"}
+    end
+  end
+
+  # Why a drawing's file was not written (#265): the desk's words, or the file's.
+  defp format(e) when is_binary(e), do: e
+  defp format(e), do: to_string(:file.format_error(e))
 
   # The host the person opened the hub at (the relay's addresses are on it).
   defp page_host(socket) do
@@ -211,6 +255,103 @@ defmodule KiriHubWeb.DeskLive do
     end
   end
 
+  def handle_event("draw", _, %{assigns: %{state: :live, sock: sock}} = socket) do
+    case Desk.draw(sock) do
+      {:ok, _} -> {:noreply, assign(socket, said: nil)}
+      {:error, e} -> {:noreply, assign(socket, said: e)}
+    end
+  end
+
+  # A drawing's panel (#265): the shapes it had (none: a new file), and the
+  # names of its files for the text the hook copies with the picture.
+  def handle_event("sketch_load", %{"id" => id}, %{assigns: %{state: :live, sock: sock}} = socket) do
+    case Desk.sketch(sock, id) do
+      {:ok, shapes, _, {json, png}} ->
+        doc =
+          with {:ok, text} <- File.read(shapes),
+               {:ok, %{"shapes" => list} = doc} when is_list(list) <- Jason.decode(text),
+               do: doc,
+               else: (_ -> %{"shapes" => []})
+
+        reply = %{shapes: doc["shapes"], json: json, png: png, height: doc["height"]}
+
+        reply =
+          case base_of(shapes, json) do
+            {abs, rel, type} ->
+              case File.read(abs) do
+                {:ok, bytes} ->
+                  Map.merge(reply, %{base: "data:#{type};base64," <> Base.encode64(bytes), base_path: rel})
+
+                _ ->
+                  reply
+              end
+
+            nil ->
+              reply
+          end
+
+        {:reply, reply, socket}
+
+      {:error, e} ->
+        {:reply, %{error: e}, socket}
+    end
+  end
+
+  # Its shapes, as they change.
+  def handle_event(
+        "sketch_save",
+        %{"id" => id, "doc" => %{"shapes" => list} = doc},
+        %{assigns: %{state: :live}} = socket
+      )
+      when is_list(list) do
+    text = Jason.encode!(doc, pretty: true) <> "\n"
+
+    with true <- byte_size(text) <= @sketch_max,
+         {:ok, shapes, _, _} <- Desk.sketch(socket.assigns.sock, id),
+         :ok <- File.write(shapes, text) do
+      {:reply, %{ok: true}, socket}
+    else
+      false -> {:reply, %{error: "the drawing is too large to keep"}, socket}
+      {:error, e} -> {:reply, %{error: "not kept: #{format(e)}"}, socket}
+    end
+  end
+
+  # Its picture, when it is saved (⌘S) or copied: a PNG only.
+  def handle_event("sketch_png", %{"id" => id, "png" => b64}, %{assigns: %{state: :live}} = socket)
+      when is_binary(b64) do
+    with true <- byte_size(b64) <= @sketch_max,
+         {:ok, <<137, 80, 78, 71, 13, 10, 26, 10, _::binary>> = png} <- Base.decode64(b64),
+         {:ok, _, picture, {_, rel}} <- Desk.sketch(socket.assigns.sock, id),
+         :ok <- File.write(picture, png) do
+      {:reply, %{png: rel}, socket}
+    else
+      {:error, e} -> {:reply, %{error: "the picture is not written: #{format(e)}"}, socket}
+      _ -> {:reply, %{error: "the picture is not written: not a PNG, or too large"}, socket}
+    end
+  end
+
+  # The picture under it: a PNG or a JPEG kept beside the shapes, or none
+  # (`data` null: taken away).
+  def handle_event("sketch_base", %{"id" => id, "data" => b64}, %{assigns: %{state: :live}} = socket)
+      when is_binary(b64) or is_nil(b64) do
+    with {:ok, shapes, _, {json, _}} <- Desk.sketch(socket.assigns.sock, id),
+         {:ok, bytes, ext} <- base_bytes(b64),
+         :ok <- unbase(shapes) do
+      if bytes do
+        rel = Path.rootname(json) <> ".base" <> ext
+
+        case File.write(Path.rootname(shapes) <> ".base" <> ext, bytes) do
+          :ok -> {:reply, %{base: rel}, socket}
+          {:error, e} -> {:reply, %{error: "the picture under the drawing is not kept: #{format(e)}"}, socket}
+        end
+      else
+        {:reply, %{base: nil}, socket}
+      end
+    else
+      {:error, e} -> {:reply, %{error: "the picture under the drawing is not kept: #{format(e)}"}, socket}
+    end
+  end
+
   # The lookout's strip: a request typed into its terminal, then Enter; or
   # the project's focus file in an editor's panel.
   def handle_event("ask", %{"id" => id, "key" => key}, %{assigns: %{state: :live, sock: sock}} = socket) do
@@ -319,6 +460,14 @@ defmodule KiriHubWeb.DeskLive do
             + memo
           </button>
           <button
+            id="add-draw"
+            class="switch"
+            phx-click="draw"
+            title="a drawing for the AI: lines, boxes, arrows, text; copied as a picture (Ctrl-V in Claude Code) and its shapes (⌘V)"
+          >
+            + draw
+          </button>
+          <button
             id="add-web"
             class={["switch", @webbing && "on"]}
             phx-click="web"
@@ -384,7 +533,7 @@ defmodule KiriHubWeb.DeskLive do
                 phx-click="close"
                 phx-value-id={p.id}
                 title="close"
-                data-confirm={if p.kind not in ["editor", "status", "web"], do: "Close #{p.title}? Its terminal stops."}
+                data-confirm={if p.kind not in ["editor", "status", "web", "draw"], do: "Close #{p.title}? Its terminal stops."}
               >
                 ×
               </button>
@@ -424,6 +573,15 @@ defmodule KiriHubWeb.DeskLive do
     # Another file, or another line to go to: an editor made again.
     id = "live-#{p.id}-#{:erlang.phash2({p.path, p.line})}"
     live_render(assigns.socket, KiriHubWeb.EditLive, id: id, session: session)
+  end
+
+  # A drawing (#265): the hook (assets/js/draw.js) makes its tools and canvas.
+  defp body(assigns, %{kind: "draw"} = p) do
+    assigns = assign(assigns, p: p)
+
+    ~H"""
+    <div id={"draw-" <> @p.id} class="drawing" phx-hook="Draw" phx-update="ignore" data-id={@p.id}></div>
+    """
   end
 
   defp body(assigns, %{kind: "lookout"} = p) do
